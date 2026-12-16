@@ -46,6 +46,7 @@ import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.editor.EditorSurfaceView
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.overlays.WorkbenchOverlayHost
+import dev.valcode.ide.ui.terminal.TerminalPanelView
 
 @Composable
 fun WorkbenchShell(
@@ -85,6 +86,20 @@ fun WorkbenchShell(
     onToggleMinimap: () -> Unit,
     onAdjustFontSize: (Int) -> Unit,
     onOpenSettingsFile: () -> Unit,
+    onOpenTermuxHome: () -> Unit,
+    onConnectTermux: () -> Unit,
+    onDisconnectTermux: () -> Unit,
+    onRequestTermuxPermission: () -> Unit,
+    onCopyTermuxSetup: () -> Unit,
+    onOpenTermuxApp: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onProbeTermuxTools: () -> Unit,
+    onRespawnPty: () -> Unit,
+    onClearTerminal: () -> Unit,
+    onSendPtyBytes: (ByteArray) -> Unit,
+    onSendPtyInterrupt: () -> Unit,
+    onResizePty: (Int, Int) -> Unit,
+    onTerminalFocusChanged: (Boolean) -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val density = LocalDensity.current.density
@@ -132,6 +147,7 @@ fun WorkbenchShell(
                         onToggleMinimap = onToggleMinimap,
                         onAdjustFontSize = onAdjustFontSize,
                         onOpenSettingsFile = onOpenSettingsFile,
+                        onOpenTermuxHome = onOpenTermuxHome,
                     )
                     // 1dp visual border + 16dp invisible drag sash for comfortable resizing
                     Box(
@@ -225,13 +241,30 @@ fun WorkbenchShell(
                             state = state,
                             onSelectTab = onSelectPanelTab,
                             onClose = onTogglePanel,
+                            onConnectTermux = onConnectTermux,
+                            onDisconnectTermux = onDisconnectTermux,
+                            onRequestTermuxPermission = onRequestTermuxPermission,
+                            onCopyTermuxSetup = onCopyTermuxSetup,
+                            onOpenTermuxApp = onOpenTermuxApp,
+                            onOpenBatterySettings = onOpenBatterySettings,
+                            onProbeTermuxTools = onProbeTermuxTools,
+                            onRespawnPty = onRespawnPty,
+                            onClearTerminal = onClearTerminal,
+                            onSendPtyBytes = onSendPtyBytes,
+                            onSendPtyInterrupt = onSendPtyInterrupt,
+                            onResizePty = onResizePty,
+                            onTerminalFocusChanged = onTerminalFocusChanged,
                         )
                     }
                 }
             }
 
             HorizontalDividerLine()
-            StatusBar(state = state, onToggleTheme = onToggleTheme)
+            StatusBar(
+                state = state,
+                onToggleTheme = onToggleTheme,
+                onOpenTerminal = { onSelectPanelTab(BottomPanelTab.TERMINAL) },
+            )
         }
 
         WorkbenchOverlayHost(
@@ -431,6 +464,7 @@ private fun SideBar(
     onToggleMinimap: () -> Unit,
     onAdjustFontSize: (Int) -> Unit,
     onOpenSettingsFile: () -> Unit,
+    onOpenTermuxHome: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     Column(
@@ -490,6 +524,18 @@ private fun SideBar(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (state.agentStatus.connected) {
+                        Text(
+                            text = "Termux",
+                            color = colors.statusBarRemoteBg,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .clickable(onClick = onOpenTermuxHome)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                     Text(
                         text = "/sdcard",
                         color = colors.tabActiveBorderTop,
@@ -976,12 +1022,26 @@ private fun BottomPanel(
     state: WorkbenchUiState,
     onSelectTab: (BottomPanelTab) -> Unit,
     onClose: () -> Unit,
+    onConnectTermux: () -> Unit,
+    onDisconnectTermux: () -> Unit,
+    onRequestTermuxPermission: () -> Unit,
+    onCopyTermuxSetup: () -> Unit,
+    onOpenTermuxApp: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onProbeTermuxTools: () -> Unit,
+    onRespawnPty: () -> Unit,
+    onClearTerminal: () -> Unit,
+    onSendPtyBytes: (ByteArray) -> Unit,
+    onSendPtyInterrupt: () -> Unit,
+    onResizePty: (Int, Int) -> Unit,
+    onTerminalFocusChanged: (Boolean) -> Unit,
 ) {
     val colors = ValCodeTheme.colors
+    val panelHeight = if (state.activePanelTab == BottomPanelTab.TERMINAL) 230.dp else 170.dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(170.dp)
+            .height(panelHeight)
             .background(colors.panelBg),
     ) {
         Row(
@@ -1028,18 +1088,52 @@ private fun BottomPanel(
             }
         }
         HorizontalDividerLine()
-        Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-            Text(
-                text = when (state.activePanelTab) {
-                    BottomPanelTab.TERMINAL -> "Terminal integrada nativa Termux (valcode-agent PTY) — Fase 2"
-                    BottomPanelTab.PROBLEMS -> "0 errores, 0 advertencias (LSP en Fase 3)"
-                    BottomPanelTab.OUTPUT -> "[ValCode Core v${state.engineInfo.coreVersion}] Tree-sitter (${state.engineInfo.treeSitterCount}) + Syntect (${state.engineInfo.textmateCount}+) listos"
-                    BottomPanelTab.DEBUG_CONSOLE -> "Debug Adapter Protocol (DAP) — Fase 4"
-                },
-                color = colors.sideBarFg,
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = 12.sp,
-            )
+        when (state.activePanelTab) {
+            BottomPanelTab.TERMINAL -> {
+                TerminalPanelView(
+                    agentStatus = state.agentStatus,
+                    termuxEnv = state.termuxEnv,
+                    ptyChannelId = state.ptyChannelId,
+                    ptyExitCode = state.ptyExitCode,
+                    snapshot = state.terminalSnapshot,
+                    isConnecting = state.isConnectingAgent,
+                    setupCommand = state.termuxSetupCommand,
+                    onConnectTermux = onConnectTermux,
+                    onDisconnectTermux = onDisconnectTermux,
+                    onRequestPermission = onRequestTermuxPermission,
+                    onCopySetupCommand = onCopyTermuxSetup,
+                    onOpenTermuxApp = onOpenTermuxApp,
+                    onOpenBatterySettings = onOpenBatterySettings,
+                    onProbeTools = onProbeTermuxTools,
+                    onRespawnShell = onRespawnPty,
+                    onClearBuffer = onClearTerminal,
+                    onSendPtyBytes = onSendPtyBytes,
+                    onSendInterrupt = onSendPtyInterrupt,
+                    onResizePty = onResizePty,
+                    onTerminalFocusChanged = onTerminalFocusChanged,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            else -> {
+                Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                    val outputLine = if (state.agentStatus.connected) {
+                        "[ValCode Core v${state.engineInfo.coreVersion}] Termux ARM64 PID ${state.agentStatus.pid} conectado (${state.agentStatus.lastRttMs} ms) · Tree-sitter (${state.engineInfo.treeSitterCount}) + Syntect (${state.engineInfo.textmateCount}+)"
+                    } else {
+                        "[ValCode Core v${state.engineInfo.coreVersion}] Tree-sitter (${state.engineInfo.treeSitterCount}) + Syntect (${state.engineInfo.textmateCount}+) listos"
+                    }
+                    Text(
+                        text = when (state.activePanelTab) {
+                            BottomPanelTab.TERMINAL -> ""
+                            BottomPanelTab.PROBLEMS -> "0 errores, 0 advertencias (LSP en Fase 3)"
+                            BottomPanelTab.OUTPUT -> outputLine
+                            BottomPanelTab.DEBUG_CONSOLE -> "Debug Adapter Protocol (DAP) — Fase 4"
+                        },
+                        color = colors.sideBarFg,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
         }
     }
 }
@@ -1048,9 +1142,15 @@ private fun BottomPanel(
 private fun StatusBar(
     state: WorkbenchUiState,
     onToggleTheme: () -> Unit,
+    onOpenTerminal: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val tab = state.activeTab()
+    val remoteLabel = when {
+        state.isConnectingAgent -> "Conectando..."
+        state.agentStatus.connected -> "Termux ARM64"
+        else -> "Local Offline"
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1062,12 +1162,13 @@ private fun StatusBar(
             modifier = Modifier
                 .fillMaxHeight()
                 .background(colors.statusBarRemoteBg)
+                .clickable(onClick = onOpenTerminal)
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CodiconGlyph(Codicons.REMOTE, colors.statusBarRemoteFg, size = 13.sp)
             Spacer(Modifier.width(5.dp))
-            Text("Local Offline", color = colors.statusBarRemoteFg, fontSize = 11.sp)
+            Text(remoteLabel, color = colors.statusBarRemoteFg, fontSize = 11.sp)
         }
 
         Spacer(Modifier.width(10.dp))

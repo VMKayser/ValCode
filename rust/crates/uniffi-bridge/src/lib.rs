@@ -11,6 +11,9 @@ use core_buffer::{
     Document, MoveDirection,
 };
 use core_languages::LanguageRegistry;
+use core_protocol::{
+    decode_hex, generate_session_token, AgentClient, PtySpawnSpec, SysEnvInfo,
+};
 use core_syntax::{
     import_vsix_file, ByteStyleSpan, EditorSettings, TextMateDocCache, TextMateEngine,
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors, STYLE_BOLD,
@@ -42,6 +45,8 @@ pub enum ValCodeError {
     IoError { detail: String },
     #[error("vsix error: {detail}")]
     VsixError { detail: String },
+    #[error("termux agent error: {detail}")]
+    AgentError { detail: String },
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -350,6 +355,40 @@ pub struct VsixImportSummary {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct AgentStatusDto {
+    pub connected: bool,
+    pub port: u16,
+    pub agent_version: String,
+    pub pid: u32,
+    pub home: String,
+    pub prefix: String,
+    pub shell: String,
+    pub arch: String,
+    pub ram_mb: u64,
+    pub last_rtt_ms: u64,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PtySessionDto {
+    pub channel_id: u32,
+    pub pid: u32,
+    pub cwd: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct PtyOutputChunkDto {
+    pub bytes: Vec<u8>,
+    pub closed: bool,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TermuxToolCheckDto {
+    pub name: String,
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct EditorSettingsDto {
     pub color_theme: String,
     pub font_size: u32,
@@ -386,6 +425,8 @@ struct OpenDocumentEntry {
     language_id: String,
     ts_doc: Option<TreeSitterDoc>,
     tm_cache: TextMateDocCache,
+    is_remote: bool,
+    remote_mtime_ns: Option<u64>,
 }
 
 struct EngineState {
@@ -397,6 +438,11 @@ struct EngineState {
     ts_registry: TreeSitterRegistry,
     tm_engine: TextMateEngine,
     docs: HashMap<u64, OpenDocumentEntry>,
+    runtime: Arc<tokio::runtime::Runtime>,
+    agent: Option<Arc<AgentClient>>,
+    agent_port: u16,
+    agent_env: Option<SysEnvInfo>,
+    agent_last_rtt_ms: u64,
 }
 
 /// Thread-safe primary Rust engine exposed to Kotlin/Compose.
@@ -416,6 +462,13 @@ impl ValCodeEngine {
         let active_theme = themes.get("Dark Modern").map_err(|e| ValCodeError::ThemeError {
             detail: e.to_string(),
         })?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| ValCodeError::AgentError {
+                detail: format!("failed to build tokio runtime: {e}"),
+            })?;
         Ok(Arc::new(Self {
             state: Mutex::new(EngineState {
                 next_doc_id: 1,
@@ -426,6 +479,11 @@ impl ValCodeEngine {
                 ts_registry: TreeSitterRegistry::new(),
                 tm_engine: TextMateEngine::new(),
                 docs: HashMap::new(),
+                runtime: Arc::new(runtime),
+                agent: None,
+                agent_port: 0,
+                agent_env: None,
+                agent_last_rtt_ms: 0,
             }),
         }))
     }
@@ -578,21 +636,52 @@ impl ValCodeEngine {
     }
 
     pub fn save_document(&self, doc_id: u64) -> Result<DocumentMeta, ValCodeError> {
+        let (path, text, is_remote, expected_mtime_ns, runtime, agent) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+                detail: doc_id.to_string(),
+            })?;
+            let path = entry
+                .doc
+                .file_path()
+                .map(str::to_owned)
+                .ok_or_else(|| ValCodeError::IoError {
+                    detail: "scratch document has no file path".to_owned(),
+                })?;
+            (
+                path,
+                entry.doc.full_text(),
+                entry.is_remote,
+                entry.remote_mtime_ns,
+                Arc::clone(&guard.runtime),
+                guard.agent.clone(),
+            )
+        };
+
+        let new_remote_mtime = if is_remote {
+            let client = agent.ok_or_else(|| ValCodeError::AgentError {
+                detail: "no hay conexión activa con valcode-agent para guardar archivo de Termux".into(),
+            })?;
+            let mtime = runtime
+                .block_on(client.fs_write_atomic(&path, expected_mtime_ns, text.into_bytes()))
+                .map_err(|e| ValCodeError::AgentError {
+                    detail: format!("error guardando '{path}' en Termux: {e}"),
+                })?;
+            Some(mtime)
+        } else {
+            fs::write(&path, text.as_bytes()).map_err(|e| ValCodeError::IoError {
+                detail: format!("failed to save '{path}': {e}"),
+            })?;
+            None
+        };
+
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        let path = entry
-            .doc
-            .file_path()
-            .map(str::to_owned)
-            .ok_or_else(|| ValCodeError::IoError {
-                detail: "scratch document has no file path".to_owned(),
-            })?;
-        let text = entry.doc.full_text();
-        fs::write(&path, text.as_bytes()).map_err(|e| ValCodeError::IoError {
-            detail: format!("failed to save '{path}': {e}"),
-        })?;
+        if new_remote_mtime.is_some() {
+            entry.remote_mtime_ns = new_remote_mtime;
+        }
         entry.doc.mark_saved();
         Ok(meta_from_entry(entry))
     }
@@ -1386,10 +1475,334 @@ impl ValCodeEngine {
             language_id,
             ts_doc,
             tm_cache: TextMateDocCache::default(),
+            is_remote: false,
+            remote_mtime_ns: None,
         };
         let meta = meta_from_entry(&entry);
         guard.docs.insert(doc_id, entry);
         Ok(meta)
+    }
+
+    pub fn termux_generate_session_hex(&self) -> Result<String, ValCodeError> {
+        let (_bytes, hex) = generate_session_token().map_err(|e| ValCodeError::AgentError {
+            detail: e.to_string(),
+        })?;
+        Ok(hex)
+    }
+
+    pub fn termux_connect_agent(
+        &self,
+        port: u16,
+        session_hex: String,
+    ) -> Result<AgentStatusDto, ValCodeError> {
+        let key = decode_hex(&session_hex).map_err(|e| ValCodeError::AgentError {
+            detail: e.to_string(),
+        })?;
+        let runtime = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(&guard.runtime)
+        };
+
+        let addr = format!("127.0.0.1:{port}");
+        let (client, env, rtt) = runtime
+            .block_on(async move {
+                let client = AgentClient::connect(&addr, &key).await?;
+                let rtt = client.ping().await?;
+                let env = client.env_info().await?;
+                Ok::<_, core_protocol::ProtocolError>((client, env, rtt))
+            })
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })?;
+
+        let dto = AgentStatusDto {
+            connected: true,
+            port,
+            agent_version: env.agent_version.clone(),
+            pid: env.pid,
+            home: env.home.clone(),
+            prefix: env.prefix.clone(),
+            shell: env.shell.clone(),
+            arch: env.arch.clone(),
+            ram_mb: env.ram_mb,
+            last_rtt_ms: rtt,
+        };
+
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.agent = Some(client);
+        guard.agent_port = port;
+        guard.agent_env = Some(env);
+        guard.agent_last_rtt_ms = rtt;
+        Ok(dto)
+    }
+
+    pub fn termux_disconnect_agent(&self, shutdown_remote: bool) {
+        let (runtime, client) = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.agent_port = 0;
+            guard.agent_env = None;
+            guard.agent_last_rtt_ms = 0;
+            (Arc::clone(&guard.runtime), guard.agent.take())
+        };
+        if shutdown_remote {
+            if let Some(c) = client {
+                let _ = runtime.block_on(c.shutdown("client-disconnect"));
+            }
+        }
+    }
+
+    pub fn termux_get_status(&self) -> AgentStatusDto {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let connected = guard
+            .agent
+            .as_ref()
+            .map(|c| c.is_connected())
+            .unwrap_or(false);
+        if let (true, Some(env)) = (connected, guard.agent_env.as_ref()) {
+            AgentStatusDto {
+                connected: true,
+                port: guard.agent_port,
+                agent_version: env.agent_version.clone(),
+                pid: env.pid,
+                home: env.home.clone(),
+                prefix: env.prefix.clone(),
+                shell: env.shell.clone(),
+                arch: env.arch.clone(),
+                ram_mb: env.ram_mb,
+                last_rtt_ms: guard.agent_last_rtt_ms,
+            }
+        } else {
+            AgentStatusDto {
+                connected: false,
+                port: 0,
+                agent_version: String::new(),
+                pid: 0,
+                home: String::new(),
+                prefix: String::new(),
+                shell: String::new(),
+                arch: String::new(),
+                ram_mb: 0,
+                last_rtt_ms: 0,
+            }
+        }
+    }
+
+    pub fn termux_ping_agent(&self) -> Result<AgentStatusDto, ValCodeError> {
+        let (runtime, client) = self.require_agent()?;
+        let rtt = runtime
+            .block_on(client.ping())
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })?;
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.agent_last_rtt_ms = rtt;
+        }
+        Ok(self.termux_get_status())
+    }
+
+    pub fn termux_list_directory(
+        &self,
+        path: String,
+        show_hidden: bool,
+    ) -> Result<Vec<DirEntry>, ValCodeError> {
+        let (runtime, client) = self.require_agent()?;
+        let raw_entries = runtime
+            .block_on(client.fs_list_dir(&path, show_hidden))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })?;
+
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut entries: Vec<DirEntry> = raw_entries
+            .into_iter()
+            .map(|e| {
+                let language_id = if e.is_dir {
+                    String::new()
+                } else {
+                    guard.languages.detect(&e.name, None).to_owned()
+                };
+                DirEntry {
+                    name: e.name,
+                    path: e.path,
+                    is_dir: e.is_dir,
+                    size_bytes: e.size,
+                    language_id,
+                }
+            })
+            .collect();
+        entries.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+        Ok(entries)
+    }
+
+    pub fn termux_open_file(&self, remote_path: String) -> Result<DocumentMeta, ValCodeError> {
+        {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(existing) = guard
+                .docs
+                .values()
+                .find(|e| e.doc.file_path() == Some(remote_path.as_str()))
+            {
+                return Ok(meta_from_entry(existing));
+            }
+        }
+        let (runtime, client) = self.require_agent()?;
+        let snap = runtime
+            .block_on(client.fs_read_all(&remote_path))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })?;
+        let content = String::from_utf8(snap.bytes).map_err(|_| ValCodeError::AgentError {
+            detail: format!("archivo binario no UTF-8: '{remote_path}'"),
+        })?;
+        let title = Path::new(&remote_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&remote_path)
+            .to_owned();
+        let meta = self.open_internal(title, Some(remote_path), content, None)?;
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = guard.docs.get_mut(&meta.doc_id) {
+            entry.is_remote = true;
+            entry.remote_mtime_ns = Some(snap.mtime_ns);
+        }
+        Ok(meta)
+    }
+
+    pub fn termux_which_tools(
+        &self,
+        binaries: Vec<String>,
+    ) -> Result<Vec<TermuxToolCheckDto>, ValCodeError> {
+        let (runtime, client) = self.require_agent()?;
+        let map = runtime
+            .block_on(client.proc_which(binaries))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })?;
+        Ok(map
+            .into_iter()
+            .map(|(name, path)| TermuxToolCheckDto { name, path })
+            .collect())
+    }
+
+    pub fn pty_spawn_shell(
+        &self,
+        cwd: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<PtySessionDto, ValCodeError> {
+        let (runtime, client, default_home) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let client = guard.agent.as_ref().filter(|c| c.is_connected()).cloned().ok_or_else(|| {
+                ValCodeError::AgentError {
+                    detail: "Termux agent no conectado".into(),
+                }
+            })?;
+            let home = guard
+                .agent_env
+                .as_ref()
+                .map(|e| e.home.clone())
+                .unwrap_or_else(|| "/data/data/com.termux/files/home".into());
+            (Arc::clone(&guard.runtime), client, home)
+        };
+
+        let effective_cwd = cwd.unwrap_or(default_home);
+        let spawned = runtime
+            .block_on(client.spawn_buffered_pty(PtySpawnSpec {
+                cmd: None,
+                args: Vec::new(),
+                cwd: effective_cwd.clone(),
+                env: Default::default(),
+                cols: cols.max(10),
+                rows: rows.max(4),
+            }))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })?;
+
+        Ok(PtySessionDto {
+            channel_id: spawned.channel_id,
+            pid: spawned.pid,
+            cwd: effective_cwd,
+        })
+    }
+
+    pub fn pty_write(&self, channel_id: u32, data: Vec<u8>) -> Result<(), ValCodeError> {
+        let (runtime, client) = self.require_agent()?;
+        runtime
+            .block_on(client.write_stream(channel_id, data))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })
+    }
+
+    pub fn pty_resize(&self, channel_id: u32, cols: u16, rows: u16) -> Result<(), ValCodeError> {
+        let (runtime, client) = self.require_agent()?;
+        runtime
+            .block_on(client.resize_pty(channel_id, cols.max(10), rows.max(4)))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })
+    }
+
+    pub fn pty_signal(&self, channel_id: u32, signal: i32) -> Result<(), ValCodeError> {
+        let (runtime, client) = self.require_agent()?;
+        runtime
+            .block_on(client.signal_pty(channel_id, signal))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })
+    }
+
+    pub fn pty_poll_output(&self, channel_id: u32) -> PtyOutputChunkDto {
+        let client = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.agent.clone()
+        };
+        match client {
+            Some(c) => {
+                let poll = c.poll_pty_output(channel_id);
+                PtyOutputChunkDto {
+                    bytes: poll.bytes,
+                    closed: poll.closed,
+                    exit_code: poll.exit_code,
+                }
+            }
+            None => PtyOutputChunkDto {
+                bytes: Vec::new(),
+                closed: true,
+                exit_code: None,
+            },
+        }
+    }
+
+    pub fn pty_close(&self, channel_id: u32) {
+        let client_pair = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.agent.clone().map(|c| (Arc::clone(&guard.runtime), c))
+        };
+        if let Some((runtime, client)) = client_pair {
+            let _ = runtime.block_on(client.close_stream(channel_id));
+        }
+    }
+}
+
+impl ValCodeEngine {
+    fn require_agent(&self) -> Result<(Arc<tokio::runtime::Runtime>, Arc<AgentClient>), ValCodeError> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let client = guard
+            .agent
+            .as_ref()
+            .filter(|c| c.is_connected())
+            .cloned()
+            .ok_or_else(|| ValCodeError::AgentError {
+                detail: "Termux agent no conectado".into(),
+            })?;
+        Ok((Arc::clone(&guard.runtime), client))
     }
 }
 

@@ -1,5 +1,6 @@
 package dev.valcode.ide
 
+import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreBufferProbe
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
@@ -7,7 +8,10 @@ import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreLanguage
+import dev.valcode.ide.bridge.CorePtyOutputChunk
+import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
+import dev.valcode.ide.bridge.CoreTermuxToolCheck
 import dev.valcode.ide.bridge.CoreTextAroundCursor
 import dev.valcode.ide.bridge.CoreTheme
 import dev.valcode.ide.bridge.CoreViewportFrame
@@ -167,6 +171,53 @@ class WorkbenchStateTest {
 
         override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings = settings
         override fun updateSettings(settings: CoreEditorSettings) { this.settings = settings }
+
+        private var connectedStatus = CoreAgentStatus.DISCONNECTED
+
+        override fun termuxGenerateSessionHex(): String = "a".repeat(64)
+
+        override fun termuxConnectAgent(port: Int, sessionHex: String): CoreAgentStatus {
+            connectedStatus = CoreAgentStatus(
+                connected = true,
+                port = port,
+                agentVersion = "0.1.0",
+                pid = 4321,
+                home = "/data/data/com.termux/files/home",
+                prefix = "/data/data/com.termux/files/usr",
+                shell = "/data/data/com.termux/files/usr/bin/bash",
+                arch = "aarch64",
+                ramMb = 8192L,
+                lastRttMs = 1L,
+            )
+            return connectedStatus
+        }
+
+        override fun termuxDisconnectAgent(shutdownRemote: Boolean) {
+            connectedStatus = CoreAgentStatus.DISCONNECTED
+        }
+
+        override fun termuxGetStatus(): CoreAgentStatus = connectedStatus
+        override fun termuxPingAgent(): CoreAgentStatus = connectedStatus
+
+        override fun termuxListDirectory(path: String, showHidden: Boolean): List<CoreDirEntry> =
+            if (path == "/data/data/com.termux/files/home") {
+                listOf(CoreDirEntry("hello.rs", "/data/data/com.termux/files/home/hello.rs", false, 42, "rust"))
+            } else emptyList()
+
+        override fun termuxOpenFile(remotePath: String): CoreDocumentMeta = openFile(remotePath)
+
+        override fun termuxWhichTools(binaries: List<String>): List<CoreTermuxToolCheck> =
+            binaries.map { CoreTermuxToolCheck(it, "/data/data/com.termux/files/usr/bin/$it") }
+
+        override fun ptySpawnShell(cwd: String?, cols: Int, rows: Int): CorePtySession =
+            CorePtySession(1, 5678, cwd ?: "/data/data/com.termux/files/home")
+
+        override fun ptyWrite(channelId: Int, data: ByteArray) {}
+        override fun ptyResize(channelId: Int, cols: Int, rows: Int) {}
+        override fun ptySignal(channelId: Int, signal: Int) {}
+        override fun ptyPollOutput(channelId: Int): CorePtyOutputChunk =
+            CorePtyOutputChunk(ByteArray(0), closed = false, exitCode = null)
+        override fun ptyClose(channelId: Int) {}
     }
 
     @Test
@@ -221,5 +272,30 @@ class WorkbenchStateTest {
         assertTrue(s1.activeTab()!!.isDirty)
         val s2 = controller.executeKeyCommand(s1, KeyCommand.SAVE, { "" }, {})
         assertFalse(s2.activeTab()!!.isDirty)
+    }
+
+    @Test
+    fun termux_connection_routes_workspace_and_remote_open_cleanly() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val s0 = controller.initialState("/ws", null)
+
+        val status = fake.termuxConnectAgent(49100, "a".repeat(64))
+        val connected = controller.onAgentConnected(s0, status, ptyChannelId = 1)
+        assertTrue(connected.agentStatus.connected)
+        assertEquals(BottomPanelTab.TERMINAL, connected.activePanelTab)
+        assertTrue(connected.isPanelVisible)
+
+        val termuxWs = controller.openTermuxWorkspace(connected)
+        assertTrue(termuxWs.isTermuxWorkspace)
+        assertEquals("/data/data/com.termux/files/home", termuxWs.workspaceRoot)
+        assertTrue(termuxWs.fileTree.any { it.entry.name == "hello.rs" })
+
+        val openedRemote = controller.openFile(termuxWs, "/data/data/com.termux/files/home/hello.rs")
+        assertEquals("hello.rs", openedRemote.activeTab()?.title)
+
+        val disconnected = controller.onAgentDisconnected(openedRemote)
+        assertFalse(disconnected.agentStatus.connected)
+        assertNull(disconnected.ptyChannelId)
     }
 }

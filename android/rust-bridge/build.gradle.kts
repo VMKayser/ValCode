@@ -66,6 +66,32 @@ val generateUniFFIBindings by tasks.registering(Exec::class) {
     )
 }
 
+val agentAssetOut = rootProject.file("app/src/main/assets/bin/valcode-agent")
+
+val buildTermuxAgentArm64 by tasks.registering(Exec::class) {
+    workingDir = repoRoot
+    environment("PATH", rustPath)
+    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+    outputs.file(agentAssetOut)
+    commandLine(
+        "$cargoBinDir/cargo",
+        "ndk",
+        "-t", "arm64-v8a",
+        "-P", "28",
+        "build",
+        "-p", "termux-agent",
+        "--release"
+    )
+    doLast {
+        val built = File(repoRoot, "target/aarch64-linux-android/release/valcode-agent")
+        require(built.exists()) { "Binario valcode-agent no encontrado en ${built.absolutePath}" }
+        agentAssetOut.parentFile.mkdirs()
+        built.copyTo(agentAssetOut, overwrite = true)
+        agentAssetOut.setExecutable(true, false)
+    }
+}
+
 tasks.named("preBuild") {
     dependsOn(generateUniFFIBindings)
+    dependsOn(buildTermuxAgentArm64)
 }

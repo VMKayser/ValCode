@@ -11,11 +11,13 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 core-buffer = { path = "../core-buffer" }
 core-languages = { path = "../core-languages" }
+core-protocol = { path = "../core-protocol" }
 core-syntax = { path = "../core-syntax" }
 ignore.workspace = true
 nucleo-matcher.workspace = true
 ropey.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tree-sitter.workspace = true
 uniffi.workspace = true
 

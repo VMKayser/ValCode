@@ -1,5 +1,6 @@
 package dev.valcode.ide.bridge
 
+import dev.valcode.ide.rust.AgentStatusDto
 import dev.valcode.ide.rust.BufferProbeResult
 import dev.valcode.ide.rust.CursorVisual
 import dev.valcode.ide.rust.DirEntry
@@ -11,10 +12,13 @@ import dev.valcode.ide.rust.FindMatchRect
 import dev.valcode.ide.rust.LanguageSummary
 import dev.valcode.ide.rust.MinimapRow
 import dev.valcode.ide.rust.MoveDir
+import dev.valcode.ide.rust.PtyOutputChunkDto
+import dev.valcode.ide.rust.PtySessionDto
 import dev.valcode.ide.rust.QuickOpenMatch
 import dev.valcode.ide.rust.RenderedLine
 import dev.valcode.ide.rust.SelectionRect
 import dev.valcode.ide.rust.StyledSpan
+import dev.valcode.ide.rust.TermuxToolCheckDto
 import dev.valcode.ide.rust.TextAroundCursor
 import dev.valcode.ide.rust.ThemeTokens
 import dev.valcode.ide.rust.ValCodeEngine
@@ -186,6 +190,51 @@ data class CoreVsixImportSummary(
     val ignoredScriptsCount: Int,
 )
 
+data class CoreAgentStatus(
+    val connected: Boolean,
+    val port: Int,
+    val agentVersion: String,
+    val pid: Int,
+    val home: String,
+    val prefix: String,
+    val shell: String,
+    val arch: String,
+    val ramMb: Long,
+    val lastRttMs: Long,
+) {
+    companion object {
+        val DISCONNECTED = CoreAgentStatus(
+            connected = false,
+            port = 0,
+            agentVersion = "",
+            pid = 0,
+            home = "",
+            prefix = "",
+            shell = "",
+            arch = "",
+            ramMb = 0L,
+            lastRttMs = 0L,
+        )
+    }
+}
+
+data class CorePtySession(
+    val channelId: Int,
+    val pid: Int,
+    val cwd: String,
+)
+
+data class CorePtyOutputChunk(
+    val bytes: ByteArray,
+    val closed: Boolean,
+    val exitCode: Int?,
+)
+
+data class CoreTermuxToolCheck(
+    val name: String,
+    val path: String?,
+)
+
 data class CoreEditorSettings(
     val colorTheme: String = "Dark Modern",
     val fontSize: Int = 14,
@@ -304,6 +353,22 @@ interface ValCodeCoreClient {
 
     fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings
     fun updateSettings(settings: CoreEditorSettings)
+
+    fun termuxGenerateSessionHex(): String
+    fun termuxConnectAgent(port: Int, sessionHex: String): CoreAgentStatus
+    fun termuxDisconnectAgent(shutdownRemote: Boolean)
+    fun termuxGetStatus(): CoreAgentStatus
+    fun termuxPingAgent(): CoreAgentStatus
+    fun termuxListDirectory(path: String, showHidden: Boolean = false): List<CoreDirEntry>
+    fun termuxOpenFile(remotePath: String): CoreDocumentMeta
+    fun termuxWhichTools(binaries: List<String>): List<CoreTermuxToolCheck>
+
+    fun ptySpawnShell(cwd: String? = null, cols: Int = 100, rows: Int = 28): CorePtySession
+    fun ptyWrite(channelId: Int, data: ByteArray)
+    fun ptyResize(channelId: Int, cols: Int, rows: Int)
+    fun ptySignal(channelId: Int, signal: Int)
+    fun ptyPollOutput(channelId: Int): CorePtyOutputChunk
+    fun ptyClose(channelId: Int)
 }
 
 class NativeValCodeCoreClient(
@@ -390,7 +455,76 @@ class NativeValCodeCoreClient(
 
     override fun updateSettings(settings: CoreEditorSettings) =
         engine.updateSettings(settings.toRust())
+
+    override fun termuxGenerateSessionHex(): String = engine.termuxGenerateSessionHex()
+
+    override fun termuxConnectAgent(port: Int, sessionHex: String): CoreAgentStatus =
+        engine.termuxConnectAgent(port.toUShort(), sessionHex).toCore()
+
+    override fun termuxDisconnectAgent(shutdownRemote: Boolean) =
+        engine.termuxDisconnectAgent(shutdownRemote)
+
+    override fun termuxGetStatus(): CoreAgentStatus = engine.termuxGetStatus().toCore()
+
+    override fun termuxPingAgent(): CoreAgentStatus = engine.termuxPingAgent().toCore()
+
+    override fun termuxListDirectory(path: String, showHidden: Boolean): List<CoreDirEntry> =
+        engine.termuxListDirectory(path, showHidden).map { it.toCore() }
+
+    override fun termuxOpenFile(remotePath: String): CoreDocumentMeta =
+        engine.termuxOpenFile(remotePath).toCore()
+
+    override fun termuxWhichTools(binaries: List<String>): List<CoreTermuxToolCheck> =
+        engine.termuxWhichTools(binaries).map { it.toCore() }
+
+    override fun ptySpawnShell(cwd: String?, cols: Int, rows: Int): CorePtySession =
+        engine.ptySpawnShell(cwd, cols.toUShort(), rows.toUShort()).toCore()
+
+    override fun ptyWrite(channelId: Int, data: ByteArray) =
+        engine.ptyWrite(channelId.toUInt(), data)
+
+    override fun ptyResize(channelId: Int, cols: Int, rows: Int) =
+        engine.ptyResize(channelId.toUInt(), cols.toUShort(), rows.toUShort())
+
+    override fun ptySignal(channelId: Int, signal: Int) =
+        engine.ptySignal(channelId.toUInt(), signal)
+
+    override fun ptyPollOutput(channelId: Int): CorePtyOutputChunk =
+        engine.ptyPollOutput(channelId.toUInt()).toCore()
+
+    override fun ptyClose(channelId: Int) =
+        engine.ptyClose(channelId.toUInt())
 }
+
+private fun AgentStatusDto.toCore(): CoreAgentStatus = CoreAgentStatus(
+    connected = connected,
+    port = port.toInt(),
+    agentVersion = agentVersion,
+    pid = pid.toInt(),
+    home = home,
+    prefix = prefix,
+    shell = shell,
+    arch = arch,
+    ramMb = ramMb.toLong(),
+    lastRttMs = lastRttMs.toLong(),
+)
+
+private fun PtySessionDto.toCore(): CorePtySession = CorePtySession(
+    channelId = channelId.toInt(),
+    pid = pid.toInt(),
+    cwd = cwd,
+)
+
+private fun PtyOutputChunkDto.toCore(): CorePtyOutputChunk = CorePtyOutputChunk(
+    bytes = bytes,
+    closed = closed,
+    exitCode = exitCode,
+)
+
+private fun TermuxToolCheckDto.toCore(): CoreTermuxToolCheck = CoreTermuxToolCheck(
+    name = name,
+    path = path,
+)
 
 private fun EngineInfo.toCore(): CoreEngineInfo = CoreEngineInfo(
     coreVersion = coreVersion,

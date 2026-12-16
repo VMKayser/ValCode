@@ -1,5 +1,6 @@
 package dev.valcode.ide.ui.workbench
 
+import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreEditorAction
@@ -8,6 +9,9 @@ import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreLanguage
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.termux.AnsiTerminalBuffer
+import dev.valcode.ide.termux.TerminalSnapshot
+import dev.valcode.ide.termux.TermuxEnvironmentCheck
 import dev.valcode.ide.theme.ValCodeThemeTokens
 import dev.valcode.ide.ui.editor.KeyCommand
 import java.io.File
@@ -80,7 +84,21 @@ data class WorkbenchUiState(
     val isSidebarVisible: Boolean = true,
     val sidebarWidthDp: Float = 250f,
     val isPanelVisible: Boolean = false,
-    val activePanelTab: BottomPanelTab = BottomPanelTab.OUTPUT,
+    val activePanelTab: BottomPanelTab = BottomPanelTab.TERMINAL,
+    val isTermuxWorkspace: Boolean = false,
+    val agentStatus: CoreAgentStatus = CoreAgentStatus.DISCONNECTED,
+    val termuxEnv: TermuxEnvironmentCheck = TermuxEnvironmentCheck(
+        termuxInstalled = false,
+        termuxVersionName = null,
+        hasRunCommandPermission = false,
+        bundledAgentAvailable = false,
+        setupCommandPreview = null,
+    ),
+    val isConnectingAgent: Boolean = false,
+    val termuxSetupCommand: String? = null,
+    val ptyChannelId: Int? = null,
+    val ptyExitCode: Int? = null,
+    val terminalSnapshot: TerminalSnapshot = AnsiTerminalBuffer().snapshot(),
     val primaryPane: EditorPaneState = EditorPaneState(paneId = 1),
     val secondaryPane: EditorPaneState? = null,
     val focusedPaneId: Int = 1,
@@ -127,10 +145,11 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     fun openWorkspaceRoot(state: WorkbenchUiState, newRoot: String): WorkbenchUiState {
         val expanded = setOf(newRoot)
-        val tree = buildFileTree(newRoot, expanded)
+        val tree = buildFileTree(newRoot, expanded, useTermux = false)
         val settings = coreClient.loadSettings(state.globalSettingsPath, newRoot)
         return state.copy(
             workspaceRoot = newRoot,
+            isTermuxWorkspace = false,
             expandedDirs = expanded,
             fileTree = tree,
             settings = settings,
@@ -140,8 +159,36 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         )
     }
 
+    fun openTermuxWorkspace(
+        state: WorkbenchUiState,
+        preloadedTree: List<FileTreeNode>? = null,
+    ): WorkbenchUiState {
+        if (!state.agentStatus.connected || state.agentStatus.home.isBlank()) {
+            return state.copy(
+                isPanelVisible = true,
+                activePanelTab = BottomPanelTab.TERMINAL,
+                statusMessage = "Conecta valcode-agent para explorar \$HOME en Termux",
+            )
+        }
+        val home = state.agentStatus.home
+        val expanded = setOf(home)
+        val tree = preloadedTree ?: buildFileTree(home, expanded, useTermux = true)
+        return state.copy(
+            workspaceRoot = home,
+            isTermuxWorkspace = true,
+            expandedDirs = expanded,
+            fileTree = tree,
+            activeActivity = ActivitySection.EXPLORER,
+            isSidebarVisible = true,
+            statusMessage = "Termux \$HOME abierto ($home)",
+        )
+    }
+
     fun openFile(state: WorkbenchUiState, path: String): WorkbenchUiState {
-        val meta = runCatching { coreClient.openFile(path) }.getOrElse { err ->
+        val useTermux = state.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")
+        val meta = runCatching {
+            if (useTermux) coreClient.termuxOpenFile(path) else coreClient.openFile(path)
+        }.getOrElse { err ->
             return state.copy(statusMessage = "Error abriendo archivo: ${err.message}")
         }
         val pane = state.focusedPane()
@@ -344,7 +391,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         }
         return state.copy(
             expandedDirs = nextExpanded,
-            fileTree = buildFileTree(state.workspaceRoot, nextExpanded),
+            fileTree = buildFileTree(state.workspaceRoot, nextExpanded, useTermux = state.isTermuxWorkspace),
         )
     }
 
@@ -367,7 +414,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         val expanded = state.expandedDirs + parentDir
         val refreshed = state.copy(
             expandedDirs = expanded,
-            fileTree = buildFileTree(state.workspaceRoot, expanded),
+            fileTree = buildFileTree(state.workspaceRoot, expanded, useTermux = state.isTermuxWorkspace),
             overlay = WorkbenchOverlay.None,
             statusMessage = "Creado $clean",
         )
@@ -503,6 +550,60 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun setOverlay(state: WorkbenchUiState, overlay: WorkbenchOverlay): WorkbenchUiState =
         state.copy(overlay = overlay)
 
+    fun updateTermuxEnv(state: WorkbenchUiState, env: TermuxEnvironmentCheck): WorkbenchUiState =
+        state.copy(termuxEnv = env)
+
+    fun setConnectingAgent(
+        state: WorkbenchUiState,
+        connecting: Boolean,
+        setupCommand: String? = state.termuxSetupCommand,
+        statusMessage: String? = state.statusMessage,
+    ): WorkbenchUiState = state.copy(
+        isConnectingAgent = connecting,
+        termuxSetupCommand = setupCommand,
+        statusMessage = statusMessage,
+    )
+
+    fun onAgentConnected(
+        state: WorkbenchUiState,
+        status: CoreAgentStatus,
+        ptyChannelId: Int?,
+    ): WorkbenchUiState = state.copy(
+        agentStatus = status,
+        isConnectingAgent = false,
+        termuxSetupCommand = null,
+        ptyChannelId = ptyChannelId,
+        ptyExitCode = null,
+        isPanelVisible = true,
+        activePanelTab = BottomPanelTab.TERMINAL,
+        statusMessage = "Termux ARM64 conectado (PID ${status.pid}, ${status.lastRttMs} ms)",
+    )
+
+    fun onAgentDisconnected(
+        state: WorkbenchUiState,
+        reason: String? = null,
+    ): WorkbenchUiState = state.copy(
+        agentStatus = CoreAgentStatus.DISCONNECTED,
+        isConnectingAgent = false,
+        ptyChannelId = null,
+        ptyExitCode = null,
+        statusMessage = reason ?: "Desconectado de valcode-agent",
+    )
+
+    fun setPtySession(
+        state: WorkbenchUiState,
+        channelId: Int?,
+        exitCode: Int? = null,
+    ): WorkbenchUiState = state.copy(
+        ptyChannelId = channelId,
+        ptyExitCode = exitCode,
+    )
+
+    fun updateTerminalSnapshot(
+        state: WorkbenchUiState,
+        snapshot: TerminalSnapshot,
+    ): WorkbenchUiState = state.copy(terminalSnapshot = snapshot)
+
     private fun mutateDoc(
         state: WorkbenchUiState,
         docId: Long?,
@@ -557,11 +658,18 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     private fun updatePane(state: WorkbenchUiState, pane: EditorPaneState): WorkbenchUiState =
         if (pane.paneId == 1) state.copy(primaryPane = pane) else state.copy(secondaryPane = pane)
 
-    private fun buildFileTree(root: String, expandedDirs: Set<String>): List<FileTreeNode> {
+    fun buildFileTree(
+        root: String,
+        expandedDirs: Set<String>,
+        useTermux: Boolean = false,
+    ): List<FileTreeNode> {
         val out = mutableListOf<FileTreeNode>()
         fun walk(dirPath: String, depth: Int) {
             if (depth > 6) return
-            val entries = runCatching { coreClient.listDirectory(dirPath, false) }.getOrDefault(emptyList())
+            val entries = runCatching {
+                if (useTermux) coreClient.termuxListDirectory(dirPath, false)
+                else coreClient.listDirectory(dirPath, false)
+            }.getOrDefault(emptyList())
             for (entry in entries) {
                 val expanded = entry.isDir && expandedDirs.contains(entry.path)
                 out.add(FileTreeNode(depth = depth, entry = entry, isExpanded = expanded))

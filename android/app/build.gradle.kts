@@ -48,3 +48,7 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
 }
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(":rust-bridge:buildTermuxAgentArm64")
+}
