@@ -58,6 +58,30 @@ class KeybindingEngineTest {
             KeyMatchResult.Matched(KeyCommand.FORMAT_DOCUMENT),
             engine.match(KeyStroke(KeyEvent.KEYCODE_F, alt = true, shift = true), 780L),
         )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.DEBUG_START_OR_CONTINUE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F5), 790L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.DEBUG_STOP),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F5, shift = true), 800L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.TOGGLE_BREAKPOINT),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F9), 810L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.DEBUG_STEP_OVER),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F10), 820L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.DEBUG_STEP_INTO),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F11), 830L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.DEBUG_STEP_OUT),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F11, shift = true), 840L),
+        )
     }
 
     @Test

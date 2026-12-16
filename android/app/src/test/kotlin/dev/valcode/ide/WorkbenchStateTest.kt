@@ -2,6 +2,9 @@ package dev.valcode.ide
 
 import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreBufferProbe
+import dev.valcode.ide.bridge.CoreDapAction
+import dev.valcode.ide.bridge.CoreDapBreakpoint
+import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreEditorAction
@@ -24,12 +27,16 @@ import dev.valcode.ide.bridge.CoreTheme
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
 import dev.valcode.ide.bridge.CoreVsixImportSummary
+import dev.valcode.ide.bridge.CoreWasmExecResult
+import dev.valcode.ide.bridge.CoreWasmPlugin
+import dev.valcode.ide.bridge.CoreWasmPluginCommand
 import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.CoreWorkspaceSearchHit
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.marketplace.MarketplaceExtension
 import dev.valcode.ide.termux.AnsiTerminalBuffer
 import dev.valcode.ide.theme.ValCodeThemeTokens
+import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
@@ -94,7 +101,7 @@ class WorkbenchStateTest {
 
         override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary {
             themes.add("Cat Demo")
-            return CoreVsixImportSummary("Cat Demo", listOf("Cat Demo"), emptyList(), 1)
+            return CoreVsixImportSummary("Cat Demo", listOf("Cat Demo"), emptyList(), emptyList(), 1)
         }
 
         private val installedExts = mutableListOf<CoreInstalledExtension>()
@@ -294,6 +301,55 @@ class WorkbenchStateTest {
         override fun lspActiveServers(): List<CoreLspServerStatus> = emptyList()
         override fun lspEvictIdle(maxIdleSecs: Long) {}
         override fun lspShutdownAll() {}
+
+        private val breakpointsMap = mutableMapOf<String, MutableSet<Int>>()
+        private var currentIconTheme = "codicons-default"
+        private val iconThemes = mutableListOf("codicons-default", "Material Demo Icons")
+        private val wasmPlugins = mutableListOf(
+            CoreWasmPlugin(
+                id = "valcode.builtin.whitespace",
+                name = "Trim Whitespace (WASM)",
+                version = "1.0.0",
+                description = "Built-in",
+                isBuiltin = true,
+                commands = listOf(CoreWasmPluginCommand("trim-trailing-whitespace", "WASM: Limpiar espacios", emptyList())),
+            ),
+        )
+
+        override fun toggleBreakpoint(path: String, line0Based: Int): List<Int> {
+            val set = breakpointsMap.getOrPut(path) { mutableSetOf() }
+            if (!set.add(line0Based)) set.remove(line0Based)
+            return set.sorted()
+        }
+
+        override fun listAllBreakpoints(): List<CoreDapBreakpoint> =
+            breakpointsMap.flatMap { (p, lines) -> lines.sorted().map { CoreDapBreakpoint(p, it) } }
+
+        override fun clearBreakpoints(path: String?) {
+            if (path == null) breakpointsMap.clear() else breakpointsMap.remove(path)
+        }
+
+        override fun dapStartSession(languageId: String, programPath: String, cwd: String, args: List<String>) =
+            CoreDapSnapshot.IDLE.copy(state = "running", languageId = languageId, program = programPath)
+
+        override fun dapSnapshot(): CoreDapSnapshot = CoreDapSnapshot.IDLE
+        override fun dapAction(action: CoreDapAction): CoreDapSnapshot = CoreDapSnapshot.IDLE
+        override fun dapSelectFrame(frameId: Long): CoreDapSnapshot = CoreDapSnapshot.IDLE
+        override fun dapEvaluate(expression: String): String = "42"
+        override fun listIconThemes(): List<String> = iconThemes.toList()
+        override fun setIconTheme(name: String): String {
+            currentIconTheme = name
+            return name
+        }
+
+        override fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): String? =
+            if (currentIconTheme == "codicons-default") null else "/tmp/icons/$name.svg"
+
+        override fun loadWasmPlugins(storageDir: String): List<CoreWasmPlugin> = wasmPlugins.toList()
+        override fun installWasmPlugin(wasmPath: String, storageDir: String): CoreWasmPlugin = wasmPlugins.first()
+        override fun uninstallWasmPlugin(storageDir: String, pluginId: String): List<CoreWasmPlugin> = wasmPlugins.toList()
+        override fun runWasmPluginOnDocument(docId: Long, pluginId: String, commandId: String) =
+            CoreWasmExecResult(changed = true, fuelConsumed = 128L, message = "Trim Whitespace (WASM) ejecutado")
     }
 
     @Test
@@ -445,5 +501,43 @@ class WorkbenchStateTest {
             listOf(CoreInstalledExtension("dracula_official", "Dracula Official", "2.25.1", listOf("Dracula"), emptyList())),
         )
         assertEquals(1, withInstalled.installedExtensions.size)
+    }
+
+    @Test
+    fun phase4_debug_touch_mode_icons_and_wasm_plugins_work() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val s0 = controller.initialState("/ws", null)
+
+        assertEquals(InputMode.DESKTOP, s0.effectiveInputMode)
+        val touchMode = controller.cycleInputMode(s0, hardwareKeyboardAttached = false)
+        assertEquals("touch", touchMode.settings.inputMode)
+        assertEquals(InputMode.TOUCH, touchMode.effectiveInputMode)
+
+        val autoDetached = controller.cycleInputMode(touchMode, hardwareKeyboardAttached = false)
+        assertEquals("auto", autoDetached.settings.inputMode)
+        assertEquals(InputMode.TOUCH, autoDetached.effectiveInputMode)
+
+        val autoAttached = controller.applyHardwareKeyboardState(autoDetached, hardwareKeyboardAttached = true)
+        assertEquals(InputMode.DESKTOP, autoAttached.effectiveInputMode)
+
+        val iconSet = controller.setIconThemeByName(autoAttached, "Material Demo Icons")
+        assertEquals("Material Demo Icons", iconSet.settings.iconTheme)
+
+        val withWatch = controller.addWatchExpression(iconSet, "total_count")
+        val withVal = controller.updateWatchValues(withWatch, mapOf("total_count" to "99"))
+        assertEquals("99", withVal.watchValues["total_count"])
+
+        fake.toggleBreakpoint("/ws/app.py", 3)
+        val withBps = controller.updateBreakpoints(withVal, fake.listAllBreakpoints())
+        assertEquals(1, withBps.breakpoints.size)
+        assertEquals(3, withBps.breakpoints[0].line0Based)
+
+        val dapSnap = controller.updateDapSnapshot(
+            withBps,
+            fake.dapStartSession("python", "/ws/app.py", "/ws", emptyList()),
+        )
+        assertEquals("running", dapSnap.dapSnapshot.state)
+        assertTrue(dapSnap.wasmPlugins.any { it.isBuiltin })
     }
 }

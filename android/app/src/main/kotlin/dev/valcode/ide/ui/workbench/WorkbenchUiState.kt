@@ -1,6 +1,8 @@
 package dev.valcode.ide.ui.workbench
 
 import dev.valcode.ide.bridge.CoreAgentStatus
+import dev.valcode.ide.bridge.CoreDapBreakpoint
+import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreEditorAction
@@ -13,6 +15,7 @@ import dev.valcode.ide.bridge.CoreLspCompletionItem
 import dev.valcode.ide.bridge.CoreLspDiagnostic
 import dev.valcode.ide.bridge.CoreLspServerStatus
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
+import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.marketplace.MarketplaceExtension
@@ -20,6 +23,7 @@ import dev.valcode.ide.termux.AnsiTerminalBuffer
 import dev.valcode.ide.termux.TerminalSnapshot
 import dev.valcode.ide.termux.TermuxEnvironmentCheck
 import dev.valcode.ide.theme.ValCodeThemeTokens
+import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
 import java.io.File
 
@@ -35,6 +39,7 @@ enum class ActivitySection(val title: String) {
 enum class ExtensionsSubTab(val label: String) {
     MARKETPLACE("Tienda"),
     INSTALLED("Instaladas"),
+    PLUGINS("Plugins"),
     LSPS("LSPs"),
 }
 
@@ -139,6 +144,15 @@ data class WorkbenchUiState(
     val isLoadingMarketplace: Boolean = false,
     val installingExtensionId: String? = null,
     val installedExtensions: List<CoreInstalledExtension> = emptyList(),
+    val iconThemesList: List<String> = listOf("codicons-default"),
+    val wasmPlugins: List<CoreWasmPlugin> = emptyList(),
+    val dapSnapshot: CoreDapSnapshot = CoreDapSnapshot.IDLE,
+    val breakpoints: List<CoreDapBreakpoint> = emptyList(),
+    val watchExpressions: List<String> = emptyList(),
+    val watchValues: Map<String, String> = emptyMap(),
+    val dapArgsInput: String = "",
+    val debugConsoleInput: String = "",
+    val effectiveInputMode: InputMode = InputMode.DESKTOP,
     val primaryPane: EditorPaneState = EditorPaneState(paneId = 1),
     val secondaryPane: EditorPaneState? = null,
     val focusedPaneId: Int = 1,
@@ -165,6 +179,9 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         var state = WorkbenchUiState(
             theme = themeTokens,
             themesList = coreClient.listThemes(),
+            iconThemesList = runCatching { coreClient.listIconThemes() }.getOrDefault(listOf("codicons-default")),
+            wasmPlugins = runCatching { coreClient.loadWasmPlugins("") }.getOrDefault(emptyList()),
+            effectiveInputMode = resolveEffectiveInputMode(settings.inputMode, hardwareKeyboardAttached = true),
             settings = settings,
             engineInfo = coreClient.engineInfo(),
             languages = coreClient.listLanguages(),
@@ -387,7 +404,13 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.TRIGGER_COMPLETION,
             KeyCommand.GOTO_DEFINITION,
             KeyCommand.SHOW_HOVER,
-            KeyCommand.FORMAT_DOCUMENT -> state
+            KeyCommand.FORMAT_DOCUMENT,
+            KeyCommand.DEBUG_START_OR_CONTINUE,
+            KeyCommand.DEBUG_STOP,
+            KeyCommand.TOGGLE_BREAKPOINT,
+            KeyCommand.DEBUG_STEP_OVER,
+            KeyCommand.DEBUG_STEP_INTO,
+            KeyCommand.DEBUG_STEP_OUT -> state
         }
     }
 
@@ -520,13 +543,25 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             return state.copy(statusMessage = "VSIX rechazado: ${err.message}")
         }
         val themes = coreClient.listThemes()
-        val autoApplied = summary.importedThemes.firstOrNull()?.let { themeName ->
+        val iconThemes = runCatching { coreClient.listIconThemes() }.getOrDefault(state.iconThemesList)
+        var next = summary.importedThemes.firstOrNull()?.let { themeName ->
             runCatching { setThemeByName(state, themeName) }.getOrNull()
         } ?: state
+        summary.importedIconThemes.firstOrNull()?.let { iconName ->
+            runCatching { setIconThemeByName(next, iconName) }.getOrNull()?.let { applied ->
+                next = applied
+            }
+        }
 
-        return autoApplied.copy(
+        val iconNote = if (summary.importedIconThemes.isNotEmpty()) {
+            ", ${summary.importedIconThemes.size} iconos"
+        } else {
+            ""
+        }
+        return next.copy(
             themesList = themes,
-            statusMessage = "VSIX '${summary.extensionName}': ${summary.importedThemes.size} temas, ${summary.importedGrammars.size} gramáticas (${summary.ignoredScriptsCount} scripts ignorados)",
+            iconThemesList = iconThemes,
+            statusMessage = "VSIX '${summary.extensionName}': ${summary.importedThemes.size} temas, ${summary.importedGrammars.size} gramáticas$iconNote (${summary.ignoredScriptsCount} scripts ignorados)",
         )
     }
 
@@ -552,6 +587,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 """
                 {
                   "workbench.colorTheme": "${state.theme.name}",
+                  "workbench.iconTheme": "${state.settings.iconTheme}",
                   "editor.fontSize": ${state.settings.fontSize},
                   "editor.tabSize": ${state.settings.tabSize},
                   "editor.minimap.enabled": ${state.settings.minimapEnabled},
@@ -843,7 +879,89 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     ): WorkbenchUiState = state.copy(
         installedExtensions = installed,
         themesList = coreClient.listThemes(),
+        iconThemesList = runCatching { coreClient.listIconThemes() }.getOrDefault(state.iconThemesList),
     )
+
+    fun resolveEffectiveInputMode(modeStr: String, hardwareKeyboardAttached: Boolean): InputMode =
+        when (modeStr.lowercase()) {
+            "touch" -> InputMode.TOUCH
+            "auto" -> if (hardwareKeyboardAttached) InputMode.DESKTOP else InputMode.TOUCH
+            else -> InputMode.DESKTOP
+        }
+
+    fun applyHardwareKeyboardState(
+        state: WorkbenchUiState,
+        hardwareKeyboardAttached: Boolean,
+    ): WorkbenchUiState = state.copy(
+        effectiveInputMode = resolveEffectiveInputMode(state.settings.inputMode, hardwareKeyboardAttached),
+    )
+
+    fun cycleInputMode(
+        state: WorkbenchUiState,
+        hardwareKeyboardAttached: Boolean = true,
+    ): WorkbenchUiState {
+        val nextMode = when (state.settings.inputMode.lowercase()) {
+            "desktop" -> "touch"
+            "touch" -> "auto"
+            else -> "desktop"
+        }
+        val updatedSettings = state.settings.copy(inputMode = nextMode)
+        coreClient.updateSettings(updatedSettings)
+        val effective = resolveEffectiveInputMode(nextMode, hardwareKeyboardAttached)
+        val label = when (nextMode) {
+            "touch" -> "Táctil (Touch)"
+            "auto" -> "Auto (${if (effective == InputMode.DESKTOP) "Desktop" else "Táctil"})"
+            else -> "Ordenador (Desktop)"
+        }
+        return state.copy(
+            settings = updatedSettings,
+            effectiveInputMode = effective,
+            overlay = WorkbenchOverlay.None,
+            statusMessage = "Modo de entrada: $label",
+        )
+    }
+
+    fun setIconThemeByName(state: WorkbenchUiState, name: String): WorkbenchUiState {
+        val resolved = runCatching { coreClient.setIconTheme(name) }.getOrElse { err ->
+            return state.copy(statusMessage = "Icon theme error: ${err.message}")
+        }
+        val updatedSettings = state.settings.copy(iconTheme = resolved)
+        coreClient.updateSettings(updatedSettings)
+        return state.copy(
+            settings = updatedSettings,
+            mutationTick = state.mutationTick + 1,
+            statusMessage = "Iconos aplicados: $resolved",
+        )
+    }
+
+    fun updateDapSnapshot(state: WorkbenchUiState, snap: CoreDapSnapshot): WorkbenchUiState =
+        state.copy(dapSnapshot = snap, mutationTick = state.mutationTick + 1)
+
+    fun updateBreakpoints(state: WorkbenchUiState, bps: List<CoreDapBreakpoint>): WorkbenchUiState =
+        state.copy(breakpoints = bps, mutationTick = state.mutationTick + 1)
+
+    fun updateDapArgsInput(state: WorkbenchUiState, args: String): WorkbenchUiState =
+        state.copy(dapArgsInput = args)
+
+    fun updateDebugConsoleInput(state: WorkbenchUiState, expr: String): WorkbenchUiState =
+        state.copy(debugConsoleInput = expr)
+
+    fun addWatchExpression(state: WorkbenchUiState, expr: String): WorkbenchUiState {
+        val clean = expr.trim()
+        if (clean.isEmpty() || state.watchExpressions.contains(clean)) return state
+        return state.copy(watchExpressions = state.watchExpressions + clean)
+    }
+
+    fun removeWatchExpression(state: WorkbenchUiState, expr: String): WorkbenchUiState = state.copy(
+        watchExpressions = state.watchExpressions.filterNot { it == expr },
+        watchValues = state.watchValues - expr,
+    )
+
+    fun updateWatchValues(state: WorkbenchUiState, values: Map<String, String>): WorkbenchUiState =
+        state.copy(watchValues = values)
+
+    fun updateWasmPlugins(state: WorkbenchUiState, plugins: List<CoreWasmPlugin>): WorkbenchUiState =
+        state.copy(wasmPlugins = plugins)
 
     private fun mutateDoc(
         state: WorkbenchUiState,

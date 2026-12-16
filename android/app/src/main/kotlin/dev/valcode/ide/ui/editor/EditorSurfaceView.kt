@@ -14,6 +14,8 @@ import android.view.PointerIcon
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+import android.widget.OverScroller
 import androidx.compose.ui.graphics.toArgb
 import dev.valcode.ide.R
 import dev.valcode.ide.bridge.CoreEditorAction
@@ -24,6 +26,7 @@ import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.theme.ValCodeThemeTokens
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -45,8 +48,14 @@ class EditorSurfaceView(
     var onViewportStateListener: ((docId: Long, version: Long, line: Int, col: Int, symbol: String?) -> Unit)? = null
     var onContextMenuRequested: ((xPx: Float, yPx: Float) -> Unit)? = null
     var onFontZoomDelta: ((deltaSp: Int) -> Unit)? = null
+    var onBreakpointToggleListener: ((line0Based: Int) -> Unit)? = null
 
-    private var inputStrategy: EditorInputStrategy = DesktopInputStrategy(context, this)
+    private val desktopStrategy = DesktopInputStrategy(context, this)
+    private val touchStrategy = TouchInputStrategy(context, this, desktopStrategy)
+    private var currentInputMode: InputMode = InputMode.DESKTOP
+    private var inputStrategy: EditorInputStrategy = desktopStrategy
+    private val scroller = OverScroller(context)
+    private val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
 
     private var docId: Long? = null
     private var docVersion: Long = -1L
@@ -122,12 +131,13 @@ class EditorSurfaceView(
         fontSize: Int,
         tabSize: Int,
         minimap: Boolean,
+        inputMode: InputMode = InputMode.DESKTOP,
     ) {
         val docChanged = docId != newDocId
         val versionChanged = docVersion != newDocVersion
         val fontChanged = fontSizeSp != fontSize
         val themeChanged = themeTokens != theme
-        val layoutChanged = minimapEnabled != minimap || this.tabSize != tabSize
+        val layoutChanged = minimapEnabled != minimap || this.tabSize != tabSize || currentInputMode != inputMode
 
         docId = newDocId
         docVersion = newDocVersion
@@ -135,8 +145,11 @@ class EditorSurfaceView(
         fontSizeSp = fontSize.coerceIn(8, 36)
         this.tabSize = tabSize.coerceIn(1, 16)
         minimapEnabled = minimap
+        currentInputMode = if (inputMode == InputMode.TOUCH) InputMode.TOUCH else InputMode.DESKTOP
+        inputStrategy = if (currentInputMode == InputMode.TOUCH) touchStrategy else desktopStrategy
 
         if (docChanged) {
+            scroller.abortAnimation()
             scrollXpx = 0f
             scrollYpx = 0f
             cachedFrame = null
@@ -153,6 +166,7 @@ class EditorSurfaceView(
 
     fun pauseTimers() {
         removeCallbacks(cursorBlinkRunnable)
+        scroller.abortAnimation()
         cursorVisible = true
     }
 
@@ -305,9 +319,73 @@ class EditorSurfaceView(
 
     override fun isOverGutter(xPx: Float): Boolean = xPx < gutterWidthPx
 
+    override fun isOverBreakpointGutter(xPx: Float): Boolean = xPx in 0f..(gutterWidthPx - 14f * density)
+
     override fun isOverMinimap(xPx: Float): Boolean {
         val mm = minimapWidthPx
         return mm > 0f && xPx >= (width - mm)
+    }
+
+    override fun toggleBreakpointAtLine(line: Int) {
+        onBreakpointToggleListener?.invoke(line.coerceAtLeast(0))
+    }
+
+    override fun flingScroll(velocityX: Float, velocityY: Float) {
+        val maxY = max(0f, ((cachedFrame?.totalLines ?: 1) * lineHeightPx) - height * 0.5f).toInt()
+        val maxX = max(0f, ((cachedFrame?.maxLineCols ?: 80) * charAdvancePx) - (width - gutterWidthPx - minimapWidthPx) * 0.7f).toInt()
+        scroller.fling(
+            scrollXpx.toInt(),
+            scrollYpx.toInt(),
+            velocityX.toInt(),
+            velocityY.toInt(),
+            0,
+            maxX,
+            0,
+            maxY,
+        )
+        postInvalidateOnAnimation()
+    }
+
+    override fun cancelFling() {
+        if (!scroller.isFinished) {
+            scroller.abortAnimation()
+        }
+    }
+
+    override fun showSoftKeyboard() {
+        requestEditorFocus()
+        imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    override fun getSelectionEndpoints(): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
+        val sels = cachedFrame?.selections
+        if (sels.isNullOrEmpty()) return null
+        val first = sels.first()
+        val last = sels.last()
+        return (first.line to first.startColUtf16) to (last.line to last.endColUtf16)
+    }
+
+    override fun hitTestSelectionHandle(xPx: Float, yPx: Float): Int {
+        if (currentInputMode != InputMode.TOUCH) return 0
+        val endpoints = getSelectionEndpoints() ?: return 0
+        val radius = 22f * density
+        val startCx = gutterWidthPx - scrollXpx + endpoints.first.second * charAdvancePx
+        val startCy = (endpoints.first.first + 1) * lineHeightPx - scrollYpx + 8f * density
+        if (hypot(xPx - startCx, yPx - startCy) <= radius) return 1
+
+        val endCx = gutterWidthPx - scrollXpx + endpoints.second.second * charAdvancePx
+        val endCy = (endpoints.second.first + 1) * lineHeightPx - scrollYpx + 8f * density
+        if (hypot(xPx - endCx, yPx - endCy) <= radius) return 2
+        return 0
+    }
+
+    override fun computeScroll() {
+        if (scroller.computeScrollOffset()) {
+            scrollXpx = scroller.currX.toFloat()
+            scrollYpx = scroller.currY.toFloat()
+            frameDirty = true
+            postInvalidateOnAnimation()
+        }
     }
 
     override fun dispatchCoreAction(action: CoreEditorAction) {
@@ -459,7 +537,16 @@ class EditorSurfaceView(
         canvas.save()
         canvas.clipRect(codeLeft, 0f, codeRight, height.toFloat())
 
-        // Layer 1b: Active line highlight(s)
+        // Layer 1b: Active line highlight(s) & active DAP paused line
+        frame.debugActiveLine?.let { dbgLine ->
+            val top = dbgLine * lineHeightPx - scrollYpx
+            if (top + lineHeightPx >= 0f && top <= height) {
+                fillPaint.color = theme.warningFg.toArgb()
+                fillPaint.alpha = 52
+                canvas.drawRect(codeLeft, top, codeRight, top + lineHeightPx, fillPaint)
+                fillPaint.alpha = 255
+            }
+        }
         fillPaint.color = theme.editorLineHighlightBg.toArgb()
         for (i in frame.cursors.indices) {
             val cur = frame.cursors[i]
@@ -553,7 +640,31 @@ class EditorSurfaceView(
 
         canvas.restore()
 
-        // Layer 8: Fixed Left Gutter (Line numbers + fold chevrons)
+        // Layer 7b: Touch teardrop selection handles (ONLY in InputMode.TOUCH with active selection)
+        if (currentInputMode == InputMode.TOUCH && frame.selections.isNotEmpty()) {
+            val firstSel = frame.selections.first()
+            val lastSel = frame.selections.last()
+            val handleRadius = 7.5f * density
+            val stemOffset = 8f * density
+            fillPaint.color = theme.focusBorder.toArgb()
+            linePaint.color = theme.focusBorder.toArgb()
+
+            val sx = codeLeft - scrollXpx + firstSel.startColUtf16 * charAdvancePx
+            val sBottomY = (firstSel.line + 1) * lineHeightPx - scrollYpx
+            if (sx in codeLeft..codeRight && sBottomY in 0f..(height + handleRadius * 2f)) {
+                canvas.drawLine(sx, sBottomY, sx, sBottomY + stemOffset, linePaint)
+                canvas.drawCircle(sx, sBottomY + stemOffset, handleRadius, fillPaint)
+            }
+
+            val ex = codeLeft - scrollXpx + lastSel.endColUtf16 * charAdvancePx
+            val eBottomY = (lastSel.line + 1) * lineHeightPx - scrollYpx
+            if (ex in codeLeft..codeRight && eBottomY in 0f..(height + handleRadius * 2f)) {
+                canvas.drawLine(ex, eBottomY, ex, eBottomY + stemOffset, linePaint)
+                canvas.drawCircle(ex, eBottomY + stemOffset, handleRadius, fillPaint)
+            }
+        }
+
+        // Layer 8: Fixed Left Gutter (Line numbers + breakpoints + active debug marker + fold chevrons)
         fillPaint.color = theme.editorBg.toArgb()
         canvas.drawRect(0f, 0f, codeLeft, height.toFloat(), fillPaint)
         linePaint.color = theme.sideBarBorder.toArgb()
@@ -570,6 +681,15 @@ class EditorSurfaceView(
             val isActiveLine = rl.lineNumber == frame.primaryLine
             gutterPaint.color = if (isActiveLine) activeGutterFg else inactiveGutterFg
             drawLineNumberNoAlloc(canvas, rl.lineNumber + 1, codeLeft - foldReserve, baseline)
+
+            if (rl.hasBreakpoint) {
+                fillPaint.color = 0xFFE51400.toInt()
+                canvas.drawCircle(8f * density, top + lineHeightPx * 0.5f, 4f * density, fillPaint)
+            }
+            if (frame.debugActiveLine == rl.lineNumber) {
+                fillPaint.color = theme.warningFg.toArgb()
+                canvas.drawCircle(8f * density, top + lineHeightPx * 0.5f, 2.5f * density, fillPaint)
+            }
 
             if (rl.gitMarker != 0) {
                 fillPaint.color = when (rl.gitMarker) {

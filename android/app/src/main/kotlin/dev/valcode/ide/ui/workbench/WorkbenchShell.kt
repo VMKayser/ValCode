@@ -1,5 +1,6 @@
 package dev.valcode.ide.ui.workbench
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,18 +30,26 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.valcode.ide.bridge.CoreDapAction
+import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.marketplace.MarketplaceExtension
 import dev.valcode.ide.theme.CodiconGlyph
@@ -48,7 +57,10 @@ import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.editor.EditorSurfaceView
+import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
+import dev.valcode.ide.ui.editor.TouchAccessoryBar
+import dev.valcode.ide.ui.icons.SvgIconCache
 import dev.valcode.ide.ui.overlays.WorkbenchOverlayHost
 import dev.valcode.ide.ui.terminal.TerminalPanelView
 
@@ -125,6 +137,24 @@ fun WorkbenchShell(
     onRunMarketplaceSearch: (query: String, category: String?) -> Unit,
     onInstallMarketplaceExtension: (MarketplaceExtension) -> Unit,
     onUninstallExtension: (slug: String) -> Unit,
+    onToggleBreakpoint: (path: String, line0Based: Int) -> Unit,
+    onStartDebug: () -> Unit,
+    onDapAction: (CoreDapAction) -> Unit,
+    onSelectDapFrame: (Long) -> Unit,
+    onDapArgsChange: (String) -> Unit,
+    onAddWatchExpr: (String) -> Unit,
+    onRemoveWatchExpr: (String) -> Unit,
+    onDebugConsoleInputChange: (String) -> Unit,
+    onRunDebugConsoleEval: () -> Unit,
+    onClearBreakpoints: () -> Unit,
+    onSelectIconTheme: (String) -> Unit,
+    onInstallWasmPlugin: () -> Unit,
+    onUninstallWasmPlugin: (pluginId: String) -> Unit,
+    onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
+    onCycleInputMode: () -> Unit,
+    onTouchInsertText: (String) -> Unit,
+    onTouchMoveCursor: (CoreMoveDir) -> Unit,
+    onTouchShowKeyboard: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val density = LocalDensity.current.density
@@ -163,11 +193,13 @@ fun WorkbenchShell(
                 if (state.isSidebarVisible) {
                     SideBar(
                         state = state,
+                        coreClient = coreClient,
                         onOpenFile = onOpenFile,
                         onToggleDir = onToggleDir,
                         onOpenNewEntryDialog = onOpenNewEntryDialog,
                         onOpenSdcard = onOpenSdcard,
                         onSelectTheme = onSelectTheme,
+                        onSelectIconTheme = onSelectIconTheme,
                         onImportVsix = onImportVsix,
                         onToggleMinimap = onToggleMinimap,
                         onAdjustFontSize = onAdjustFontSize,
@@ -191,6 +223,17 @@ fun WorkbenchShell(
                         onRunMarketplaceSearch = onRunMarketplaceSearch,
                         onInstallMarketplaceExtension = onInstallMarketplaceExtension,
                         onUninstallExtension = onUninstallExtension,
+                        onStartDebug = onStartDebug,
+                        onDapAction = onDapAction,
+                        onSelectDapFrame = onSelectDapFrame,
+                        onDapArgsChange = onDapArgsChange,
+                        onAddWatchExpr = onAddWatchExpr,
+                        onRemoveWatchExpr = onRemoveWatchExpr,
+                        onClearBreakpoints = onClearBreakpoints,
+                        onInstallWasmPlugin = onInstallWasmPlugin,
+                        onUninstallWasmPlugin = onUninstallWasmPlugin,
+                        onRunWasmPlugin = onRunWasmPlugin,
+                        onCycleInputMode = onCycleInputMode,
                     )
                     // 1dp visual border + 16dp invisible drag sash for comfortable resizing
                     Box(
@@ -247,6 +290,7 @@ fun WorkbenchShell(
                             onCloseFind = { onCloseFind(1) },
                             onContextMenu = onContextMenu,
                             onAdjustFontSize = onAdjustFontSize,
+                            onToggleBreakpoint = onToggleBreakpoint,
                         )
 
                         state.secondaryPane?.let { secPane ->
@@ -274,6 +318,7 @@ fun WorkbenchShell(
                                 onCloseFind = { onCloseFind(2) },
                                 onContextMenu = onContextMenu,
                                 onAdjustFontSize = onAdjustFontSize,
+                                onToggleBreakpoint = onToggleBreakpoint,
                             )
                         }
                     }
@@ -300,9 +345,21 @@ fun WorkbenchShell(
                             onResizePty = onResizePty,
                             onTerminalFocusChanged = onTerminalFocusChanged,
                             onJumpToLocation = onJumpToLocation,
+                            onDebugConsoleInputChange = onDebugConsoleInputChange,
+                            onRunDebugConsoleEval = onRunDebugConsoleEval,
                         )
                     }
                 }
+            }
+
+            if (state.effectiveInputMode == InputMode.TOUCH) {
+                TouchAccessoryBar(
+                    onInsertText = onTouchInsertText,
+                    onMoveCursor = onTouchMoveCursor,
+                    onKeyCommand = onKeyCommand,
+                    onToggleKeyboard = onTouchShowKeyboard,
+                    onEscape = onDismissOverlay,
+                )
             }
 
             HorizontalDividerLine()
@@ -312,13 +369,16 @@ fun WorkbenchShell(
                 onOpenTerminal = { onSelectPanelTab(BottomPanelTab.TERMINAL) },
                 onOpenProblems = { onSelectPanelTab(BottomPanelTab.PROBLEMS) },
                 onOpenSourceControl = { onSelectActivity(ActivitySection.SOURCE_CONTROL) },
+                onOpenRunDebug = { onSelectActivity(ActivitySection.RUN_DEBUG) },
                 onOpenLanguagePicker = onOpenLanguagePicker,
+                onCycleInputMode = onCycleInputMode,
             )
         }
 
         WorkbenchOverlayHost(
             overlay = state.overlay,
             languages = state.languages,
+            wasmPlugins = state.wasmPlugins,
             onDismiss = onDismissOverlay,
             onQuickOpenQueryChange = onQuickOpenQueryChange,
             onOpenFile = onOpenFile,
@@ -330,6 +390,8 @@ fun WorkbenchShell(
             onSelectLanguage = onSelectLanguage,
             onInsertCompletion = onInsertCompletion,
             onRefreshGit = onRefreshGit,
+            onCycleInputMode = onCycleInputMode,
+            onRunWasmPlugin = onRunWasmPlugin,
         )
     }
 }
@@ -508,11 +570,13 @@ private fun ActivityBar(
 @Composable
 private fun SideBar(
     state: WorkbenchUiState,
+    coreClient: ValCodeCoreClient,
     onOpenFile: (String) -> Unit,
     onToggleDir: (String) -> Unit,
     onOpenNewEntryDialog: (isDir: Boolean) -> Unit,
     onOpenSdcard: () -> Unit,
     onSelectTheme: (String) -> Unit,
+    onSelectIconTheme: (String) -> Unit,
     onImportVsix: () -> Unit,
     onToggleMinimap: () -> Unit,
     onAdjustFontSize: (Int) -> Unit,
@@ -536,6 +600,17 @@ private fun SideBar(
     onRunMarketplaceSearch: (query: String, category: String?) -> Unit,
     onInstallMarketplaceExtension: (MarketplaceExtension) -> Unit,
     onUninstallExtension: (slug: String) -> Unit,
+    onStartDebug: () -> Unit,
+    onDapAction: (CoreDapAction) -> Unit,
+    onSelectDapFrame: (Long) -> Unit,
+    onDapArgsChange: (String) -> Unit,
+    onAddWatchExpr: (String) -> Unit,
+    onRemoveWatchExpr: (String) -> Unit,
+    onClearBreakpoints: () -> Unit,
+    onInstallWasmPlugin: () -> Unit,
+    onUninstallWasmPlugin: (pluginId: String) -> Unit,
+    onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
+    onCycleInputMode: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     Column(
@@ -644,8 +719,30 @@ private fun SideBar(
                                     tint = colors.sideBarFg,
                                     size = 13.sp,
                                 )
+                                Spacer(Modifier.width(4.dp))
+                                FileOrFolderIcon(
+                                    name = node.entry.name,
+                                    isDir = true,
+                                    isExpanded = node.isExpanded,
+                                    languageId = "",
+                                    iconThemeName = state.settings.iconTheme,
+                                    coreClient = coreClient,
+                                    fallbackGlyph = Codicons.FILES,
+                                    tint = colors.sideBarFg,
+                                    size = 13.dp,
+                                )
                             } else {
-                                CodiconGlyph(Codicons.FILES, colors.activityBarInactiveFg, size = 13.sp)
+                                FileOrFolderIcon(
+                                    name = node.entry.name,
+                                    isDir = false,
+                                    isExpanded = false,
+                                    languageId = node.entry.languageId,
+                                    iconThemeName = state.settings.iconTheme,
+                                    coreClient = coreClient,
+                                    fallbackGlyph = Codicons.FILES,
+                                    tint = colors.activityBarInactiveFg,
+                                    size = 14.dp,
+                                )
                             }
                             Spacer(Modifier.width(6.dp))
                             Text(
@@ -679,6 +776,10 @@ private fun SideBar(
                     onUninstallExtension = onUninstallExtension,
                     onImportVsix = onImportVsix,
                     onSelectTheme = onSelectTheme,
+                    onSelectIconTheme = onSelectIconTheme,
+                    onInstallWasmPlugin = onInstallWasmPlugin,
+                    onUninstallWasmPlugin = onUninstallWasmPlugin,
+                    onRunWasmPlugin = onRunWasmPlugin,
                     onProbeTools = onProbeTools,
                     onSelectLanguage = onSelectLanguage,
                     onInstallLanguageTool = onInstallLanguageTool,
@@ -716,7 +817,24 @@ private fun SideBar(
                             ) { Text("+", color = colors.inputFg, fontSize = 12.sp) }
                         }
                     }
-                    SettingToggleRow("Modo de entrada", state.settings.inputMode.uppercase(), {})
+                    SettingToggleRow(
+                        label = "Modo de entrada",
+                        value = "${state.settings.inputMode.uppercase()} (${if (state.effectiveInputMode == InputMode.TOUCH) "Táctil" else "Desktop"})",
+                        onClick = onCycleInputMode,
+                    )
+                    SettingToggleRow(
+                        label = "Iconos (.vsix)",
+                        value = state.settings.iconTheme,
+                        onClick = {
+                            val list = state.iconThemesList
+                            if (list.size > 1) {
+                                val nextIdx = (list.indexOf(state.settings.iconTheme) + 1) % list.size
+                                onSelectIconTheme(list[nextIdx])
+                            } else {
+                                onSelectExtensionsSubTab(ExtensionsSubTab.INSTALLED)
+                            }
+                        },
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -752,8 +870,49 @@ private fun SideBar(
                     onOpenFile = onOpenFile,
                 )
             }
-            ActivitySection.RUN_DEBUG -> SidebarRoadmapNote("Run & Debug (DAP) planificado en Fase 4.")
+            ActivitySection.RUN_DEBUG -> {
+                RunAndDebugSideBar(
+                    state = state,
+                    onStartDebug = onStartDebug,
+                    onDapAction = onDapAction,
+                    onSelectFrame = onSelectDapFrame,
+                    onDapArgsChange = onDapArgsChange,
+                    onAddWatchExpr = onAddWatchExpr,
+                    onRemoveWatchExpr = onRemoveWatchExpr,
+                    onClearBreakpoints = onClearBreakpoints,
+                    onInstallTool = onInstallLanguageTool,
+                    onJumpToLocation = onJumpToLocation,
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun FileOrFolderIcon(
+    name: String,
+    isDir: Boolean,
+    isExpanded: Boolean,
+    languageId: String,
+    iconThemeName: String,
+    coreClient: ValCodeCoreClient,
+    fallbackGlyph: String,
+    tint: Color,
+    size: Dp = 14.dp,
+) {
+    val iconPath = remember(name, isDir, isExpanded, languageId, iconThemeName) {
+        if (iconThemeName == "codicons-default") null
+        else coreClient.resolveFileIcon(name, isDir, isExpanded, languageId)
+    }
+    val bmp = remember(iconPath) { SvgIconCache.loadOrNull(iconPath) }
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = null,
+            modifier = Modifier.size(size),
+        )
+    } else {
+        CodiconGlyph(fallbackGlyph, tint, size = size.value.sp)
     }
 }
 
@@ -767,24 +926,30 @@ private fun ExtensionsAndLanguagesSideBar(
     onUninstallExtension: (slug: String) -> Unit,
     onImportVsix: () -> Unit,
     onSelectTheme: (String) -> Unit,
+    onSelectIconTheme: (String) -> Unit,
+    onInstallWasmPlugin: () -> Unit,
+    onUninstallWasmPlugin: (pluginId: String) -> Unit,
+    onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
     onProbeTools: () -> Unit,
     onSelectLanguage: (String) -> Unit,
     onInstallLanguageTool: (String) -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     Column(modifier = Modifier.fillMaxSize()) {
-        // Sub-pestañas nativas: Tienda Open VSX | Instaladas & Temas | LSPs Termux
+        // Sub-pestañas nativas: Tienda Open VSX | Instaladas | Plugins WASM | LSPs Termux
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             ExtensionsSubTab.entries.forEach { tab ->
                 val active = state.extensionsSubTab == tab
                 val label = when (tab) {
                     ExtensionsSubTab.MARKETPLACE -> "Tienda"
                     ExtensionsSubTab.INSTALLED -> "Instaladas (${state.installedExtensions.size})"
+                    ExtensionsSubTab.PLUGINS -> "Plugins (${state.wasmPlugins.size})"
                     ExtensionsSubTab.LSPS -> "LSPs"
                 }
                 Box(
@@ -793,7 +958,7 @@ private fun ExtensionsAndLanguagesSideBar(
                         .background(if (active) colors.buttonBg else colors.inputBg)
                         .border(1.dp, if (active) colors.focusBorder else colors.panelBorder, RoundedCornerShape(3.dp))
                         .clickable { onSelectSubTab(tab) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
                 ) {
                     Text(
                         text = label,
@@ -854,8 +1019,16 @@ private fun ExtensionsAndLanguagesSideBar(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val chips = listOf(null to "Populares", "Themes" to "Temas", "Programming Languages" to "Lenguajes")
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val chips = listOf(
+                            null to "Populares",
+                            "Themes" to "Temas",
+                            "Icon Themes" to "Iconos SVG",
+                            "Programming Languages" to "Lenguajes",
+                        )
                         chips.forEach { (cat, title) ->
                             val selected = state.marketplaceCategory == cat
                             Box(
@@ -871,7 +1044,7 @@ private fun ExtensionsAndLanguagesSideBar(
                     }
 
                     Text(
-                        text = "Open VSX nativo: importa temas y gramáticas en 1 clic (scripts JS bloqueados).",
+                        text = "Open VSX nativo: temas, iconos SVG y gramáticas en 1 clic (scripts JS bloqueados; usa pestaña Plugins para WASM).",
                         color = colors.tabInactiveFg,
                         fontSize = 10.sp,
                     )
@@ -978,7 +1151,7 @@ private fun ExtensionsAndLanguagesSideBar(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(ext.name, color = colors.editorFg, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        text = "v${ext.version} · ${ext.themes.size} temas, ${ext.grammars.size} gramáticas",
+                                        text = "v${ext.version} · ${ext.themes.size} temas, ${ext.grammars.size} gramáticas, ${ext.iconThemes.size} iconos",
                                         color = colors.tabInactiveFg,
                                         fontSize = 10.sp,
                                     )
@@ -990,6 +1163,37 @@ private fun ExtensionsAndLanguagesSideBar(
                                     modifier = Modifier
                                         .clickable { onUninstallExtension(ext.slug) }
                                         .padding(horizontal = 4.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        item {
+                            HorizontalDividerLine()
+                            Text(
+                                text = "ICONOS DE ARCHIVO (${state.iconThemesList.size})",
+                                color = colors.sideBarTitleFg,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                        items(state.iconThemesList, key = { "icon:$it" }) { iName ->
+                            val active = iName == state.settings.iconTheme
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (active) colors.listActiveSelectionBg else colors.sideBarBg)
+                                    .clickable { onSelectIconTheme(iName) }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (active) {
+                                    CodiconGlyph(Codicons.CHECK, colors.listActiveSelectionFg, size = 12.sp)
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text(
+                                    text = iName,
+                                    color = if (active) colors.listActiveSelectionFg else colors.sideBarFg,
+                                    fontSize = 12.sp,
                                 )
                             }
                         }
@@ -1022,6 +1226,110 @@ private fun ExtensionsAndLanguagesSideBar(
                                     color = if (active) colors.listActiveSelectionFg else colors.sideBarFg,
                                     fontSize = 12.sp,
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            ExtensionsSubTab.PLUGINS -> {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "PLUGINS WASM (W^X)",
+                                color = colors.sideBarTitleFg,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "Sandbox: máx 4 MiB RAM · Fuel 5M · sin red/disco",
+                                color = colors.tabInactiveFg,
+                                fontSize = 9.sp,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(colors.buttonBg)
+                                .clickable(onClick = onInstallWasmPlugin)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("Instalar .wasm", color = colors.buttonFg, fontSize = 10.sp)
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(state.wasmPlugins, key = { it.id }) { plugin ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(colors.panelBg)
+                                    .border(1.dp, colors.panelBorder, RoundedCornerShape(4.dp))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = plugin.name,
+                                        color = colors.editorFg,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (plugin.isBuiltin) "BUILTIN" else "LOCAL",
+                                        color = colors.tabActiveBorderTop,
+                                        fontSize = 9.sp,
+                                        fontFamily = JetBrainsMonoFamily,
+                                    )
+                                    if (!plugin.isBuiltin) {
+                                        Text(
+                                            text = "Quitar",
+                                            color = colors.errorFg,
+                                            fontSize = 10.sp,
+                                            modifier = Modifier.clickable { onUninstallWasmPlugin(plugin.id) },
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = plugin.description,
+                                    color = colors.sideBarFg,
+                                    fontSize = 10.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    plugin.commands.forEach { cmd ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(colors.buttonBg)
+                                                .clickable { onRunWasmPlugin(plugin.id, cmd.id) }
+                                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                        ) {
+                                            Text(
+                                                text = cmd.title.removePrefix("WASM: "),
+                                                color = colors.buttonFg,
+                                                fontSize = 10.sp,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1158,6 +1466,7 @@ private fun EditorPaneColumn(
     onCloseFind: () -> Unit,
     onContextMenu: (Float, Float) -> Unit,
     onAdjustFontSize: (Int) -> Unit,
+    onToggleBreakpoint: (path: String, line0Based: Int) -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val activeTab = pane.activeTab()
@@ -1195,6 +1504,18 @@ private fun EditorPaneColumn(
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        FileOrFolderIcon(
+                            name = tab.title,
+                            isDir = false,
+                            isExpanded = false,
+                            languageId = tab.languageId,
+                            iconThemeName = state.settings.iconTheme,
+                            coreClient = coreClient,
+                            fallbackGlyph = Codicons.FILES,
+                            tint = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
+                            size = 13.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             text = if (tab.isDirty) "${tab.title} ●" else tab.title,
                             color = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
@@ -1277,6 +1598,10 @@ private fun EditorPaneColumn(
                             onContextMenu(x, y)
                         }
                         view.onFontZoomDelta = onAdjustFontSize
+                        view.onBreakpointToggleListener = { line0 ->
+                            val targetKey = activeTab.path ?: activeTab.title
+                            onToggleBreakpoint(targetKey, line0)
+                        }
                         view.bindState(
                             newDocId = activeTab.docId,
                             newDocVersion = activeTab.version + state.mutationTick,
@@ -1284,6 +1609,7 @@ private fun EditorPaneColumn(
                             fontSize = state.settings.fontSize,
                             tabSize = state.settings.tabSize,
                             minimap = state.settings.minimapEnabled,
+                            inputMode = state.effectiveInputMode,
                         )
                     },
                     modifier = Modifier.fillMaxSize(),
@@ -1417,6 +1743,8 @@ private fun BottomPanel(
     onResizePty: (Int, Int) -> Unit,
     onTerminalFocusChanged: (Boolean) -> Unit,
     onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
+    onDebugConsoleInputChange: (String) -> Unit,
+    onRunDebugConsoleEval: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val panelHeight = if (state.activePanelTab == BottomPanelTab.TERMINAL) 230.dp else 185.dp
@@ -1552,6 +1880,13 @@ private fun BottomPanel(
                     }
                 }
             }
+            BottomPanelTab.DEBUG_CONSOLE -> {
+                DebugConsolePanel(
+                    state = state,
+                    onInputChange = onDebugConsoleInputChange,
+                    onEval = onRunDebugConsoleEval,
+                )
+            }
             else -> {
                 Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                     val lspNote = if (state.lspServers.isNotEmpty()) {
@@ -1563,11 +1898,7 @@ private fun BottomPanel(
                         "[ValCode Core v${state.engineInfo.coreVersion}] Tree-sitter (${state.engineInfo.treeSitterCount}) + Syntect (${state.engineInfo.textmateCount}+) listos"
                     }
                     Text(
-                        text = when (state.activePanelTab) {
-                            BottomPanelTab.OUTPUT -> outputLine
-                            BottomPanelTab.DEBUG_CONSOLE -> "Debug Adapter Protocol (DAP) — Fase 4"
-                            else -> ""
-                        },
+                        text = outputLine,
                         color = colors.sideBarFg,
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 12.sp,
@@ -1851,13 +2182,423 @@ private fun GitChangeRow(
 }
 
 @Composable
+private fun RunAndDebugSideBar(
+    state: WorkbenchUiState,
+    onStartDebug: () -> Unit,
+    onDapAction: (CoreDapAction) -> Unit,
+    onSelectFrame: (Long) -> Unit,
+    onDapArgsChange: (String) -> Unit,
+    onAddWatchExpr: (String) -> Unit,
+    onRemoveWatchExpr: (String) -> Unit,
+    onClearBreakpoints: () -> Unit,
+    onInstallTool: (String) -> Unit,
+    onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    val activeTab = state.activeTab()
+    val activeLang = state.languages.find { it.id == activeTab?.languageId }
+    val snap = state.dapSnapshot
+    val isActive = snap.state == "running" || snap.state == "stopped" || snap.state == "initializing"
+    var watchDraft by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Estado de sesión y botón Iniciar / Continuar / Transport
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(colors.buttonBg)
+                    .clickable {
+                        if (snap.state == "stopped") onDapAction(CoreDapAction.CONTINUE)
+                        else onStartDebug()
+                    }
+                    .padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = when (snap.state) {
+                        "stopped" -> "▶ Continuar (F5)"
+                        "running" -> "▶ Ejecutando..."
+                        else -> "▶ Iniciar Debug (F5)"
+                    },
+                    color = colors.buttonFg,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            if (isActive) {
+                DapIconBtn("⏸") { onDapAction(CoreDapAction.PAUSE) }
+                DapIconBtn("⤵") { onDapAction(CoreDapAction.STEP_OVER) }
+                DapIconBtn("↓") { onDapAction(CoreDapAction.STEP_IN) }
+                DapIconBtn("↑") { onDapAction(CoreDapAction.STEP_OUT) }
+                DapIconBtn("⏹", isError = true) { onDapAction(CoreDapAction.STOP) }
+            }
+        }
+
+        val dapCmd = activeLang?.dapCommand
+        val dapOk = dapCmd != null && state.detectedToolPaths[dapCmd] != null
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = when {
+                    activeLang == null -> "Abre un archivo para depurar"
+                    dapCmd == null -> "${activeLang.name}: sin DAP"
+                    dapOk -> "DAP listo: $dapCmd"
+                    else -> "DAP: $dapCmd (${snap.state})"
+                },
+                color = colors.tabInactiveFg,
+                fontSize = 10.sp,
+                modifier = Modifier.weight(1f),
+            )
+            if (dapCmd != null && !dapOk && !activeLang.dapInstall.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(colors.inputBg)
+                        .clickable { onInstallTool(activeLang.dapInstall) }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text("Instalar", color = colors.tabActiveBorderTop, fontSize = 9.sp)
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(3.dp))
+                .background(colors.inputBg)
+                .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            if (state.dapArgsInput.isEmpty()) {
+                Text("Args CLI (ej. --port 8080)...", color = colors.tabInactiveFg, fontSize = 10.sp)
+            }
+            BasicTextField(
+                value = state.dapArgsInput,
+                onValueChange = onDapArgsChange,
+                singleLine = true,
+                textStyle = TextStyle(color = colors.inputFg, fontSize = 10.sp, fontFamily = JetBrainsMonoFamily),
+                cursorBrush = SolidColor(colors.editorCursorFg),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            item {
+                Text(
+                    text = "VARIABLES (${snap.variables.size})",
+                    color = colors.sideBarTitleFg,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            if (snap.variables.isEmpty()) {
+                item {
+                    Text("Sin pausa activa o sin variables locales", color = colors.tabInactiveFg, fontSize = 10.sp)
+                }
+            } else {
+                items(snap.variables, key = { "v:${it.name}:${it.varType.orEmpty()}" }) { v ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(v.name, color = colors.tabActiveBorderTop, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
+                        Text("= ${v.value}", color = colors.sideBarFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
+            item {
+                HorizontalDividerLine()
+                Text(
+                    text = "WATCH (${state.watchExpressions.size})",
+                    color = colors.sideBarTitleFg,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(colors.inputBg)
+                            .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    ) {
+                        if (watchDraft.isEmpty()) {
+                            Text("Expresión Watch...", color = colors.tabInactiveFg, fontSize = 10.sp)
+                        }
+                        BasicTextField(
+                            value = watchDraft,
+                            onValueChange = { watchDraft = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = colors.inputFg, fontSize = 10.sp, fontFamily = JetBrainsMonoFamily),
+                            cursorBrush = SolidColor(colors.editorCursorFg),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    if (watchDraft.isNotBlank()) {
+                                        onAddWatchExpr(watchDraft)
+                                        watchDraft = ""
+                                    }
+                                },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(colors.buttonBg)
+                            .clickable {
+                                if (watchDraft.isNotBlank()) {
+                                    onAddWatchExpr(watchDraft)
+                                    watchDraft = ""
+                                }
+                            }
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    ) {
+                        Text("+", color = colors.buttonFg, fontSize = 11.sp)
+                    }
+                }
+            }
+            items(state.watchExpressions, key = { "w:$it" }) { expr ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "$expr = ${state.watchValues[expr] ?: "—"}",
+                        color = colors.sideBarFg,
+                        fontSize = 11.sp,
+                        fontFamily = JetBrainsMonoFamily,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "×",
+                        color = colors.errorFg,
+                        fontSize = 11.sp,
+                        modifier = Modifier.clickable { onRemoveWatchExpr(expr) }.padding(horizontal = 4.dp),
+                    )
+                }
+            }
+
+            item {
+                HorizontalDividerLine()
+                Text(
+                    text = "CALL STACK (${snap.frames.size})",
+                    color = colors.sideBarTitleFg,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            items(snap.frames, key = { "f:${it.id}" }) { frame ->
+                val selected = frame.id == snap.selectedFrameId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (selected) colors.listActiveSelectionBg else colors.sideBarBg)
+                        .clickable {
+                            onSelectFrame(frame.id)
+                            frame.sourcePath?.let { p ->
+                                onJumpToLocation(p, (frame.line1Based - 1).coerceAtLeast(0), 0)
+                            }
+                        }
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = frame.name,
+                        color = if (selected) colors.listActiveSelectionFg else colors.editorFg,
+                        fontSize = 11.sp,
+                        fontFamily = JetBrainsMonoFamily,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${frame.sourcePath?.substringAfterLast('/').orEmpty()}:${frame.line1Based}",
+                        color = colors.tabInactiveFg,
+                        fontSize = 10.sp,
+                        fontFamily = JetBrainsMonoFamily,
+                    )
+                }
+            }
+
+            item {
+                HorizontalDividerLine()
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "BREAKPOINTS (${state.breakpoints.size})",
+                        color = colors.sideBarTitleFg,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (state.breakpoints.isNotEmpty()) {
+                        Text(
+                            text = "Limpiar",
+                            color = colors.errorFg,
+                            fontSize = 10.sp,
+                            modifier = Modifier.clickable(onClick = onClearBreakpoints),
+                        )
+                    }
+                }
+            }
+            items(state.breakpoints, key = { "bp:${it.path}:${it.line0Based}" }) { bp ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onJumpToLocation(bp.path, bp.line0Based, 0) }
+                        .padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("●", color = colors.errorFg, fontSize = 10.sp)
+                    Text(
+                        text = "${bp.path.substringAfterLast('/')}:${bp.line0Based + 1}",
+                        color = colors.sideBarFg,
+                        fontSize = 11.sp,
+                        fontFamily = JetBrainsMonoFamily,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DapIconBtn(label: String, isError: Boolean = false, onClick: () -> Unit) {
+    val colors = ValCodeTheme.colors
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(3.dp))
+            .background(colors.inputBg)
+            .border(1.dp, colors.panelBorder, RoundedCornerShape(3.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = if (isError) colors.errorFg else colors.editorFg, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun DebugConsolePanel(
+    state: WorkbenchUiState,
+    onInputChange: (String) -> Unit,
+    onEval: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    val lines = state.dapSnapshot.console
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
+        LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (lines.isEmpty()) {
+                item {
+                    Text(
+                        text = "Debug Console (DAP) — Inicia depuración con F5 o evalúa expresiones estando pausado.",
+                        color = colors.tabInactiveFg,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                    )
+                }
+            } else {
+                items(lines) { line ->
+                    val fg = when (line.category) {
+                        "stderr" -> colors.errorFg
+                        "console", "repl" -> colors.tabActiveBorderTop
+                        else -> colors.sideBarFg
+                    }
+                    Text(
+                        text = line.text,
+                        color = fg,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(">", color = colors.tabActiveBorderTop, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(colors.inputBg)
+                    .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                if (state.debugConsoleInput.isEmpty()) {
+                    Text("Evaluar expresión en REPL DAP...", color = colors.tabInactiveFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
+                }
+                BasicTextField(
+                    value = state.debugConsoleInput,
+                    onValueChange = onInputChange,
+                    singleLine = true,
+                    textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
+                    cursorBrush = SolidColor(colors.editorCursorFg),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { onEval() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(colors.buttonBg)
+                    .clickable(onClick = onEval)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text("Eval", color = colors.buttonFg, fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+@Composable
 private fun StatusBar(
     state: WorkbenchUiState,
     onToggleTheme: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenProblems: () -> Unit,
     onOpenSourceControl: () -> Unit,
+    onOpenRunDebug: () -> Unit,
     onOpenLanguagePicker: () -> Unit,
+    onCycleInputMode: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val tab = state.activeTab()
@@ -1927,6 +2668,14 @@ private fun StatusBar(
 
         Spacer(Modifier.weight(1f))
 
+        if (state.dapSnapshot.state != "idle") {
+            Text(
+                text = "DAP:${state.dapSnapshot.state}  |  ",
+                color = if (state.dapSnapshot.state == "stopped") colors.warningFg else colors.tabActiveBorderTop,
+                fontSize = 11.sp,
+                modifier = Modifier.clickable(onClick = onOpenRunDebug),
+            )
+        }
         if (state.lspServers.isNotEmpty()) {
             Text(
                 text = "LSP:${state.lspServers.size}  |  ",
@@ -1934,6 +2683,13 @@ private fun StatusBar(
                 fontSize = 11.sp,
             )
         }
+        Text(
+            text = if (state.effectiveInputMode == InputMode.TOUCH) "Táctil" else "Desktop",
+            color = colors.tabActiveBorderTop,
+            fontSize = 11.sp,
+            modifier = Modifier.clickable(onClick = onCycleInputMode).padding(horizontal = 4.dp),
+        )
+        Text("  |  ", color = colors.statusBarFg, fontSize = 11.sp)
         Text(
             text = "Ln ${state.cursorLine}, Col ${state.cursorCol}  |  Spaces: ${state.settings.tabSize}  |  UTF-8  |  ${tab?.lineEnding ?: "LF"}  |  ",
             color = colors.statusBarFg,

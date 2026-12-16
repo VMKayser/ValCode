@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreLanguage
 import dev.valcode.ide.bridge.CoreLspCompletionItem
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
+import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
@@ -66,6 +67,7 @@ data class PaletteActionItem(
 fun WorkbenchOverlayHost(
     overlay: WorkbenchOverlay,
     languages: List<CoreLanguage>,
+    wasmPlugins: List<CoreWasmPlugin> = emptyList(),
     onDismiss: () -> Unit,
     onQuickOpenQueryChange: (String) -> Unit,
     onOpenFile: (String) -> Unit,
@@ -77,6 +79,8 @@ fun WorkbenchOverlayHost(
     onSelectLanguage: (String) -> Unit,
     onInsertCompletion: (String) -> Unit,
     onRefreshGit: () -> Unit,
+    onCycleInputMode: () -> Unit = {},
+    onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit = { _, _ -> },
 ) {
     if (overlay is WorkbenchOverlay.None) return
 
@@ -103,11 +107,14 @@ fun WorkbenchOverlayHost(
 
             is WorkbenchOverlay.CommandPalette -> CommandPaletteModal(
                 query = overlay.query,
+                wasmPlugins = wasmPlugins,
                 onQueryChange = onCommandPaletteQueryChange,
                 onExecuteCommand = onExecuteCommand,
                 onImportVsixRequested = onImportVsixRequested,
                 onToggleMinimap = onToggleMinimap,
                 onRefreshGit = onRefreshGit,
+                onCycleInputMode = onCycleInputMode,
+                onRunWasmPlugin = onRunWasmPlugin,
                 onDismiss = onDismiss,
             )
 
@@ -231,19 +238,29 @@ private fun QuickOpenModal(
 @Composable
 private fun CommandPaletteModal(
     query: String,
+    wasmPlugins: List<CoreWasmPlugin>,
     onQueryChange: (String) -> Unit,
     onExecuteCommand: (KeyCommand) -> Unit,
     onImportVsixRequested: () -> Unit,
     onToggleMinimap: () -> Unit,
     onRefreshGit: () -> Unit,
+    onCycleInputMode: () -> Unit,
+    onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
-    val commands = remember(onImportVsixRequested, onToggleMinimap, onRefreshGit) {
-        listOf(
+    val commands = remember(wasmPlugins, onImportVsixRequested, onToggleMinimap, onRefreshGit, onCycleInputMode, onRunWasmPlugin) {
+        val base = listOf(
+            PaletteActionItem(KeyCommand.DEBUG_START_OR_CONTINUE, "dap_start", "Depurar: Iniciar / Continuar (Debug)", "F5"),
+            PaletteActionItem(KeyCommand.TOGGLE_BREAKPOINT, "dap_bp", "Depurar: Alternar Breakpoint en línea actual", "F9"),
+            PaletteActionItem(KeyCommand.DEBUG_STEP_OVER, "dap_over", "Depurar: Paso por encima (Step Over)", "F10"),
+            PaletteActionItem(KeyCommand.DEBUG_STEP_INTO, "dap_in", "Depurar: Entrar en llamada (Step Into)", "F11"),
+            PaletteActionItem(KeyCommand.DEBUG_STEP_OUT, "dap_out", "Depurar: Salir de función (Step Out)", "Shift+F11"),
+            PaletteActionItem(KeyCommand.DEBUG_STOP, "dap_stop", "Depurar: Detener sesión DAP", "Shift+F5"),
+            PaletteActionItem(null, "input_mode", "Preferencias: Alternar Modo Desktop / Táctil / Auto", "", onCycleInputMode),
             PaletteActionItem(KeyCommand.CHANGE_LANGUAGE_MODE, "lang_mode", "Cambiar modo de lenguaje (Change Language Mode)", "Ctrl+K M"),
             PaletteActionItem(KeyCommand.GLOBAL_SEARCH, "global_search", "Buscar en todo el proyecto (Search in Files)", "Ctrl+Shift+F"),
             PaletteActionItem(KeyCommand.TRIGGER_COMPLETION, "lsp_completion", "LSP: Mostrar sugerencias (Autocomplete)", "Ctrl+Space"),
@@ -262,10 +279,22 @@ private fun CommandPaletteModal(
             PaletteActionItem(KeyCommand.OPEN_THEME_PICKER, "themes", "Preferencias: Elegir Tema de Color", "Ctrl+K Ctrl+T"),
             PaletteActionItem(KeyCommand.OPEN_SETTINGS, "settings", "Preferencias: Abrir settings.json", "Ctrl+K Ctrl+S"),
             PaletteActionItem(null, "minimap", "Ver: Alternar Minimap", "", onToggleMinimap),
-            PaletteActionItem(null, "vsix", "Extensiones: Importar tema o gramática .vsix", "", onImportVsixRequested),
+            PaletteActionItem(null, "vsix", "Extensiones: Importar tema, iconos o gramática .vsix", "", onImportVsixRequested),
             PaletteActionItem(KeyCommand.ZOOM_IN, "zoom_in", "Ver: Aumentar tamaño de fuente", "Ctrl++"),
             PaletteActionItem(KeyCommand.ZOOM_OUT, "zoom_out", "Ver: Reducir tamaño de fuente", "Ctrl+-"),
         )
+        val pluginItems = wasmPlugins.flatMap { plugin ->
+            plugin.commands.map { cmd ->
+                PaletteActionItem(
+                    command = null,
+                    id = "wasm:${plugin.id}:${cmd.id}",
+                    label = cmd.title,
+                    shortcut = "WASM",
+                    customAction = { onRunWasmPlugin(plugin.id, cmd.id) },
+                )
+            }
+        }
+        base + pluginItems
     }
 
     val filtered = remember(query, commands) {

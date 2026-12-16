@@ -49,6 +49,22 @@ val buildRustDebug by tasks.registering(Exec::class) {
     )
 }
 
+val buildRustRelease by tasks.registering(Exec::class) {
+    workingDir = repoRoot
+    environment("PATH", rustPath)
+    environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+    commandLine(
+        "$cargoBinDir/cargo",
+        "ndk",
+        "-t", "arm64-v8a",
+        "-P", "28",
+        "-o", jniLibsDir.absolutePath,
+        "build",
+        "-p", "uniffi-bridge",
+        "--release"
+    )
+}
+
 val generateUniFFIBindings by tasks.registering(Exec::class) {
     dependsOn(buildRustDebug)
     workingDir = repoRoot

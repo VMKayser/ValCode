@@ -181,7 +181,11 @@ class DesktopInputStrategy(
 
                 if (host.isOverGutter(x)) {
                     val (line, _) = host.hitTestLineAndCol(x, y)
-                    host.dispatchCoreAction(CoreEditorAction.ToggleFold(line))
+                    if (host.isOverBreakpointGutter(x)) {
+                        host.toggleBreakpointAtLine(line)
+                    } else {
+                        host.dispatchCoreAction(CoreEditorAction.ToggleFold(line))
+                    }
                     return true
                 }
 

@@ -4,12 +4,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -21,8 +23,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.valcode.ide.bridge.CoreDapAction
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.NativeValCodeCoreClient
+import dev.valcode.ide.marketplace.MarketplaceExtension
+import dev.valcode.ide.marketplace.OpenVsxClient
 import dev.valcode.ide.termux.AgentLaunchOutcome
 import dev.valcode.ide.termux.AnsiTerminalBuffer
 import dev.valcode.ide.termux.TermuxBridgeManager
@@ -32,8 +38,8 @@ import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.editor.KeyMatchResult
 import dev.valcode.ide.ui.editor.KeyStroke
 import dev.valcode.ide.ui.editor.KeybindingEngine
-import dev.valcode.ide.marketplace.MarketplaceExtension
-import dev.valcode.ide.marketplace.OpenVsxClient
+import dev.valcode.ide.ui.editor.buildMoveCursorAction
+import dev.valcode.ide.ui.icons.SvgIconCache
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
 import dev.valcode.ide.ui.workbench.ExtensionsSubTab
@@ -56,6 +62,7 @@ class MainActivity : ComponentActivity() {
     private val globalKeybindings = KeybindingEngine()
     private var pendingSdcardSwitch = false
     private val extensionStorageDir: File by lazy { File(filesDir, "imported_vsix") }
+    private val wasmPluginsDir: File by lazy { File(filesDir, "wasm_plugins") }
 
     private val termuxRpcExecutor = Executors.newSingleThreadExecutor()
     private val marketplaceExecutor = Executors.newSingleThreadExecutor()
@@ -65,6 +72,10 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     private var ptyPollTask: ScheduledFuture<*>? = null
+
+    @Volatile
+    private var dapPollTask: ScheduledFuture<*>? = null
+    private var lastDapStopNavigated: Triple<String, Int, String?>? = null
 
     @Volatile
     private var lspSyncDebounceTask: ScheduledFuture<*>? = null
@@ -119,6 +130,33 @@ class MainActivity : ComponentActivity() {
         tempVsix.delete()
     }
 
+    private val wasmPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        val current = uiState ?: return@registerForActivityResult
+        val displayName = resolveDocumentDisplayName(uri)
+        val ext = if (displayName.endsWith(".wat", ignoreCase = true)) "wat" else "wasm"
+        val cleanStem = displayName.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .ifEmpty { "plugin" }
+        val tempFile = File(cacheDir, "${cleanStem}_${System.currentTimeMillis()}.$ext")
+        runCatching {
+            contentResolver.openInputStream(uri)?.use { input ->
+                tempFile.outputStream().use { out -> input.copyTo(out) }
+            }
+            wasmPluginsDir.mkdirs()
+            val installed = coreClient.installWasmPlugin(tempFile.absolutePath, wasmPluginsDir.absolutePath)
+            val allPlugins = coreClient.loadWasmPlugins(wasmPluginsDir.absolutePath)
+            uiState = controller.updateWasmPlugins(
+                controller.setStatusMessage(current, "Plugin WASM instalado: ${installed.name}"),
+                allPlugins,
+            )
+        }.onFailure { err ->
+            uiState = controller.setStatusMessage(current, "Plugin WASM rechazado: ${err.message}")
+        }
+        tempFile.delete()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -126,10 +164,14 @@ class MainActivity : ComponentActivity() {
         controller = WorkbenchController(coreClient)
 
         extensionStorageDir.mkdirs()
+        wasmPluginsDir.mkdirs()
         val restoredExtensions = runCatching {
             coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
         }.getOrDefault(emptyList())
         val restoredThemes = runCatching { coreClient.listThemes() }.getOrNull()
+        val restoredPlugins = runCatching {
+            coreClient.loadWasmPlugins(wasmPluginsDir.absolutePath)
+        }.getOrDefault(emptyList())
 
         val starterWorkspace = SampleWorkspaceSeeder.ensureDemoWorkspace(this)
         val globalSettings = File(filesDir, "settings.json").absolutePath
@@ -139,10 +181,12 @@ class MainActivity : ComponentActivity() {
             initialEnv,
         )
         val withExtensions = controller.updateInstalledExtensions(baseInitial, restoredExtensions)
+        val withPlugins = controller.updateWasmPlugins(withExtensions, restoredPlugins)
+        val withKeyboardMode = controller.applyHardwareKeyboardState(withPlugins, hasHardwareKeyboard())
         val initial = if (restoredThemes != null) {
-            withExtensions.copy(themesList = restoredThemes)
+            withKeyboardMode.copy(themesList = restoredThemes)
         } else {
-            withExtensions
+            withKeyboardMode
         }
         uiState = initial
         refreshGitStatusAsync()
@@ -351,8 +395,58 @@ class MainActivity : ComponentActivity() {
                     onUninstallExtension = { slug ->
                         uninstallExtensionAsync(slug)
                     },
+                    onToggleBreakpoint = { path, line0 -> toggleBreakpointAsync(path, line0) },
+                    onStartDebug = { startDebugSessionAsync() },
+                    onDapAction = { action -> runDapActionAsync(action) },
+                    onSelectDapFrame = { fid -> selectDapFrameAsync(fid) },
+                    onDapArgsChange = { txt ->
+                        uiState?.let { uiState = controller.updateDapArgsInput(it, txt) }
+                    },
+                    onAddWatchExpr = { expr ->
+                        uiState?.let { st ->
+                            val updated = controller.addWatchExpression(st, expr)
+                            uiState = updated
+                            if (updated.dapSnapshot.state == "stopped") {
+                                termuxRpcExecutor.execute { refreshWatchExpressionsOnWorker(updated.watchExpressions) }
+                            }
+                        }
+                    },
+                    onRemoveWatchExpr = { expr ->
+                        uiState?.let { uiState = controller.removeWatchExpression(it, expr) }
+                    },
+                    onDebugConsoleInputChange = { txt ->
+                        uiState?.let { uiState = controller.updateDebugConsoleInput(it, txt) }
+                    },
+                    onRunDebugConsoleEval = { evalDebugConsoleAsync() },
+                    onClearBreakpoints = { clearBreakpointsAsync() },
+                    onSelectIconTheme = { name ->
+                        uiState?.let { st ->
+                            SvgIconCache.clear()
+                            uiState = controller.setIconThemeByName(st, name)
+                        }
+                    },
+                    onInstallWasmPlugin = {
+                        wasmPickerLauncher.launch(arrayOf("application/wasm", "text/plain", "application/octet-stream", "*/*"))
+                    },
+                    onUninstallWasmPlugin = { pid -> uninstallWasmPluginAsync(pid) },
+                    onRunWasmPlugin = { pid, cmdId -> runWasmPluginAsync(pid, cmdId) },
+                    onCycleInputMode = {
+                        uiState?.let { st ->
+                            uiState = controller.cycleInputMode(st, hasHardwareKeyboard())
+                        }
+                    },
+                    onTouchInsertText = { txt -> injectTouchText(txt) },
+                    onTouchMoveCursor = { dir -> injectTouchMoveCursor(dir) },
+                    onTouchShowKeyboard = { showTouchKeyboard() },
                 )
             }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        uiState?.let { st ->
+            uiState = controller.applyHardwareKeyboardState(st, hasHardwareKeyboard(newConfig))
         }
     }
 
@@ -362,6 +456,9 @@ class MainActivity : ComponentActivity() {
         val st = uiState
         if (st != null && st.agentStatus.connected && st.terminalTabs.any { it.exitCode == null }) {
             scheduleNextPtyPoll(33L)
+        }
+        if (st != null && st.dapSnapshot.state in setOf("initializing", "running", "stopped")) {
+            scheduleNextDapPoll(250L)
         }
     }
 
@@ -380,9 +477,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        // Rule R-05: pause cursor blink, PTY polling, LSP debounce & evict idle LSP servers cleanly
+        // Rule R-05: pause cursor blink, PTY polling, DAP polling, LSP debounce & evict idle LSP servers cleanly
         isActivityStarted = false
         cancelPtyPoll()
+        cancelDapPoll()
         lspSyncDebounceTask?.cancel(false)
         lspSyncDebounceTask = null
         activeSurfaces.values.forEach { it.pauseTimers() }
@@ -394,6 +492,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         cancelPtyPoll()
+        cancelDapPoll()
         lspSyncDebounceTask?.cancel(false)
         termuxRpcExecutor.shutdownNow()
         marketplaceExecutor.shutdownNow()
@@ -408,7 +507,8 @@ class MainActivity : ComponentActivity() {
                 return true
             }
             // Intercept global workbench shortcuts when editor surface doesn't already own focus
-            if (currentFocus !is EditorSurfaceView && (event.isCtrlPressed || event.isAltPressed)) {
+            val isDebugOrNavFunctionKey = event.keyCode in KeyEvent.KEYCODE_F5..KeyEvent.KEYCODE_F12
+            if (currentFocus !is EditorSurfaceView && (event.isCtrlPressed || event.isAltPressed || isDebugOrNavFunctionKey)) {
                 val stroke = KeyStroke(
                     keyCode = event.keyCode,
                     ctrl = event.isCtrlPressed,
@@ -590,8 +690,9 @@ class MainActivity : ComponentActivity() {
     private fun probeTermuxToolsAsync() {
         val current = uiState ?: return
         val lspBins = current.languages.mapNotNull { it.lspCommand }.distinct()
+        val dapBins = current.languages.mapNotNull { it.dapCommand }.distinct()
         val extraBins = listOf("rustc", "cargo", "clang", "gcc", "python3", "node", "npm", "git", "go", "java")
-        val bins = (lspBins + extraBins).distinct()
+        val bins = (lspBins + dapBins + extraBins).distinct()
 
         termuxRpcExecutor.execute {
             runCatching { coreClient.termuxWhichTools(bins) }
@@ -1088,6 +1189,35 @@ class MainActivity : ComponentActivity() {
                 triggerLspFormatAsync()
                 return
             }
+            KeyCommand.TOGGLE_BREAKPOINT -> {
+                val tab = current.activeTab() ?: return
+                toggleBreakpointAsync(tab.path ?: tab.title, (current.cursorLine - 1).coerceAtLeast(0))
+                return
+            }
+            KeyCommand.DEBUG_START_OR_CONTINUE -> {
+                if (current.dapSnapshot.state == "stopped") {
+                    runDapActionAsync(CoreDapAction.CONTINUE)
+                } else {
+                    startDebugSessionAsync()
+                }
+                return
+            }
+            KeyCommand.DEBUG_STOP -> {
+                runDapActionAsync(CoreDapAction.STOP)
+                return
+            }
+            KeyCommand.DEBUG_STEP_OVER -> {
+                runDapActionAsync(CoreDapAction.STEP_OVER)
+                return
+            }
+            KeyCommand.DEBUG_STEP_INTO -> {
+                runDapActionAsync(CoreDapAction.STEP_IN)
+                return
+            }
+            KeyCommand.DEBUG_STEP_OUT -> {
+                runDapActionAsync(CoreDapAction.STEP_OUT)
+                return
+            }
             else -> Unit
         }
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -1173,14 +1303,24 @@ class MainActivity : ComponentActivity() {
                             next = applied
                         }
                     }
+                    summary.importedIconThemes.firstOrNull()?.let { iconThemeName ->
+                        SvgIconCache.clear()
+                        next = controller.setIconThemeByName(next, iconThemeName)
+                    }
                     val statusMsg = if (
                         summary.importedThemes.isEmpty() &&
                         summary.importedGrammars.isEmpty() &&
+                        summary.importedIconThemes.isEmpty() &&
                         summary.ignoredScriptsCount > 0
                     ) {
-                        "Instalada '${summary.extensionName}' (${summary.ignoredScriptsCount} scripts JS omitidos — usa LSP en Termux)"
+                        "Instalada '${summary.extensionName}' (${summary.ignoredScriptsCount} scripts JS omitidos — usa Plugins WASM o LSP Termux)"
                     } else {
-                        val baseMsg = "Instalada '${summary.extensionName}': ${summary.importedThemes.size} temas, ${summary.importedGrammars.size} gramáticas"
+                        val parts = buildList {
+                            if (summary.importedThemes.isNotEmpty()) add("${summary.importedThemes.size} temas")
+                            if (summary.importedGrammars.isNotEmpty()) add("${summary.importedGrammars.size} gramáticas")
+                            if (summary.importedIconThemes.isNotEmpty()) add("${summary.importedIconThemes.size} iconos SVG")
+                        }.joinToString(", ").ifEmpty { "0 recursos" }
+                        val baseMsg = "Instalada '${summary.extensionName}': $parts"
                         if (summary.ignoredScriptsCount > 0) {
                             "$baseMsg (${summary.ignoredScriptsCount} scripts JS omitidos)"
                         } else {
@@ -1216,6 +1356,10 @@ class MainActivity : ComponentActivity() {
                             next = fallback
                         }
                     }
+                    if (!next.iconThemesList.contains(next.settings.iconTheme)) {
+                        next = controller.setIconThemeByName(next, "codicons-default")
+                    }
+                    SvgIconCache.clear()
                     uiState = controller.setStatusMessage(next, "Extensión desinstalada: $slug")
                     activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
                 }.onFailure { err ->
@@ -1223,6 +1367,304 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun hasHardwareKeyboard(cfg: Configuration = resources.configuration): Boolean =
+        cfg.keyboard == Configuration.KEYBOARD_QWERTY &&
+            cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+
+    private fun resolveDocumentDisplayName(uri: Uri): String {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = cursor.getString(idx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "plugin.wasm"
+    }
+
+    private fun toggleBreakpointAsync(path: String, line0Based: Int) {
+        termuxRpcExecutor.execute {
+            runCatching {
+                coreClient.toggleBreakpoint(path, line0Based)
+                coreClient.listAllBreakpoints()
+            }.onSuccess { all ->
+                runOnUiThread {
+                    val cur = uiState ?: return@runOnUiThread
+                    uiState = controller.updateBreakpoints(cur, all)
+                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+                }
+            }
+        }
+    }
+
+    private fun clearBreakpointsAsync() {
+        termuxRpcExecutor.execute {
+            runCatching {
+                coreClient.clearBreakpoints(null)
+                coreClient.listAllBreakpoints()
+            }.onSuccess { all ->
+                runOnUiThread {
+                    val cur = uiState ?: return@runOnUiThread
+                    uiState = controller.updateBreakpoints(cur, all)
+                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+                }
+            }
+        }
+    }
+
+    private fun startDebugSessionAsync() {
+        val current = uiState ?: return
+        val tab = current.activeTab() ?: return
+        val programPath = tab.path ?: run {
+            uiState = controller.setStatusMessage(current, "Guarda el archivo en disco antes de depurar")
+            return
+        }
+        val args = current.dapArgsInput
+            .trim()
+            .takeIf { it.isNotEmpty() }
+            ?.split(Regex("\\s+"))
+            ?: emptyList()
+        val cwd = current.workspaceRoot
+        val langId = tab.languageId
+
+        uiState = controller.setStatusMessage(
+            controller.selectActivity(current, ActivitySection.RUN_DEBUG).copy(
+                isSidebarVisible = true,
+                isPanelVisible = true,
+                activePanelTab = BottomPanelTab.DEBUG_CONSOLE,
+            ),
+            "Iniciando sesión DAP para $langId...",
+        )
+
+        termuxRpcExecutor.execute {
+            val res = runCatching {
+                coreClient.dapStartSession(langId, programPath, cwd, args)
+            }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                res.onSuccess { snap ->
+                    applyDapSnapshotOnUi(cur, snap, statusMsg = "DAP activo (${snap.state})")
+                    scheduleNextDapPoll(180L)
+                }.onFailure { err ->
+                    uiState = controller.setStatusMessage(cur, err.message ?: "Error iniciando DAP")
+                }
+            }
+        }
+    }
+
+    private fun runDapActionAsync(action: CoreDapAction) {
+        termuxRpcExecutor.execute {
+            val res = runCatching { coreClient.dapAction(action) }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                res.onSuccess { snap ->
+                    applyDapSnapshotOnUi(cur, snap)
+                    if (snap.state == "terminated" || snap.state == "idle") {
+                        cancelDapPoll()
+                    } else {
+                        scheduleNextDapPoll(150L)
+                    }
+                }.onFailure { err ->
+                    uiState = controller.setStatusMessage(cur, err.message ?: "Error DAP")
+                }
+            }
+        }
+    }
+
+    private fun selectDapFrameAsync(frameId: Long) {
+        termuxRpcExecutor.execute {
+            val res = runCatching { coreClient.dapSelectFrame(frameId) }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                res.onSuccess { snap ->
+                    applyDapSnapshotOnUi(cur, snap)
+                    if (snap.state == "stopped" && cur.watchExpressions.isNotEmpty()) {
+                        termuxRpcExecutor.execute { refreshWatchExpressionsOnWorker(cur.watchExpressions) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun evalDebugConsoleAsync() {
+        val current = uiState ?: return
+        val expr = current.debugConsoleInput.trim()
+        if (expr.isEmpty()) return
+        uiState = controller.updateDebugConsoleInput(current, "")
+        termuxRpcExecutor.execute {
+            val res = runCatching {
+                coreClient.dapEvaluate(expr)
+                coreClient.dapSnapshot()
+            }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                res.onSuccess { snap ->
+                    applyDapSnapshotOnUi(cur, snap)
+                }.onFailure { err ->
+                    uiState = controller.setStatusMessage(cur, "REPL DAP: ${err.message}")
+                }
+            }
+        }
+    }
+
+    private fun refreshWatchExpressionsOnWorker(expressions: List<String>) {
+        if (expressions.isEmpty()) return
+        val results = mutableMapOf<String, String>()
+        for (expr in expressions) {
+            val v = runCatching { coreClient.dapEvaluate(expr) }.getOrElse { err -> "<${err.message ?: "err"}>" }
+            results[expr] = v
+        }
+        runOnUiThread {
+            uiState?.let { cur ->
+                uiState = controller.updateWatchValues(cur, results)
+            }
+        }
+    }
+
+    private fun applyDapSnapshotOnUi(
+        current: WorkbenchUiState,
+        snap: dev.valcode.ide.bridge.CoreDapSnapshot,
+        statusMsg: String? = null,
+    ) {
+        var next = controller.updateDapSnapshot(current, snap)
+        if (statusMsg != null) {
+            next = controller.setStatusMessage(next, statusMsg)
+        }
+        if (snap.state == "stopped" && snap.activePath != null && snap.activeLine0Based != null) {
+            val key = Triple(snap.activePath, snap.activeLine0Based, snap.stopReason)
+            if (lastDapStopNavigated != key) {
+                lastDapStopNavigated = key
+                next = controller.jumpToFileLocation(next, snap.activePath, snap.activeLine0Based, 0)
+                activeSurfaces.values.forEach { it.scrollToLine(snap.activeLine0Based) }
+                if (next.watchExpressions.isNotEmpty()) {
+                    val exprs = next.watchExpressions
+                    termuxRpcExecutor.execute { refreshWatchExpressionsOnWorker(exprs) }
+                }
+            }
+        } else if (snap.state != "stopped") {
+            lastDapStopNavigated = null
+        }
+        uiState = next
+        activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+    }
+
+    private fun scheduleNextDapPoll(delayMs: Long) {
+        if (!isActivityStarted) return
+        dapPollTask?.cancel(false)
+        dapPollTask = ptyPollerExecutor.schedule({
+            if (!isActivityStarted) return@schedule
+            val snap = runCatching { coreClient.dapSnapshot() }.getOrNull() ?: return@schedule
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                if (snap != cur.dapSnapshot) {
+                    applyDapSnapshotOnUi(cur, snap)
+                }
+                if (snap.state in setOf("initializing", "running", "stopped") && isActivityStarted) {
+                    scheduleNextDapPoll(if (snap.state == "running") 180L else 400L)
+                }
+            }
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun cancelDapPoll() {
+        dapPollTask?.cancel(false)
+        dapPollTask = null
+    }
+
+    private fun uninstallWasmPluginAsync(pluginId: String) {
+        marketplaceExecutor.execute {
+            val res = runCatching {
+                coreClient.uninstallWasmPlugin(wasmPluginsDir.absolutePath, pluginId)
+            }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                res.onSuccess { list ->
+                    uiState = controller.updateWasmPlugins(
+                        controller.setStatusMessage(cur, "Plugin WASM eliminado: $pluginId"),
+                        list,
+                    )
+                }.onFailure { err ->
+                    uiState = controller.setStatusMessage(cur, err.message ?: "Error eliminando plugin")
+                }
+            }
+        }
+    }
+
+    private fun runWasmPluginAsync(pluginId: String, commandId: String) {
+        val current = uiState ?: return
+        val tab = current.activeTab() ?: run {
+            uiState = controller.setStatusMessage(current, "Abre un documento para ejecutar el plugin WASM")
+            return
+        }
+        val res = runCatching {
+            coreClient.runWasmPluginOnDocument(tab.docId, pluginId, commandId)
+        }
+        res.onSuccess { out ->
+            val meta = runCatching { coreClient.getDocumentMeta(tab.docId) }.getOrNull()
+            val refreshed = if (meta != null) {
+                current.copy(
+                    primaryPane = current.primaryPane.copy(
+                        tabs = current.primaryPane.tabs.map {
+                            if (it.docId == meta.docId) it.copy(isDirty = meta.isDirty, version = it.version + 1) else it
+                        },
+                    ),
+                    secondaryPane = current.secondaryPane?.let { sp ->
+                        sp.copy(
+                            tabs = sp.tabs.map {
+                                if (it.docId == meta.docId) it.copy(isDirty = meta.isDirty, version = it.version + 1) else it
+                            },
+                        )
+                    },
+                    mutationTick = current.mutationTick + 1,
+                )
+            } else {
+                current.copy(mutationTick = current.mutationTick + 1)
+            }
+            uiState = controller.setStatusMessage(refreshed, out.message)
+            activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+            syncDocLspSoon(tab.docId)
+        }.onFailure { err ->
+            uiState = controller.setStatusMessage(current, "Error WASM: ${err.message}")
+        }
+    }
+
+    private fun injectTouchText(text: String) {
+        val st = uiState ?: return
+        val docId = st.activeTab()?.docId ?: return
+        coreClient.applyAction(docId, CoreEditorAction.InsertText(text, System.currentTimeMillis()))
+        val meta = runCatching { coreClient.getDocumentMeta(docId) }.getOrNull()
+        val updated = if (meta != null) {
+            st.copy(
+                primaryPane = st.primaryPane.copy(
+                    tabs = st.primaryPane.tabs.map { if (it.docId == meta.docId) it.copy(isDirty = meta.isDirty, version = it.version + 1) else it },
+                ),
+                mutationTick = st.mutationTick + 1,
+            )
+        } else {
+            st.copy(mutationTick = st.mutationTick + 1)
+        }
+        uiState = updated
+        activeSurfaces[st.focusedPaneId]?.let { surface ->
+            surface.requestEditorFocus()
+            surface.invalidateFrameFromExternalMutation()
+        }
+    }
+
+    private fun injectTouchMoveCursor(dir: CoreMoveDir) {
+        val st = uiState ?: return
+        val docId = st.activeTab()?.docId ?: return
+        coreClient.applyAction(docId, buildMoveCursorAction(dir))
+        uiState = st.copy(mutationTick = st.mutationTick + 1)
+        activeSurfaces[st.focusedPaneId]?.invalidateFrameFromExternalMutation()
+    }
+
+    private fun showTouchKeyboard() {
+        val st = uiState ?: return
+        activeSurfaces[st.focusedPaneId]?.showSoftKeyboard()
     }
 
     private fun handleOpenSdcard() {

@@ -3,6 +3,12 @@ package dev.valcode.ide.bridge
 import dev.valcode.ide.rust.AgentStatusDto
 import dev.valcode.ide.rust.BufferProbeResult
 import dev.valcode.ide.rust.CursorVisual
+import dev.valcode.ide.rust.DapBreakpointDto
+import dev.valcode.ide.rust.DapConsoleLineDto
+import dev.valcode.ide.rust.DapControlAction
+import dev.valcode.ide.rust.DapSnapshotDto
+import dev.valcode.ide.rust.DapStackFrameDto
+import dev.valcode.ide.rust.DapVariableDto
 import dev.valcode.ide.rust.DiagnosticSpanDto
 import dev.valcode.ide.rust.DirEntry
 import dev.valcode.ide.rust.DocumentMeta
@@ -34,6 +40,9 @@ import dev.valcode.ide.rust.ValCodeEngine
 import dev.valcode.ide.rust.ViewportFrame
 import dev.valcode.ide.rust.ViewportQuery
 import dev.valcode.ide.rust.VsixImportSummary
+import dev.valcode.ide.rust.WasmExecResultDto
+import dev.valcode.ide.rust.WasmPluginCommandDto
+import dev.valcode.ide.rust.WasmPluginDto
 import dev.valcode.ide.rust.WorkspaceSearchFileDto
 import dev.valcode.ide.rust.WorkspaceSearchHitDto
 
@@ -52,6 +61,8 @@ data class CoreLanguage(
     val primaryExtension: String,
     val lspCommand: String?,
     val termuxInstall: String? = null,
+    val dapCommand: String? = null,
+    val dapInstall: String? = null,
 )
 
 data class CoreBufferProbe(
@@ -148,6 +159,7 @@ data class CoreViewportFrame(
     val findMatches: List<CoreFindMatchRect>,
     val minimapRows: List<CoreMinimapRow>,
     val diagnostics: List<CoreDiagnosticSpan> = emptyList(),
+    val debugActiveLine: Int? = null,
 )
 
 data class CoreLspDiagnostic(
@@ -210,6 +222,88 @@ data class CoreInstalledExtension(
     val version: String,
     val themes: List<String>,
     val grammars: List<String>,
+    val iconThemes: List<String> = emptyList(),
+)
+
+data class CoreDapBreakpoint(
+    val path: String,
+    val line0Based: Int,
+)
+
+data class CoreDapStackFrame(
+    val id: Long,
+    val name: String,
+    val sourcePath: String?,
+    val line1Based: Int,
+)
+
+data class CoreDapVariable(
+    val name: String,
+    val value: String,
+    val varType: String?,
+)
+
+data class CoreDapConsoleLine(
+    val category: String,
+    val text: String,
+)
+
+data class CoreDapSnapshot(
+    val state: String,
+    val languageId: String,
+    val program: String,
+    val activePath: String?,
+    val activeLine0Based: Int?,
+    val stopReason: String?,
+    val frames: List<CoreDapStackFrame>,
+    val selectedFrameId: Long?,
+    val variables: List<CoreDapVariable>,
+    val console: List<CoreDapConsoleLine>,
+) {
+    companion object {
+        val IDLE = CoreDapSnapshot(
+            state = "idle",
+            languageId = "",
+            program = "",
+            activePath = null,
+            activeLine0Based = null,
+            stopReason = null,
+            frames = emptyList(),
+            selectedFrameId = null,
+            variables = emptyList(),
+            console = emptyList(),
+        )
+    }
+}
+
+enum class CoreDapAction {
+    CONTINUE,
+    PAUSE,
+    STEP_OVER,
+    STEP_IN,
+    STEP_OUT,
+    STOP,
+}
+
+data class CoreWasmPluginCommand(
+    val id: String,
+    val title: String,
+    val languages: List<String>,
+)
+
+data class CoreWasmPlugin(
+    val id: String,
+    val name: String,
+    val version: String,
+    val description: String,
+    val isBuiltin: Boolean,
+    val commands: List<CoreWasmPluginCommand>,
+)
+
+data class CoreWasmExecResult(
+    val changed: Boolean,
+    val fuelConsumed: Long,
+    val message: String,
 )
 
 data class CoreGitStatus(
@@ -258,6 +352,12 @@ sealed interface CoreEditorAction {
         val clickCount: Int,
     ) : CoreEditorAction
     data class ToggleFold(val line: Int) : CoreEditorAction
+    data class SetSelectionRange(
+        val anchorLine: Int,
+        val anchorColUtf16: Int,
+        val activeLine: Int,
+        val activeColUtf16: Int,
+    ) : CoreEditorAction
 }
 
 data class CoreDirEntry(
@@ -283,6 +383,7 @@ data class CoreVsixImportSummary(
     val extensionName: String,
     val importedThemes: List<String>,
     val importedGrammars: List<String>,
+    val importedIconThemes: List<String> = emptyList(),
     val ignoredScriptsCount: Int,
 )
 
@@ -333,6 +434,7 @@ data class CoreTermuxToolCheck(
 
 data class CoreEditorSettings(
     val colorTheme: String = "Dark Modern",
+    val iconTheme: String = "codicons-default",
     val fontSize: Int = 14,
     val tabSize: Int = 4,
     val insertSpaces: Boolean = true,
@@ -501,6 +603,24 @@ interface ValCodeCoreClient {
     fun lspActiveServers(): List<CoreLspServerStatus>
     fun lspEvictIdle(maxIdleSecs: Long)
     fun lspShutdownAll()
+
+    fun toggleBreakpoint(path: String, line0Based: Int): List<Int>
+    fun listAllBreakpoints(): List<CoreDapBreakpoint>
+    fun clearBreakpoints(path: String? = null)
+    fun dapStartSession(languageId: String, programPath: String, cwd: String, args: List<String>): CoreDapSnapshot
+    fun dapSnapshot(): CoreDapSnapshot
+    fun dapAction(action: CoreDapAction): CoreDapSnapshot
+    fun dapSelectFrame(frameId: Long): CoreDapSnapshot
+    fun dapEvaluate(expression: String): String
+
+    fun listIconThemes(): List<String>
+    fun setIconTheme(name: String): String
+    fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): String?
+
+    fun loadWasmPlugins(storageDir: String): List<CoreWasmPlugin>
+    fun installWasmPlugin(wasmPath: String, storageDir: String): CoreWasmPlugin
+    fun uninstallWasmPlugin(storageDir: String, pluginId: String): List<CoreWasmPlugin>
+    fun runWasmPluginOnDocument(docId: Long, pluginId: String, commandId: String): CoreWasmExecResult
 }
 
 class NativeValCodeCoreClient(
@@ -703,6 +823,62 @@ class NativeValCodeCoreClient(
 
     override fun lspShutdownAll() =
         engine.lspShutdownAll()
+
+    override fun toggleBreakpoint(path: String, line0Based: Int): List<Int> =
+        engine.toggleBreakpoint(path, line0Based.coerceAtLeast(0).toUInt()).map { it.toInt() }
+
+    override fun listAllBreakpoints(): List<CoreDapBreakpoint> =
+        engine.listAllBreakpoints().map { it.toCore() }
+
+    override fun clearBreakpoints(path: String?) =
+        engine.clearBreakpoints(path)
+
+    override fun dapStartSession(
+        languageId: String,
+        programPath: String,
+        cwd: String,
+        args: List<String>,
+    ): CoreDapSnapshot =
+        engine.dapStartSession(languageId, programPath, cwd, args).toCore()
+
+    override fun dapSnapshot(): CoreDapSnapshot =
+        engine.dapSnapshot().toCore()
+
+    override fun dapAction(action: CoreDapAction): CoreDapSnapshot =
+        engine.dapAction(action.toRust()).toCore()
+
+    override fun dapSelectFrame(frameId: Long): CoreDapSnapshot =
+        engine.dapSelectFrame(frameId).toCore()
+
+    override fun dapEvaluate(expression: String): String =
+        engine.dapEvaluate(expression)
+
+    override fun listIconThemes(): List<String> = engine.listIconThemes()
+
+    override fun setIconTheme(name: String): String = engine.setIconTheme(name)
+
+    override fun resolveFileIcon(
+        name: String,
+        isDir: Boolean,
+        isExpanded: Boolean,
+        languageId: String,
+    ): String? = engine.resolveFileIcon(name, isDir, isExpanded, languageId)
+
+    override fun loadWasmPlugins(storageDir: String): List<CoreWasmPlugin> =
+        engine.loadWasmPlugins(storageDir).map { it.toCore() }
+
+    override fun installWasmPlugin(wasmPath: String, storageDir: String): CoreWasmPlugin =
+        engine.installWasmPlugin(wasmPath, storageDir).toCore()
+
+    override fun uninstallWasmPlugin(storageDir: String, pluginId: String): List<CoreWasmPlugin> =
+        engine.uninstallWasmPlugin(storageDir, pluginId).map { it.toCore() }
+
+    override fun runWasmPluginOnDocument(
+        docId: Long,
+        pluginId: String,
+        commandId: String,
+    ): CoreWasmExecResult =
+        engine.runWasmPluginOnDocument(docId.toULong(), pluginId, commandId).toCore()
 }
 
 private fun AgentStatusDto.toCore(): CoreAgentStatus = CoreAgentStatus(
@@ -750,6 +926,8 @@ private fun LanguageSummary.toCore(): CoreLanguage = CoreLanguage(
     primaryExtension = primaryExtension,
     lspCommand = lspCommand,
     termuxInstall = termuxInstall,
+    dapCommand = dapCommand,
+    dapInstall = dapInstall,
 )
 
 private fun BufferProbeResult.toCore(): CoreBufferProbe = CoreBufferProbe(
@@ -908,6 +1086,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     findMatches = findMatches.map { it.toCore() },
     minimapRows = minimapRows.map { it.toCore() },
     diagnostics = diagnostics.map { it.toCore() },
+    debugActiveLine = debugActiveLine?.toInt(),
 )
 
 private fun CoreMoveDir.toRust(): MoveDir = when (this) {
@@ -951,6 +1130,12 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
         clickCount = clickCount.coerceIn(1, 3).toUByte(),
     )
     is CoreEditorAction.ToggleFold -> EditorAction.ToggleFold(line.coerceAtLeast(0).toUInt())
+    is CoreEditorAction.SetSelectionRange -> EditorAction.SetSelectionRange(
+        anchorLine = anchorLine.coerceAtLeast(0).toUInt(),
+        anchorColUtf16 = anchorColUtf16.coerceAtLeast(0).toUInt(),
+        activeLine = activeLine.coerceAtLeast(0).toUInt(),
+        activeColUtf16 = activeColUtf16.coerceAtLeast(0).toUInt(),
+    )
 }
 
 private fun DirEntry.toCore(): CoreDirEntry = CoreDirEntry(
@@ -976,6 +1161,7 @@ private fun VsixImportSummary.toCore(): CoreVsixImportSummary = CoreVsixImportSu
     extensionName = extensionName,
     importedThemes = importedThemes,
     importedGrammars = importedGrammars,
+    importedIconThemes = importedIconThemes,
     ignoredScriptsCount = ignoredScriptsCount.toInt(),
 )
 
@@ -985,10 +1171,78 @@ private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstall
     version = version,
     themes = themes,
     grammars = grammars,
+    iconThemes = iconThemes,
+)
+
+private fun DapBreakpointDto.toCore(): CoreDapBreakpoint = CoreDapBreakpoint(
+    path = path,
+    line0Based = line0based.toInt(),
+)
+
+private fun DapStackFrameDto.toCore(): CoreDapStackFrame = CoreDapStackFrame(
+    id = id,
+    name = name,
+    sourcePath = sourcePath,
+    line1Based = line1based.toInt(),
+)
+
+private fun DapVariableDto.toCore(): CoreDapVariable = CoreDapVariable(
+    name = name,
+    value = value,
+    varType = varType,
+)
+
+private fun DapConsoleLineDto.toCore(): CoreDapConsoleLine = CoreDapConsoleLine(
+    category = category,
+    text = text,
+)
+
+private fun DapSnapshotDto.toCore(): CoreDapSnapshot = CoreDapSnapshot(
+    state = state,
+    languageId = languageId,
+    program = program,
+    activePath = activePath,
+    activeLine0Based = activeLine0based?.toInt(),
+    stopReason = stopReason,
+    frames = frames.map { it.toCore() },
+    selectedFrameId = selectedFrameId,
+    variables = variables.map { it.toCore() },
+    console = console.map { it.toCore() },
+)
+
+private fun CoreDapAction.toRust(): DapControlAction = when (this) {
+    CoreDapAction.CONTINUE -> DapControlAction.CONTINUE
+    CoreDapAction.PAUSE -> DapControlAction.PAUSE
+    CoreDapAction.STEP_OVER -> DapControlAction.STEP_OVER
+    CoreDapAction.STEP_IN -> DapControlAction.STEP_IN
+    CoreDapAction.STEP_OUT -> DapControlAction.STEP_OUT
+    CoreDapAction.STOP -> DapControlAction.STOP
+}
+
+private fun WasmPluginCommandDto.toCore(): CoreWasmPluginCommand = CoreWasmPluginCommand(
+    id = id,
+    title = title,
+    languages = languages,
+)
+
+private fun WasmPluginDto.toCore(): CoreWasmPlugin = CoreWasmPlugin(
+    id = id,
+    name = name,
+    version = version,
+    description = description,
+    isBuiltin = isBuiltin,
+    commands = commands.map { it.toCore() },
+)
+
+private fun WasmExecResultDto.toCore(): CoreWasmExecResult = CoreWasmExecResult(
+    changed = changed,
+    fuelConsumed = fuelConsumed.toLong(),
+    message = message,
 )
 
 private fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
     colorTheme = colorTheme,
+    iconTheme = iconTheme,
     fontSize = fontSize.toInt(),
     tabSize = tabSize.toInt(),
     insertSpaces = insertSpaces,
@@ -1002,6 +1256,7 @@ private fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
 
 private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
     colorTheme = colorTheme,
+    iconTheme = iconTheme,
     fontSize = fontSize.toUInt(),
     tabSize = tabSize.toUInt(),
     insertSpaces = insertSpaces,

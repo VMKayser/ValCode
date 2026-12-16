@@ -45,6 +45,12 @@ enum class KeyCommand {
     SHOW_HOVER,
     FORMAT_DOCUMENT,
     CHANGE_LANGUAGE_MODE,
+    DEBUG_START_OR_CONTINUE,
+    DEBUG_STOP,
+    TOGGLE_BREAKPOINT,
+    DEBUG_STEP_OVER,
+    DEBUG_STEP_INTO,
+    DEBUG_STEP_OUT,
 }
 
 sealed interface KeyMatchResult {
@@ -108,6 +114,12 @@ class KeybindingEngine(
             stroke.ctrl && stroke.shift && stroke.keyCode == KeyEvent.KEYCODE_F -> KeyCommand.GLOBAL_SEARCH
             stroke.ctrl && stroke.shift && stroke.keyCode == KeyEvent.KEYCODE_Z -> KeyCommand.REDO
             stroke.alt && stroke.shift && stroke.keyCode == KeyEvent.KEYCODE_F -> KeyCommand.FORMAT_DOCUMENT
+            !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F5 -> KeyCommand.DEBUG_START_OR_CONTINUE
+            !stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F5 -> KeyCommand.DEBUG_STOP
+            !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F9 -> KeyCommand.TOGGLE_BREAKPOINT
+            !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F10 -> KeyCommand.DEBUG_STEP_OVER
+            !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F11 -> KeyCommand.DEBUG_STEP_INTO
+            !stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F11 -> KeyCommand.DEBUG_STEP_OUT
             !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F12 -> KeyCommand.GOTO_DEFINITION
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_SPACE -> KeyCommand.TRIGGER_COMPLETION
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE

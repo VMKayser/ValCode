@@ -20,11 +20,18 @@ interface EditorSurfaceHost {
     fun visibleLineCount(): Int
     fun hitTestLineAndCol(xPx: Float, yPx: Float): Pair<Int, Int>
     fun isOverGutter(xPx: Float): Boolean
+    fun isOverBreakpointGutter(xPx: Float): Boolean
     fun isOverMinimap(xPx: Float): Boolean
     fun dispatchCoreAction(action: CoreEditorAction)
     fun dispatchKeyCommand(command: KeyCommand)
     fun onChordHint(hint: String?)
+    fun toggleBreakpointAtLine(line: Int)
     fun scrollByPixels(dx: Float, dy: Float)
+    fun flingScroll(velocityX: Float, velocityY: Float)
+    fun cancelFling()
+    fun showSoftKeyboard()
+    fun getSelectionEndpoints(): Pair<Pair<Int, Int>, Pair<Int, Int>>?
+    fun hitTestSelectionHandle(xPx: Float, yPx: Float): Int
     fun adjustFontSize(deltaSp: Int)
     fun requestContextMenu(xPx: Float, yPx: Float)
     fun requestEditorFocus()
