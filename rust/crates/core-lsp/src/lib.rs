@@ -213,6 +213,7 @@ mod tests {
                 root_markers: vec![],
                 termux_install: None,
             }),
+            dap: None,
         }
     }
 

@@ -28,6 +28,15 @@ struct VsixContributes {
     themes: Vec<VsixThemeEntry>,
     #[serde(default)]
     grammars: Vec<VsixGrammarEntry>,
+    #[serde(default, rename = "iconThemes")]
+    icon_themes: Vec<VsixIconThemeEntry>,
+}
+
+#[derive(Deserialize)]
+struct VsixIconThemeEntry {
+    id: Option<String>,
+    label: Option<String>,
+    path: String,
 }
 
 #[derive(Deserialize)]
@@ -42,14 +51,23 @@ struct VsixGrammarEntry {
     path: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VsixIconThemeRef {
+    pub label: String,
+    pub json_path: String,
+    pub ext_root: String,
+}
+
 /// Summary returned after safely importing passive VS Code assets from a `.vsix`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VsixImportReport {
     pub extension_name: String,
     pub imported_themes: Vec<String>,
     pub imported_grammars: Vec<String>,
+    pub imported_icon_themes: Vec<String>,
     pub ignored_scripts_count: u32,
     pub theme_paths: Vec<String>,
+    pub icon_theme_refs: Vec<VsixIconThemeRef>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -60,6 +78,8 @@ pub struct InstalledExtensionInfo {
     pub themes: Vec<String>,
     pub theme_paths: Vec<String>,
     pub grammars: Vec<String>,
+    pub icon_themes: Vec<String>,
+    pub icon_theme_refs: Vec<VsixIconThemeRef>,
 }
 
 pub fn import_vsix_file(vsix_path: &Path, dest_dir: &Path) -> Result<VsixImportReport, SyntaxError> {
@@ -170,6 +190,8 @@ pub fn import_vsix_bytes(data: &[u8], dest_dir: &Path) -> Result<VsixImportRepor
     let mut imported_themes = Vec::new();
     let mut theme_paths = Vec::new();
     let mut imported_grammars = Vec::new();
+    let mut imported_icon_themes = Vec::new();
+    let mut icon_theme_refs = Vec::new();
 
     if let Some(contributes) = pkg.contributes {
         for t in contributes.themes {
@@ -193,14 +215,38 @@ pub fn import_vsix_bytes(data: &[u8], dest_dir: &Path) -> Result<VsixImportRepor
                 imported_grammars.push(g.language.unwrap_or_else(|| clean_rel.to_string_lossy().into_owned()));
             }
         }
+        for ic in contributes.icon_themes {
+            let clean_rel = normalize_manifest_rel_path(&ic.path)?;
+            let candidate = ext_dir.join("extension").join(&clean_rel);
+            let icon_file = if candidate.is_file() {
+                candidate
+            } else {
+                ext_dir.join(&clean_rel)
+            };
+            if icon_file.is_file() {
+                let label = ic
+                    .label
+                    .or(ic.id)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| ext_name.clone());
+                imported_icon_themes.push(label.clone());
+                icon_theme_refs.push(VsixIconThemeRef {
+                    label,
+                    json_path: icon_file.to_string_lossy().into_owned(),
+                    ext_root: ext_dir.to_string_lossy().into_owned(),
+                });
+            }
+        }
     }
 
     Ok(VsixImportReport {
         extension_name: ext_name,
         imported_themes,
         imported_grammars,
+        imported_icon_themes,
         ignored_scripts_count,
         theme_paths,
+        icon_theme_refs,
     })
 }
 
@@ -239,6 +285,8 @@ pub fn scan_installed_extensions(storage_dir: &Path) -> Vec<InstalledExtensionIn
         let mut themes = Vec::new();
         let mut theme_paths = Vec::new();
         let mut grammars = Vec::new();
+        let mut icon_themes = Vec::new();
+        let mut icon_theme_refs = Vec::new();
 
         if let Some(contributes) = pkg.contributes {
             for t in contributes.themes {
@@ -267,6 +315,30 @@ pub fn scan_installed_extensions(storage_dir: &Path) -> Vec<InstalledExtensionIn
                     grammars.push(g.language.unwrap_or_else(|| clean_rel.to_string_lossy().into_owned()));
                 }
             }
+            for ic in contributes.icon_themes {
+                let Ok(clean_rel) = normalize_manifest_rel_path(&ic.path) else {
+                    continue;
+                };
+                let candidate = ext_dir.join("extension").join(&clean_rel);
+                let icon_file = if candidate.is_file() {
+                    candidate
+                } else {
+                    ext_dir.join(&clean_rel)
+                };
+                if icon_file.is_file() {
+                    let label = ic
+                        .label
+                        .or(ic.id)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| extension_name.clone());
+                    icon_themes.push(label.clone());
+                    icon_theme_refs.push(VsixIconThemeRef {
+                        label,
+                        json_path: icon_file.to_string_lossy().into_owned(),
+                        ext_root: ext_dir.to_string_lossy().into_owned(),
+                    });
+                }
+            }
         }
 
         installed.push(InstalledExtensionInfo {
@@ -276,6 +348,8 @@ pub fn scan_installed_extensions(storage_dir: &Path) -> Vec<InstalledExtensionIn
             themes,
             theme_paths,
             grammars,
+            icon_themes,
+            icon_theme_refs,
         });
     }
     installed.sort_by(|a, b| a.extension_name.to_lowercase().cmp(&b.extension_name.to_lowercase()));

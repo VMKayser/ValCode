@@ -955,6 +955,35 @@ impl Document {
         self.version += 1;
     }
 
+    /// Sets primary selection anchor and active head from UTF-16 coordinates (touch handles).
+    pub fn set_selection_utf16(
+        &mut self,
+        anchor_line: u32,
+        anchor_col_utf16: u32,
+        active_line: u32,
+        active_col_utf16: u32,
+    ) {
+        self.finish_composing_text();
+        let total = self.rope.len_lines().max(1);
+        let al = (anchor_line as usize).min(total - 1);
+        let hl = (active_line as usize).min(total - 1);
+
+        let clamp_col_byte = |line_idx: usize, col_u16: u32| -> usize {
+            let line = self.rope.line(line_idx);
+            let content_chars = line_content_char_len(line);
+            let max_u16 = line.char_to_utf16_cu(content_chars) as u32;
+            let clamped = Utf16Col(col_u16.min(max_u16));
+            let rel = utf16_to_line_byte(line, clamped)
+                .unwrap_or_else(|_| line_content_byte_len(line));
+            self.rope.line_to_byte(line_idx) + rel
+        };
+
+        let anchor_b = clamp_col_byte(al, anchor_col_utf16);
+        let head_b = clamp_col_byte(hl, active_col_utf16);
+        self.selections = SelectionSet::single_range(anchor_b, head_b);
+        self.version += 1;
+    }
+
     /// Finds all matches of `query` in the document, storing byte spans and returning match count.
     pub fn find_all(&mut self, query: &str, case_sensitive: bool) -> u32 {
         self.find_matches.clear();
@@ -1264,6 +1293,9 @@ mod tests {
 
         let (before, after) = doc.text_around_primary_cursor(256);
         assert!(before.len() <= 256 && after.len() <= 256);
+
+        doc.set_selection_utf16(0, 4, 0, 7);
+        assert_eq!(doc.selected_text(), "bar");
     }
 
     #[test]

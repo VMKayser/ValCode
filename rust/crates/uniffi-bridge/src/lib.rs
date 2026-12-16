@@ -13,14 +13,15 @@ use core_buffer::{
 use core_dap::{DapClient, DapSnapshot};
 use core_languages::LanguageRegistry;
 use core_lsp::{LspManager, LspTextEdit};
+use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
     decode_hex, generate_session_token, AgentClient, GrepSearchReq, OneshotOutput, OneshotSpec,
     ProcessSpawnSpec, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
 use core_syntax::{
     import_vsix_file, scan_installed_extensions, uninstall_extension_dir, ByteStyleSpan,
-    EditorSettings, TextMateDocCache, TextMateEngine, ThemeRegistry, TreeSitterDoc,
-    TreeSitterRegistry, WorkbenchThemeColors, STYLE_BOLD,
+    EditorSettings, IconThemeRegistry, TextMateDocCache, TextMateEngine, ThemeRegistry,
+    TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors, STYLE_BOLD,
 };
 use ignore::WalkBuilder;
 use nucleo_matcher::{
@@ -467,6 +468,7 @@ pub enum EditorAction {
     Outdent { timestamp_ms: u64 },
     ClickAt { line: u32, visual_col: u32, extend: bool, add_cursor: bool, click_count: u8 },
     ToggleFold { line: u32 },
+    SetSelectionRange { anchor_line: u32, anchor_col_utf16: u32, active_line: u32, active_col_utf16: u32 },
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -496,6 +498,7 @@ pub struct VsixImportSummary {
     pub extension_name: String,
     pub imported_themes: Vec<String>,
     pub imported_grammars: Vec<String>,
+    pub imported_icon_themes: Vec<String>,
     pub ignored_scripts_count: u32,
 }
 
@@ -506,6 +509,31 @@ pub struct InstalledExtensionDto {
     pub version: String,
     pub themes: Vec<String>,
     pub grammars: Vec<String>,
+    pub icon_themes: Vec<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct WasmPluginCommandDto {
+    pub id: String,
+    pub title: String,
+    pub languages: Vec<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct WasmPluginDto {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub is_builtin: bool,
+    pub commands: Vec<WasmPluginCommandDto>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct WasmExecResultDto {
+    pub changed: bool,
+    pub fuel_consumed: u64,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -545,6 +573,7 @@ pub struct TermuxToolCheckDto {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct EditorSettingsDto {
     pub color_theme: String,
+    pub icon_theme: String,
     pub font_size: u32,
     pub tab_size: u32,
     pub insert_spaces: bool,
@@ -560,6 +589,7 @@ impl From<&EditorSettings> for EditorSettingsDto {
     fn from(s: &EditorSettings) -> Self {
         Self {
             color_theme: s.color_theme.clone(),
+            icon_theme: s.icon_theme.clone(),
             font_size: s.font_size,
             tab_size: s.tab_size,
             insert_spaces: s.insert_spaces,
@@ -590,10 +620,12 @@ struct EngineState {
     next_doc_id: u64,
     languages: LanguageRegistry,
     themes: ThemeRegistry,
+    icon_themes: IconThemeRegistry,
     active_theme: WorkbenchThemeColors,
     settings: EditorSettings,
     ts_registry: TreeSitterRegistry,
     tm_engine: TextMateEngine,
+    plugins: PluginRegistry,
     docs: HashMap<u64, OpenDocumentEntry>,
     runtime: Arc<tokio::runtime::Runtime>,
     agent: Option<Arc<AgentClient>>,
@@ -635,10 +667,12 @@ impl ValCodeEngine {
                 next_doc_id: 1,
                 languages,
                 themes,
+                icon_themes: IconThemeRegistry::new_with_builtins(),
                 active_theme,
                 settings: EditorSettings::default(),
                 ts_registry: TreeSitterRegistry::new(),
                 tm_engine: TextMateEngine::new(),
+                plugins: PluginRegistry::new_with_builtins(),
                 docs: HashMap::new(),
                 runtime: Arc::new(runtime),
                 agent: None,
@@ -714,12 +748,20 @@ impl ValCodeEngine {
                 guard.themes.register_theme(parsed);
             }
         }
+        for icon_ref in &report.icon_theme_refs {
+            let _ = guard.icon_themes.register_from_file(
+                Path::new(&icon_ref.json_path),
+                Path::new(&icon_ref.ext_root),
+                &icon_ref.label,
+            );
+        }
         guard.tm_engine.load_extra_grammars_from_dir(dest);
 
         Ok(VsixImportSummary {
             extension_name: report.extension_name,
             imported_themes: report.imported_themes,
             imported_grammars: report.imported_grammars,
+            imported_icon_themes: report.imported_icon_themes,
             ignored_scripts_count: report.ignored_scripts_count,
         })
     }
@@ -734,6 +776,13 @@ impl ValCodeEngine {
                     guard.themes.register_theme(parsed);
                 }
             }
+            for icon_ref in &info.icon_theme_refs {
+                let _ = guard.icon_themes.register_from_file(
+                    Path::new(&icon_ref.json_path),
+                    Path::new(&icon_ref.ext_root),
+                    &icon_ref.label,
+                );
+            }
         }
         guard.tm_engine.load_extra_grammars_from_dir(dest);
         infos
@@ -744,6 +793,7 @@ impl ValCodeEngine {
                 version: info.version,
                 themes: info.themes,
                 grammars: info.grammars,
+                icon_themes: info.icon_themes,
             })
             .collect()
     }
@@ -761,6 +811,7 @@ impl ValCodeEngine {
         let infos = scan_installed_extensions(dest);
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.themes = ThemeRegistry::new_with_builtins();
+        guard.icon_themes = IconThemeRegistry::new_with_builtins();
         guard.tm_engine = TextMateEngine::new();
 
         for info in &infos {
@@ -768,6 +819,13 @@ impl ValCodeEngine {
                 if let Ok(parsed) = ThemeRegistry::load_from_file(Path::new(theme_file), None) {
                     guard.themes.register_theme(parsed);
                 }
+            }
+            for icon_ref in &info.icon_theme_refs {
+                let _ = guard.icon_themes.register_from_file(
+                    Path::new(&icon_ref.json_path),
+                    Path::new(&icon_ref.ext_root),
+                    &icon_ref.label,
+                );
             }
         }
         guard.tm_engine.load_extra_grammars_from_dir(dest);
@@ -779,6 +837,8 @@ impl ValCodeEngine {
                 guard.settings.color_theme = "Dark Modern".to_owned();
             }
         }
+        guard.icon_themes.ensure_active_valid();
+        guard.settings.icon_theme = guard.icon_themes.active_name().to_owned();
 
         Ok(infos
             .into_iter()
@@ -788,8 +848,137 @@ impl ValCodeEngine {
                 version: info.version,
                 themes: info.themes,
                 grammars: info.grammars,
+                icon_themes: info.icon_themes,
             })
             .collect())
+    }
+
+    pub fn list_icon_themes(&self) -> Vec<String> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.icon_themes.list_names()
+    }
+
+    pub fn set_icon_theme(&self, name: String) -> Result<String, ValCodeError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let resolved = guard.icon_themes.set_active(&name).map_err(|e| ValCodeError::ThemeError {
+            detail: e.to_string(),
+        })?;
+        guard.settings.icon_theme = resolved.clone();
+        Ok(resolved)
+    }
+
+    pub fn resolve_file_icon(
+        &self,
+        name: String,
+        is_dir: bool,
+        is_expanded: bool,
+        language_id: String,
+    ) -> Option<String> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .icon_themes
+            .resolve_icon_path(&name, is_dir, is_expanded, &language_id)
+    }
+
+    pub fn load_wasm_plugins(&self, storage_dir: String) -> Vec<WasmPluginDto> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard
+            .plugins
+            .reload_from_dir(Path::new(&storage_dir))
+            .iter()
+            .map(wasm_plugin_dto_from)
+            .collect()
+    }
+
+    pub fn install_wasm_plugin(
+        &self,
+        wasm_path: String,
+        storage_dir: String,
+    ) -> Result<WasmPluginDto, ValCodeError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let info = guard
+            .plugins
+            .install_wasm_file(Path::new(&wasm_path), Path::new(&storage_dir), "")
+            .map_err(|e| ValCodeError::VsixError {
+                detail: e.to_string(),
+            })?;
+        Ok(wasm_plugin_dto_from(&info))
+    }
+
+    pub fn uninstall_wasm_plugin(
+        &self,
+        storage_dir: String,
+        plugin_id: String,
+    ) -> Result<Vec<WasmPluginDto>, ValCodeError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let list = guard
+            .plugins
+            .uninstall_plugin(Path::new(&storage_dir), &plugin_id)
+            .map_err(|e| ValCodeError::VsixError {
+                detail: e.to_string(),
+            })?;
+        Ok(list.iter().map(wasm_plugin_dto_from).collect())
+    }
+
+    pub fn run_wasm_plugin_on_document(
+        &self,
+        doc_id: u64,
+        plugin_id: String,
+        command_id: String,
+    ) -> Result<WasmExecResultDto, ValCodeError> {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let (input_text, s_line, s_u16, e_line, e_u16) = {
+            let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+                detail: doc_id.to_string(),
+            })?;
+            let rope = entry.doc.rope();
+            let primary = entry.doc.selections().primary();
+            let (start_b, end_b, txt) = if !primary.is_empty() {
+                (primary.start(), primary.end(), entry.doc.selected_text())
+            } else {
+                (0usize, rope.len_bytes(), entry.doc.full_text())
+            };
+            let (sl, sb) = entry.doc.byte_to_line_col(start_b);
+            let (el, eb) = entry.doc.byte_to_line_col(end_b);
+            let su16 = line_byte_to_utf16(rope.line(sl), sb).map(|u| u.0).unwrap_or(0);
+            let eu16 = line_byte_to_utf16(rope.line(el), eb).map(|u| u.0).unwrap_or(0);
+            (txt, sl as u32, su16, el as u32, eu16)
+        };
+
+        let outcome = guard
+            .plugins
+            .execute(&plugin_id, &command_id, &input_text)
+            .map_err(|e| ValCodeError::VsixError {
+                detail: e.to_string(),
+            })?;
+
+        if outcome.replaced_document {
+            let (full_text, lang_id) = {
+                let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+                    detail: doc_id.to_string(),
+                })?;
+                entry
+                    .doc
+                    .apply_line_col_edits(&[(s_line, s_u16, e_line, e_u16, outcome.output_text)], now_ms);
+                (entry.doc.full_text(), entry.language_id.clone())
+            };
+            let new_ts = guard.ts_registry.parse_document(&lang_id, &full_text);
+            if let Some(entry) = guard.docs.get_mut(&doc_id) {
+                entry.ts_doc = new_ts;
+                entry.tm_cache = TextMateDocCache::default();
+            }
+        }
+
+        Ok(WasmExecResultDto {
+            changed: outcome.replaced_document,
+            fuel_consumed: outcome.fuel_consumed,
+            message: outcome.message,
+        })
     }
 
     pub fn list_languages(&self) -> Vec<LanguageSummary> {
@@ -1071,6 +1260,19 @@ impl ValCodeEngine {
                 }
                 EditorAction::ToggleFold { line } => {
                     entry.doc.toggle_fold(line);
+                }
+                EditorAction::SetSelectionRange {
+                    anchor_line,
+                    anchor_col_utf16,
+                    active_line,
+                    active_col_utf16,
+                } => {
+                    entry.doc.set_selection_utf16(
+                        anchor_line,
+                        anchor_col_utf16,
+                        active_line,
+                        active_col_utf16,
+                    );
                 }
             }
             before_line
@@ -1687,14 +1889,19 @@ impl ValCodeEngine {
         if let Ok(theme) = guard.themes.get(&merged.color_theme) {
             guard.active_theme = theme;
         }
+        let icon_pref = merged.icon_theme.clone();
+        let _ = guard.icon_themes.set_active(&icon_pref);
+        guard.icon_themes.ensure_active_valid();
         guard.settings = merged.clone();
         EditorSettingsDto::from(&merged)
     }
 
     pub fn update_settings(&self, dto: EditorSettingsDto) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = guard.icon_themes.set_active(&dto.icon_theme);
         guard.settings = EditorSettings {
             color_theme: dto.color_theme,
+            icon_theme: dto.icon_theme,
             font_size: dto.font_size.clamp(8, 36),
             tab_size: dto.tab_size.clamp(1, 16),
             insert_spaces: dto.insert_spaces,
@@ -3111,6 +3318,25 @@ fn dap_snapshot_dto_from(s: &DapSnapshot) -> DapSnapshotDto {
     }
 }
 
+fn wasm_plugin_dto_from(info: &WasmPluginInfo) -> WasmPluginDto {
+    WasmPluginDto {
+        id: info.id.clone(),
+        name: info.name.clone(),
+        version: info.version.clone(),
+        description: info.description.clone(),
+        is_builtin: info.is_builtin,
+        commands: info
+            .commands
+            .iter()
+            .map(|c| WasmPluginCommandDto {
+                id: c.id.clone(),
+                title: c.title.clone(),
+                languages: c.languages.clone(),
+            })
+            .collect(),
+    }
+}
+
 fn empty_git_status() -> GitStatusDto {
     GitStatusDto {
         is_repo: false,
@@ -3509,5 +3735,32 @@ mod tests {
         assert_eq!(bp_frame.debug_active_line, None);
         assert!(engine.toggle_breakpoint(bp_path, 1).is_empty());
         assert_eq!(engine.dap_snapshot().state, "idle");
+
+        // Phase 4B: WASM sandbox execution, icon themes, and touch selection range
+        assert!(engine.list_icon_themes().contains(&"codicons-default".to_owned()));
+        let wasm_doc = engine
+            .open_scratch("ws.txt".to_owned(), "hello   \nworld\t \n".to_owned(), None)
+            .unwrap();
+        let wasm_res = engine
+            .run_wasm_plugin_on_document(
+                wasm_doc.doc_id,
+                "valcode.builtin.whitespace".to_owned(),
+                "trim-trailing-whitespace".to_owned(),
+            )
+            .unwrap();
+        assert!(wasm_res.changed);
+        assert!(wasm_res.fuel_consumed > 0);
+        engine
+            .apply_action(
+                wasm_doc.doc_id,
+                EditorAction::SetSelectionRange {
+                    anchor_line: 0,
+                    anchor_col_utf16: 0,
+                    active_line: 0,
+                    active_col_utf16: 5,
+                },
+            )
+            .unwrap();
+        assert_eq!(engine.get_selected_text(wasm_doc.doc_id).unwrap(), "hello");
     }
 }

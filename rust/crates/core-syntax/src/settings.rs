@@ -9,6 +9,8 @@ use std::path::Path;
 pub struct EditorSettings {
     #[serde(rename = "workbench.colorTheme")]
     pub color_theme: String,
+    #[serde(rename = "workbench.iconTheme")]
+    pub icon_theme: String,
     #[serde(rename = "editor.fontSize")]
     pub font_size: u32,
     #[serde(rename = "editor.tabSize")]
@@ -33,6 +35,7 @@ impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             color_theme: "Dark Modern".to_owned(),
+            icon_theme: "codicons-default".to_owned(),
             font_size: 14,
             tab_size: 4,
             insert_spaces: true,
@@ -50,6 +53,8 @@ impl Default for EditorSettings {
 struct PartialSettings {
     #[serde(rename = "workbench.colorTheme")]
     color_theme: Option<String>,
+    #[serde(rename = "workbench.iconTheme")]
+    icon_theme: Option<String>,
     #[serde(rename = "editor.fontSize")]
     font_size: Option<u32>,
     #[serde(rename = "editor.tabSize")]
@@ -90,6 +95,7 @@ impl EditorSettings {
     pub fn apply_json_str(&mut self, json: &str) {
         if let Ok(p) = serde_json::from_str::<PartialSettings>(json) {
             if let Some(v) = p.color_theme { self.color_theme = v; }
+            if let Some(v) = p.icon_theme { self.icon_theme = v; }
             if let Some(v) = p.font_size { self.font_size = v.clamp(8, 36); }
             if let Some(v) = p.tab_size { self.tab_size = v.clamp(1, 16); }
             if let Some(v) = p.insert_spaces { self.insert_spaces = v; }

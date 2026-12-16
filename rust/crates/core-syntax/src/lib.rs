@@ -1,6 +1,7 @@
 //! Syntax highlighting (Tier 1 Tree-sitter + Tier 2 syntect regex-fancy),
 //! VS Code theme loading, safe `.vsix` importer, and `settings.json` support.
 
+pub mod icons;
 pub mod settings;
 pub mod textmate;
 pub mod theme;
@@ -9,6 +10,7 @@ pub mod vsix;
 
 use thiserror::Error;
 
+pub use icons::IconThemeRegistry;
 pub use settings::EditorSettings;
 pub use textmate::{TextMateDocCache, TextMateEngine};
 pub use theme::{
@@ -18,7 +20,7 @@ pub use theme::{
 pub use treesitter::{TreeSitterDoc, TreeSitterRegistry};
 pub use vsix::{
     import_vsix_bytes, import_vsix_file, scan_installed_extensions, uninstall_extension_dir,
-    InstalledExtensionInfo, VsixImportReport,
+    InstalledExtensionInfo, VsixIconThemeRef, VsixImportReport,
 };
 
 /// Errors produced when loading themes, grammars, or `.vsix` packages.

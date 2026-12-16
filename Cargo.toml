@@ -5,6 +5,7 @@ members = [
     "rust/crates/core-languages",
     "rust/crates/core-lsp",
     "rust/crates/core-dap",
+    "rust/crates/core-plugins",
     "rust/crates/core-protocol",
     "rust/crates/core-syntax",
     "rust/crates/uniffi-bridge",
@@ -51,6 +52,7 @@ tree-sitter-typescript = "0.23"
 unicode-segmentation = "1.12"
 unicode-width = "0.2"
 uniffi = "0.33"
+wasmi = { version = "2.0", default-features = false, features = ["std", "wat", "validate", "portable-dispatch"] }
 zip = { version = "2.6", default-features = false, features = ["deflate"] }
 
 [profile.release]

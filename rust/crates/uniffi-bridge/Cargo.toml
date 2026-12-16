@@ -13,6 +13,7 @@ core-buffer = { path = "../core-buffer" }
 core-dap = { path = "../core-dap" }
 core-languages = { path = "../core-languages" }
 core-lsp = { path = "../core-lsp" }
+core-plugins = { path = "../core-plugins" }
 core-protocol = { path = "../core-protocol" }
 core-syntax = { path = "../core-syntax" }
 ignore.workspace = true

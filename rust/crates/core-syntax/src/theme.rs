@@ -409,7 +409,7 @@ impl ThemeRegistry {
 }
 
 /// Strips `//` / `/* */` comments and trailing commas commonly present in VS Code JSONC theme files.
-fn strip_jsonc_comments(input: &str) -> String {
+pub(crate) fn strip_jsonc_comments(input: &str) -> String {
     let mut no_comments = String::with_capacity(input.len());
     let mut in_string = false;
     let mut escaped = false;
