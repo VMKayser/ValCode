@@ -1,0 +1,91 @@
+# Hoja de Ruta de Implementación — ValCode
+
+El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entregable funcional y verificable en la **Xiaomi Pad 7 Pro** sin comprometer la arquitectura a largo plazo.
+
+---
+
+## Fase 0 — Herramientas y Andamiaje del Monorepo
+
+**Objetivo:** Preparar el entorno de compilación cruzada Rust ↔ Android y crear el esqueleto mínimo compilable del proyecto.
+
+### Entregables
+- Instalación y verificación de prerrequisitos en Linux: `rustup` (toolchain estable + target `aarch64-linux-android`), `cargo-ndk` y OpenJDK 21 integrados con el SDK Android (`compileSdk 35`) y `NDK 28.2.13676358` existentes.
+- Workspace Cargo (`Cargo.toml`, `rust-toolchain.toml`) con los crates iniciales (`core-buffer`, `core-languages`, `core-syntax`, `uniffi-bridge`, `termux-agent`).
+- Proyecto Android Gradle (`android/rust-bridge` + `android/app`) con tarea automatizada `cargo-ndk` + `uniffi-bindgen`.
+- Recursos iniciales en `assets/`: `JetBrainsMono`, `codicon.ttf`, temas base `Dark Modern` / `Light Modern` y `languages.toml`.
+- Cascarón visual mínimo del Workbench en Compose conectado a una llamada de prueba en Rust.
+
+### Criterio de Verificación
+- `cargo test --workspace` pasa en Linux.
+- `./gradlew :rust-bridge:buildRustDebug :app:assembleDebug` genera un APK `arm64-v8a` instalable por `adb` que muestra el tema Dark Modern e invoca correctamente a `libvalcode_core.so`.
+
+---
+
+## Fase 1 — Núcleo de Edición + `EditorSurfaceView` 144Hz (Desktop Mode) + Workbench VS Code (MVP Offline)
+
+**Objetivo:** Conseguir un editor de código diario 100% offline, ultrarrápido y visualmente fiel a VS Code optimizado para teclado físico y ratón/trackpad.
+
+### Entregables
+- **`core-buffer`:** `ropey::Rope`, árbol `UndoRedo` con agrupación temporal, selección multi-cursor, rango `composing` explícito y módulo `encoding.rs` con pruebas completas UTF-8 ↔ UTF-16 ↔ grafemas.
+- **`core-languages` & `core-syntax`:**
+  - Nivel 1: 18+ gramáticas Tree-sitter enlazadas estáticamente (`highlights`, `folds`, `outline`, `indents`).
+  - Nivel 2: motor `syntect` (`regex-fancy` en Rust puro) para 100+ lenguajes adicionales + cargador seguro de temas y gramáticas `.vsix`.
+  - Esquema `settings.json` compatible con VS Code.
+- **`uniffi-bridge`:** Contrato `ViewportFrame` en una única llamada FFI por frame.
+- **`EditorSurfaceView` (Modo Ordenador `InputMode::Desktop`):**
+  - Pipeline Canvas de 9 capas sin asignaciones en `onDraw()`, renderizado guiado por eventos a 144Hz, gutter (números, folding chevrons), indent guides, bracket colorization, minimap y soft-wrap opcional.
+  - Motor de atajos de teclado VS Code (incluyendo acordes de 2 pasos y teclas muertas en español) + `DesktopInputStrategy` para ratón/trackpad (`PointerIcon`, rueda vertical/horizontal/zoom, clic derecho, `Alt+Click`, selección doble/triple clic).
+- **Workbench VS Code en Jetpack Compose:**
+  - Title Bar + Command Center, Activity Bar (`codicon.ttf`), Explorer local, Pestañas con **Split View**, Breadcrumbs, Quick Open (`Ctrl+P`), Command Palette (`Ctrl+Shift+P`), búsqueda en archivo (`Ctrl+F`/`Ctrl+H`) y Status Bar dinámica.
+
+### Criterio de Verificación
+- Benchmark `ViewportFrame` sobre archivo de 100,000 líneas `< 2 ms`.
+- `< 1%` de *janky frames* en `dumpsys gfxinfo` durante scroll rápido en la Pad 7 Pro; RAM base `< 150 MB PSS`.
+- Edición fluida con teclado físico en español, temas `.vsix` importados y Split View en pantalla 3:2.
+
+---
+
+## Fase 2 — `valcode-agent` (Termux Nativo) + Terminal Integrada
+
+**Objetivo:** Conectar ValCode con Termux a velocidad 100% nativa ARM64 (sin PRoot) para compilar, ejecutar código y acceder a proyectos en Termux `$HOME`.
+
+### Entregables
+- **`core-protocol`:** Framing binario multiplexado de 12 bytes (`MessagePack` para RPC + bytes crudos para streams) sobre `127.0.0.1` con autenticación por token aleatorio de 256 bits.
+- **`termux-agent` (`valcode-agent`):** Binario estático Rust (~3 MB) con `pty.*`, `fs.*`, `proc.*`, `--idle-timeout` y bajo consumo de RAM (`4–8 MB`).
+- **Integración Android (`TermuxLauncher`):** Permiso `RUN_COMMAND`, asistente de configuración inicial en 3 pasos + guía de batería en HyperOS y máquina de estados con reconexión transparente.
+- **Panel Inferior (`Ctrl+J`):** Emulador de terminal VT100/ANSI TrueColor multi-pestaña (`Ctrl+\``) conectado al PTY nativo de Termux + selector de carpeta en Termux `$HOME`.
+
+### Criterio de Verificación
+- Arranque automático de `valcode-agent` desde ValCode, apertura de shell `bash`/`zsh` con colores TrueColor y compilación/ejecución offline de proyectos Python, Rust y C/C++ a velocidad nativa.
+
+---
+
+## Fase 3 — Inteligencia Multilenguaje (LSP), Búsqueda Global y Git
+
+**Objetivo:** Alcanzar paridad diaria de programación con un IDE completo de escritorio.
+
+### Entregables
+- **`core-lsp`:** Cliente LSP completo sobre Tokio conectado por canales `lsp.*` de `valcode-agent`:
+  - `didOpen` / `didChange` incremental, autocompletado flotante, firma de funciones, hover Markdown (al pasar el ratón o `Ctrl+K Ctrl+I`), diagnósticos en vivo + panel **PROBLEMS**, Ir a definición (`F12`), referencias (`Shift+F12`), formateo y superposición de **LSP Semantic Tokens**.
+  - **LSP RAM & Battery Governor:** Arranque bajo demanda, apagado tras inactividad y límite LRU configurable.
+- **Panel de Lenguajes / Extensiones:** Autodetección de LSPs y compiladores instalados en Termux + instalación en 1 clic desde la terminal integrada para 15+ ecosistemas.
+- **`core-search`:** Búsqueda global en proyecto (`Ctrl+Shift+F`) usando `grep-searcher` + `ignore` (local y remota dentro de Termux vía `fs.search_grep`) y `nucleo` fuzzy matching.
+- **`core-git`:** Marcas de diff inline en el gutter + panel **Source Control** (`gix` / `git` nativo para diff, stage, unstage, commit y ramas).
+
+### Criterio de Verificación
+- Sesión completa en Modo Avión programando en al menos 3 lenguajes distintos (ej. Python, TypeScript y Rust) con autocompletado LSP, diagnósticos, búsqueda global instantánea y commit en Git.
+
+---
+
+## Fase 4 — Depuración (DAP), Extensibilidad WASM, Modo Táctil y CI/CD
+
+**Objetivo:** Completar herramientas avanzadas, soporte opcional sin teclado físico y publicación continua en GitHub / F-Droid.
+
+### Entregables
+- **Depuración (DAP):** Breakpoints clicables en el gutter, panel **Run & Debug** (Variables, Watch, Call Stack, Debug Console) compatible con `debugpy`, `lldb-dap`, `dlv`, `js-debug`.
+- **Modo Táctil Opcional (`InputMode::Touch`):** `TouchInputStrategy` con gotas de selección nativa, long-press contextual, pinch-to-zoom y barra táctil de símbolos cuando no hay teclado físico.
+- **Iconos `.vsix` y Plugins WASM:** Carga de icon themes (`.vsix` SVG) y runtime WASM ligero (`wasmtime`/`extism` o Lua) para formateadores y comandos de la comunidad sin Node.js.
+- **Automatización GitHub:** Workflows `.github/workflows/ci.yml` y `release.yml` publicando APK ARM64 firmado, binario `valcode-agent` y receta reproducible para F-Droid / IzzyOnDroid.
+
+### Criterio de Verificación
+- Depuración paso a paso con breakpoints desde Termux, uso cómodo en tablet sin teclado en modo táctil opcional y pipeline verde en GitHub Actions.

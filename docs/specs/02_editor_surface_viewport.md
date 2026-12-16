@@ -1,0 +1,238 @@
+# Especificación Bloque B: `core-buffer`, Contrato UTF-8/UTF-16, `ViewportFrame` y `EditorSurfaceView` 144Hz
+
+Esta especificación detalla el corazón del editor de ValCode: almacenamiento de texto en Rust, disciplina de codificación de caracteres, interfaz batched por `UniFFI`, renderizado Canvas sin asignaciones a 144Hz y arquitectura de entrada `Desktop`-first preparada para `Touch` futuro.
+
+---
+
+## 1. Internos de `core-buffer` (Rust)
+
+- **Crate:** `rust/crates/core-buffer`
+- **Estructura de texto:** `ropey::Rope` ($O(\log N)$ para inserciones, borrados y navegación por líneas, incluso en archivos de >100 MB o millones de líneas).
+- **Metadatos por documento (`Document`):**
+  - `id: DocumentId (u64)`
+  - `rope: ropey::Rope`
+  - `version: u64` (monotónico en cada edición; se sincroniza con LSP `version`)
+  - `line_ending: LineEnding` (`Lf` o `Crlf`, detectado automáticamente al abrir y respetado al guardar)
+  - `dirty: bool` (diferencia respecto a `saved_version`)
+  - `selections: SelectionSet`
+  - `composing: Option<ComposingRange>` (rango activo de composición IME)
+  - `undo_tree: UndoTree`
+
+### Reglas de `UndoTree` y Multi-Cursor
+1. **Agrupación de Undo (`Coalescing`):**
+   - Inserciones secuenciales de un solo grafema se fusionan en una misma transacción si ocurren dentro de **400 ms**, mantienen la misma cantidad de cursores y no cruzan límites de palabra (espacio, salto de línea o cambio de dirección).
+   - Borrados consecutivos también se agrupan bajo la misma ventana temporal; acciones explícitas como pegar, formatear o aplicar un `WorkspaceEdit` de LSP crean nodos atómicos independientes.
+2. **Invariante de `SelectionSet`:**
+   - Contiene 1 o más cursores (`primary_index` + lista `ranges: Vec<Selection>`).
+   - Siempre permanece **ordenado por offset ascendente y sin solapamientos**. Si dos cursores o selecciones se tocan tras un movimiento o edición (`Alt+Click`, `Ctrl+D`), se fusionan automáticamente en uno solo.
+   - Cada cursor conserva `desired_visual_col: Option<u32>` para que al moverse verticalmente (`Up`/`Down`) atravesando líneas cortas vuelva a su columna original al regresar a una línea larga.
+
+---
+
+## 2. Contrato Estricto UTF-8 / UTF-16 / Grapheme Clusters (`encoding.rs`)
+
+Para cumplir la regla `R-06`, **ningún módulo** convierte índices manualmente: toda traducción pasa por tipos fuertemente tipados en `core-buffer/src/encoding.rs`:
+
+```rust
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct ByteOffset(pub usize);   // Offset absoluto UTF-8 en Rope (usado por Tree-sitter)
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct CharIdx(pub usize);      // Índice de scalar Unicode (char) en Rope
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Utf16Col(pub u32);       // Columna en code units UTF-16 dentro de una línea (Android / LSP)
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct VisualCol(pub u32);      // Columna visual en pantalla (tabs expandidos, ancho CJK/emoji)
+```
+
+### Garantías de Conversión
+1. **Movimientos de cursor (`Left`/`Right`/Backspace/Delete):** Operan por **Extended Grapheme Clusters** (`unicode-segmentation::UnicodeSegmentation`), nunca partiendo un emoji compuesto, un carácter NFD ni un surrogado UTF-16 por la mitad.
+2. **Frontera Android y LSP (`Utf16Col`):**
+   - `line_byte_to_utf16(line_idx, byte_in_line) -> Utf16Col` y `utf16_to_line_byte(line_idx, utf16_col) -> usize` usan las utilidades nativas $O(\log N)$ de `ropey` (`char_to_utf16_cu`, `utf16_cu_to_char`, `byte_to_char`, `char_to_byte`).
+   - Los `StyledSpan`, posiciones de cursor, rangos de selección, `ComposingRange` y diagnósticos LSP que salen por `UniFFI` hacia `EditorSurfaceView` siempre se expresan en **`Utf16Col`**, coincidiendo 1:1 con el `String` UTF-16 de Kotlin y `Canvas.drawTextRun()`.
+3. **Columna visual (`VisualCol`):** Expande tabuladores (`\t`) según `tab_size` (por defecto 4) y asigna ancho `2` a caracteres East Asian Wide (`unicode-width`) y emojis de presentación gráfica.
+4. **Matriz Obligatoria de Pruebas Unitarias en `encoding.rs`:**
+   - Español completo: `á, é, í, ó, ú, ü, ñ, Ñ, ¿, ¡` (composición NFC).
+   - Acentos descompuestos NFD (`'e' + '\u{0301}'`): 3 bytes UTF-8, 2 `CharIdx`, 2 `Utf16Col`, **1 solo movimiento de cursor**.
+   - Emoji de 4 bytes fuera del BMP (`🦀`): 4 bytes UTF-8, **2 code units UTF-16** (par subrogado), 1 cursor step.
+   - Secuencia ZWJ compleja (`👨‍👩‍👧‍👦`): 25 bytes UTF-8, 11 `Utf16Col`, **1 solo grafema** para navegación/borrado.
+   - Caracteres CJK (`日本語`): 3 bytes UTF-8, 1 `Utf16Col`, `VisualCol` de ancho 2.
+   - Saltos `CRLF` (`\r\n`): el cursor nunca puede posicionarse entre `\r` y `\n`.
+   - Casos límite de escala: archivo vacío (`0` bytes), línea minificada de `50,000` caracteres y archivo de `100,000` líneas.
+
+---
+
+## 3. Contrato UniFFI por Lotes (`ViewportFrame`)
+
+Para cumplir `R-01` y `R-02`, Kotlin solicita **un único objeto `ViewportFrame` por redibujado**, enviando un `ViewportQuery` con el rango visible actual:
+
+```rust
+#[derive(uniffi::Record)]
+pub struct ViewportQuery {
+    pub doc_id: u64,
+    pub first_line: u32,
+    pub visible_lines: u32,
+    pub first_visual_col: u32,
+    pub max_visual_cols: u32,
+    pub include_minimap: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct StyledSpan {
+    pub start_col_utf16: u32,
+    pub end_col_utf16: u32,
+    pub fg_argb: u32,
+    pub bg_argb: u32,      // 0 = transparente
+    pub style_flags: u8,   // bit 0: bold, bit 1: italic, bit 2: underline, bit 3: strikethrough
+}
+
+#[derive(uniffi::Record)]
+pub struct DiagnosticUnderline {
+    pub line: u32,
+    pub start_col_utf16: u32,
+    pub end_col_utf16: u32,
+    pub severity: u8,      // 1: Error, 2: Warning, 3: Info, 4: Hint
+}
+
+#[derive(uniffi::Record)]
+pub struct RenderedLine {
+    pub line_number: u32,  // 0-indexed en buffer; UI muestra line_number + 1
+    pub text: String,      // Solo esta línea visible (o slice acotado si es minificada > 4k chars)
+    pub spans: Vec<StyledSpan>,
+    pub git_marker: u8,    // 0: none, 1: added, 2: modified, 3: deleted_above
+    pub fold_state: u8,    // 0: none, 1: expanded, 2: collapsed
+    pub has_breakpoint: bool,
+    pub indent_guides_cols: Vec<u16>,
+}
+
+#[derive(uniffi::Record)]
+pub struct CursorVisual {
+    pub line: u32,
+    pub col_utf16: u32,
+    pub visual_col: u32,
+    pub is_primary: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct SelectionRect {
+    pub line: u32,
+    pub start_col_utf16: u32,
+    pub end_col_utf16: u32,
+}
+
+#[derive(uniffi::Record)]
+pub struct StickyLine {
+    pub line_number: u32,
+    pub text: String,
+    pub spans: Vec<StyledSpan>,
+}
+
+#[derive(uniffi::Record)]
+pub struct MinimapRow {
+    pub line_number: u32,
+    pub density_mask: u64, // Mapa de bits muestreado de hasta 64 columnas para dibujar sin texto
+    pub dominant_argb: u32,
+    pub marker: u8,        // error/warning/git highlight
+}
+
+#[derive(uniffi::Record)]
+pub struct ViewportFrame {
+    pub doc_version: u64,
+    pub total_lines: u32,
+    pub max_line_cols: u32,
+    pub lines: Vec<RenderedLine>,
+    pub cursors: Vec<CursorVisual>,
+    pub selections: Vec<SelectionRect>,
+    pub diagnostics: Vec<DiagnosticUnderline>,
+    pub sticky_lines: Vec<StickyLine>,
+    pub minimap_rows: Vec<MinimapRow>,
+}
+```
+
+### Presupuesto de Latencia
+- Sobre un archivo de **100,000 líneas**, `get_viewport_frame()` consulta únicamente ~45–65 líneas visibles en `ropey::Rope` + árbol `tree-sitter` (usando `QueryCursor::set_byte_range`) y completa en **< 2.0 ms** en un solo núcleo ARM64.
+- Para líneas extremadamente largas (archivos JS/JSON minificados de 50k caracteres en 1 línea), Rust recorta el `text` y `spans` al rango horizontal `[first_visual_col - margin .. first_visual_col + max_visual_cols + margin]`, evitando pasar megabytes por FFI al dibujar una sola línea.
+
+---
+
+## 4. Pipeline de Renderizado 144Hz en `EditorSurfaceView.kt`
+
+`EditorSurfaceView` hereda de `android.view.View` alojada dentro de Jetpack Compose mediante `AndroidView`, con aceleración por hardware obligatoria.
+
+### 4.1 Orden Exacto de Capas (`Z-Order` en `onDraw`)
+1. **Capa 1 — Fondo y línea activa:** Fondo `editor.background` + rectángulo de resaltado de la línea de cada cursor (`editor.lineHighlightBackground`).
+2. **Capa 2 — Selecciones y coincidencias de búsqueda:** Rectángulos `SelectionRect` (`editor.selectionBackground`) y matches de `Ctrl+F` (`editor.findMatchHighlightBackground`).
+3. **Capa 3 — Guías de indentación (`Indent Guides`):** Líneas verticales de `1px` en `indent_guides_cols` (`editorIndentGuide.background` / `activeBackground`).
+4. **Capa 4 — Texto estilizado:** Dibujo por runs usando `Canvas.drawTextRun()` (o `drawText(text, start, end, x, y, textPaint)`) iterando `StyledSpan` pre-resueltos en ARGB, sin crear objetos `String` temporales por span.
+5. **Capa 5 — Paréntesis emparejados y subrayados LSP (`DiagnosticUnderline`):** Ondas senoidales pre-calculadas en un `Path` reutilizable de 1 periodo repetido con traslación (cero asignaciones por frame).
+6. **Capa 6 — Cursores:** Barras verticales de `2dp` (`editorCursor.foreground`) en fase con el estado de parpadeo.
+7. **Capa 7 — Sticky Scroll Overlay (opcional):** Encabezados de clase/función fijados arriba con sombra sutil (`editorStickyScroll.background`).
+8. **Capa 8 — Gutter izquierdo (fijo respecto al scroll horizontal):** Fondo del gutter, números de línea alineados a la derecha, barras verticales de Git (`3dp`), chevrons de *Code Folding* y puntos rojos de breakpoints.
+9. **Capa 9 — Minimap derecho (opcional):** Tira de `72dp` renderizada mediante rectángulos de `1x2px` desde `MinimapRow.density_mask` + indicador semitransparente del viewport visible.
+
+### 4.2 Estrategia Cero-Asignación y Caché de Métricas
+- **Pre-alocación:** `textPaint`, `gutterPaint`, `bgPaint`, `cursorPaint`, `squigglePath` y `tmpRect` son propiedades mutables del `View` inicializadas una sola vez.
+- **Métricas O(1) para fuente monoespaciada:** Al cargar `JetBrainsMono` con un `fontSize`, se mide el ancho exacto `charAdvancePx` una sola vez; el ancho de caracteres ASCII se calcula por simple multiplicación (`col * charAdvancePx`), reservando `Paint.measureText()` únicamente si la línea contiene emojis, CJK o scripts complejos (detectado con un flag `has_complex_scripts` en `RenderedLine`).
+
+### 4.3 Máquina de Estados Guiada por Eventos (0% GPU/CPU en Reposo)
+- **No existe ningún `Choreographer.postFrameCallback` continuo.**
+- `EditorSurfaceView` permanece completamente dormido (`0%` uso de GPU y CPU) mientras no haya interacción.
+- Únicas fuentes que disparan `invalidate()`:
+  1. Mutación del documento o movimiento de cursor/selección.
+  2. Scroll físico o animación de inercia `OverScroller` (el callback se auto-detiene en el instante en que `scroller.computeScrollOffset()` devuelve `false`).
+  3. Llegada de un evento asíncrono (diagnósticos LSP, git status, recarga de archivo).
+  4. Parpadeo del cursor (`530 ms` on/off): **solo activo** cuando `hasWindowFocus && isFocused && !isPowerSaveMode && activeSelectionsAreEmpty`. En `onWindowFocusChanged(false)` o `onStop()`, el timer se cancela al instante.
+
+### 4.4 Soft Wrap Opcional (`editor.wordWrap`)
+- `"off"` (por defecto para máxima velocidad en archivos enormes): mapeo 1:1 `line_number == visual_row`.
+- `"on"`: `core-buffer` mantiene una tabla perezosa de saltos visuales (*visual line breaks*) calculada únicamente alrededor del viewport y cacheada por ancho de columnas `wrap_columns`, invalidando solo las líneas editadas.
+
+---
+
+## 5. Arquitectura de Entrada (`InputMode::Desktop` Primero + Hooks `Touch`)
+
+Todo evento físico pasa por la interfaz `EditorInputStrategy`:
+
+```kotlin
+enum class InputMode { DESKTOP, TOUCH, AUTO }
+
+interface EditorInputStrategy {
+    fun onKeyDown(event: KeyEvent): Boolean
+    fun onKeyUp(event: KeyEvent): Boolean
+    fun onGenericMotionEvent(event: MotionEvent): Boolean // Mouse/Trackpad hover & scroll
+    fun onTouchEvent(event: MotionEvent): Boolean         // Clicks/drag o gestos táctiles
+    fun updatePointerIcon(event: MotionEvent): PointerIcon?
+}
+```
+
+### 5.1 `DesktopInputStrategy` (Objetivo Principal — Fase 1)
+1. **Pipeline de Teclado Físico y Acordes VS Code:**
+   - Intercepta primero eventos con `Ctrl`, `Alt` o `Meta` en `KeybindingEngine` antes de llegar al IME.
+   - Soporta **acordes de dos pasos** estilo VS Code (ej. `Ctrl+K` seguido de `Ctrl+S` o `Ctrl+C`, con timeout de `1500 ms` mostrando `"Ctrl+K fue presionado. Esperando la segunda tecla..."` en la Status Bar).
+   - **Teclas muertas en español (`´`, `` ` ``, `^`, `¨`):** Acumula el estado dead-char mediante `KeyCharacterMap.getDeadChar(deadChar, keyCode)` para producir `á, é, í, ó, ú, ü` nativamente con teclado físico español/latinoamericano.
+2. **Pipeline de Ratón y Trackpad (`SOURCE_MOUSE` / `SOURCE_TOUCHPAD`):**
+   - **Punteros nativos:** `PointerIcon.TYPE_TEXT` sobre el área de código, `TYPE_ARROW` sobre gutter/minimap y `TYPE_HAND` sobre enlaces/diagnósticos clicables.
+   - **Hover LSP:** `ACTION_HOVER_MOVE` reinicia un debounce de `300 ms`; al dispararse consulta `hover` en esa posición (`line`, `utf16_col`) sin mover el cursor principal.
+   - **Rueda de desplazamiento:** Scroll vertical suave (`vscroll`), `Shift + Rueda` para scroll horizontal (`hscroll`) y `Ctrl + Rueda` para zoom de fuente (`editor.fontSize`).
+   - **Clics y selección:**
+     - `Left Click`: posiciona cursor principal (colapsa multi-cursor).
+     - `Shift + Click`: extiende selección desde el ancla.
+     - `Alt + Click`: añade/elimina cursor adicional en esa posición.
+     - `Double Click`: selecciona palabra completa (`word_separators` de VS Code).
+     - `Triple Click`: selecciona línea completa incluyendo salto de línea.
+     - `Right Click` (`BUTTON_SECONDARY`): abre el menú contextual estilo VS Code (Ir a definición, Cortar, Copiar, Pegar, Command Palette).
+
+### 5.2 `ValCodeInputConnection` (Puente Mínimo con Android IME)
+- Extiende `BaseInputConnection(view, true)` sin almacenar copia del texto en la JVM:
+  - `commitText(text, newCursorPosition)` → envía `EditorAction::CommitText { text }` a Rust (reemplaza `ComposingRange` si existe).
+  - `setComposingText(text, newCursorPosition)` → actualiza `ComposingRange` dentro de `core-buffer` (subrayado de composición dibujado en Capa 5).
+  - `finishComposingText()` → consolida el rango de composición en Rust.
+  - `deleteSurroundingText(beforeLength, afterLength)` → traduce los `beforeLength`/`afterLength` en `Utf16Col` a borrado seguro por grafemas en Rust.
+  - `getTextBeforeCursor(n, flags)` / `getTextAfterCursor(n, flags)` → consulta únicamente un slice acotado de máximo `n` caracteres (ej. `<= 256` code units UTF-16) directamente al `Document` en Rust.
+
+### 5.3 Hooks Preparados para `TouchInputStrategy` (Fase 4)
+La arquitectura deja listos los contratos sin acoplarlos a Fase 1:
+- `"valcode.inputMode"` en `settings.json` (`"desktop"` por defecto; `"auto"` cambiará según detección de teclado físico en `Configuration.keyboard == KEYBOARD_QWERTY`).
+- Puntos de extensión reservados en `EditorSurfaceView`: capa opcional de *Selection Handles* (gotas arrastrables), callback `onLongPress` para menú flotante, detector `ScaleGestureDetector` para *Pinch-to-Zoom* y visibilidad de `TouchAccessoryBar` (oculta al 100% en modo `DESKTOP`).

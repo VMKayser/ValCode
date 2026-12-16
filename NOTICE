@@ -1,0 +1,39 @@
+THIRD-PARTY NOTICES AND ATTRIBUTIONS
+
+ValCode incorporates or bundles (starting in Phase 0) open-source software,
+fonts, and visual assets from third parties under their respective licenses.
+
+--------------------------------------------------------------------------------
+1. Visual Studio Code Codicons (microsoft/vscode-codicons)
+--------------------------------------------------------------------------------
+Repository: https://github.com/microsoft/vscode-codicons
+- Code and build scripts: MIT License (Copyright (c) Microsoft Corporation)
+- Icon font (`codicon.ttf`) and icon SVG/design assets: Creative Commons
+  Attribution 4.0 International Public License (CC-BY-4.0)
+  License URL: https://creativecommons.org/licenses/by/4.0/
+
+ValCode attributes the `codicon.ttf` icon font and icon set to Microsoft
+Corporation and the vscode-codicons contributors under CC-BY-4.0.
+
+--------------------------------------------------------------------------------
+2. JetBrains Mono (Planned Phase 0 Bundle)
+--------------------------------------------------------------------------------
+Repository: https://github.com/JetBrains/JetBrainsMono
+License: SIL Open Font License 1.1 (OFL-1.1)
+Copyright 2020 The JetBrains Mono Project Authors.
+
+--------------------------------------------------------------------------------
+3. VS Code Architecture & Theme Schema Inspiration
+--------------------------------------------------------------------------------
+Reference: https://github.com/microsoft/vscode (MIT License)
+Certain color token schemas, default keybinding conventions, and workbench
+ergonomics draw inspiration from the open-source MIT-licensed Code - OSS
+codebase without redistributing proprietary Microsoft binaries or extensions.
+
+--------------------------------------------------------------------------------
+4. Trademark Notice
+--------------------------------------------------------------------------------
+ValCode is an independent open-source project and is NOT affiliated with,
+sponsored by, or endorsed by Microsoft Corporation. "Visual Studio Code",
+"VS Code", and the Visual Studio Code logo are registered trademarks of
+Microsoft Corporation.

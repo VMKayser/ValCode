@@ -1,0 +1,265 @@
+# Especificación Bloque C: Motor Universal Multilenguaje (3 Niveles), `settings.json` e Importador `.vsix`
+
+Esta especificación define cómo **ValCode** soporta la gran mayoría de los lenguajes de programación sin hardcodear lógica por lenguaje en la UI, cómo integra **LSP Semantic Tokens**, cómo gestiona el esquema de configuración compatible con VS Code y cómo importa temas, gramáticas e iconos `.vsix` de forma segura y sin Node.js.
+
+---
+
+## 1. Motor Multilenguaje en 3 Niveles
+
+```mermaid
+flowchart TB
+    FileOpen["Archivo abierto (nombre, extensión, shebang, settings.json)"] --> LangDetect["core-languages: Resolver LanguageId"]
+    LangDetect --> Tier1Check{"¿Existe gramática Tree-sitter estática?"}
+    Tier1Check -- "Sí (18+ principales)" --> Tier1["Nivel 1: Tree-sitter Incremental (< 1 ms, Fold, Outline, Indent)"]
+    Tier1Check -- "No" --> Tier2["Nivel 2: syntect pure-Rust regex-fancy (100+ TextMate / .vsix)"]
+    Tier1 --> BaseSpans["Spans Sintácticos Base"]
+    Tier2 --> BaseSpans
+    LangDetect --> LspCheck{"¿LSP configurado e instalado en Termux?"}
+    LspCheck -- "Sí" --> Tier3["Nivel 3: LSP (Completado, Diagnósticos, F12) + Semantic Tokens"]
+    Tier3 --> Merge["SemanticTokensMerger (Superposición sobre Spans Base)"]
+    BaseSpans --> Merge
+    LspCheck -- "No" --> FinalSpans["StyledSpans listos para ViewportFrame"]
+    Merge --> FinalSpans
+```
+
+### Reglas de Detección y Precedencia del Lenguaje
+1. `files.associations` en `settings.json` (máxima prioridad; permite asociar patrones glob como `"*.mdx": "markdown"`).
+2. Selección manual temporal en la Status Bar (sobrescribe la sesión del documento abierto).
+3. Coincidencia exacta de nombre de archivo (`Cargo.toml`, `Dockerfile`, `Makefile`, `CMakeLists.txt`, `.gitignore`).
+4. Extensión de archivo (`.rs`, `.py`, `.ts`, `.tsx`, `.kt`, etc.).
+5. Shebang en primera línea (`#!/usr/bin/env python3`, `#!/bin/bash`, `#!/usr/bin/env node`).
+6. Fallback final: `plaintext`.
+
+---
+
+## 2. Nivel 1 — Tree-sitter Estático (18+ Lenguajes Principales)
+
+En cumplimiento de la política `W^X` de Android (sin descargar ni ejecutar `dlopen()` sobre librerías compartidas externas), los parsers más usados se enlazan estáticamente dentro de `libvalcode_core.so` (~5–7 MB en ARM64):
+
+| Categoría | Lenguajes en Nivel 1 | Capacidades AST Integradas |
+| :--- | :--- | :--- |
+| **Sistemas** | Rust, C, C++, Go, Zig | `highlights.scm`, `folds.scm`, `outline.scm`, `indents.scm` |
+| **Web** | JavaScript, TypeScript, JSX, TSX, HTML, CSS, JSON | Resaltado combinado con inyección (`<script>`/`<style>` en HTML), folding, outline |
+| **Backend / Mobile / Scripting** | Python, Java, Kotlin, C#, PHP, Ruby, Bash | AST incremental completo, breadcrumbs de clase/función, `Ctrl+/` por contexto |
+| **Datos y Documentación** | SQL, YAML, TOML, Markdown | Inyección de bloques de código dentro de Markdown |
+
+### Normalización de Capturas Tree-sitter → Scopes TextMate
+Para que **cualquier tema de VS Code** coloree los lenguajes de Nivel 1 de forma idéntica a VS Code, `core-syntax` traduce las capturas estándar de Tree-sitter a la jerarquía canónica de scopes TextMate:
+
+| Captura Tree-sitter | Scope TextMate Equivalente |
+| :--- | :--- |
+| `@keyword`, `@keyword.control`, `@keyword.return` | `keyword.control` |
+| `@keyword.function`, `@keyword.storage` | `storage.type` / `keyword.declaration` |
+| `@function`, `@function.method` | `entity.name.function` |
+| `@function.call`, `@method.call` | `entity.name.function.call` / `support.function` |
+| `@type`, `@type.builtin` | `entity.name.type` / `support.type` |
+| `@variable.parameter` | `variable.parameter` |
+| `@property`, `@field` | `variable.other.property` |
+| `@constant`, `@constant.builtin` | `constant.language` / `variable.other.constant` |
+| `@string`, `@string.escape` | `string.quoted` / `constant.character.escape` |
+| `@number`, `@float` | `constant.numeric` |
+| `@comment`, `@comment.documentation` | `comment.line` / `comment.block.documentation` |
+| `@operator`, `@punctuation.bracket` | `keyword.operator` / `punctuation.definition` |
+
+---
+
+## 3. Nivel 2 — Motor Dinámico TextMate (`syntect` en Rust Puro)
+
+- **Configuración en `Cargo.toml`:**
+  ```toml
+  syntect = { version = "5.3", default-features = false, features = ["regex-fancy", "parsing", "syntax-highlighting"] }
+  ```
+  El uso de `regex-fancy` elimina la librería C `Oniguruma`, logrando compilación cruzada sin fricciones hacia `aarch64-linux-android` y permitiendo cargar gramáticas en runtime desde disco con cumplimiento estricto de `W^X`.
+- **Cobertura inmediata:** Más de **100 lenguajes adicionales** listos desde el primer día (Dart, Swift, Vue, Svelte, Astro, Lua, Elixir, Erlang, Haskell, Scala, Clojure, R, Julia, LaTeX, GraphQL, Protobuf, Dockerfile, Makefile, Nix, Terraform/HCL, Nginx, SQL variantes, Assembly, etc.).
+- **Estrategia de Checkpoints para Cero Lag:**
+  - `core-syntax` guarda un snapshot `ParseState` de `syntect` cada **128 líneas**.
+  - Al editar la línea $L$, solo se invalida desde el checkpoint inmediatamente anterior a $L$ y se re-tokeniza sincrónicamente únicamente hasta cubrir el viewport visible; el resto del archivo se actualiza de manera asíncrona en background si es necesario.
+- **Ampliación sin recompilar:** El usuario puede importar cualquier archivo `.tmLanguage.json`, `.sublime-syntax` o un paquete de lenguaje `.vsix` para agregar soporte sintáctico a lenguajes de nicho o propietarios al instante.
+
+---
+
+## 4. Nivel 3 — Registro Declarativo `languages.toml`, LSP, Semantic Tokens y RAM Governor
+
+### 4.1 Esquema `assets/languages/languages.toml`
+Toda definición de lenguaje vive en `languages.toml` y puede ampliarse o sobrescribirse desde el `settings.json` del usuario:
+
+```toml
+[[language]]
+id = "rust"
+name = "Rust"
+extensions = ["rs"]
+filenames = []
+highlighter = "tree-sitter:rust"
+comment_line = "//"
+comment_block = ["/*", "*/"]
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "rust-analyzer"
+args = []
+root_markers = ["Cargo.toml"]
+termux_pkg = "rust-analyzer"
+[language.formatter]
+command = "rustfmt"
+args = ["--edition", "2021"]
+[language.dap]
+command = "lldb-dap"
+args = []
+[language.runner]
+command = "cargo"
+args = ["run"]
+
+[[language]]
+id = "python"
+name = "Python"
+extensions = ["py", "pyi", "pyw"]
+shebangs = ["python", "python3"]
+highlighter = "tree-sitter:python"
+comment_line = "#"
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "pyright-langserver"
+args = ["--stdio"]
+root_markers = ["pyproject.toml", "requirements.txt", ".git"]
+termux_install = "npm install -g pyright"
+[language.formatter]
+command = "ruff"
+args = ["format", "-"]
+[language.dap]
+command = "python3"
+args = ["-m", "debugpy.adapter"]
+[language.runner]
+command = "python3"
+args = ["$FILE"]
+
+[[language]]
+id = "typescript"
+name = "TypeScript"
+extensions = ["ts", "mts", "cts"]
+highlighter = "tree-sitter:typescript"
+comment_line = "//"
+comment_block = ["/*", "*/"]
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "typescript-language-server"
+args = ["--stdio"]
+root_markers = ["package.json", "tsconfig.json"]
+termux_install = "npm install -g typescript typescript-language-server"
+```
+
+### 4.2 Catálogo de Presets Multilenguaje Auto-Detectables en Termux
+ValCode ejecuta `proc.which_check` al conectar con Termux para mostrar en el panel **Languages / Extensions** qué servidores ya están disponibles y ofrecer instalación en 1 clic:
+
+| Lenguaje / Stack | Servidor LSP Recomendado | Comando en Termux |
+| :--- | :--- | :--- |
+| TypeScript / JavaScript | `typescript-language-server` | `npm i -g typescript typescript-language-server` |
+| HTML / CSS / JSON / ESLint | `vscode-langservers-extracted` | `npm i -g vscode-langservers-extracted` |
+| Python | `pyright` / `ruff` | `npm i -g pyright` + `pkg install ruff` |
+| Rust | `rust-analyzer` | `pkg install rust rust-analyzer` |
+| C / C++ | `clangd` | `pkg install clang` |
+| Go | `gopls` | `pkg install golang && go install golang.org/x/tools/gopls@latest` |
+| Java | `jdtls` | `pkg install openjdk-21 jdtls` |
+| Kotlin | `kotlin-language-server` | Instalador gestionado en `~/.local/share/valcode/lsp` |
+| PHP | `phpactor` / `intelephense` | `composer global require phpactor/phpactor` o `npm i -g intelephense` |
+| Lua | `lua-language-server` | `pkg install lua-language-server` |
+| Bash / Shell | `bash-language-server` | `npm i -g bash-language-server` |
+| Zig | `zls` | `pkg install zig zls` |
+| Dart | `dart language-server` | SDK Dart en Termux |
+| SQL | `sqls` | `go install github.com/sqls-server/sqls@latest` |
+
+### 4.3 Algoritmo de Superposición de `LSP Semantic Tokens`
+Cuando un servidor LSP responde a `textDocument/semanticTokens/full` (o `range`/`delta`):
+1. `core-lsp` decodifica el arreglo plano de enteros `[deltaLine, deltaStart, length, tokenTypeIdx, tokenModifiersBitmask]` respecto a la `legend` negociada en `initialize`.
+2. Convierte `(line, deltaStart, length)` directamente a coordenadas `Utf16Col` (respetando la regla `R-06` según `positionEncoding` negociado: UTF-16 por defecto o UTF-8 si el servidor soporta UTF-8).
+3. Resuelve el color/estilo consultando `semanticTokenColors` del tema VS Code activo (ej. `variable.readonly` → color de constante; `parameter` → itálica) y mapea el fallback a un scope TextMate equivalente si el tema no define `semanticTokenColors`.
+4. Al construir el `ViewportFrame`, `SemanticTokensMerger` divide o reemplaza únicamente el rango `[start_col..end_col]` sobre los `StyledSpan` base de Tree-sitter/TextMate sin perder el subrayado/fondo de errores o selecciones.
+
+### 4.4 Gobernador de RAM y Batería para Servidores LSP (`LspGovernor`)
+1. **Arranque perezoso:** Ningún LSP se inicia al abrir ValCode; solo arranca cuando se abre el primer documento de su `LanguageId` y un `root_marker` válido.
+2. **Instancia compartida por Workspace:** Todos los archivos `.rs` del mismo proyecto comparten un único proceso `rust-analyzer`.
+3. **Idle Timeout automático:** Si se cierran todas las pestañas de un lenguaje, se inicia un contador (`valcode.lsp.idleTimeoutSeconds`, defecto `300` segundos); al vencer, envía `shutdown` + `exit` al servidor LSP.
+4. **Límite LRU según RAM del dispositivo:** Por defecto permite máximo **`3` servidores LSP simultáneos** en dispositivos de 8 GB RAM (`5` en 12 GB RAM). Al abrir un cuarto lenguaje distinto, el servidor menos usado recientemente sin pestañas visibles se cierra automáticamente para proteger la batería y memoria.
+
+---
+
+## 5. Esquema `settings.json` Compatible con VS Code
+
+ValCode respeta la precedencia estándar de VS Code:
+`Valores por defecto` < `Global (app_files/settings.json)` < `Workspace (<proyecto>/.vscode/settings.json)`.
+
+```json
+{
+  "workbench.colorTheme": "Dark Modern",
+  "workbench.iconTheme": "codicons-default",
+  "workbench.activityBar.location": "side",
+  "workbench.sideBar.location": "left",
+  "workbench.editor.enablePreview": true,
+
+  "editor.fontFamily": "JetBrains Mono",
+  "editor.fontSize": 14,
+  "editor.lineHeight": 1.45,
+  "editor.tabSize": 4,
+  "editor.insertSpaces": true,
+  "editor.wordWrap": "off",
+  "editor.minimap.enabled": true,
+  "editor.stickyScroll.enabled": true,
+  "editor.bracketPairColorization.enabled": true,
+  "editor.semanticHighlighting.enabled": true,
+  "editor.cursorBlinking": "smooth",
+
+  "files.autoSave": "afterDelay",
+  "files.autoSaveDelay": 1000,
+  "files.associations": {
+    "*.conf": "ini"
+  },
+
+  "terminal.integrated.fontSize": 13,
+  "terminal.integrated.defaultProfile.linux": "bash",
+
+  "valcode.inputMode": "desktop",
+  "valcode.lsp.idleTimeoutSeconds": 300,
+  "valcode.lsp.maxConcurrent": 3,
+  "valcode.termux.idleTimeoutSeconds": 300,
+  "valcode.power.pauseBlinkUnfocused": true,
+  "valcode.languages": {}
+}
+```
+
+---
+
+## 6. Importador Seguro `.vsix`, Temas VS Code y `codicon.ttf`
+
+### 6.1 Pipeline de Seguridad para Paquetes `.vsix` (`R-10`)
+Un archivo `.vsix` es un paquete Open Packaging Conventions (`.zip`). `core-syntax::vsix` aplica este filtro estricto antes de extraer una sola entrada a `~/.local/share/valcode/imported/`:
+1. **Validación de contenedor:** Verificar firma mágica ZIP (`PK\x03\x04`) y rechazar archivos mayores a **25 MB** comprimidos.
+2. **Protección contra Zip Bomb y ZIP Slip:**
+   - Límite duro de **500 entradas** y **50 MB** totales descomprimidos en streaming.
+   - Rechazar cualquier ruta relativa que contenga `..`, rutas absolutas o enlaces simbólicos.
+3. **Allowlist estricta de recursos pasivos:**
+   - **Permitido:** `extension/package.json`, `*.json` (temas, gramáticas, icon themes), `*.tmLanguage`, `*.plist`, `*.svg`, `*.ttf`, `*.woff`, `*.woff2`, `*.png`.
+   - **Descartado e ignorado estrictamente:** `*.js`, `*.mjs`, `*.cjs`, `*.ts`, `*.wasm`, `*.node`, ejecutables ELF/PE/Mach-O o scripts shell. Si el `.vsix` solo contiene código sin contribuciones pasivas (`themes`, `grammars`, `iconThemes`), se informa claramente al usuario que esa extensión requiere Node.js y no aporta recursos pasivos importables.
+
+### 6.2 Mapeo de Tokens de Color VS Code → Jetpack Compose (`ValCodeThemeTokens`)
+Todos los paneles del Workbench leen desde una única instancia inmutable `ValCodeThemeTokens` generada en Rust al cargar el tema activo:
+
+| Token VS Code (`colors` JSON) | Uso en ValCode Workbench / Canvas |
+| :--- | :--- |
+| `titleBar.activeBackground` / `activeForeground` | Barra superior (34dp) y Command Center |
+| `activityBar.background` / `foreground` / `activeBorder` | Barra vertical de actividad (48dp) |
+| `sideBar.background` / `foreground` / `border` | Explorador, Búsqueda, Source Control, Debug, Lenguajes |
+| `tab.activeBackground` / `inactiveBackground` / `activeBorderTop` | Pestañas de editores y grupos Split View |
+| `breadcrumb.background` / `foreground` | Barra de ruta estructural bajo las pestañas |
+| `editor.background` / `foreground` / `lineHighlightBackground` | Fondo, texto por defecto y línea activa en `EditorSurfaceView` |
+| `editorLineNumber.foreground` / `activeForeground` | Números de línea en el gutter |
+| `editor.selectionBackground` / `editorCursor.foreground` | Selecciones y cursores en el Canvas |
+| `editorGutter.addedBackground` / `modifiedBackground` / `deletedBackground` | Indicadores Git inline |
+| `panel.background` / `panelTitle.activeBorder` | Panel inferior (`Problems`, `Output`, `Debug Console`, `Terminal`) |
+| `terminal.ansiBlack` .. `terminal.ansiBrightWhite` | Paleta completa de 16 colores de la terminal integrada |
+| `statusBar.background` / `foreground` / `noFolderBackground` | Barra de estado inferior (24dp) |
+| `quickInput.background` / `list.activeSelectionBackground` | Command Palette (`Ctrl+Shift+P`) y Quick Open (`Ctrl+P`) |
+
+### 6.3 Integración de `codicon.ttf` (`CC-BY-4.0`)
+- El archivo `assets/fonts/codicon.ttf` procedente de `microsoft/vscode-codicons` se compila en `res/font/codicon.ttf`.
+- En Kotlin se expone un objeto tipado `Codicons` mapeado directamente al codepoint Unicode oficial de cada icono (ej. `Files = '\uEA7B'`, `Search = '\uEA6D'`, `SourceControl = '\uEA68'`, `DebugAlt = '\uEB91'`, `Extensions = '\uEA6E'`, `Terminal = '\uEA85'`, `SplitHorizontal = '\uEB56'`), garantizando iconos pixel-perfect idénticos a VS Code con atribución explícita en [NOTICE](../../NOTICE).

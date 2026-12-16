@@ -1,0 +1,195 @@
+# Arquitectura del Sistema — ValCode
+
+Este documento define la arquitectura técnica de referencia de **ValCode** (`dev.valcode.ide`), diseñada para ofrecer una experiencia fiel a Visual Studio Code con latencia mínima, máximo ahorro energético y ejecución nativa ARM64 en tablets Android.
+
+---
+
+## 1. Diagrama General del Sistema
+
+```mermaid
+flowchart TB
+    subgraph AndroidApp["App Android (Kotlin + Jetpack Compose, targetSdk 35)"]
+        Workbench["Workbench UI (TitleBar, ActivityBar, Sidebar, Tabs, Split View, Panel, StatusBar)"]
+        Surface["EditorSurfaceView (Canvas 144Hz, InputConnection, EditorInputStrategy)"]
+        TerminalUI["Integrated Terminal Panel (Emulador VT100/ANSI Multi-Tab)"]
+        Adapter["Kotlin RustBridge Adapter (ViewModels, StateFlows, ValCodeThemeTokens)"]
+        Launcher["TermuxLauncher (Intent com.termux.RUN_COMMAND + Setup Wizard)"]
+    end
+
+    subgraph RustCore["Rust Core (libvalcode_core.so vía UniFFI + cargo-ndk)"]
+        FFI["UniFFI Batched Bridge (1 ViewportFrame por frame)"]
+        Buffer["core-buffer (ropey, UndoTree, Multi-cursor, UTF-8 / UTF-16)"]
+        LangReg["core-languages (languages.toml, settings.json, Semantic Tokens)"]
+        Syntax["core-syntax (Tree-sitter 18+ estático, syntect regex-fancy, VSIX loader)"]
+        LSP["core-lsp (Cliente LSP + DAP async en Tokio)"]
+        Search["core-search (grep-searcher, ignore, nucleo fuzzy)"]
+        Git["core-git (gitoxide / gix)"]
+        RPCClient["core-protocol (Multiplexor TCP 127.0.0.1 + Auth Token 256-bit)"]
+    end
+
+    subgraph Termux["Entorno Termux Nativo ARM64 (0% PRoot)"]
+        Agent["valcode-agent (Binario Rust ~3 MB, auto-idle exit)"]
+        PTY["PTY Shells (bash / zsh / fish vía openpty)"]
+        LSPProcs["Servidores LSP y DAP bajo demanda"]
+        FS["Proyectos POSIX en Termux HOME (UFS 4.0 nativo)"]
+    end
+
+    Workbench --> Adapter
+    Surface --> Adapter
+    TerminalUI --> Adapter
+    Adapter --> FFI
+    FFI --> Buffer
+    FFI --> LangReg
+    FFI --> Syntax
+    FFI --> LSP
+    FFI --> Search
+    FFI --> Git
+    LSP --> RPCClient
+    Workbench --> Launcher
+    Launcher -. "Arranque inicial en background" .-> Agent
+    RPCClient <== "TCP Loopback 127.0.0.1 + Bearer Token" ==> Agent
+    Agent --> PTY
+    Agent --> LSPProcs
+    Agent --> FS
+```
+
+---
+
+## 2. Hardware de Referencia y Contexto del SO
+
+ValCode se diseña tomando como línea base la **Xiaomi Pad 7 Pro**, manteniendo compatibilidad general con tablets Android modernas (`arm64-v8a`, Android 13–16):
+
+| Componente | Especificación de Referencia | Impacto en la Arquitectura |
+| :--- | :--- | :--- |
+| **SoC** | Qualcomm Snapdragon 8s Gen 3 (4nm: 1x Cortex-X4 + 4x A720 + 3x A520) | Compilación paralela en Termux y parsing instantáneo en Rust |
+| **Memoria** | 8 GB / 12 GB LPDDR5X | Presupuesto estricto `< 150 MB` base del IDE y LRU para LSPs |
+| **Almacenamiento** | UFS 4.0 (256/512 GB) / UFS 3.1 (128 GB) | Acceso POSIX directo evitando cuellos de botella de SAF |
+| **Pantalla** | 11.2" IPS 3.2K (`3200×2136`), relación `3:2`, hasta `144Hz` | Split View real de 2 editores lado a lado y frame budget `< 6.9 ms` |
+| **SO / Modo** | HyperOS (Android 15/16) con Modo Workstation | Ventanas redimensionables, atajos de teclado físico y gestión agresiva de batería |
+
+---
+
+## 3. Estructura Objetivo del Monorepo
+
+```text
+ValCode/
+├── Cargo.toml                         # Workspace Rust (core + termux-agent)
+├── rust-toolchain.toml                # Toolchain fijado + target aarch64-linux-android
+├── LICENSE                            # Licencia MIT del código fuente
+├── NOTICE                             # Atribución CC-BY-4.0 (vscode-codicons) y avisos legales
+├── README.md
+├── docs/
+│   ├── ARCHITECTURE.md                # Este documento
+│   ├── DESIGN_RULES.md                # Reglas de ingeniería R-01 a R-12
+│   ├── ROADMAP.md                     # Plan por fases (Fase 0 a Fase 4)
+│   └── specs/
+│       ├── 01_termux_agent_protocol.md
+│       ├── 02_editor_surface_viewport.md
+│       └── 03_languages_themes_vsix.md
+├── assets/
+│   ├── fonts/                         # JetBrainsMono-*.ttf + codicon.ttf
+│   ├── themes/                        # dark_modern.json, dark_plus.json, light_modern.json
+│   └── languages/                     # languages.toml (catálogo declarativo y presets LSP)
+├── rust/
+│   └── crates/
+│       ├── core-buffer/               # ropey, undo/redo, multi-cursor, composing, UTF-8/UTF-16
+│       ├── core-languages/            # Registro declarativo de lenguajes y presets LSP/Runners
+│       ├── core-syntax/               # Tree-sitter (18+) + syntect (regex-fancy) + .vsix loader
+│       ├── core-search/               # grep-searcher + ignore + nucleo fuzzy matcher
+│       ├── core-git/                  # Diff en gutter + status/stage/commit con gix
+│       ├── core-lsp/                  # Cliente LSP + Semantic Tokens + DAP async (Tokio)
+│       ├── core-protocol/             # Framing binario multiplexado + Token Auth 256-bit
+│       ├── uniffi-bridge/             # cdylib exportando ViewportFrame y API por lotes a Kotlin
+│       └── termux-agent/              # Binario ejecutable nativo ARM64 (valcode-agent)
+├── android/
+│   ├── settings.gradle.kts
+│   ├── build.gradle.kts               # compileSdk 35, targetSdk 35, ndkVersion "28.2.13676358"
+│   ├── rust-bridge/                   # Módulo Gradle: cargo-ndk + uniffi-bindgen automático
+│   └── app/src/main/
+│       ├── AndroidManifest.xml        # RUN_COMMAND, <queries> com.termux, MANAGE_EXTERNAL_STORAGE
+│       └── kotlin/dev/valcode/ide/
+│           ├── theme/                 # Motor dinámico de tokens VS Code -> Compose
+│           ├── ui/workbench/          # TitleBar, ActivityBar, Sidebars, Tabs, Breadcrumbs, StatusBar
+│           ├── ui/editor/             # EditorSurfaceView, EditorInputStrategy, Desktop/Touch, IME
+│           ├── ui/palette/            # Command Palette (Ctrl+Shift+P) y Quick Open (Ctrl+P)
+│           ├── ui/terminal/           # Panel Terminal (VT100/ANSI) + Problems + Output
+│           ├── bridge/                # Adaptador Kotlin limpio sobre bindings UniFFI
+│           └── termux/                # TermuxLauncher + Setup Wizard + Reconexión automática
+└── .github/workflows/
+    ├── ci.yml                         # cargo test + gradle unit tests + APK debug ARM64
+    └── release.yml                    # APK ARM64 firmado + binario valcode-agent
+```
+
+---
+
+## 4. Por Qué Agente Nativo en Termux en Lugar de PRoot
+
+Debido a que la prioridad es el **máximo rendimiento** y la **distribución open-source en GitHub / F-Droid** (sin restricciones artificiales de Google Play que impiden la interoperabilidad), PRoot queda descartado como backend principal:
+
+| Dimensión | Linux embebido con PRoot | Agente Nativo en Termux (`valcode-agent`) |
+| :--- | :--- | :--- |
+| **Mecanismo de syscalls** | Intercepta cada syscall en espacio de usuario vía `ptrace()` y amplifica 2 cambios de contexto a **4–10** por llamada | Llamadas directas al kernel Linux de Android sobre Bionic libc |
+| **Consumo de RAM extra** | ~5–15 MB por árbol de procesos + 150–400 MB en disco para el rootfs | **~4–8 MB** el daemon Rust (0 MB cuando se cierra ValCode o expira el idle timeout) |
+| **Rendimiento de CPU puro** | ~90% del nativo | **100% nativo ARM64** |
+| **I/O, Git, `cargo`, `npm`, `pip` y LSP** | **2x a 10x más lento** (penalización severa en `stat`/`openat` sobre miles de archivos) | **100% nativo** sobre UFS 4.0 |
+| **Tamaño del APK** | 50–250+ MB | **~18–28 MB** |
+| **Uso sin Termux** | N/A | **Degradación elegante:** edición, Tree-sitter, TextMate, temas `.vsix` y búsqueda local funcionan 100% offline sin Termux |
+
+Toda la interacción con el entorno de ejecución pasa por el trait `RuntimeBackend` en Rust:
+- **`TermuxAgentBackend`** (principal): puente autenticado hacia `valcode-agent`.
+- **`LocalAndroidBackend`** (siempre disponible): edición, resaltado, búsqueda y git en almacenamiento local sin terminal externa.
+- **Extensible a futuro:** `SshRemoteBackend` (programar conectado a un servidor/PC remoto) o `StandaloneTargetSdk28Backend` (sabiendo que Android 15/16 permite instalar `targetSdk >= 24`) sin cambiar una sola línea de UI o del editor.
+
+---
+
+## 5. Modelo de Hilos y Concurrencia
+
+La separación estricta de responsabilidades entre hilos evita micro-tirones a 144Hz y bloqueos ANR:
+
+1. **Hilo UI de Android (`MainLooper`):**
+   - Solo ejecuta composición de Jetpack Compose, despacho de eventos de entrada (`KeyEvent`/`MotionEvent`) y `EditorSurfaceView.onDraw()`.
+   - Nunca realiza I/O de disco, red, parseo de JSON/VSIX ni espera respuestas asíncronas de LSP o Termux.
+   - Adquiere únicamente el snapshot `ViewportFrame` (lectura rápida sincronizada `< 2 ms`).
+2. **Runtime Tokio en Rust (`valcode-rt`):**
+   - Hilos worker dedicados para: I/O multiplexado TCP con `valcode-agent`, máquina de estados LSP/DAP, indexación de archivos y búsqueda con `grep-searcher`, operaciones `gix` y parseo asíncrono de fallback TextMate en archivos grandes.
+   - Notifica cambios de estado a Kotlin mediante callbacks UniFFI despachados hacia `MutableSharedFlow` / `MutableStateFlow` en `Dispatchers.Default`.
+3. **Disciplina de Locks:**
+   - El `Document` activo mantiene la mutación directa en memoria inmediata para no introducir latencia al escribir; el lock del buffer nunca se retiene mientras se esperan operaciones de red o disco.
+
+---
+
+## 6. Modos de Interacción (`InputMode`)
+
+ValCode separa el renderizado del procesamiento de entrada mediante la interfaz `EditorInputStrategy`:
+
+- **`InputMode::Desktop` (Prioridad absoluta desde Fase 1):**
+  - Diseñado para tablet acoplada a **teclado físico + ratón o trackpad** (Xiaomi Pad 7 Pro Keyboard).
+  - Acordes de teclado VS Code (incluyendo secuencias de 2 pasos como `Ctrl+K Ctrl+S`), teclas muertas de teclado físico en español (`á, é, í, ó, ú, ñ`), puntero de ratón dinámico (`PointerIcon`), hover LSP, scroll vertical/horizontal/zoom con rueda, selección por arrastre/doble/triple clic, `Alt+Click` multi-cursor y menú contextual con clic derecho.
+- **`InputMode::Touch` (Opción futura planificada desde la arquitectura):**
+  - Los puntos de extensión (`TouchSelectionHandles`, `LongPress`, `PinchZoom`, `TouchAccessoryBar`) quedan aislados en `TouchInputStrategy`, conmutable mediante `"valcode.inputMode": "desktop" | "touch" | "auto"`, sin contaminar la ergonomía ni el espacio en pantalla del modo escritorio.
+
+---
+
+## 7. Almacenamiento en Android y Cumplimiento `W^X`
+
+1. **Política `W^X` (Android 10+ / `targetSdk 35`):**
+   - Android prohíbe `execve()` o carga dinámica de binarios escribibles desde el directorio de datos de la app.
+   - Por ello, ValCode **nunca descarga ni carga `.so` en tiempo de ejecución (`dlopen`)**:
+     - Nivel 1 (`Tree-sitter`): enlazado estáticamente dentro de `libvalcode_core.so`.
+     - Nivel 2 (`syntect` + `regex-fancy`): archivos de datos `.tmLanguage.json` / `.sublime-syntax` en Rust puro.
+     - Nivel 3 (LSP/compiladores): ejecutados nativamente dentro del contexto permitido de Termux vía `valcode-agent`.
+2. **Acceso Rápido al Sistema de Archivos (Evitando cuellos de SAF):**
+   - **Proyectos en Termux (`$HOME`):** Leídos, buscados y observados directamente por `valcode-agent` sobre POSIX nativo (velocidad UFS 4.0 real, sin copias ni SAF).
+   - **Proyectos en almacenamiento compartido (`/sdcard/...`):** Al distribuirse en GitHub / F-Droid, ValCode solicita `MANAGE_EXTERNAL_STORAGE` para acceso POSIX directo desde Rust, manteniendo SAF como respaldo opcional si el usuario prefiere no otorgar dicho permiso.
+
+---
+
+## 8. Presupuesto de RAM, Latencia y Batería
+
+| Métrica | Objetivo Máximo | Estrategia Principal |
+| :--- | :--- | :--- |
+| **RAM base del IDE (sin LSP)** | **< 150 MB PSS** | Compose + Canvas (`60–100 MB`), Rust Core (`20–45 MB`), `valcode-agent` (`4–8 MB`); cero copia del texto en la JVM |
+| **Generación de `ViewportFrame` (100k líneas)** | **< 2 ms** | `ropey::Rope` ($O(\log N)$) + `tree-sitter` incremental + consulta estricta al rango visible |
+| **Tiempo de `onDraw()` en 3.2K @ 144Hz** | **< 4 ms** (límite 6.9 ms) | Una sola llamada FFI por frame + cero asignaciones de objetos en `onDraw()` |
+| **Consumo CPU/GPU en reposo** | **0%** | Renderizado 100% guiado por eventos (sin loop de juego), pausa de parpadeo de cursor sin foco |
+| **Consumo en segundo plano (HyperOS)** | **~0% / 0 MB extra** | Pausa de watchers en `onStop()`, heartbeat suspendido y auto-cierre por inactividad de LSPs y `valcode-agent` |

@@ -1,0 +1,28 @@
+# Rust build outputs (Cargo.lock is intentionally tracked for reproducible builds)
+/target/
+**/*.rs.bk
+
+# Android / Gradle
+android/.gradle/
+android/build/
+android/*/build/
+android/local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+android/rust-bridge/src/main/jniLibs/
+android/rust-bridge/src/main/kotlin/uniffi/
+
+# Editors / IDEs / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*.tmp
+*.log
