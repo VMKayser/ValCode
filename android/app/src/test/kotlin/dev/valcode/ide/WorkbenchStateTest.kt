@@ -7,7 +7,14 @@ import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
+import dev.valcode.ide.bridge.CoreGitStatus
+import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
+import dev.valcode.ide.bridge.CoreLspCompletionItem
+import dev.valcode.ide.bridge.CoreLspDiagnostic
+import dev.valcode.ide.bridge.CoreLspHover
+import dev.valcode.ide.bridge.CoreLspLocation
+import dev.valcode.ide.bridge.CoreLspServerStatus
 import dev.valcode.ide.bridge.CorePtyOutputChunk
 import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
@@ -17,10 +24,16 @@ import dev.valcode.ide.bridge.CoreTheme
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
 import dev.valcode.ide.bridge.CoreVsixImportSummary
+import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
+import dev.valcode.ide.bridge.CoreWorkspaceSearchHit
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.marketplace.MarketplaceExtension
+import dev.valcode.ide.termux.AnsiTerminalBuffer
+import dev.valcode.ide.theme.ValCodeThemeTokens
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
+import dev.valcode.ide.ui.workbench.ExtensionsSubTab
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import org.junit.Assert.assertEquals
@@ -82,6 +95,16 @@ class WorkbenchStateTest {
         override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary {
             themes.add("Cat Demo")
             return CoreVsixImportSummary("Cat Demo", listOf("Cat Demo"), emptyList(), 1)
+        }
+
+        private val installedExts = mutableListOf<CoreInstalledExtension>()
+
+        override fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension> =
+            installedExts.toList()
+
+        override fun uninstallExtension(storageDir: String, slug: String): List<CoreInstalledExtension> {
+            installedExts.removeAll { it.slug == slug }
+            return installedExts.toList()
         }
 
         override fun listLanguages() = listOf(
@@ -218,6 +241,59 @@ class WorkbenchStateTest {
         override fun ptyPollOutput(channelId: Int): CorePtyOutputChunk =
             CorePtyOutputChunk(ByteArray(0), closed = false, exitCode = null)
         override fun ptyClose(channelId: Int) {}
+
+        override fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta {
+            val cur = docs[docId]!!
+            val updated = cur.copy(languageId = languageId)
+            docs[docId] = updated
+            return updated
+        }
+
+        override fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long = 5L
+        override fun termuxCreateFile(remotePath: String) {}
+        override fun termuxCreateDir(remotePath: String) {}
+        override fun termuxRenamePath(from: String, to: String) {}
+        override fun termuxDeletePath(remotePath: String, recursive: Boolean) {}
+
+        override fun workspaceSearch(
+            root: String,
+            query: String,
+            caseSensitive: Boolean,
+            maxResults: Int,
+            useTermux: Boolean,
+        ): List<CoreWorkspaceSearchFile> = listOf(
+            CoreWorkspaceSearchFile(
+                path = "$root/main.rs",
+                relativePath = "main.rs",
+                matches = listOf(CoreWorkspaceSearchHit(3, "fn main() {}")),
+            ),
+        )
+
+        override fun gitStatus(workspaceRoot: String) = CoreGitStatus(
+            isRepo = true,
+            branch = "develop",
+            ahead = 1,
+            behind = 0,
+            staged = emptyList(),
+            unstaged = emptyList(),
+            untracked = emptyList(),
+        )
+
+        override fun gitStage(workspaceRoot: String, relPath: String) {}
+        override fun gitUnstage(workspaceRoot: String, relPath: String) {}
+        override fun gitDiscard(workspaceRoot: String, relPath: String) {}
+        override fun gitCommit(workspaceRoot: String, message: String) = "[develop abc1234] $message"
+        override fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String) = 0
+        override fun lspSyncDocument(docId: Long, workspaceRoot: String) = true
+        override fun lspCloseDocument(docId: Long) {}
+        override fun lspGetDiagnostics(): List<CoreLspDiagnostic> = emptyList()
+        override fun lspCompletion(docId: Long, line: Int, colUtf16: Int): List<CoreLspCompletionItem> = emptyList()
+        override fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover? = null
+        override fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation? = null
+        override fun lspFormatDocument(docId: Long) = 0
+        override fun lspActiveServers(): List<CoreLspServerStatus> = emptyList()
+        override fun lspEvictIdle(maxIdleSecs: Long) {}
+        override fun lspShutdownAll() {}
     }
 
     @Test
@@ -297,5 +373,77 @@ class WorkbenchStateTest {
         val disconnected = controller.onAgentDisconnected(openedRemote)
         assertFalse(disconnected.agentStatus.connected)
         assertNull(disconnected.ptyChannelId)
+    }
+
+    @Test
+    fun phase3_language_switcher_search_git_lsp_and_multi_terminal_work() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val s0 = controller.initialState("/ws", null)
+
+        val switched = controller.setActiveDocumentLanguage(s0, "python")
+        assertEquals("python", switched.activeTab()?.languageId)
+
+        val jumped = controller.jumpToFileLocation(switched, "/ws/app.py", 4, 2)
+        assertEquals("app.py", jumped.activeTab()?.title)
+        assertEquals(5, jumped.cursorLine)
+        assertEquals(3, jumped.cursorCol)
+
+        val hits = fake.workspaceSearch("/ws", "main", false, 50, false)
+        val searched = controller.updateSearchState(jumped, query = "main", results = hits)
+        assertEquals(1, searched.searchResults.size)
+
+        val gitUpdated = controller.updateGitStatus(searched, fake.gitStatus("/ws"))
+        assertTrue(gitUpdated.gitStatus.isRepo)
+        assertEquals("develop", gitUpdated.gitStatus.branch)
+
+        val status = fake.termuxConnectAgent(49100, "a".repeat(64))
+        val connected = controller.onAgentConnected(gitUpdated, status, ptyChannelId = 1)
+        val addedTab = controller.addTerminalTab(connected, channelId = 2)
+        assertEquals(2, addedTab.terminalTabs.size)
+        assertEquals(2, addedTab.ptyChannelId)
+
+        val selectedFirst = controller.selectTerminalTab(addedTab, 1, AnsiTerminalBuffer().snapshot())
+        assertEquals(1, selectedFirst.ptyChannelId)
+
+        val exited = controller.markTerminalTabExited(selectedFirst, 1, 0)
+        assertEquals(0, exited.ptyExitCode)
+
+        val removed = controller.removeTerminalTab(exited, 1)
+        assertEquals(1, removed.terminalTabs.size)
+        assertEquals(2, removed.ptyChannelId)
+
+        val remoteWs = controller.openTermuxWorkspace(removed)
+        val remoteCreated = controller.createWorkspaceEntry(remoteWs, remoteWs.workspaceRoot, "new.py", false)
+        assertEquals("new.py", remoteCreated.activeTab()?.title)
+
+        val tabUpdated = controller.selectExtensionsSubTab(remoteCreated, ExtensionsSubTab.INSTALLED)
+        assertEquals(ExtensionsSubTab.INSTALLED, tabUpdated.extensionsSubTab)
+        val storeUpdated = controller.updateMarketplaceState(
+            tabUpdated,
+            query = "dracula",
+            category = "Themes",
+            loading = false,
+            results = listOf(
+                MarketplaceExtension(
+                    id = "dracula-theme.theme-dracula",
+                    namespace = "dracula-theme",
+                    name = "theme-dracula",
+                    displayName = "Dracula Official",
+                    description = "Theme",
+                    version = "2.25.1",
+                    downloadCount = 8000000L,
+                    averageRating = 4.9,
+                    verified = true,
+                    downloadUrl = "https://open-vsx.org/api/a/b/c.vsix",
+                ),
+            ),
+        )
+        assertEquals(1, storeUpdated.marketplaceResults.size)
+        val withInstalled = controller.updateInstalledExtensions(
+            storeUpdated,
+            listOf(CoreInstalledExtension("dracula_official", "Dracula Official", "2.25.1", listOf("Dracula"), emptyList())),
+        )
+        assertEquals(1, withInstalled.installedExtensions.size)
     }
 }

@@ -6,9 +6,16 @@ import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
+import dev.valcode.ide.bridge.CoreGitStatus
+import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
+import dev.valcode.ide.bridge.CoreLspCompletionItem
+import dev.valcode.ide.bridge.CoreLspDiagnostic
+import dev.valcode.ide.bridge.CoreLspServerStatus
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
+import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.marketplace.MarketplaceExtension
 import dev.valcode.ide.termux.AnsiTerminalBuffer
 import dev.valcode.ide.termux.TerminalSnapshot
 import dev.valcode.ide.termux.TermuxEnvironmentCheck
@@ -21,8 +28,14 @@ enum class ActivitySection(val title: String) {
     SEARCH("SEARCH"),
     SOURCE_CONTROL("SOURCE CONTROL"),
     RUN_DEBUG("RUN AND DEBUG"),
-    LANGUAGES("LANGUAGES"),
+    LANGUAGES("EXTENSIONS"),
     SETTINGS("SETTINGS"),
+}
+
+enum class ExtensionsSubTab(val label: String) {
+    MARKETPLACE("Tienda"),
+    INSTALLED("Instaladas"),
+    LSPS("LSPs"),
 }
 
 enum class BottomPanelTab(val label: String) {
@@ -62,10 +75,19 @@ data class FileTreeNode(
     val isExpanded: Boolean,
 )
 
+data class TerminalTabState(
+    val channelId: Int,
+    val label: String,
+    val exitCode: Int? = null,
+)
+
 sealed interface WorkbenchOverlay {
     data object None : WorkbenchOverlay
     data class QuickOpen(val query: String, val results: List<CoreQuickOpenMatch>) : WorkbenchOverlay
     data class CommandPalette(val query: String) : WorkbenchOverlay
+    data class LanguagePicker(val query: String) : WorkbenchOverlay
+    data class CompletionPopup(val items: List<CoreLspCompletionItem>) : WorkbenchOverlay
+    data class HoverCard(val markdown: String) : WorkbenchOverlay
     data class ContextMenu(val xPx: Float, val yPx: Float) : WorkbenchOverlay
     data class NewEntryDialog(val isDir: Boolean, val parentDir: String) : WorkbenchOverlay
 }
@@ -98,7 +120,25 @@ data class WorkbenchUiState(
     val termuxSetupCommand: String? = null,
     val ptyChannelId: Int? = null,
     val ptyExitCode: Int? = null,
+    val terminalTabs: List<TerminalTabState> = emptyList(),
     val terminalSnapshot: TerminalSnapshot = AnsiTerminalBuffer().snapshot(),
+    val searchQuery: String = "",
+    val searchCaseSensitive: Boolean = false,
+    val isSearching: Boolean = false,
+    val searchResults: List<CoreWorkspaceSearchFile> = emptyList(),
+    val gitStatus: CoreGitStatus = CoreGitStatus.EMPTY,
+    val gitCommitMessage: String = "",
+    val isGitBusy: Boolean = false,
+    val diagnostics: List<CoreLspDiagnostic> = emptyList(),
+    val lspServers: List<CoreLspServerStatus> = emptyList(),
+    val detectedToolPaths: Map<String, String?> = emptyMap(),
+    val extensionsSubTab: ExtensionsSubTab = ExtensionsSubTab.MARKETPLACE,
+    val marketplaceQuery: String = "",
+    val marketplaceCategory: String? = null,
+    val marketplaceResults: List<MarketplaceExtension> = emptyList(),
+    val isLoadingMarketplace: Boolean = false,
+    val installingExtensionId: String? = null,
+    val installedExtensions: List<CoreInstalledExtension> = emptyList(),
     val primaryPane: EditorPaneState = EditorPaneState(paneId = 1),
     val secondaryPane: EditorPaneState? = null,
     val focusedPaneId: Int = 1,
@@ -336,6 +376,18 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 }
                 next
             }
+            KeyCommand.GLOBAL_SEARCH -> state.copy(
+                activeActivity = ActivitySection.SEARCH,
+                isSidebarVisible = true,
+                overlay = WorkbenchOverlay.None,
+            )
+            KeyCommand.CHANGE_LANGUAGE_MODE -> state.copy(
+                overlay = WorkbenchOverlay.LanguagePicker(""),
+            )
+            KeyCommand.TRIGGER_COMPLETION,
+            KeyCommand.GOTO_DEFINITION,
+            KeyCommand.SHOW_HOVER,
+            KeyCommand.FORMAT_DOCUMENT -> state
         }
     }
 
@@ -405,9 +457,14 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         if (clean.isEmpty() || clean.contains("..")) {
             return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Nombre inválido")
         }
-        val target = "$parentDir/$clean"
+        val target = "${parentDir.trimEnd('/')}/$clean"
         runCatching {
-            if (isDir) coreClient.createDir(target) else coreClient.createFile(target)
+            val remote = state.isTermuxWorkspace || target.startsWith("/data/data/com.termux/")
+            if (remote) {
+                if (isDir) coreClient.termuxCreateDir(target) else coreClient.termuxCreateFile(target)
+            } else {
+                if (isDir) coreClient.createDir(target) else coreClient.createFile(target)
+            }
         }.onFailure { err ->
             return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Error: ${err.message}")
         }
@@ -568,16 +625,24 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         state: WorkbenchUiState,
         status: CoreAgentStatus,
         ptyChannelId: Int?,
-    ): WorkbenchUiState = state.copy(
-        agentStatus = status,
-        isConnectingAgent = false,
-        termuxSetupCommand = null,
-        ptyChannelId = ptyChannelId,
-        ptyExitCode = null,
-        isPanelVisible = true,
-        activePanelTab = BottomPanelTab.TERMINAL,
-        statusMessage = "Termux ARM64 conectado (PID ${status.pid}, ${status.lastRttMs} ms)",
-    )
+    ): WorkbenchUiState {
+        val tabs = if (ptyChannelId != null) {
+            listOf(TerminalTabState(channelId = ptyChannelId, label = "bash #1"))
+        } else {
+            emptyList()
+        }
+        return state.copy(
+            agentStatus = status,
+            isConnectingAgent = false,
+            termuxSetupCommand = null,
+            ptyChannelId = ptyChannelId,
+            ptyExitCode = null,
+            terminalTabs = tabs,
+            isPanelVisible = true,
+            activePanelTab = BottomPanelTab.TERMINAL,
+            statusMessage = "Termux ARM64 conectado (PID ${status.pid}, ${status.lastRttMs} ms)",
+        )
+    }
 
     fun onAgentDisconnected(
         state: WorkbenchUiState,
@@ -587,6 +652,9 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         isConnectingAgent = false,
         ptyChannelId = null,
         ptyExitCode = null,
+        terminalTabs = emptyList(),
+        lspServers = emptyList(),
+        diagnostics = emptyList(),
         statusMessage = reason ?: "Desconectado de valcode-agent",
     )
 
@@ -599,10 +667,183 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         ptyExitCode = exitCode,
     )
 
+    fun addTerminalTab(state: WorkbenchUiState, channelId: Int): WorkbenchUiState {
+        val num = state.terminalTabs.size + 1
+        val tab = TerminalTabState(channelId = channelId, label = "bash #$num")
+        return state.copy(
+            terminalTabs = state.terminalTabs + tab,
+            ptyChannelId = channelId,
+            ptyExitCode = null,
+            isPanelVisible = true,
+            activePanelTab = BottomPanelTab.TERMINAL,
+        )
+    }
+
+    fun selectTerminalTab(
+        state: WorkbenchUiState,
+        channelId: Int,
+        snapshot: TerminalSnapshot,
+    ): WorkbenchUiState {
+        val tab = state.terminalTabs.find { it.channelId == channelId } ?: return state
+        return state.copy(
+            ptyChannelId = tab.channelId,
+            ptyExitCode = tab.exitCode,
+            terminalSnapshot = snapshot,
+        )
+    }
+
+    fun markTerminalTabExited(
+        state: WorkbenchUiState,
+        channelId: Int,
+        exitCode: Int,
+    ): WorkbenchUiState {
+        val updated = state.terminalTabs.map {
+            if (it.channelId == channelId) it.copy(exitCode = exitCode) else it
+        }
+        return state.copy(
+            terminalTabs = updated,
+            ptyExitCode = if (state.ptyChannelId == channelId) exitCode else state.ptyExitCode,
+        )
+    }
+
+    fun removeTerminalTab(state: WorkbenchUiState, channelId: Int): WorkbenchUiState {
+        val remaining = state.terminalTabs.filterNot { it.channelId == channelId }
+        val nextActive = if (state.ptyChannelId == channelId) remaining.lastOrNull() else remaining.find { it.channelId == state.ptyChannelId }
+        return state.copy(
+            terminalTabs = remaining,
+            ptyChannelId = nextActive?.channelId,
+            ptyExitCode = nextActive?.exitCode,
+        )
+    }
+
     fun updateTerminalSnapshot(
         state: WorkbenchUiState,
         snapshot: TerminalSnapshot,
     ): WorkbenchUiState = state.copy(terminalSnapshot = snapshot)
+
+    fun setActiveDocumentLanguage(state: WorkbenchUiState, languageId: String): WorkbenchUiState {
+        val docId = state.activeTab()?.docId ?: return state.copy(overlay = WorkbenchOverlay.None)
+        val meta = runCatching { coreClient.setDocumentLanguage(docId, languageId) }.getOrElse { err ->
+            return state.copy(
+                overlay = WorkbenchOverlay.None,
+                statusMessage = "Error cambiando lenguaje: ${err.message}",
+            )
+        }
+        return syncMetaAcrossPanes(state, meta).copy(
+            overlay = WorkbenchOverlay.None,
+            mutationTick = state.mutationTick + 1,
+            statusMessage = "Lenguaje cambiado a ${meta.languageId}",
+        )
+    }
+
+    fun jumpToFileLocation(
+        state: WorkbenchUiState,
+        path: String,
+        line0Based: Int,
+        colUtf16: Int = 0,
+    ): WorkbenchUiState {
+        val opened = if (state.activeTab()?.path == path) {
+            state
+        } else {
+            openFile(state, path)
+        }
+        val docId = opened.activeTab()?.docId ?: return opened
+        runCatching { coreClient.jumpToLocation(docId, line0Based, colUtf16) }
+        return opened.copy(
+            cursorLine = line0Based + 1,
+            cursorCol = colUtf16 + 1,
+            mutationTick = opened.mutationTick + 1,
+            overlay = WorkbenchOverlay.None,
+        )
+    }
+
+    fun deleteWorkspaceEntry(
+        state: WorkbenchUiState,
+        path: String,
+        isDir: Boolean,
+    ): WorkbenchUiState {
+        runCatching {
+            val remote = state.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")
+            if (remote) {
+                coreClient.termuxDeletePath(path, recursive = isDir)
+            } else {
+                coreClient.deletePath(path)
+            }
+        }.onFailure { err ->
+            return state.copy(statusMessage = "Error eliminando: ${err.message}")
+        }
+        return state.copy(
+            fileTree = buildFileTree(state.workspaceRoot, state.expandedDirs, useTermux = state.isTermuxWorkspace),
+            statusMessage = "Eliminado ${path.substringAfterLast('/')}",
+        )
+    }
+
+    fun updateSearchState(
+        state: WorkbenchUiState,
+        query: String = state.searchQuery,
+        caseSensitive: Boolean = state.searchCaseSensitive,
+        searching: Boolean = state.isSearching,
+        results: List<CoreWorkspaceSearchFile> = state.searchResults,
+    ): WorkbenchUiState = state.copy(
+        searchQuery = query,
+        searchCaseSensitive = caseSensitive,
+        isSearching = searching,
+        searchResults = results,
+    )
+
+    fun updateGitStatus(
+        state: WorkbenchUiState,
+        status: CoreGitStatus,
+        busy: Boolean = false,
+    ): WorkbenchUiState = state.copy(gitStatus = status, isGitBusy = busy)
+
+    fun updateGitCommitMessage(state: WorkbenchUiState, msg: String): WorkbenchUiState =
+        state.copy(gitCommitMessage = msg)
+
+    fun setGitBusy(state: WorkbenchUiState, busy: Boolean): WorkbenchUiState =
+        state.copy(isGitBusy = busy)
+
+    fun updateLspState(
+        state: WorkbenchUiState,
+        diagnostics: List<CoreLspDiagnostic>,
+        servers: List<CoreLspServerStatus>,
+    ): WorkbenchUiState = state.copy(
+        diagnostics = diagnostics,
+        lspServers = servers,
+        mutationTick = state.mutationTick + 1,
+    )
+
+    fun updateDetectedTools(
+        state: WorkbenchUiState,
+        toolPaths: Map<String, String?>,
+    ): WorkbenchUiState = state.copy(detectedToolPaths = toolPaths)
+
+    fun selectExtensionsSubTab(state: WorkbenchUiState, tab: ExtensionsSubTab): WorkbenchUiState =
+        state.copy(extensionsSubTab = tab)
+
+    fun updateMarketplaceState(
+        state: WorkbenchUiState,
+        query: String = state.marketplaceQuery,
+        category: String? = state.marketplaceCategory,
+        loading: Boolean = state.isLoadingMarketplace,
+        results: List<MarketplaceExtension> = state.marketplaceResults,
+    ): WorkbenchUiState = state.copy(
+        marketplaceQuery = query,
+        marketplaceCategory = category,
+        isLoadingMarketplace = loading,
+        marketplaceResults = results,
+    )
+
+    fun setInstallingExtension(state: WorkbenchUiState, extId: String?): WorkbenchUiState =
+        state.copy(installingExtensionId = extId)
+
+    fun updateInstalledExtensions(
+        state: WorkbenchUiState,
+        installed: List<CoreInstalledExtension>,
+    ): WorkbenchUiState = state.copy(
+        installedExtensions = installed,
+        themesList = coreClient.listThemes(),
+    )
 
     private fun mutateDoc(
         state: WorkbenchUiState,

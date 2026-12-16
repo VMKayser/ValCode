@@ -3,13 +3,22 @@ package dev.valcode.ide.bridge
 import dev.valcode.ide.rust.AgentStatusDto
 import dev.valcode.ide.rust.BufferProbeResult
 import dev.valcode.ide.rust.CursorVisual
+import dev.valcode.ide.rust.DiagnosticSpanDto
 import dev.valcode.ide.rust.DirEntry
 import dev.valcode.ide.rust.DocumentMeta
 import dev.valcode.ide.rust.EditorAction
 import dev.valcode.ide.rust.EditorSettingsDto
 import dev.valcode.ide.rust.EngineInfo
 import dev.valcode.ide.rust.FindMatchRect
+import dev.valcode.ide.rust.GitFileChangeDto
+import dev.valcode.ide.rust.GitStatusDto
+import dev.valcode.ide.rust.InstalledExtensionDto
 import dev.valcode.ide.rust.LanguageSummary
+import dev.valcode.ide.rust.LspCompletionItemDto
+import dev.valcode.ide.rust.LspDiagnosticDto
+import dev.valcode.ide.rust.LspHoverDto
+import dev.valcode.ide.rust.LspLocationDto
+import dev.valcode.ide.rust.LspServerStatusDto
 import dev.valcode.ide.rust.MinimapRow
 import dev.valcode.ide.rust.MoveDir
 import dev.valcode.ide.rust.PtyOutputChunkDto
@@ -25,6 +34,8 @@ import dev.valcode.ide.rust.ValCodeEngine
 import dev.valcode.ide.rust.ViewportFrame
 import dev.valcode.ide.rust.ViewportQuery
 import dev.valcode.ide.rust.VsixImportSummary
+import dev.valcode.ide.rust.WorkspaceSearchFileDto
+import dev.valcode.ide.rust.WorkspaceSearchHitDto
 
 data class CoreEngineInfo(
     val coreVersion: String,
@@ -40,6 +51,7 @@ data class CoreLanguage(
     val tier: String,
     val primaryExtension: String,
     val lspCommand: String?,
+    val termuxInstall: String? = null,
 )
 
 data class CoreBufferProbe(
@@ -116,6 +128,13 @@ data class CoreMinimapRow(
     val marker: Int,
 )
 
+data class CoreDiagnosticSpan(
+    val line: Int,
+    val startColUtf16: Int,
+    val endColUtf16: Int,
+    val severity: Int,
+)
+
 data class CoreViewportFrame(
     val docVersion: Long,
     val totalLines: Int,
@@ -128,7 +147,84 @@ data class CoreViewportFrame(
     val selections: List<CoreSelectionRect>,
     val findMatches: List<CoreFindMatchRect>,
     val minimapRows: List<CoreMinimapRow>,
+    val diagnostics: List<CoreDiagnosticSpan> = emptyList(),
 )
+
+data class CoreLspDiagnostic(
+    val path: String,
+    val line: Int,
+    val startColUtf16: Int,
+    val endLine: Int,
+    val endColUtf16: Int,
+    val severity: Int,
+    val message: String,
+    val source: String?,
+)
+
+data class CoreLspCompletionItem(
+    val label: String,
+    val detail: String?,
+    val insertText: String,
+    val kind: Int,
+    val documentation: String?,
+)
+
+data class CoreLspHover(
+    val markdown: String,
+)
+
+data class CoreLspLocation(
+    val path: String,
+    val line: Int,
+    val colUtf16: Int,
+)
+
+data class CoreLspServerStatus(
+    val languageId: String,
+    val command: String,
+    val rootPath: String,
+    val running: Boolean,
+    val diagnosticCount: Int,
+)
+
+data class CoreWorkspaceSearchHit(
+    val lineNumber: Int,
+    val lineText: String,
+)
+
+data class CoreWorkspaceSearchFile(
+    val path: String,
+    val relativePath: String,
+    val matches: List<CoreWorkspaceSearchHit>,
+)
+
+data class CoreGitFileChange(
+    val relPath: String,
+    val fullPath: String,
+    val statusCode: String,
+)
+
+data class CoreInstalledExtension(
+    val slug: String,
+    val name: String,
+    val version: String,
+    val themes: List<String>,
+    val grammars: List<String>,
+)
+
+data class CoreGitStatus(
+    val isRepo: Boolean,
+    val branch: String,
+    val ahead: Int,
+    val behind: Int,
+    val staged: List<CoreGitFileChange>,
+    val unstaged: List<CoreGitFileChange>,
+    val untracked: List<CoreGitFileChange>,
+) {
+    companion object {
+        val EMPTY = CoreGitStatus(false, "", 0, 0, emptyList(), emptyList(), emptyList())
+    }
+}
 
 enum class CoreMoveDir {
     LEFT, RIGHT, UP, DOWN, LINE_START, LINE_END, DOC_START, DOC_END, PAGE_UP, PAGE_DOWN,
@@ -318,6 +414,8 @@ interface ValCodeCoreClient {
     fun listThemes(): List<String>
     fun setTheme(name: String): CoreTheme
     fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary
+    fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension>
+    fun uninstallExtension(storageDir: String, slug: String): List<CoreInstalledExtension>
     fun listLanguages(): List<CoreLanguage>
     fun detectLanguage(filename: String, firstLine: String? = null): String
     fun probeBuffer(sampleText: String): CoreBufferProbe
@@ -369,6 +467,40 @@ interface ValCodeCoreClient {
     fun ptySignal(channelId: Int, signal: Int)
     fun ptyPollOutput(channelId: Int): CorePtyOutputChunk
     fun ptyClose(channelId: Int)
+
+    fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta
+    fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long
+
+    fun termuxCreateFile(remotePath: String)
+    fun termuxCreateDir(remotePath: String)
+    fun termuxRenamePath(from: String, to: String)
+    fun termuxDeletePath(remotePath: String, recursive: Boolean)
+
+    fun workspaceSearch(
+        root: String,
+        query: String,
+        caseSensitive: Boolean,
+        maxResults: Int,
+        useTermux: Boolean,
+    ): List<CoreWorkspaceSearchFile>
+
+    fun gitStatus(workspaceRoot: String): CoreGitStatus
+    fun gitStage(workspaceRoot: String, relPath: String)
+    fun gitUnstage(workspaceRoot: String, relPath: String)
+    fun gitDiscard(workspaceRoot: String, relPath: String)
+    fun gitCommit(workspaceRoot: String, message: String): String
+    fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String): Int
+
+    fun lspSyncDocument(docId: Long, workspaceRoot: String): Boolean
+    fun lspCloseDocument(docId: Long)
+    fun lspGetDiagnostics(): List<CoreLspDiagnostic>
+    fun lspCompletion(docId: Long, line: Int, colUtf16: Int): List<CoreLspCompletionItem>
+    fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover?
+    fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation?
+    fun lspFormatDocument(docId: Long): Int
+    fun lspActiveServers(): List<CoreLspServerStatus>
+    fun lspEvictIdle(maxIdleSecs: Long)
+    fun lspShutdownAll()
 }
 
 class NativeValCodeCoreClient(
@@ -382,6 +514,12 @@ class NativeValCodeCoreClient(
 
     override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary =
         engine.importVsixFile(vsixPath, storageDir).toCore()
+
+    override fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension> =
+        engine.loadInstalledExtensions(storageDir).map { it.toCore() }
+
+    override fun uninstallExtension(storageDir: String, slug: String): List<CoreInstalledExtension> =
+        engine.uninstallExtension(storageDir, slug).map { it.toCore() }
 
     override fun listLanguages(): List<CoreLanguage> = engine.listLanguages().map { it.toCore() }
     override fun detectLanguage(filename: String, firstLine: String?): String =
@@ -494,6 +632,77 @@ class NativeValCodeCoreClient(
 
     override fun ptyClose(channelId: Int) =
         engine.ptyClose(channelId.toUInt())
+
+    override fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta =
+        engine.setDocumentLanguage(docId.toULong(), languageId).toCore()
+
+    override fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long =
+        engine.jumpToLocation(docId.toULong(), line.coerceAtLeast(0).toUInt(), colUtf16.coerceAtLeast(0).toUInt()).toLong()
+
+    override fun termuxCreateFile(remotePath: String) = engine.termuxCreateFile(remotePath)
+    override fun termuxCreateDir(remotePath: String) = engine.termuxCreateDir(remotePath)
+    override fun termuxRenamePath(from: String, to: String) = engine.termuxRenamePath(from, to)
+    override fun termuxDeletePath(remotePath: String, recursive: Boolean) =
+        engine.termuxDeletePath(remotePath, recursive)
+
+    override fun workspaceSearch(
+        root: String,
+        query: String,
+        caseSensitive: Boolean,
+        maxResults: Int,
+        useTermux: Boolean,
+    ): List<CoreWorkspaceSearchFile> =
+        engine.workspaceSearch(root, query, caseSensitive, maxResults.coerceAtLeast(1).toUInt(), useTermux)
+            .map { it.toCore() }
+
+    override fun gitStatus(workspaceRoot: String): CoreGitStatus =
+        engine.gitStatus(workspaceRoot).toCore()
+
+    override fun gitStage(workspaceRoot: String, relPath: String) =
+        engine.gitStage(workspaceRoot, relPath)
+
+    override fun gitUnstage(workspaceRoot: String, relPath: String) =
+        engine.gitUnstage(workspaceRoot, relPath)
+
+    override fun gitDiscard(workspaceRoot: String, relPath: String) =
+        engine.gitDiscard(workspaceRoot, relPath)
+
+    override fun gitCommit(workspaceRoot: String, message: String): String =
+        engine.gitCommit(workspaceRoot, message)
+
+    override fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String): Int =
+        engine.gitRefreshFileMarkers(docId.toULong(), workspaceRoot).toInt()
+
+    override fun lspSyncDocument(docId: Long, workspaceRoot: String): Boolean =
+        engine.lspSyncDocument(docId.toULong(), workspaceRoot)
+
+    override fun lspCloseDocument(docId: Long) =
+        engine.lspCloseDocument(docId.toULong())
+
+    override fun lspGetDiagnostics(): List<CoreLspDiagnostic> =
+        engine.lspGetDiagnostics().map { it.toCore() }
+
+    override fun lspCompletion(docId: Long, line: Int, colUtf16: Int): List<CoreLspCompletionItem> =
+        engine.lspCompletion(docId.toULong(), line.coerceAtLeast(0).toUInt(), colUtf16.coerceAtLeast(0).toUInt())
+            .map { it.toCore() }
+
+    override fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover? =
+        engine.lspHover(docId.toULong(), line.coerceAtLeast(0).toUInt(), colUtf16.coerceAtLeast(0).toUInt())?.toCore()
+
+    override fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation? =
+        engine.lspGotoDefinition(docId.toULong(), line.coerceAtLeast(0).toUInt(), colUtf16.coerceAtLeast(0).toUInt())?.toCore()
+
+    override fun lspFormatDocument(docId: Long): Int =
+        engine.lspFormatDocument(docId.toULong()).toInt()
+
+    override fun lspActiveServers(): List<CoreLspServerStatus> =
+        engine.lspActiveServers().map { it.toCore() }
+
+    override fun lspEvictIdle(maxIdleSecs: Long) =
+        engine.lspEvictIdle(maxIdleSecs.coerceAtLeast(0).toULong())
+
+    override fun lspShutdownAll() =
+        engine.lspShutdownAll()
 }
 
 private fun AgentStatusDto.toCore(): CoreAgentStatus = CoreAgentStatus(
@@ -540,6 +749,7 @@ private fun LanguageSummary.toCore(): CoreLanguage = CoreLanguage(
     tier = tier,
     primaryExtension = primaryExtension,
     lspCommand = lspCommand,
+    termuxInstall = termuxInstall,
 )
 
 private fun BufferProbeResult.toCore(): CoreBufferProbe = CoreBufferProbe(
@@ -616,6 +826,75 @@ private fun MinimapRow.toCore(): CoreMinimapRow = CoreMinimapRow(
     marker = marker.toInt(),
 )
 
+private fun DiagnosticSpanDto.toCore(): CoreDiagnosticSpan = CoreDiagnosticSpan(
+    line = line.toInt(),
+    startColUtf16 = startColUtf16.toInt(),
+    endColUtf16 = endColUtf16.toInt(),
+    severity = severity.toInt(),
+)
+
+private fun LspDiagnosticDto.toCore(): CoreLspDiagnostic = CoreLspDiagnostic(
+    path = path,
+    line = line.toInt(),
+    startColUtf16 = startColUtf16.toInt(),
+    endLine = endLine.toInt(),
+    endColUtf16 = endColUtf16.toInt(),
+    severity = severity.toInt(),
+    message = message,
+    source = source,
+)
+
+private fun LspCompletionItemDto.toCore(): CoreLspCompletionItem = CoreLspCompletionItem(
+    label = label,
+    detail = detail,
+    insertText = insertText,
+    kind = kind.toInt(),
+    documentation = documentation,
+)
+
+private fun LspHoverDto.toCore(): CoreLspHover = CoreLspHover(markdown = markdown)
+
+private fun LspLocationDto.toCore(): CoreLspLocation = CoreLspLocation(
+    path = path,
+    line = line.toInt(),
+    colUtf16 = colUtf16.toInt(),
+)
+
+private fun LspServerStatusDto.toCore(): CoreLspServerStatus = CoreLspServerStatus(
+    languageId = languageId,
+    command = command,
+    rootPath = rootPath,
+    running = running,
+    diagnosticCount = diagnosticCount.toInt(),
+)
+
+private fun WorkspaceSearchHitDto.toCore(): CoreWorkspaceSearchHit = CoreWorkspaceSearchHit(
+    lineNumber = lineNumber.toInt(),
+    lineText = lineText,
+)
+
+private fun WorkspaceSearchFileDto.toCore(): CoreWorkspaceSearchFile = CoreWorkspaceSearchFile(
+    path = path,
+    relativePath = relativePath,
+    matches = matches.map { it.toCore() },
+)
+
+private fun GitFileChangeDto.toCore(): CoreGitFileChange = CoreGitFileChange(
+    relPath = relPath,
+    fullPath = fullPath,
+    statusCode = statusCode,
+)
+
+private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
+    isRepo = isRepo,
+    branch = branch,
+    ahead = ahead.toInt(),
+    behind = behind.toInt(),
+    staged = staged.map { it.toCore() },
+    unstaged = unstaged.map { it.toCore() },
+    untracked = untracked.map { it.toCore() },
+)
+
 private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     docVersion = docVersion.toLong(),
     totalLines = totalLines.toInt(),
@@ -628,6 +907,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     selections = selections.map { it.toCore() },
     findMatches = findMatches.map { it.toCore() },
     minimapRows = minimapRows.map { it.toCore() },
+    diagnostics = diagnostics.map { it.toCore() },
 )
 
 private fun CoreMoveDir.toRust(): MoveDir = when (this) {
@@ -697,6 +977,14 @@ private fun VsixImportSummary.toCore(): CoreVsixImportSummary = CoreVsixImportSu
     importedThemes = importedThemes,
     importedGrammars = importedGrammars,
     ignoredScriptsCount = ignoredScriptsCount.toInt(),
+)
+
+private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstalledExtension(
+    slug = slug,
+    name = name,
+    version = version,
+    themes = themes,
+    grammars = grammars,
 )
 
 private fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(

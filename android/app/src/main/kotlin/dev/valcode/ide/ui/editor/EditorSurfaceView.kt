@@ -25,6 +25,7 @@ import dev.valcode.ide.theme.ValCodeThemeTokens
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Hardware-accelerated 144Hz event-driven code editor view (Rules R-01 to R-04, R-07).
@@ -81,6 +82,10 @@ class EditorSurfaceView(
     }
     private val fillPaint = Paint()
     private val linePaint = Paint().apply { strokeWidth = 1f }
+    private val diagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f
+    }
     private val tmpRect = RectF()
 
     private val density = context.resources.displayMetrics.density
@@ -158,6 +163,15 @@ class EditorSurfaceView(
     }
 
     fun invalidateFrameFromExternalMutation() {
+        frameDirty = true
+        resetCursorBlink()
+        invalidate()
+    }
+
+    fun scrollToLine(targetLine: Int) {
+        val targetY = max(0f, targetLine * lineHeightPx - height * 0.3f)
+        val maxY = max(0f, ((cachedFrame?.totalLines ?: (targetLine + 1)) * lineHeightPx) - height * 0.5f)
+        scrollYpx = targetY.coerceIn(0f, maxY)
         frameDirty = true
         resetCursorBlink()
         invalidate()
@@ -504,6 +518,25 @@ class EditorSurfaceView(
             drawRenderedLine(canvas, rl, codeLeft - scrollXpx, baseline, defaultFg)
         }
 
+        // Layer 5: LSP Diagnostic Underlines
+        diagPaint.strokeWidth = max(1.5f, 1.8f * density)
+        for (i in frame.diagnostics.indices) {
+            val d = frame.diagnostics[i]
+            val top = d.line * lineHeightPx - scrollYpx
+            if (top + lineHeightPx < 0f || top > height) continue
+            diagPaint.color = when (d.severity) {
+                1 -> theme.errorFg.toArgb()
+                2 -> theme.warningFg.toArgb()
+                else -> theme.focusBorder.toArgb()
+            }
+            val yUnderline = top + baselineOffsetPx + 3f * density
+            val xStart = max(codeLeft, codeLeft - scrollXpx + d.startColUtf16 * charAdvancePx)
+            val xEnd = min(codeRight, max(xStart + charAdvancePx, codeLeft - scrollXpx + d.endColUtf16 * charAdvancePx))
+            if (xEnd > xStart) {
+                canvas.drawLine(xStart, yUnderline, xEnd, yUnderline, diagPaint)
+            }
+        }
+
         // Layer 6: Cursors
         if (cursorVisible) {
             fillPaint.color = theme.editorCursorFg.toArgb()
@@ -537,6 +570,21 @@ class EditorSurfaceView(
             val isActiveLine = rl.lineNumber == frame.primaryLine
             gutterPaint.color = if (isActiveLine) activeGutterFg else inactiveGutterFg
             drawLineNumberNoAlloc(canvas, rl.lineNumber + 1, codeLeft - foldReserve, baseline)
+
+            if (rl.gitMarker != 0) {
+                fillPaint.color = when (rl.gitMarker) {
+                    1 -> theme.editorGutterAddedBg.toArgb()
+                    2 -> theme.editorGutterModifiedBg.toArgb()
+                    else -> theme.editorGutterDeletedBg.toArgb()
+                }
+                val barLeft = codeLeft - 4.5f * density
+                val barRight = codeLeft - 1.5f * density
+                if (rl.gitMarker == 3) {
+                    canvas.drawRect(barLeft, top + lineHeightPx - 3f * density, barRight + 2f * density, top + lineHeightPx, fillPaint)
+                } else {
+                    canvas.drawRect(barLeft, top + 1f, barRight, top + lineHeightPx - 1f, fillPaint)
+                }
+            }
 
             if (rl.foldState != 0) {
                 val cx = codeLeft - foldReserve * 0.5f

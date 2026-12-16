@@ -232,6 +232,54 @@ impl Document {
         Ok(())
     }
 
+    /// Moves primary cursor directly to 0-based `(line_idx, col_utf16)`.
+    pub fn jump_to_utf16(&mut self, line_idx: usize, col_utf16: u32) {
+        let total_lines = self.rope.len_lines().max(1);
+        let target_line = line_idx.min(total_lines - 1);
+        let line = self.rope.line(target_line);
+        let max_utf16 = line.slice(..line_content_char_len(line)).len_utf16_cu();
+        let clamped_col = Utf16Col((col_utf16 as usize).min(max_utf16) as u32);
+        let byte_in_line = utf16_to_line_byte(line, clamped_col).unwrap_or(0);
+        let abs_byte = self.rope.line_to_byte(target_line) + byte_in_line;
+        self.selections = SelectionSet::single(abs_byte);
+        self.version += 1;
+    }
+
+    /// Applies LSP formatting edits (`(start_line, start_u16, end_line, end_u16, new_text)`).
+    pub fn apply_line_col_edits(
+        &mut self,
+        edits_in: &[(u32, u32, u32, u32, String)],
+        now_ms: u64,
+    ) {
+        if edits_in.is_empty() {
+            return;
+        }
+        let mut sorted = edits_in.to_vec();
+        sorted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+        let mut text_edits = Vec::with_capacity(sorted.len());
+        for (sl, sc, el, ec, new_text) in sorted {
+            let start_b = self.line_col_utf16_to_byte(sl as usize, sc);
+            let end_b = self.line_col_utf16_to_byte(el as usize, ec).max(start_b);
+            text_edits.push(TextEdit {
+                start_byte: start_b,
+                deleted: self.slice_bytes_to_string(start_b, end_b),
+                inserted: new_text,
+            });
+        }
+        self.apply_edits_as_transaction(text_edits, now_ms, false);
+    }
+
+    fn line_col_utf16_to_byte(&self, line_idx: usize, col_utf16: u32) -> usize {
+        let total = self.rope.len_lines().max(1);
+        let l = line_idx.min(total - 1);
+        let slice = self.rope.line(l);
+        let max_u16 = slice.slice(..line_content_char_len(slice)).len_utf16_cu();
+        let clamped = Utf16Col((col_utf16 as usize).min(max_u16) as u32);
+        let b = utf16_to_line_byte(slice, clamped).unwrap_or(0);
+        self.rope.line_to_byte(l) + b
+    }
+
     /// Inserts `text` across all active selections (or replaces active composing range).
     pub fn insert_text(&mut self, text: &str, now_ms: u64) {
         if text.is_empty() && self.composing.is_none() {

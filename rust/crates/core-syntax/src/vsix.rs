@@ -11,13 +11,14 @@ use zip::ZipArchive;
 
 const MAX_COMPRESSED_BYTES: usize = 25 * 1024 * 1024;
 const MAX_UNCOMPRESSED_BYTES: usize = 50 * 1024 * 1024;
-const MAX_ZIP_ENTRIES: usize = 500;
+const MAX_ZIP_ENTRIES: usize = 2000;
 
 #[derive(Deserialize)]
 struct VsixPackageJson {
     name: Option<String>,
     #[serde(rename = "displayName")]
     display_name: Option<String>,
+    version: Option<String>,
     contributes: Option<VsixContributes>,
 }
 
@@ -51,6 +52,16 @@ pub struct VsixImportReport {
     pub theme_paths: Vec<String>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstalledExtensionInfo {
+    pub slug: String,
+    pub extension_name: String,
+    pub version: String,
+    pub themes: Vec<String>,
+    pub theme_paths: Vec<String>,
+    pub grammars: Vec<String>,
+}
+
 pub fn import_vsix_file(vsix_path: &Path, dest_dir: &Path) -> Result<VsixImportReport, SyntaxError> {
     let bytes = fs::read(vsix_path).map_err(|e| SyntaxError::Io(e.to_string()))?;
     import_vsix_bytes(&bytes, dest_dir)
@@ -72,7 +83,7 @@ pub fn import_vsix_bytes(data: &[u8], dest_dir: &Path) -> Result<VsixImportRepor
 
     if archive.len() > MAX_ZIP_ENTRIES {
         return Err(SyntaxError::VsixSecurity(
-            "VSIX exceeds 500 entry limit".to_owned(),
+            "VSIX exceeds 2000 entry limit".to_owned(),
         ));
     }
 
@@ -191,6 +202,101 @@ pub fn import_vsix_bytes(data: &[u8], dest_dir: &Path) -> Result<VsixImportRepor
         ignored_scripts_count,
         theme_paths,
     })
+}
+
+pub fn scan_installed_extensions(storage_dir: &Path) -> Vec<InstalledExtensionInfo> {
+    let Ok(rd) = fs::read_dir(storage_dir) else {
+        return Vec::new();
+    };
+    let mut installed = Vec::new();
+    for entry in rd.flatten() {
+        let ext_dir = entry.path();
+        if !ext_dir.is_dir() {
+            continue;
+        }
+        let slug = entry.file_name().to_string_lossy().into_owned();
+        let pkg_path = if ext_dir.join("extension/package.json").is_file() {
+            ext_dir.join("extension/package.json")
+        } else if ext_dir.join("package.json").is_file() {
+            ext_dir.join("package.json")
+        } else {
+            continue;
+        };
+
+        let Ok(raw_pkg) = fs::read(&pkg_path) else {
+            continue;
+        };
+        let Ok(pkg) = serde_json::from_slice::<VsixPackageJson>(&raw_pkg) else {
+            continue;
+        };
+
+        let extension_name = pkg
+            .display_name
+            .or(pkg.name)
+            .unwrap_or_else(|| slug.clone());
+        let version = pkg.version.unwrap_or_else(|| "0.0.0".to_owned());
+
+        let mut themes = Vec::new();
+        let mut theme_paths = Vec::new();
+        let mut grammars = Vec::new();
+
+        if let Some(contributes) = pkg.contributes {
+            for t in contributes.themes {
+                let Ok(clean_rel) = normalize_manifest_rel_path(&t.path) else {
+                    continue;
+                };
+                let candidate = ext_dir.join("extension").join(&clean_rel);
+                let theme_file = if candidate.is_file() {
+                    candidate
+                } else {
+                    ext_dir.join(&clean_rel)
+                };
+                if theme_file.is_file() {
+                    if let Ok(parsed) = ThemeRegistry::load_from_file(&theme_file, t.label.as_deref()) {
+                        themes.push(parsed.name);
+                        theme_paths.push(theme_file.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            for g in contributes.grammars {
+                let Ok(clean_rel) = normalize_manifest_rel_path(&g.path) else {
+                    continue;
+                };
+                let candidate = ext_dir.join("extension").join(&clean_rel);
+                if candidate.is_file() || ext_dir.join(&clean_rel).is_file() {
+                    grammars.push(g.language.unwrap_or_else(|| clean_rel.to_string_lossy().into_owned()));
+                }
+            }
+        }
+
+        installed.push(InstalledExtensionInfo {
+            slug,
+            extension_name,
+            version,
+            themes,
+            theme_paths,
+            grammars,
+        });
+    }
+    installed.sort_by(|a, b| a.extension_name.to_lowercase().cmp(&b.extension_name.to_lowercase()));
+    installed
+}
+
+pub fn uninstall_extension_dir(storage_dir: &Path, slug: &str) -> Result<(), SyntaxError> {
+    if slug.is_empty()
+        || !slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(SyntaxError::VsixSecurity(format!(
+            "invalid extension slug: {slug}"
+        )));
+    }
+    let target = storage_dir.join(slug);
+    if target.is_dir() {
+        fs::remove_dir_all(&target).map_err(|e| SyntaxError::Io(e.to_string()))?;
+    }
+    Ok(())
 }
 
 fn normalize_manifest_rel_path(raw: &str) -> Result<PathBuf, SyntaxError> {

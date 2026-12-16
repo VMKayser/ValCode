@@ -63,6 +63,7 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.workbench.TerminalTabState
 
 @Composable
 fun TerminalPanelView(
@@ -70,6 +71,7 @@ fun TerminalPanelView(
     termuxEnv: TermuxEnvironmentCheck,
     ptyChannelId: Int?,
     ptyExitCode: Int?,
+    terminalTabs: List<TerminalTabState>,
     snapshot: TerminalSnapshot,
     isConnecting: Boolean,
     setupCommand: String?,
@@ -80,7 +82,9 @@ fun TerminalPanelView(
     onOpenTermuxApp: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onProbeTools: () -> Unit,
-    onRespawnShell: () -> Unit,
+    onSelectTerminalTab: (Int) -> Unit,
+    onNewTerminalTab: () -> Unit,
+    onCloseTerminalTab: (Int) -> Unit,
     onClearBuffer: () -> Unit,
     onSendPtyBytes: (ByteArray) -> Unit,
     onSendInterrupt: () -> Unit,
@@ -129,39 +133,60 @@ fun TerminalPanelView(
             .fillMaxSize()
             .background(colors.panelBg),
     ) {
-        // Barra de herramientas compacta de la sesión PTY activa.
+        // Barra de herramientas + pestañas multi-sesión PTY.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(30.dp)
                 .background(colors.sideBarBg)
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            CodiconGlyph(Codicons.TERMINAL, tint = colors.statusBarRemoteBg, size = 14.sp)
+            CodiconGlyph(Codicons.TERMINAL, tint = colors.statusBarRemoteBg, size = 13.sp)
             Text(
-                text = "Termux ARM64 (${snapshot.windowTitle}) · PID ${agentStatus.pid} · ${agentStatus.lastRttMs} ms",
+                text = "PID ${agentStatus.pid} · ${agentStatus.lastRttMs}ms",
                 color = colors.sideBarFg,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
             )
-            if (ptyExitCode != null) {
-                Text(
-                    text = "[exit $ptyExitCode]",
-                    color = colors.warningFg,
-                    fontSize = 11.sp,
-                )
+            terminalTabs.forEach { tab ->
+                val isSelected = tab.channelId == ptyChannelId
+                Row(
+                    modifier = Modifier
+                        .background(
+                            if (isSelected) colors.tabActiveBg else colors.panelBg,
+                            RoundedCornerShape(3.dp),
+                        )
+                        .border(
+                            1.dp,
+                            if (isSelected) colors.tabActiveBorderTop else colors.panelBorder,
+                            RoundedCornerShape(3.dp),
+                        )
+                        .clickable { onSelectTerminalTab(tab.channelId) }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = if (tab.exitCode != null) "${tab.label} [${tab.exitCode}]" else tab.label,
+                        color = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
+                        fontSize = 10.sp,
+                    )
+                    if (terminalTabs.size > 1) {
+                        Text(
+                            text = "×",
+                            color = colors.tabInactiveFg,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable { onCloseTerminalTab(tab.channelId) },
+                        )
+                    }
+                }
             }
+            TerminalChipButton("+", colors.tabActiveBorderTop, colors.panelBorder, onNewTerminalTab)
             Spacer(Modifier.weight(1f))
             TerminalChipButton("Ctrl+C", colors.sideBarFg, colors.panelBorder, onSendInterrupt)
             TerminalChipButton("Tools", colors.sideBarFg, colors.panelBorder, onProbeTools)
             TerminalChipButton("Clear", colors.sideBarFg, colors.panelBorder, onClearBuffer)
-            TerminalChipButton(
-                if (ptyChannelId == null || ptyExitCode != null) "Nuevo Shell" else "Reiniciar",
-                colors.sideBarFg,
-                colors.panelBorder,
-                onRespawnShell,
-            )
             TerminalChipButton("Desconectar", colors.sideBarFg, colors.panelBorder, onDisconnectTermux)
         }
 

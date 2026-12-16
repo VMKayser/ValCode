@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.valcode.ide.bridge.CoreLanguage
+import dev.valcode.ide.bridge.CoreLspCompletionItem
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
@@ -63,6 +65,7 @@ data class PaletteActionItem(
 @Composable
 fun WorkbenchOverlayHost(
     overlay: WorkbenchOverlay,
+    languages: List<CoreLanguage>,
     onDismiss: () -> Unit,
     onQuickOpenQueryChange: (String) -> Unit,
     onOpenFile: (String) -> Unit,
@@ -71,6 +74,9 @@ fun WorkbenchOverlayHost(
     onImportVsixRequested: () -> Unit,
     onToggleMinimap: () -> Unit,
     onCreateEntry: (parentDir: String, name: String, isDir: Boolean) -> Unit,
+    onSelectLanguage: (String) -> Unit,
+    onInsertCompletion: (String) -> Unit,
+    onRefreshGit: () -> Unit,
 ) {
     if (overlay is WorkbenchOverlay.None) return
 
@@ -101,6 +107,28 @@ fun WorkbenchOverlayHost(
                 onExecuteCommand = onExecuteCommand,
                 onImportVsixRequested = onImportVsixRequested,
                 onToggleMinimap = onToggleMinimap,
+                onRefreshGit = onRefreshGit,
+                onDismiss = onDismiss,
+            )
+
+            is WorkbenchOverlay.LanguagePicker -> LanguagePickerModal(
+                initialQuery = overlay.query,
+                languages = languages,
+                onSelectLanguage = onSelectLanguage,
+                onDismiss = onDismiss,
+            )
+
+            is WorkbenchOverlay.CompletionPopup -> CompletionModal(
+                items = overlay.items,
+                onSelect = { item ->
+                    onDismiss()
+                    onInsertCompletion(item.insertText)
+                },
+                onDismiss = onDismiss,
+            )
+
+            is WorkbenchOverlay.HoverCard -> HoverCardModal(
+                markdown = overlay.markdown,
                 onDismiss = onDismiss,
             )
 
@@ -207,14 +235,22 @@ private fun CommandPaletteModal(
     onExecuteCommand: (KeyCommand) -> Unit,
     onImportVsixRequested: () -> Unit,
     onToggleMinimap: () -> Unit,
+    onRefreshGit: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
-    val commands = remember(onImportVsixRequested, onToggleMinimap) {
+    val commands = remember(onImportVsixRequested, onToggleMinimap, onRefreshGit) {
         listOf(
+            PaletteActionItem(KeyCommand.CHANGE_LANGUAGE_MODE, "lang_mode", "Cambiar modo de lenguaje (Change Language Mode)", "Ctrl+K M"),
+            PaletteActionItem(KeyCommand.GLOBAL_SEARCH, "global_search", "Buscar en todo el proyecto (Search in Files)", "Ctrl+Shift+F"),
+            PaletteActionItem(KeyCommand.TRIGGER_COMPLETION, "lsp_completion", "LSP: Mostrar sugerencias (Autocomplete)", "Ctrl+Space"),
+            PaletteActionItem(KeyCommand.GOTO_DEFINITION, "lsp_def", "LSP: Ir a definición (Go to Definition)", "F12"),
+            PaletteActionItem(KeyCommand.SHOW_HOVER, "lsp_hover", "LSP: Mostrar documentación Hover", "Ctrl+K Ctrl+I"),
+            PaletteActionItem(KeyCommand.FORMAT_DOCUMENT, "lsp_fmt", "LSP: Formatear documento", "Alt+Shift+F"),
+            PaletteActionItem(null, "git_refresh", "Git: Actualizar estado y marcas", "", onRefreshGit),
             PaletteActionItem(KeyCommand.SAVE, "save", "Archivo: Guardar", "Ctrl+S"),
             PaletteActionItem(KeyCommand.SPLIT_EDITOR, "split", "Ver: Dividir Editor (Split View)", "Ctrl+\\"),
             PaletteActionItem(KeyCommand.TOGGLE_SIDEBAR, "sidebar", "Ver: Alternar Barra Lateral", "Ctrl+B"),
@@ -300,6 +336,187 @@ private fun CommandPaletteModal(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LanguagePickerModal(
+    initialQuery: String,
+    languages: List<CoreLanguage>,
+    onSelectLanguage: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    var query by remember { mutableStateOf(initialQuery) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    val items = remember(query, languages) {
+        val base = listOf(CoreLanguage("plaintext", "Plain Text", "textmate", "txt", null, null)) + languages
+        val q = query.trim()
+        if (q.isEmpty()) base else base.filter {
+            it.name.contains(q, ignoreCase = true) || it.id.contains(q, ignoreCase = true)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 42.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(500.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(8.dp),
+        ) {
+            OverlaySearchField(
+                value = query,
+                placeholder = "Seleccionar lenguaje de programación (e.g. python, rust, english)...",
+                focusRequester = focusRequester,
+                onValueChange = { query = it },
+                onSubmit = { items.firstOrNull()?.let { onSelectLanguage(it.id) } },
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                items(items, key = { it.id }) { lang ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { onSelectLanguage(lang.id) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(lang.name, color = colors.sideBarFg, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text(
+                            text = "${lang.id} · ${lang.tier}",
+                            color = colors.tabInactiveFg,
+                            fontSize = 11.sp,
+                            fontFamily = JetBrainsMonoFamily,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompletionModal(
+    items: List<CoreLspCompletionItem>,
+    onSelect: (CoreLspCompletionItem) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 72.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(460.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Sugerencias LSP (${items.size})", color = colors.sideBarTitleFg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("Esc", color = colors.tabInactiveFg, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onDismiss))
+            }
+            if (items.isEmpty()) {
+                Text("Sin sugerencias en esta posición", color = colors.tabInactiveFg, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                    items(items) { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { onSelect(item) }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = item.label,
+                                color = colors.editorFg,
+                                fontSize = 12.sp,
+                                fontFamily = JetBrainsMonoFamily,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!item.detail.isNullOrBlank()) {
+                                Text(
+                                    text = item.detail,
+                                    color = colors.tabInactiveFg,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HoverCardModal(
+    markdown: String,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 80.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(520.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("LSP Hover", color = colors.tabActiveBorderTop, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("Cerrar", color = colors.tabInactiveFg, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onDismiss))
+            }
+            Text(
+                text = markdown,
+                color = colors.editorFg,
+                fontSize = 12.sp,
+                fontFamily = JetBrainsMonoFamily,
+            )
         }
     }
 }

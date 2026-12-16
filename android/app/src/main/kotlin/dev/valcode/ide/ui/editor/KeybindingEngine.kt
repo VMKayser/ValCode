@@ -39,6 +39,12 @@ enum class KeyCommand {
     OPEN_SETTINGS,
     OPEN_THEME_PICKER,
     CLOSE_ALL_TABS,
+    GLOBAL_SEARCH,
+    TRIGGER_COMPLETION,
+    GOTO_DEFINITION,
+    SHOW_HOVER,
+    FORMAT_DOCUMENT,
+    CHANGE_LANGUAGE_MODE,
 }
 
 sealed interface KeyMatchResult {
@@ -80,6 +86,8 @@ class KeybindingEngine(
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_T -> KeyCommand.OPEN_THEME_PICKER
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_W -> KeyCommand.CLOSE_ALL_TABS
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_C -> KeyCommand.TOGGLE_COMMENT
+                    stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_I -> KeyCommand.SHOW_HOVER
+                    !stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_M -> KeyCommand.CHANGE_LANGUAGE_MODE
                     else -> null
                 }
                 if (secondCmd != null) return KeyMatchResult.Matched(secondCmd)
@@ -97,7 +105,11 @@ class KeybindingEngine(
 
         val cmd = when {
             stroke.ctrl && stroke.shift && stroke.keyCode == KeyEvent.KEYCODE_P -> KeyCommand.COMMAND_PALETTE
+            stroke.ctrl && stroke.shift && stroke.keyCode == KeyEvent.KEYCODE_F -> KeyCommand.GLOBAL_SEARCH
             stroke.ctrl && stroke.shift && stroke.keyCode == KeyEvent.KEYCODE_Z -> KeyCommand.REDO
+            stroke.alt && stroke.shift && stroke.keyCode == KeyEvent.KEYCODE_F -> KeyCommand.FORMAT_DOCUMENT
+            !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F12 -> KeyCommand.GOTO_DEFINITION
+            stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_SPACE -> KeyCommand.TRIGGER_COMPLETION
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_Z -> KeyCommand.UNDO
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_Y -> KeyCommand.REDO

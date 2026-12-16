@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -34,11 +36,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.marketplace.MarketplaceExtension
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
@@ -94,12 +98,33 @@ fun WorkbenchShell(
     onOpenTermuxApp: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onProbeTermuxTools: () -> Unit,
-    onRespawnPty: () -> Unit,
+    onSelectTerminalTab: (Int) -> Unit,
+    onNewTerminalTab: () -> Unit,
+    onCloseTerminalTab: (Int) -> Unit,
     onClearTerminal: () -> Unit,
     onSendPtyBytes: (ByteArray) -> Unit,
     onSendPtyInterrupt: () -> Unit,
     onResizePty: (Int, Int) -> Unit,
     onTerminalFocusChanged: (Boolean) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleSearchCaseSensitive: () -> Unit,
+    onRunGlobalSearch: () -> Unit,
+    onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
+    onRefreshGit: () -> Unit,
+    onGitCommitMessageChange: (String) -> Unit,
+    onGitStageFile: (String) -> Unit,
+    onGitUnstageFile: (String) -> Unit,
+    onGitDiscardFile: (String) -> Unit,
+    onGitCommit: () -> Unit,
+    onOpenLanguagePicker: () -> Unit,
+    onSelectLanguage: (String) -> Unit,
+    onInstallLanguageTool: (String) -> Unit,
+    onInsertCompletion: (String) -> Unit,
+    onSelectExtensionsSubTab: (ExtensionsSubTab) -> Unit,
+    onMarketplaceQueryChange: (String) -> Unit,
+    onRunMarketplaceSearch: (query: String, category: String?) -> Unit,
+    onInstallMarketplaceExtension: (MarketplaceExtension) -> Unit,
+    onUninstallExtension: (slug: String) -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val density = LocalDensity.current.density
@@ -148,6 +173,24 @@ fun WorkbenchShell(
                         onAdjustFontSize = onAdjustFontSize,
                         onOpenSettingsFile = onOpenSettingsFile,
                         onOpenTermuxHome = onOpenTermuxHome,
+                        onSearchQueryChange = onSearchQueryChange,
+                        onToggleSearchCaseSensitive = onToggleSearchCaseSensitive,
+                        onRunGlobalSearch = onRunGlobalSearch,
+                        onJumpToLocation = onJumpToLocation,
+                        onRefreshGit = onRefreshGit,
+                        onGitCommitMessageChange = onGitCommitMessageChange,
+                        onGitStageFile = onGitStageFile,
+                        onGitUnstageFile = onGitUnstageFile,
+                        onGitDiscardFile = onGitDiscardFile,
+                        onGitCommit = onGitCommit,
+                        onProbeTools = onProbeTermuxTools,
+                        onSelectLanguage = onSelectLanguage,
+                        onInstallLanguageTool = onInstallLanguageTool,
+                        onSelectExtensionsSubTab = onSelectExtensionsSubTab,
+                        onMarketplaceQueryChange = onMarketplaceQueryChange,
+                        onRunMarketplaceSearch = onRunMarketplaceSearch,
+                        onInstallMarketplaceExtension = onInstallMarketplaceExtension,
+                        onUninstallExtension = onUninstallExtension,
                     )
                     // 1dp visual border + 16dp invisible drag sash for comfortable resizing
                     Box(
@@ -248,12 +291,15 @@ fun WorkbenchShell(
                             onOpenTermuxApp = onOpenTermuxApp,
                             onOpenBatterySettings = onOpenBatterySettings,
                             onProbeTermuxTools = onProbeTermuxTools,
-                            onRespawnPty = onRespawnPty,
+                            onSelectTerminalTab = onSelectTerminalTab,
+                            onNewTerminalTab = onNewTerminalTab,
+                            onCloseTerminalTab = onCloseTerminalTab,
                             onClearTerminal = onClearTerminal,
                             onSendPtyBytes = onSendPtyBytes,
                             onSendPtyInterrupt = onSendPtyInterrupt,
                             onResizePty = onResizePty,
                             onTerminalFocusChanged = onTerminalFocusChanged,
+                            onJumpToLocation = onJumpToLocation,
                         )
                     }
                 }
@@ -264,11 +310,15 @@ fun WorkbenchShell(
                 state = state,
                 onToggleTheme = onToggleTheme,
                 onOpenTerminal = { onSelectPanelTab(BottomPanelTab.TERMINAL) },
+                onOpenProblems = { onSelectPanelTab(BottomPanelTab.PROBLEMS) },
+                onOpenSourceControl = { onSelectActivity(ActivitySection.SOURCE_CONTROL) },
+                onOpenLanguagePicker = onOpenLanguagePicker,
             )
         }
 
         WorkbenchOverlayHost(
             overlay = state.overlay,
+            languages = state.languages,
             onDismiss = onDismissOverlay,
             onQuickOpenQueryChange = onQuickOpenQueryChange,
             onOpenFile = onOpenFile,
@@ -277,6 +327,9 @@ fun WorkbenchShell(
             onImportVsixRequested = onImportVsix,
             onToggleMinimap = onToggleMinimap,
             onCreateEntry = onCreateEntry,
+            onSelectLanguage = onSelectLanguage,
+            onInsertCompletion = onInsertCompletion,
+            onRefreshGit = onRefreshGit,
         )
     }
 }
@@ -465,6 +518,24 @@ private fun SideBar(
     onAdjustFontSize: (Int) -> Unit,
     onOpenSettingsFile: () -> Unit,
     onOpenTermuxHome: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleSearchCaseSensitive: () -> Unit,
+    onRunGlobalSearch: () -> Unit,
+    onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
+    onRefreshGit: () -> Unit,
+    onGitCommitMessageChange: (String) -> Unit,
+    onGitStageFile: (String) -> Unit,
+    onGitUnstageFile: (String) -> Unit,
+    onGitDiscardFile: (String) -> Unit,
+    onGitCommit: () -> Unit,
+    onProbeTools: () -> Unit,
+    onSelectLanguage: (String) -> Unit,
+    onInstallLanguageTool: (String) -> Unit,
+    onSelectExtensionsSubTab: (ExtensionsSubTab) -> Unit,
+    onMarketplaceQueryChange: (String) -> Unit,
+    onRunMarketplaceSearch: (query: String, category: String?) -> Unit,
+    onInstallMarketplaceExtension: (MarketplaceExtension) -> Unit,
+    onUninstallExtension: (slug: String) -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     Column(
@@ -599,84 +670,19 @@ private fun SideBar(
             }
 
             ActivitySection.LANGUAGES -> {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "TEMAS (${state.themesList.size})",
-                            color = colors.sideBarTitleFg,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(colors.buttonBg)
-                                .clickable(onClick = onImportVsix)
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Text("Importar .vsix", color = colors.buttonFg, fontSize = 11.sp)
-                        }
-                    }
-                    state.themesList.forEach { tName ->
-                        val active = tName == state.theme.name
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(if (active) colors.listActiveSelectionBg else colors.sideBarBg)
-                                .clickable { onSelectTheme(tName) }
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (active) {
-                                CodiconGlyph(Codicons.CHECK, colors.listActiveSelectionFg, size = 12.sp)
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Text(
-                                text = tName,
-                                color = if (active) colors.listActiveSelectionFg else colors.sideBarFg,
-                                fontSize = 12.sp,
-                            )
-                        }
-                    }
-
-                    HorizontalDividerLine()
-                    Text(
-                        text = "LENGUAJES DECLARATIVOS (${state.languages.size})",
-                        color = colors.sideBarTitleFg,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                    LazyColumn(modifier = Modifier.weight(1f)) {
-                        items(state.languages, key = { it.id }) { lang ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = lang.name,
-                                    color = colors.sideBarFg,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = lang.tier,
-                                    color = colors.tabInactiveFg,
-                                    fontSize = 10.sp,
-                                    fontFamily = JetBrainsMonoFamily,
-                                )
-                            }
-                        }
-                    }
-                }
+                ExtensionsAndLanguagesSideBar(
+                    state = state,
+                    onSelectSubTab = onSelectExtensionsSubTab,
+                    onMarketplaceQueryChange = onMarketplaceQueryChange,
+                    onRunMarketplaceSearch = onRunMarketplaceSearch,
+                    onInstallMarketplaceExtension = onInstallMarketplaceExtension,
+                    onUninstallExtension = onUninstallExtension,
+                    onImportVsix = onImportVsix,
+                    onSelectTheme = onSelectTheme,
+                    onProbeTools = onProbeTools,
+                    onSelectLanguage = onSelectLanguage,
+                    onInstallLanguageTool = onInstallLanguageTool,
+                )
             }
 
             ActivitySection.SETTINGS -> {
@@ -725,11 +731,384 @@ private fun SideBar(
                 }
             }
 
-            ActivitySection.SEARCH -> SidebarRoadmapNote("Búsqueda global en proyecto (grep-searcher) planificada en Fase 3. Usa Ctrl+F dentro del editor o Ctrl+P para Quick Open.")
-            ActivitySection.SOURCE_CONTROL -> SidebarRoadmapNote("Source Control (gitoxide / Termux git) planificado en Fase 3.")
+            ActivitySection.SEARCH -> {
+                SearchSideBar(
+                    state = state,
+                    onQueryChange = onSearchQueryChange,
+                    onToggleCase = onToggleSearchCaseSensitive,
+                    onRunSearch = onRunGlobalSearch,
+                    onJumpToLocation = onJumpToLocation,
+                )
+            }
+            ActivitySection.SOURCE_CONTROL -> {
+                SourceControlSideBar(
+                    state = state,
+                    onRefreshGit = onRefreshGit,
+                    onCommitMessageChange = onGitCommitMessageChange,
+                    onStageFile = onGitStageFile,
+                    onUnstageFile = onGitUnstageFile,
+                    onDiscardFile = onGitDiscardFile,
+                    onCommit = onGitCommit,
+                    onOpenFile = onOpenFile,
+                )
+            }
             ActivitySection.RUN_DEBUG -> SidebarRoadmapNote("Run & Debug (DAP) planificado en Fase 4.")
         }
     }
+}
+
+@Composable
+private fun ExtensionsAndLanguagesSideBar(
+    state: WorkbenchUiState,
+    onSelectSubTab: (ExtensionsSubTab) -> Unit,
+    onMarketplaceQueryChange: (String) -> Unit,
+    onRunMarketplaceSearch: (query: String, category: String?) -> Unit,
+    onInstallMarketplaceExtension: (MarketplaceExtension) -> Unit,
+    onUninstallExtension: (slug: String) -> Unit,
+    onImportVsix: () -> Unit,
+    onSelectTheme: (String) -> Unit,
+    onProbeTools: () -> Unit,
+    onSelectLanguage: (String) -> Unit,
+    onInstallLanguageTool: (String) -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Sub-pestañas nativas: Tienda Open VSX | Instaladas & Temas | LSPs Termux
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ExtensionsSubTab.entries.forEach { tab ->
+                val active = state.extensionsSubTab == tab
+                val label = when (tab) {
+                    ExtensionsSubTab.MARKETPLACE -> "Tienda"
+                    ExtensionsSubTab.INSTALLED -> "Instaladas (${state.installedExtensions.size})"
+                    ExtensionsSubTab.LSPS -> "LSPs"
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (active) colors.buttonBg else colors.inputBg)
+                        .border(1.dp, if (active) colors.focusBorder else colors.panelBorder, RoundedCornerShape(3.dp))
+                        .clickable { onSelectSubTab(tab) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) colors.buttonFg else colors.sideBarFg,
+                        fontSize = 10.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+        HorizontalDividerLine()
+
+        when (state.extensionsSubTab) {
+            ExtensionsSubTab.MARKETPLACE -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(colors.inputBg)
+                                .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        ) {
+                            if (state.marketplaceQuery.isEmpty()) {
+                                Text("Buscar en Open VSX...", color = colors.tabInactiveFg, fontSize = 11.sp)
+                            }
+                            BasicTextField(
+                                value = state.marketplaceQuery,
+                                onValueChange = onMarketplaceQueryChange,
+                                singleLine = true,
+                                textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
+                                cursorBrush = SolidColor(colors.editorCursorFg),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = { onRunMarketplaceSearch(state.marketplaceQuery, state.marketplaceCategory) },
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(colors.buttonBg)
+                                .clickable { onRunMarketplaceSearch(state.marketplaceQuery, state.marketplaceCategory) }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        ) {
+                            Text(if (state.isLoadingMarketplace) "..." else "Ir", color = colors.buttonFg, fontSize = 10.sp)
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val chips = listOf(null to "Populares", "Themes" to "Temas", "Programming Languages" to "Lenguajes")
+                        chips.forEach { (cat, title) ->
+                            val selected = state.marketplaceCategory == cat
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(if (selected) colors.tabActiveBorderTop.copy(alpha = 0.25f) else colors.inputBg)
+                                    .clickable { onRunMarketplaceSearch(state.marketplaceQuery, cat) }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(title, color = colors.sideBarFg, fontSize = 10.sp)
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Open VSX nativo: importa temas y gramáticas en 1 clic (scripts JS bloqueados).",
+                        color = colors.tabInactiveFg,
+                        fontSize = 10.sp,
+                    )
+
+                    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(state.marketplaceResults, key = { it.id }) { ext ->
+                            val isInstalling = state.installingExtensionId == ext.id
+                            val isInstalled = state.installedExtensions.any {
+                                it.name.equals(ext.displayName, ignoreCase = true) ||
+                                    it.name.equals(ext.name, ignoreCase = true)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(colors.panelBg)
+                                    .border(1.dp, colors.panelBorder, RoundedCornerShape(4.dp))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = ext.displayName,
+                                        color = colors.editorFg,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(if (isInstalled) colors.inputBg else colors.buttonBg)
+                                            .clickable(enabled = !isInstalling) { onInstallMarketplaceExtension(ext) }
+                                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                isInstalling -> "..."
+                                                isInstalled -> "Reinstalar"
+                                                else -> "Instalar"
+                                            },
+                                            color = if (isInstalled) colors.tabActiveBorderTop else colors.buttonFg,
+                                            fontSize = 10.sp,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "${ext.namespace} · v${ext.version} · ${formatDownloads(ext.downloadCount)}",
+                                    color = colors.tabInactiveFg,
+                                    fontSize = 10.sp,
+                                    fontFamily = JetBrainsMonoFamily,
+                                )
+                                if (ext.description.isNotBlank()) {
+                                    Text(
+                                        text = ext.description,
+                                        color = colors.sideBarFg,
+                                        fontSize = 11.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            ExtensionsSubTab.INSTALLED -> {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "PAQUETES (${state.installedExtensions.size})",
+                            color = colors.sideBarTitleFg,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(colors.buttonBg)
+                                .clickable(onClick = onImportVsix)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("Importar .vsix", color = colors.buttonFg, fontSize = 10.sp)
+                        }
+                    }
+                    LazyColumn(modifier = Modifier.weight(1f)) {
+                        items(state.installedExtensions, key = { it.slug }) { ext ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(ext.name, color = colors.editorFg, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = "v${ext.version} · ${ext.themes.size} temas, ${ext.grammars.size} gramáticas",
+                                        color = colors.tabInactiveFg,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                                Text(
+                                    text = "Quitar",
+                                    color = colors.errorFg,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier
+                                        .clickable { onUninstallExtension(ext.slug) }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        item {
+                            HorizontalDividerLine()
+                            Text(
+                                text = "TEMAS (${state.themesList.size})",
+                                color = colors.sideBarTitleFg,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
+                        items(state.themesList, key = { "theme:$it" }) { tName ->
+                            val active = tName == state.theme.name
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (active) colors.listActiveSelectionBg else colors.sideBarBg)
+                                    .clickable { onSelectTheme(tName) }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (active) {
+                                    CodiconGlyph(Codicons.CHECK, colors.listActiveSelectionFg, size = 12.sp)
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Text(
+                                    text = tName,
+                                    color = if (active) colors.listActiveSelectionFg else colors.sideBarFg,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            ExtensionsSubTab.LSPS -> {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "LENGUAJES (${state.languages.size})",
+                            color = colors.sideBarTitleFg,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(colors.inputBg)
+                                .border(1.dp, colors.panelBorder, RoundedCornerShape(4.dp))
+                                .clickable(onClick = onProbeTools)
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Text("Detectar Termux", color = colors.tabActiveBorderTop, fontSize = 10.sp)
+                        }
+                    }
+                    LazyColumn(modifier = Modifier.weight(1f)) {
+                        items(state.languages, key = { it.id }) { lang ->
+                            val lspCmd = lang.lspCommand
+                            val installed = lspCmd != null && state.detectedToolPaths[lspCmd] != null
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectLanguage(lang.id) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = lang.name,
+                                    color = colors.sideBarFg,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = lang.tier,
+                                    color = colors.tabInactiveFg,
+                                    fontSize = 9.sp,
+                                    fontFamily = JetBrainsMonoFamily,
+                                )
+                                if (installed) {
+                                    Text(
+                                        text = "LSP OK",
+                                        color = colors.editorGutterAddedBg,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                } else if (!lang.termuxInstall.isNullOrBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(colors.buttonBg.copy(alpha = 0.25f))
+                                            .clickable { onInstallLanguageTool(lang.termuxInstall) }
+                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("Instalar", color = colors.tabActiveBorderTop, fontSize = 9.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatDownloads(count: Long): String = when {
+    count >= 1_000_000 -> String.format("%.1fM", count / 1_000_000.0)
+    count >= 1_000 -> String.format("%.1fK", count / 1_000.0)
+    else -> count.toString()
 }
 
 @Composable
@@ -1029,15 +1408,18 @@ private fun BottomPanel(
     onOpenTermuxApp: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onProbeTermuxTools: () -> Unit,
-    onRespawnPty: () -> Unit,
+    onSelectTerminalTab: (Int) -> Unit,
+    onNewTerminalTab: () -> Unit,
+    onCloseTerminalTab: (Int) -> Unit,
     onClearTerminal: () -> Unit,
     onSendPtyBytes: (ByteArray) -> Unit,
     onSendPtyInterrupt: () -> Unit,
     onResizePty: (Int, Int) -> Unit,
     onTerminalFocusChanged: (Boolean) -> Unit,
+    onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
 ) {
     val colors = ValCodeTheme.colors
-    val panelHeight = if (state.activePanelTab == BottomPanelTab.TERMINAL) 230.dp else 170.dp
+    val panelHeight = if (state.activePanelTab == BottomPanelTab.TERMINAL) 230.dp else 185.dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1053,6 +1435,11 @@ private fun BottomPanel(
         ) {
             BottomPanelTab.entries.forEach { tab ->
                 val active = tab == state.activePanelTab
+                val label = if (tab == BottomPanelTab.PROBLEMS && state.diagnostics.isNotEmpty()) {
+                    "${tab.label} (${state.diagnostics.size})"
+                } else {
+                    tab.label
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
@@ -1061,7 +1448,7 @@ private fun BottomPanel(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = tab.label,
+                        text = label,
                         color = if (active) colors.panelTitleActiveFg else colors.panelTitleInactiveFg,
                         fontSize = 11.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
@@ -1095,6 +1482,7 @@ private fun BottomPanel(
                     termuxEnv = state.termuxEnv,
                     ptyChannelId = state.ptyChannelId,
                     ptyExitCode = state.ptyExitCode,
+                    terminalTabs = state.terminalTabs,
                     snapshot = state.terminalSnapshot,
                     isConnecting = state.isConnectingAgent,
                     setupCommand = state.termuxSetupCommand,
@@ -1105,7 +1493,9 @@ private fun BottomPanel(
                     onOpenTermuxApp = onOpenTermuxApp,
                     onOpenBatterySettings = onOpenBatterySettings,
                     onProbeTools = onProbeTermuxTools,
-                    onRespawnShell = onRespawnPty,
+                    onSelectTerminalTab = onSelectTerminalTab,
+                    onNewTerminalTab = onNewTerminalTab,
+                    onCloseTerminalTab = onCloseTerminalTab,
                     onClearBuffer = onClearTerminal,
                     onSendPtyBytes = onSendPtyBytes,
                     onSendInterrupt = onSendPtyInterrupt,
@@ -1114,19 +1504,69 @@ private fun BottomPanel(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+            BottomPanelTab.PROBLEMS -> {
+                if (state.diagnostics.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                        Text(
+                            text = "0 problemas detectados en archivos abiertos",
+                            color = colors.sideBarFg,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 12.sp,
+                        )
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize().padding(vertical = 4.dp)) {
+                        items(state.diagnostics) { diag ->
+                            val isErr = diag.severity == 1
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onJumpToLocation(diag.path, diag.line, diag.startColUtf16)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CodiconGlyph(
+                                    glyph = if (isErr) Codicons.ERROR else Codicons.WARNING,
+                                    tint = if (isErr) colors.errorFg else colors.warningFg,
+                                    size = 13.sp,
+                                )
+                                Text(
+                                    text = diag.message,
+                                    color = colors.editorFg,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "${diag.path.substringAfterLast('/')}:${diag.line + 1}:${diag.startColUtf16 + 1}",
+                                    color = colors.tabInactiveFg,
+                                    fontSize = 11.sp,
+                                    fontFamily = JetBrainsMonoFamily,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             else -> {
                 Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                    val lspNote = if (state.lspServers.isNotEmpty()) {
+                        " · LSP activos: " + state.lspServers.joinToString { it.command }
+                    } else ""
                     val outputLine = if (state.agentStatus.connected) {
-                        "[ValCode Core v${state.engineInfo.coreVersion}] Termux ARM64 PID ${state.agentStatus.pid} conectado (${state.agentStatus.lastRttMs} ms) · Tree-sitter (${state.engineInfo.treeSitterCount}) + Syntect (${state.engineInfo.textmateCount}+)"
+                        "[ValCode Core v${state.engineInfo.coreVersion}] Termux ARM64 PID ${state.agentStatus.pid} (${state.agentStatus.lastRttMs} ms)$lspNote"
                     } else {
                         "[ValCode Core v${state.engineInfo.coreVersion}] Tree-sitter (${state.engineInfo.treeSitterCount}) + Syntect (${state.engineInfo.textmateCount}+) listos"
                     }
                     Text(
                         text = when (state.activePanelTab) {
-                            BottomPanelTab.TERMINAL -> ""
-                            BottomPanelTab.PROBLEMS -> "0 errores, 0 advertencias (LSP en Fase 3)"
                             BottomPanelTab.OUTPUT -> outputLine
                             BottomPanelTab.DEBUG_CONSOLE -> "Debug Adapter Protocol (DAP) — Fase 4"
+                            else -> ""
                         },
                         color = colors.sideBarFg,
                         fontFamily = JetBrainsMonoFamily,
@@ -1139,10 +1579,285 @@ private fun BottomPanel(
 }
 
 @Composable
+private fun SearchSideBar(
+    state: WorkbenchUiState,
+    onQueryChange: (String) -> Unit,
+    onToggleCase: () -> Unit,
+    onRunSearch: () -> Unit,
+    onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(colors.inputBg)
+                    .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                if (state.searchQuery.isEmpty()) {
+                    Text("Buscar en workspace...", color = colors.tabInactiveFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
+                }
+                BasicTextField(
+                    value = state.searchQuery,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
+                    cursorBrush = SolidColor(colors.editorCursorFg),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onRunSearch() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (state.searchCaseSensitive) colors.buttonBg else colors.inputBg)
+                    .clickable(onClick = onToggleCase)
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+            ) {
+                Text("Aa", color = if (state.searchCaseSensitive) colors.buttonFg else colors.inputFg, fontSize = 10.sp)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(colors.buttonBg)
+                    .clickable(onClick = onRunSearch)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                Text(if (state.isSearching) "..." else "Ir", color = colors.buttonFg, fontSize = 10.sp)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        val totalHits = state.searchResults.sumOf { it.matches.size }
+        Text(
+            text = "$totalHits resultado(s) en ${state.searchResults.size} archivo(s)",
+            color = colors.tabInactiveFg,
+            fontSize = 10.sp,
+        )
+        Spacer(Modifier.height(4.dp))
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            state.searchResults.forEach { fileRes ->
+                item(key = "hdr:${fileRes.path}") {
+                    Text(
+                        text = fileRes.relativePath,
+                        color = colors.sideBarTitleFg,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                    )
+                }
+                items(fileRes.matches, key = { "${fileRes.path}:${it.lineNumber}:${it.lineText.hashCode()}" }) { hit ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onJumpToLocation(fileRes.path, (hit.lineNumber - 1).coerceAtLeast(0), 0) }
+                            .padding(vertical = 3.dp, horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "${hit.lineNumber}",
+                            color = colors.tabActiveBorderTop,
+                            fontSize = 10.sp,
+                            fontFamily = JetBrainsMonoFamily,
+                        )
+                        Text(
+                            text = hit.lineText.trim(),
+                            color = colors.sideBarFg,
+                            fontSize = 11.sp,
+                            fontFamily = JetBrainsMonoFamily,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceControlSideBar(
+    state: WorkbenchUiState,
+    onRefreshGit: () -> Unit,
+    onCommitMessageChange: (String) -> Unit,
+    onStageFile: (String) -> Unit,
+    onUnstageFile: (String) -> Unit,
+    onDiscardFile: (String) -> Unit,
+    onCommit: () -> Unit,
+    onOpenFile: (String) -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val branchText = if (state.gitStatus.isRepo) {
+                "${state.gitStatus.branch} (+${state.gitStatus.ahead}/-${state.gitStatus.behind})"
+            } else {
+                "Sin repositorio Git"
+            }
+            Text(branchText, color = colors.sideBarTitleFg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(colors.inputBg)
+                    .clickable(onClick = onRefreshGit)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                Text(if (state.isGitBusy) "..." else "Actualizar", color = colors.tabActiveBorderTop, fontSize = 10.sp)
+            }
+        }
+
+        if (!state.gitStatus.isRepo) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Abre un proyecto con .git o inicializa con 'git init' en la Terminal.",
+                color = colors.tabInactiveFg,
+                fontSize = 11.sp,
+            )
+            return
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(3.dp))
+                .background(colors.inputBg)
+                .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+        ) {
+            if (state.gitCommitMessage.isEmpty()) {
+                Text("Mensaje de commit...", color = colors.tabInactiveFg, fontSize = 11.sp)
+            }
+            BasicTextField(
+                value = state.gitCommitMessage,
+                onValueChange = onCommitMessageChange,
+                singleLine = true,
+                textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
+                cursorBrush = SolidColor(colors.editorCursorFg),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(3.dp))
+                .background(colors.buttonBg)
+                .clickable(onClick = onCommit)
+                .padding(vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("Commit (${state.gitStatus.staged.size} staged)", color = colors.buttonFg, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        }
+        Spacer(Modifier.height(8.dp))
+
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
+            if (state.gitStatus.staged.isNotEmpty()) {
+                item {
+                    Text("STAGED (${state.gitStatus.staged.size})", color = colors.editorGutterAddedBg, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+                items(state.gitStatus.staged, key = { "st:${it.relPath}" }) { ch ->
+                    GitChangeRow(ch.relPath, ch.statusCode, primaryActionLabel = "-", onOpen = { onOpenFile(ch.fullPath) }, onPrimaryAction = { onUnstageFile(ch.relPath) })
+                }
+            }
+            if (state.gitStatus.unstaged.isNotEmpty()) {
+                item {
+                    Text("MODIFICADOS (${state.gitStatus.unstaged.size})", color = colors.warningFg, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                }
+                items(state.gitStatus.unstaged, key = { "un:${it.relPath}" }) { ch ->
+                    GitChangeRow(
+                        ch.relPath,
+                        ch.statusCode,
+                        primaryActionLabel = "+",
+                        secondaryActionLabel = "↺",
+                        onOpen = { onOpenFile(ch.fullPath) },
+                        onPrimaryAction = { onStageFile(ch.relPath) },
+                        onSecondaryAction = { onDiscardFile(ch.relPath) },
+                    )
+                }
+            }
+            if (state.gitStatus.untracked.isNotEmpty()) {
+                item {
+                    Text("SIN SEGUIMIENTO (${state.gitStatus.untracked.size})", color = colors.tabInactiveFg, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                }
+                items(state.gitStatus.untracked, key = { "ut:${it.relPath}" }) { ch ->
+                    GitChangeRow(ch.relPath, "U", primaryActionLabel = "+", onOpen = { onOpenFile(ch.fullPath) }, onPrimaryAction = { onStageFile(ch.relPath) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GitChangeRow(
+    relPath: String,
+    code: String,
+    primaryActionLabel: String,
+    secondaryActionLabel: String? = null,
+    onOpen: () -> Unit,
+    onPrimaryAction: () -> Unit,
+    onSecondaryAction: (() -> Unit)? = null,
+) {
+    val colors = ValCodeTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(code, color = colors.tabActiveBorderTop, fontSize = 10.sp, fontFamily = JetBrainsMonoFamily)
+        Text(
+            text = relPath.substringAfterLast('/'),
+            color = colors.sideBarFg,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (secondaryActionLabel != null && onSecondaryAction != null) {
+            Text(
+                text = secondaryActionLabel,
+                color = colors.errorFg,
+                fontSize = 11.sp,
+                modifier = Modifier.clickable(onClick = onSecondaryAction).padding(horizontal = 4.dp),
+            )
+        }
+        Text(
+            text = primaryActionLabel,
+            color = colors.buttonFg,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .background(colors.buttonBg.copy(alpha = 0.5f), RoundedCornerShape(3.dp))
+                .clickable(onClick = onPrimaryAction)
+                .padding(horizontal = 6.dp, vertical = 1.dp),
+        )
+    }
+}
+
+@Composable
 private fun StatusBar(
     state: WorkbenchUiState,
     onToggleTheme: () -> Unit,
     onOpenTerminal: () -> Unit,
+    onOpenProblems: () -> Unit,
+    onOpenSourceControl: () -> Unit,
+    onOpenLanguagePicker: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val tab = state.activeTab()
@@ -1151,6 +1866,10 @@ private fun StatusBar(
         state.agentStatus.connected -> "Termux ARM64"
         else -> "Local Offline"
     }
+    val branchLabel = if (state.gitStatus.isRepo) state.gitStatus.branch else "no-git"
+    val errorCount = state.diagnostics.count { it.severity == 1 }
+    val warnCount = state.diagnostics.count { it.severity == 2 }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1171,33 +1890,70 @@ private fun StatusBar(
             Text(remoteLabel, color = colors.statusBarRemoteFg, fontSize = 11.sp)
         }
 
+        Spacer(Modifier.width(8.dp))
+        Row(
+            modifier = Modifier.clickable(onClick = onOpenSourceControl).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CodiconGlyph(Codicons.GIT_BRANCH, colors.statusBarFg, size = 13.sp)
+            Spacer(Modifier.width(4.dp))
+            Text(branchLabel, color = colors.statusBarFg, fontSize = 11.sp)
+        }
+
         Spacer(Modifier.width(10.dp))
-        CodiconGlyph(Codicons.GIT_BRANCH, colors.statusBarFg, size = 13.sp)
-        Spacer(Modifier.width(4.dp))
-        Text("develop", color = colors.statusBarFg, fontSize = 11.sp)
+        Row(
+            modifier = Modifier.clickable(onClick = onOpenProblems).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            CodiconGlyph(Codicons.ERROR, if (errorCount > 0) colors.errorFg else colors.statusBarFg, size = 12.sp)
+            Text("$errorCount", color = colors.statusBarFg, fontSize = 11.sp)
+            Spacer(Modifier.width(2.dp))
+            CodiconGlyph(Codicons.WARNING, if (warnCount > 0) colors.warningFg else colors.statusBarFg, size = 12.sp)
+            Text("$warnCount", color = colors.statusBarFg, fontSize = 11.sp)
+        }
 
         if (!state.statusMessage.isNullOrEmpty()) {
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
             Text(
                 text = state.statusMessage,
                 color = colors.tabActiveBorderTop,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
         }
 
         Spacer(Modifier.weight(1f))
 
+        if (state.lspServers.isNotEmpty()) {
+            Text(
+                text = "LSP:${state.lspServers.size}  |  ",
+                color = colors.editorGutterAddedBg,
+                fontSize = 11.sp,
+            )
+        }
         Text(
-            text = "Ln ${state.cursorLine}, Col ${state.cursorCol}  |  Spaces: ${state.settings.tabSize}  |  UTF-8  |  ${tab?.lineEnding ?: "LF"}  |  ${tab?.languageId ?: "plaintext"}  |  ${state.theme.name}",
+            text = "Ln ${state.cursorLine}, Col ${state.cursorCol}  |  Spaces: ${state.settings.tabSize}  |  UTF-8  |  ${tab?.lineEnding ?: "LF"}  |  ",
             color = colors.statusBarFg,
             fontSize = 11.sp,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = tab?.languageId ?: "plaintext",
+            color = colors.tabActiveBorderTop,
+            fontSize = 11.sp,
+            modifier = Modifier.clickable(onClick = onOpenLanguagePicker).padding(horizontal = 4.dp),
+        )
+        Text("  |  ", color = colors.statusBarFg, fontSize = 11.sp)
+        Text(
+            text = state.theme.name,
+            color = colors.statusBarFg,
+            fontSize = 11.sp,
             modifier = Modifier
                 .clickable(onClick = onToggleTheme)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 6.dp),
         )
         CodiconGlyph(Codicons.BELL, colors.statusBarFg, size = 13.sp)
         Spacer(Modifier.width(10.dp))

@@ -1,0 +1,16 @@
+[package]
+name = "core-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+core-languages = { path = "../core-languages" }
+core-protocol = { path = "../core-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true

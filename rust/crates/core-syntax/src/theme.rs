@@ -40,7 +40,7 @@ struct RawVsCodeTheme {
     #[serde(rename = "type")]
     theme_type: Option<String>,
     #[serde(default)]
-    colors: HashMap<String, String>,
+    colors: HashMap<String, Option<String>>,
     #[serde(rename = "tokenColors", default)]
     token_colors: Vec<RawTokenColor>,
 }
@@ -292,8 +292,8 @@ impl ThemeRegistry {
 
         let pick = |key: &str, fallback: u32| -> Result<u32, SyntaxError> {
             match raw.colors.get(key) {
-                Some(hex) => parse_vscode_hex_to_argb(hex),
-                None => Ok(fallback),
+                Some(Some(hex)) => Ok(parse_vscode_hex_to_argb(hex).unwrap_or(fallback)),
+                _ => Ok(fallback),
             }
         };
 
@@ -408,16 +408,16 @@ impl ThemeRegistry {
     }
 }
 
-/// Strips `//` line comments and trailing commas commonly present in VS Code JSONC theme files.
+/// Strips `//` / `/* */` comments and trailing commas commonly present in VS Code JSONC theme files.
 fn strip_jsonc_comments(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let mut no_comments = String::with_capacity(input.len());
     let mut in_string = false;
     let mut escaped = false;
     let mut chars = input.chars().peekable();
 
     while let Some(c) = chars.next() {
         if in_string {
-            out.push(c);
+            no_comments.push(c);
             if escaped {
                 escaped = false;
             } else if c == '\\' {
@@ -430,11 +430,11 @@ fn strip_jsonc_comments(input: &str) -> String {
 
         if c == '"' {
             in_string = true;
-            out.push(c);
+            no_comments.push(c);
         } else if c == '/' && chars.peek() == Some(&'/') {
             for nc in chars.by_ref() {
                 if nc == '\n' {
-                    out.push('\n');
+                    no_comments.push('\n');
                     break;
                 }
             }
@@ -447,8 +447,49 @@ fn strip_jsonc_comments(input: &str) -> String {
                 }
             }
         } else {
-            out.push(c);
+            no_comments.push(c);
         }
     }
-    out
+
+    // Segunda pasada: eliminar comas colgantes antes de `}` o `]` fuera de cadenas.
+    let bytes = no_comments.as_bytes();
+    let mut cleaned = String::with_capacity(bytes.len());
+    in_string = false;
+    escaped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = no_comments[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if in_string {
+            cleaned.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            i += ch_len;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            cleaned.push(ch);
+            i += ch_len;
+            continue;
+        }
+        if ch == ',' {
+            let mut look = i + ch_len;
+            while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                look += 1;
+            }
+            if look < bytes.len() && (bytes[look] == b'}' || bytes[look] == b']') {
+                i += ch_len;
+                continue;
+            }
+        }
+        cleaned.push(ch);
+        i += ch_len;
+    }
+    cleaned
 }

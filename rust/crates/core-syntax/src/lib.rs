@@ -16,7 +16,10 @@ pub use theme::{
     STYLE_STRIKETHROUGH, STYLE_UNDERLINE,
 };
 pub use treesitter::{TreeSitterDoc, TreeSitterRegistry};
-pub use vsix::{import_vsix_bytes, import_vsix_file, VsixImportReport};
+pub use vsix::{
+    import_vsix_bytes, import_vsix_file, scan_installed_extensions, uninstall_extension_dir,
+    InstalledExtensionInfo, VsixImportReport,
+};
 
 /// Errors produced when loading themes, grammars, or `.vsix` packages.
 #[derive(Debug, Error)]
@@ -113,6 +116,23 @@ mod tests {
         let light = ThemeRegistry::load_builtin("light_modern").unwrap();
         assert!(!light.is_dark);
         assert_eq!(light.editor_bg, 0xFFFF_FFFF);
+
+        let jsonc = r##"{
+            // comment header
+            "name": "JSONC Demo",
+            "type": "dark",
+            "colors": {
+                "editor.background": "#282A36",
+                "editor.foreground": null,
+                "focusBorder": "invalid-ignored",
+            },
+            "tokenColors": [
+                { "scope": ["comment"], "settings": { "foreground": "#6272A4", } },
+            ],
+        }"##;
+        let parsed = ThemeRegistry::from_json_str(jsonc, None).expect("jsonc parses");
+        assert_eq!(parsed.editor_bg, 0xFF28_2A36);
+        assert_eq!(parsed.editor_fg, 0xFFCC_CCCC);
     }
 
     #[test]

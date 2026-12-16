@@ -1,0 +1,150 @@
+//! Tipos compartidos y utilidades URI para `core-lsp`.
+
+use thiserror::Error;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspDiagnostic {
+    pub path: String,
+    pub line: u32,
+    pub start_col_utf16: u32,
+    pub end_line: u32,
+    pub end_col_utf16: u32,
+    /// 1 = Error, 2 = Warning, 3 = Information, 4 = Hint.
+    pub severity: u8,
+    pub message: String,
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCompletionItem {
+    pub label: String,
+    pub detail: Option<String>,
+    pub insert_text: String,
+    pub kind: u8,
+    pub documentation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspHoverInfo {
+    pub markdown: String,
+    pub start_line: Option<u32>,
+    pub start_col_utf16: Option<u32>,
+    pub end_line: Option<u32>,
+    pub end_col_utf16: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspLocation {
+    pub path: String,
+    pub line: u32,
+    pub col_utf16: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspTextEdit {
+    pub start_line: u32,
+    pub start_col_utf16: u32,
+    pub end_line: u32,
+    pub end_col_utf16: u32,
+    pub new_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspServerStatus {
+    pub language_id: String,
+    pub command: String,
+    pub root_path: String,
+    pub running: bool,
+    pub diagnostic_count: u32,
+}
+
+#[derive(Debug, Error)]
+pub enum LspError {
+    #[error("el lenguaje '{0}' no tiene servidor LSP configurado en languages.toml")]
+    UnsupportedLanguage(String),
+    #[error("error del backend de procesos LSP: {0}")]
+    Backend(String),
+    #[error("canal LSP cerrado")]
+    ChannelClosed,
+    #[error("timeout esperando respuesta del servidor LSP")]
+    Timeout,
+    #[error("error JSON-RPC ({code}): {detail}")]
+    Rpc { code: i64, detail: String },
+    #[error("error parseando mensaje LSP: {0}")]
+    Protocol(String),
+}
+
+pub fn path_to_file_uri(path: &str) -> String {
+    if path.starts_with("file://") {
+        return path.to_string();
+    }
+    let normalized = if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
+    };
+    let mut out = String::with_capacity(7 + normalized.len());
+    out.push_str("file://");
+    for byte in normalized.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'/'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b':' => out.push(byte as char),
+            other => {
+                out.push('%');
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                out.push(HEX[(other >> 4) as usize] as char);
+                out.push(HEX[(other & 0x0f) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
+pub fn file_uri_to_path(uri: &str) -> String {
+    let raw = uri.strip_prefix("file://").unwrap_or(uri);
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                decoded.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_uri_roundtrips_with_spaces_and_accents() {
+        let p = "/data/data/com.termux/files/home/mi proyecto/código.rs";
+        let uri = path_to_file_uri(p);
+        assert!(uri.starts_with("file:///data/data/"));
+        assert!(!uri.contains(' '));
+        assert_eq!(file_uri_to_path(&uri), p);
+    }
+}
