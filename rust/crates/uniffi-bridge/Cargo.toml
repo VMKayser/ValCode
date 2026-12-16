@@ -12,5 +12,13 @@ crate-type = ["cdylib", "rlib"]
 core-buffer = { path = "../core-buffer" }
 core-languages = { path = "../core-languages" }
 core-syntax = { path = "../core-syntax" }
+ignore.workspace = true
+nucleo-matcher.workspace = true
+ropey.workspace = true
 thiserror.workspace = true
+tree-sitter.workspace = true
 uniffi.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+zip.workspace = true

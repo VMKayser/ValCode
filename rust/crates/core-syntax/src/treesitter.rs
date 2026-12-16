@@ -1,0 +1,431 @@
+//! Tier 1 built-in Tree-sitter incremental syntax highlighting, folding, and breadcrumbs.
+
+use crate::theme::WorkbenchThemeColors;
+use crate::{flatten_byte_spans, ByteStyleSpan};
+use std::collections::{BTreeSet, HashMap};
+use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator, TextProvider, Tree};
+
+struct GrammarSpec {
+    language: Language,
+    query: Query,
+}
+
+/// Registry of statically linked Tree-sitter grammars compiled into `libvalcode_core.so`.
+pub struct TreeSitterRegistry {
+    grammars: HashMap<&'static str, GrammarSpec>,
+}
+
+impl Default for TreeSitterRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TreeSitterRegistry {
+    pub fn new() -> Self {
+        let mut grammars = HashMap::new();
+
+        register(
+            &mut grammars,
+            "rust",
+            tree_sitter_rust::LANGUAGE.into(),
+            tree_sitter_rust::HIGHLIGHTS_QUERY,
+        );
+        register(
+            &mut grammars,
+            "python",
+            tree_sitter_python::LANGUAGE.into(),
+            tree_sitter_python::HIGHLIGHTS_QUERY,
+        );
+        register(
+            &mut grammars,
+            "javascript",
+            tree_sitter_javascript::LANGUAGE.into(),
+            tree_sitter_javascript::HIGHLIGHT_QUERY,
+        );
+        register(
+            &mut grammars,
+            "jsx",
+            tree_sitter_javascript::LANGUAGE.into(),
+            &format!(
+                "{}\n{}",
+                tree_sitter_javascript::HIGHLIGHT_QUERY,
+                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
+            ),
+        );
+        let ts_combined = format!(
+            "{}\n{}",
+            tree_sitter_javascript::HIGHLIGHT_QUERY,
+            tree_sitter_typescript::HIGHLIGHTS_QUERY
+        );
+        register(
+            &mut grammars,
+            "typescript",
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            &ts_combined,
+        );
+        register(
+            &mut grammars,
+            "tsx",
+            tree_sitter_typescript::LANGUAGE_TSX.into(),
+            &format!(
+                "{}\n{}",
+                ts_combined,
+                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
+            ),
+        );
+        register(
+            &mut grammars,
+            "c",
+            tree_sitter_c::LANGUAGE.into(),
+            tree_sitter_c::HIGHLIGHT_QUERY,
+        );
+        let cpp_combined = format!(
+            "{}\n{}",
+            tree_sitter_c::HIGHLIGHT_QUERY,
+            tree_sitter_cpp::HIGHLIGHT_QUERY
+        );
+        register(
+            &mut grammars,
+            "cpp",
+            tree_sitter_cpp::LANGUAGE.into(),
+            &cpp_combined,
+        );
+        register(
+            &mut grammars,
+            "go",
+            tree_sitter_go::LANGUAGE.into(),
+            tree_sitter_go::HIGHLIGHTS_QUERY,
+        );
+        register(
+            &mut grammars,
+            "java",
+            tree_sitter_java::LANGUAGE.into(),
+            tree_sitter_java::HIGHLIGHTS_QUERY,
+        );
+        register(
+            &mut grammars,
+            "json",
+            tree_sitter_json::LANGUAGE.into(),
+            tree_sitter_json::HIGHLIGHTS_QUERY,
+        );
+        register(
+            &mut grammars,
+            "html",
+            tree_sitter_html::LANGUAGE.into(),
+            tree_sitter_html::HIGHLIGHTS_QUERY,
+        );
+        register(
+            &mut grammars,
+            "css",
+            tree_sitter_css::LANGUAGE.into(),
+            tree_sitter_css::HIGHLIGHTS_QUERY,
+        );
+        register(
+            &mut grammars,
+            "bash",
+            tree_sitter_bash::LANGUAGE.into(),
+            tree_sitter_bash::HIGHLIGHT_QUERY,
+        );
+        register(
+            &mut grammars,
+            "toml",
+            tree_sitter_toml_ng::LANGUAGE.into(),
+            tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
+        );
+        register(
+            &mut grammars,
+            "kotlin",
+            tree_sitter_kotlin_ng::LANGUAGE.into(),
+            KOTLIN_HIGHLIGHTS_QUERY,
+        );
+
+        Self { grammars }
+    }
+
+    pub fn supports(&self, language_id: &str) -> bool {
+        self.grammars.contains_key(language_id)
+    }
+
+    pub fn parse_document(&self, language_id: &str, text: &str) -> Option<TreeSitterDoc> {
+        let spec = self.grammars.get(language_id)?;
+        let mut parser = Parser::new();
+        parser.set_language(&spec.language).ok()?;
+        let tree = parser.parse(text.as_bytes(), None)?;
+        Some(TreeSitterDoc {
+            language_id: language_id.to_owned(),
+            tree,
+        })
+    }
+
+    pub fn highlight_range(
+        &self,
+        doc: &TreeSitterDoc,
+        source: &[u8],
+        start_byte: usize,
+        end_byte: usize,
+        theme: &WorkbenchThemeColors,
+    ) -> Vec<ByteStyleSpan> {
+        self.highlight_range_with_provider(doc, source, start_byte, end_byte, theme)
+    }
+
+    pub fn highlight_range_with_provider<P, I>(
+        &self,
+        doc: &TreeSitterDoc,
+        provider: P,
+        start_byte: usize,
+        end_byte: usize,
+        theme: &WorkbenchThemeColors,
+    ) -> Vec<ByteStyleSpan>
+    where
+        P: TextProvider<I>,
+        I: AsRef<[u8]>,
+    {
+        let Some(spec) = self.grammars.get(doc.language_id.as_str()) else {
+            return Vec::new();
+        };
+
+        let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(start_byte..end_byte);
+        let capture_names = spec.query.capture_names();
+        let mut captures = cursor.captures(&spec.query, doc.tree.root_node(), provider);
+
+        let mut raw_spans = Vec::new();
+        while let Some((mat, cap_idx)) = captures.next() {
+            let cap = mat.captures()[*cap_idx];
+            let node = cap.node;
+            let s = node.start_byte().max(start_byte);
+            let e = node.end_byte().min(end_byte);
+            if s >= e {
+                continue;
+            }
+            let cap_name = capture_names
+                .get(cap.index as usize)
+                .copied()
+                .unwrap_or("variable");
+            let tm_scope = map_ts_capture_to_textmate(cap_name);
+            let (fg_argb, style_flags) = theme.resolve_scope_style(tm_scope);
+            raw_spans.push(ByteStyleSpan {
+                start_byte: s,
+                end_byte: e,
+                fg_argb,
+                style_flags,
+            });
+        }
+
+        flatten_byte_spans(raw_spans)
+    }
+
+    pub fn reparse_full(&self, doc: &mut TreeSitterDoc, new_source: &str) {
+        let Some(spec) = self.grammars.get(doc.language_id.as_str()) else {
+            return;
+        };
+        let mut parser = Parser::new();
+        if parser.set_language(&spec.language).is_ok() {
+            if let Some(new_tree) = parser.parse(new_source.as_bytes(), None) {
+                doc.tree = new_tree;
+            }
+        }
+    }
+}
+
+fn register(
+    map: &mut HashMap<&'static str, GrammarSpec>,
+    id: &'static str,
+    language: Language,
+    query_src: &str,
+) {
+    if let Ok(query) = Query::new(&language, query_src) {
+        map.insert(id, GrammarSpec { language, query });
+    }
+}
+
+/// Parsed syntax tree attached to an open Tier 1 document.
+pub struct TreeSitterDoc {
+    pub language_id: String,
+    pub tree: Tree,
+}
+
+impl TreeSitterDoc {
+    /// Collects 0-based start lines of multi-line foldable AST blocks inside `[start_line, end_line]`.
+    pub fn foldable_lines(&self, start_line: u32, end_line: u32) -> BTreeSet<u32> {
+        let mut out = BTreeSet::new();
+        collect_foldable(self.tree.root_node(), start_line, end_line, &mut out);
+        out
+    }
+
+    /// Walks AST ancestors at `byte_offset` to build a breadcrumb chain (e.g. `Engine > probe`).
+    pub fn breadcrumb_symbol_at(&self, source: &[u8], byte_offset: usize) -> Option<String> {
+        self.breadcrumb_symbol_with(byte_offset, |start, end| {
+            std::str::from_utf8(source.get(start..end)?).ok().map(str::to_owned)
+        })
+    }
+
+    /// Zero-copy breadcrumb resolver reading symbol names on demand via `read_range`.
+    pub fn breadcrumb_symbol_with<F>(&self, byte_offset: usize, read_range: F) -> Option<String>
+    where
+        F: Fn(usize, usize) -> Option<String>,
+    {
+        let mut current = self
+            .tree
+            .root_node()
+            .descendant_for_byte_range(byte_offset, byte_offset)?;
+        let mut parts = Vec::new();
+        loop {
+            if is_symbol_container(current.kind()) {
+                if let Some(name_node) = current
+                    .child_by_field_name("name")
+                    .or_else(|| current.child_by_field_name("declarator"))
+                {
+                    if let Some(txt) = read_range(name_node.start_byte(), name_node.end_byte()) {
+                        let clean = txt.split('(').next().unwrap_or(&txt).trim();
+                        if !clean.is_empty() && clean.len() <= 48 {
+                            parts.push(clean.to_owned());
+                        }
+                    }
+                }
+            }
+            match current.parent() {
+                Some(p) => current = p,
+                None => break,
+            }
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            parts.reverse();
+            Some(parts.join(" > "))
+        }
+    }
+}
+
+fn collect_foldable(node: Node<'_>, start_line: u32, end_line: u32, out: &mut BTreeSet<u32>) {
+    let s_row = node.start_position().row as u32;
+    let e_row = node.end_position().row as u32;
+    if e_row < start_line || s_row > end_line {
+        return;
+    }
+    if e_row > s_row && is_foldable_kind(node.kind()) {
+        out.insert(s_row);
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_foldable(child, start_line, end_line, out);
+    }
+}
+
+fn is_foldable_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "block"
+            | "compound_statement"
+            | "function_item"
+            | "function_definition"
+            | "function_declaration"
+            | "method_declaration"
+            | "struct_item"
+            | "impl_item"
+            | "enum_item"
+            | "class_definition"
+            | "class_declaration"
+            | "object"
+            | "array"
+            | "table"
+            | "element"
+            | "rule_set"
+    )
+}
+
+fn is_symbol_container(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_item"
+            | "function_definition"
+            | "function_declaration"
+            | "method_declaration"
+            | "struct_item"
+            | "impl_item"
+            | "enum_item"
+            | "class_definition"
+            | "class_declaration"
+            | "mod_item"
+            | "object_declaration"
+    )
+}
+
+/// Maps Tree-sitter `@capture` names to canonical TextMate scopes.
+pub fn map_ts_capture_to_textmate(capture: &str) -> &'static str {
+    let clean = capture.trim_start_matches('@');
+    match clean {
+        "comment" | "comment.line" | "comment.block" | "comment.documentation" => "comment.line",
+        "string" | "string.special" | "string.regex" => "string.quoted",
+        "escape" | "string.escape" => "constant.character.escape",
+        "number" | "float" | "integer" => "constant.numeric",
+        "boolean" => "constant.language.boolean",
+        "constant" | "constant.builtin" => "constant.language",
+        "keyword.control" | "keyword.return" | "conditional" | "repeat" | "exception" => {
+            "keyword.control"
+        }
+        "keyword.function" | "keyword.storage" | "storage" | "storageclass" => "storage.type",
+        "keyword" | "keyword.operator" | "include" => "keyword",
+        "function" | "function.method" | "method" => "entity.name.function",
+        "function.call" | "method.call" | "function.builtin" | "function.macro" => {
+            "support.function"
+        }
+        "type" | "type.definition" => "entity.name.type",
+        "type.builtin" | "constructor" => "support.type",
+        "variable.parameter" | "parameter" => "variable.parameter",
+        "property" | "field" | "variable.member" => "variable.other.property",
+        "attribute" => "entity.other.attribute-name",
+        "tag" => "entity.name.tag",
+        "operator" => "keyword.operator",
+        "punctuation" | "punctuation.bracket" | "punctuation.delimiter" | "punctuation.special" => {
+            "punctuation.definition"
+        }
+        "title" | "text.title" => "markup.heading",
+        _ => {
+            if clean.starts_with("comment") {
+                "comment.line"
+            } else if clean.starts_with("string") {
+                "string.quoted"
+            } else if clean.starts_with("keyword.control") {
+                "keyword.control"
+            } else if clean.starts_with("keyword") {
+                "keyword"
+            } else if clean.starts_with("function") {
+                "entity.name.function"
+            } else if clean.starts_with("type") {
+                "entity.name.type"
+            } else if clean.starts_with("constant") {
+                "constant.language"
+            } else {
+                "variable"
+            }
+        }
+    }
+}
+
+const KOTLIN_HIGHLIGHTS_QUERY: &str = r#"
+(line_comment) @comment
+(block_comment) @comment
+(string_literal) @string
+(multiline_string_literal) @string
+(character_literal) @string
+(escape_sequence) @string.escape
+(number_literal) @number
+(float_literal) @number
+(function_declaration (identifier) @function)
+(class_declaration (identifier) @type)
+(object_declaration (identifier) @type)
+(user_type (identifier) @type)
+(call_expression (identifier) @function.call)
+(parameter (identifier) @variable.parameter)
+(annotation) @attribute
+(visibility_modifier) @keyword
+(function_modifier) @keyword
+(class_modifier) @keyword
+(property_modifier) @keyword
+(inheritance_modifier) @keyword
+["package" "import" "fun" "val" "var" "class" "object" "companion" "constructor" "this" "super" "by"] @keyword
+["if" "else" "when" "for" "while" "do" "return" "try" "catch" "finally" "throw" "in" "is" "as"] @keyword.control
+"#;

@@ -78,5 +78,63 @@
     "editorWarning.foreground": "#BF8803",
     "button.background": "#005FB8",
     "button.foreground": "#FFFFFF"
-  }
+  },
+  "tokenColors": [
+    {
+      "scope": ["comment", "punctuation.definition.comment"],
+      "settings": { "foreground": "#008000", "fontStyle": "italic" }
+    },
+    {
+      "scope": ["string", "string.quoted", "constant.other.symbol"],
+      "settings": { "foreground": "#A31515" }
+    },
+    {
+      "scope": ["constant.numeric", "constant.language.boolean", "constant.language.null"],
+      "settings": { "foreground": "#098658" }
+    },
+    {
+      "scope": ["constant.language", "variable.other.constant", "constant.character.escape"],
+      "settings": { "foreground": "#0070C1" }
+    },
+    {
+      "scope": ["keyword", "keyword.operator.expression", "keyword.operator.new"],
+      "settings": { "foreground": "#0000FF" }
+    },
+    {
+      "scope": ["keyword.control", "keyword.control.flow", "keyword.control.return"],
+      "settings": { "foreground": "#AF00DB" }
+    },
+    {
+      "scope": ["storage.type", "storage.modifier", "keyword.declaration"],
+      "settings": { "foreground": "#0000FF" }
+    },
+    {
+      "scope": ["entity.name.function", "support.function", "meta.function-call"],
+      "settings": { "foreground": "#795E26" }
+    },
+    {
+      "scope": ["entity.name.type", "support.type", "entity.name.class", "entity.name.struct"],
+      "settings": { "foreground": "#267F99" }
+    },
+    {
+      "scope": ["variable", "variable.other", "variable.parameter"],
+      "settings": { "foreground": "#001080" }
+    },
+    {
+      "scope": ["variable.other.property", "entity.other.attribute-name"],
+      "settings": { "foreground": "#001080" }
+    },
+    {
+      "scope": ["keyword.operator", "punctuation.definition"],
+      "settings": { "foreground": "#3B3B3B" }
+    },
+    {
+      "scope": ["entity.name.tag", "support.class.component"],
+      "settings": { "foreground": "#800000" }
+    },
+    {
+      "scope": ["markup.heading", "entity.name.section"],
+      "settings": { "foreground": "#0000FF", "fontStyle": "bold" }
+    }
+  ]
 }

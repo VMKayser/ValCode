@@ -138,6 +138,45 @@ fn grapheme_cell_width(grapheme: &str) -> u32 {
     (grapheme.width().max(1)) as u32
 }
 
+/// Converts a visual screen column (e.g. from mouse/pointer click) into the nearest UTF-16 column.
+pub fn line_visual_col_to_utf16(
+    line: RopeSlice<'_>,
+    target_visual_col: u32,
+    tab_size: u32,
+) -> Utf16Col {
+    let tab = tab_size.max(1);
+    let content_chars = line_content_char_len(line);
+    let content = line.slice(..content_chars).to_string();
+    let mut visual_col = 0u32;
+    let mut utf16_col = 0u32;
+
+    for grapheme in content.graphemes(true) {
+        let g_visual = if grapheme == "\t" {
+            tab - (visual_col % tab)
+        } else {
+            grapheme_cell_width(grapheme)
+        };
+        let g_utf16 = grapheme.encode_utf16().count() as u32;
+
+        if target_visual_col <= visual_col + (g_visual / 2) {
+            return Utf16Col(utf16_col);
+        }
+        visual_col += g_visual;
+        utf16_col += g_utf16;
+        if target_visual_col < visual_col {
+            return Utf16Col(utf16_col);
+        }
+    }
+
+    Utf16Col(utf16_col)
+}
+
+/// Fast-path detector: returns `true` when `text` contains tabs or non-ASCII characters
+/// requiring per-grapheme width measurement in the renderer.
+pub fn line_has_complex_scripts(text: &str) -> bool {
+    text.bytes().any(|b| b == b'\t' || b >= 0x80)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

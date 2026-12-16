@@ -1,0 +1,64 @@
+package dev.valcode.ide
+
+import android.view.KeyEvent
+import dev.valcode.ide.ui.editor.KeyCommand
+import dev.valcode.ide.ui.editor.KeyMatchResult
+import dev.valcode.ide.ui.editor.KeyStroke
+import dev.valcode.ide.ui.editor.KeybindingEngine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class KeybindingEngineTest {
+
+    @Test
+    fun single_step_vscode_shortcuts_match() {
+        val engine = KeybindingEngine()
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.SAVE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_S, ctrl = true), 100L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.COMMAND_PALETTE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_P, ctrl = true, shift = true), 200L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.SELECT_NEXT_OCCURRENCE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_D, ctrl = true), 300L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.TOGGLE_COMMENT),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_SLASH, ctrl = true), 400L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.MOVE_LINE_UP),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_DPAD_UP, alt = true), 500L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.SPLIT_EDITOR),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_BACKSLASH, ctrl = true), 600L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.OUTDENT),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_TAB, shift = true), 700L),
+        )
+    }
+
+    @Test
+    fun two_step_ctrl_k_chords_work_and_respect_timeout() {
+        val engine = KeybindingEngine(chordTimeoutMs = 1500L)
+
+        val step1 = engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 1000L)
+        assertTrue(step1 is KeyMatchResult.PendingChord)
+
+        val step2 = engine.match(KeyStroke(KeyEvent.KEYCODE_S, ctrl = true), 1400L)
+        assertEquals(KeyMatchResult.Matched(KeyCommand.OPEN_SETTINGS), step2)
+
+        // Timeout expires after > 1500ms: clears pending Ctrl+K so Ctrl+S runs normal SAVE instead of OPEN_SETTINGS
+        val step1b = engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 2000L)
+        assertTrue(step1b is KeyMatchResult.PendingChord)
+        val afterTimeout = engine.match(KeyStroke(KeyEvent.KEYCODE_S, ctrl = true), 4000L)
+        assertEquals(KeyMatchResult.Matched(KeyCommand.SAVE), afterTimeout)
+        assertTrue(!engine.hasPendingChord(4000L))
+    }
+}

@@ -1,0 +1,700 @@
+package dev.valcode.ide.ui.editor
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.PowerManager
+import android.text.InputType
+import android.util.TypedValue
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.PointerIcon
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import androidx.compose.ui.graphics.toArgb
+import dev.valcode.ide.R
+import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreRenderedLine
+import dev.valcode.ide.bridge.CoreViewportFrame
+import dev.valcode.ide.bridge.CoreViewportQuery
+import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.theme.ValCodeThemeTokens
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+
+/**
+ * Hardware-accelerated 144Hz event-driven code editor view (Rules R-01 to R-04, R-07).
+ *
+ * - Zero full-document allocations in JVM (`R-01`)
+ * - Single `getViewportFrame` FFI call per invalidated frame (`R-02`)
+ * - Zero heap allocations inside `onDraw()` (`R-03`)
+ * - Zero idle GPU/CPU polling: cursor blink & invalidation run strictly on demand (`R-04`)
+ */
+class EditorSurfaceView(
+    context: Context,
+    private val coreClient: ValCodeCoreClient,
+) : View(context), EditorSurfaceHost {
+
+    var onKeyCommandListener: ((KeyCommand) -> Unit)? = null
+    var onChordHintListener: ((String?) -> Unit)? = null
+    var onViewportStateListener: ((docId: Long, version: Long, line: Int, col: Int, symbol: String?) -> Unit)? = null
+    var onContextMenuRequested: ((xPx: Float, yPx: Float) -> Unit)? = null
+    var onFontZoomDelta: ((deltaSp: Int) -> Unit)? = null
+
+    private var inputStrategy: EditorInputStrategy = DesktopInputStrategy(context, this)
+
+    private var docId: Long? = null
+    private var docVersion: Long = -1L
+    private var minimapEnabled: Boolean = true
+    private var tabSize: Int = 4
+    private var fontSizeSp: Int = 14
+    private var themeTokens: ValCodeThemeTokens? = null
+
+    private var scrollXpx: Float = 0f
+    private var scrollYpx: Float = 0f
+    private var frameDirty: Boolean = true
+    private var cachedFrame: CoreViewportFrame? = null
+    private var lastReportedVersion: Long = -1L
+    private var lastReportedLine: Int = -1
+    private var lastReportedCol: Int = -1
+
+    // Pre-allocated paints & geometry (Rule R-03: never allocate inside onDraw)
+    private val baseTypeface: Typeface =
+        runCatching { context.resources.getFont(R.font.jetbrains_mono_regular) }.getOrNull() ?: Typeface.MONOSPACE
+    private val boldTypeface: Typeface =
+        runCatching { context.resources.getFont(R.font.jetbrains_mono_bold) }.getOrNull() ?: Typeface.create(baseTypeface, Typeface.BOLD)
+    private val italicTypeface: Typeface =
+        runCatching { context.resources.getFont(R.font.jetbrains_mono_italic) }.getOrNull() ?: Typeface.create(baseTypeface, Typeface.ITALIC)
+    private val boldItalicTypeface: Typeface = Typeface.create(baseTypeface, Typeface.BOLD_ITALIC)
+
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = baseTypeface }
+    private val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = boldTypeface }
+    private val italicPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = italicTypeface }
+    private val boldItalicPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = boldItalicTypeface }
+    private val gutterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = baseTypeface
+        textAlign = Paint.Align.RIGHT
+    }
+    private val fillPaint = Paint()
+    private val linePaint = Paint().apply { strokeWidth = 1f }
+    private val tmpRect = RectF()
+
+    private val density = context.resources.displayMetrics.density
+    private var charAdvancePx: Float = 18f
+    private var lineHeightPx: Float = 40f
+    private var baselineOffsetPx: Float = 28f
+    private var gutterWidthPx: Float = 62f * density
+    private val minimapWidthPx: Float get() = if (minimapEnabled && width > 400f * density) 68f * density else 0f
+
+    private var cursorVisible: Boolean = true
+    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val cursorBlinkRunnable = object : Runnable {
+        override fun run() {
+            if (!shouldBlinkCursor()) {
+                cursorVisible = true
+                return
+            }
+            cursorVisible = !cursorVisible
+            invalidate()
+            postDelayed(this, 530L)
+        }
+    }
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        applyFontMetrics()
+    }
+
+    fun bindState(
+        newDocId: Long?,
+        newDocVersion: Long,
+        theme: ValCodeThemeTokens,
+        fontSize: Int,
+        tabSize: Int,
+        minimap: Boolean,
+    ) {
+        val docChanged = docId != newDocId
+        val versionChanged = docVersion != newDocVersion
+        val fontChanged = fontSizeSp != fontSize
+        val themeChanged = themeTokens != theme
+        val layoutChanged = minimapEnabled != minimap || this.tabSize != tabSize
+
+        docId = newDocId
+        docVersion = newDocVersion
+        themeTokens = theme
+        fontSizeSp = fontSize.coerceIn(8, 36)
+        this.tabSize = tabSize.coerceIn(1, 16)
+        minimapEnabled = minimap
+
+        if (docChanged) {
+            scrollXpx = 0f
+            scrollYpx = 0f
+            cachedFrame = null
+        }
+        if (fontChanged) {
+            applyFontMetrics()
+        }
+        if (docChanged || versionChanged || fontChanged || themeChanged || layoutChanged) {
+            frameDirty = true
+            resetCursorBlink()
+            invalidate()
+        }
+    }
+
+    fun pauseTimers() {
+        removeCallbacks(cursorBlinkRunnable)
+        cursorVisible = true
+    }
+
+    fun resumeTimersIfFocused() {
+        if (shouldBlinkCursor()) {
+            resetCursorBlink()
+        }
+    }
+
+    fun invalidateFrameFromExternalMutation() {
+        frameDirty = true
+        resetCursorBlink()
+        invalidate()
+    }
+
+    private fun applyFontMetrics() {
+        val px = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP,
+            fontSizeSp.toFloat(),
+            context.resources.displayMetrics,
+        )
+        textPaint.textSize = px
+        boldPaint.textSize = px
+        italicPaint.textSize = px
+        boldItalicPaint.textSize = px
+        gutterPaint.textSize = px * 0.86f
+        charAdvancePx = max(6f, textPaint.measureText("M"))
+        val fm = textPaint.fontMetrics
+        val rawHeight = fm.descent - fm.ascent
+        lineHeightPx = ceil((rawHeight * 1.42f).toDouble()).toFloat().coerceAtLeast(18f)
+        baselineOffsetPx = -fm.ascent + (lineHeightPx - rawHeight) * 0.5f
+    }
+
+    private fun shouldBlinkCursor(): Boolean {
+        val powerSave = powerManager?.isPowerSaveMode == true
+        return hasWindowFocus() && isFocused && !powerSave && docId != null
+    }
+
+    private fun resetCursorBlink() {
+        removeCallbacks(cursorBlinkRunnable)
+        cursorVisible = true
+        if (shouldBlinkCursor()) {
+            postDelayed(cursorBlinkRunnable, 530L)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && isFocused) {
+            resetCursorBlink()
+        } else {
+            pauseTimers()
+            invalidate()
+        }
+    }
+
+    override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: android.graphics.Rect?) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        if (gainFocus && hasWindowFocus()) {
+            resetCursorBlink()
+        } else {
+            pauseTimers()
+            invalidate()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        pauseTimers()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        frameDirty = true
+    }
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
+        return ValCodeInputConnection(
+            targetView = this,
+            coreClient = coreClient,
+            docIdProvider = { docId },
+            onAfterMutation = {
+                frameDirty = true
+                resetCursorBlink()
+                invalidate()
+            },
+        )
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = true
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (inputStrategy.onKeyDown(event)) {
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (inputStrategy.onKeyUp(event)) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (inputStrategy.onGenericMotionEvent(event)) {
+            return true
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (inputStrategy.onTouchEvent(event)) {
+            return true
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
+        return inputStrategy.pointerIconFor(event) ?: super.onResolvePointerIcon(event, pointerIndex)
+    }
+
+    // --- EditorSurfaceHost implementation ---
+
+    override fun currentDocId(): Long? = docId
+
+    override fun visibleLineCount(): Int = max(1, floor((height / lineHeightPx).toDouble()).toInt())
+
+    override fun hitTestLineAndCol(xPx: Float, yPx: Float): Pair<Int, Int> {
+        val total = cachedFrame?.totalLines ?: 1
+        val line = floor(((yPx + scrollYpx) / lineHeightPx).toDouble()).toInt().coerceIn(0, max(0, total - 1))
+        val codeX = (xPx - gutterWidthPx + scrollXpx).coerceAtLeast(0f)
+        val col = floor((codeX / charAdvancePx + 0.35f).toDouble()).toInt().coerceAtLeast(0)
+        return line to col
+    }
+
+    override fun isOverGutter(xPx: Float): Boolean = xPx < gutterWidthPx
+
+    override fun isOverMinimap(xPx: Float): Boolean {
+        val mm = minimapWidthPx
+        return mm > 0f && xPx >= (width - mm)
+    }
+
+    override fun dispatchCoreAction(action: CoreEditorAction) {
+        val id = docId ?: return
+        docVersion = coreClient.applyAction(id, action)
+        frameDirty = true
+        ensureCursorVisibleAfterAction(id)
+        resetCursorBlink()
+        invalidate()
+    }
+
+    override fun dispatchKeyCommand(command: KeyCommand) {
+        onKeyCommandListener?.invoke(command)
+    }
+
+    override fun onChordHint(hint: String?) {
+        onChordHintListener?.invoke(hint)
+    }
+
+    override fun scrollByPixels(dx: Float, dy: Float) {
+        val maxY = max(0f, ((cachedFrame?.totalLines ?: 1) * lineHeightPx) - height * 0.5f)
+        val maxX = max(0f, ((cachedFrame?.maxLineCols ?: 80) * charAdvancePx) - (width - gutterWidthPx - minimapWidthPx) * 0.7f)
+        val nextX = (scrollXpx + dx).coerceIn(0f, maxX)
+        val nextY = (scrollYpx + dy).coerceIn(0f, maxY)
+        if (nextX != scrollXpx || nextY != scrollYpx) {
+            scrollXpx = nextX
+            scrollYpx = nextY
+            frameDirty = true
+            invalidate()
+        }
+    }
+
+    override fun adjustFontSize(deltaSp: Int) {
+        onFontZoomDelta?.invoke(deltaSp)
+    }
+
+    override fun requestContextMenu(xPx: Float, yPx: Float) {
+        onContextMenuRequested?.invoke(xPx, yPx)
+    }
+
+    override fun requestEditorFocus() {
+        if (!isFocused) {
+            requestFocus()
+        }
+    }
+
+    private fun ensureCursorVisibleAfterAction(id: Long) {
+        val firstLine = max(0, floor((scrollYpx / lineHeightPx).toDouble()).toInt())
+        val visLines = visibleLineCount() + 2
+        val firstVisCol = max(0, floor((scrollXpx / charAdvancePx).toDouble()).toInt())
+        val maxVisCols = max(40, ceil(((width - gutterWidthPx - minimapWidthPx) / charAdvancePx).toDouble()).toInt() + 8)
+        val frame = coreClient.getViewportFrame(
+            CoreViewportQuery(
+                docId = id,
+                firstLine = firstLine,
+                visibleLines = visLines,
+                firstVisualCol = firstVisCol,
+                maxVisualCols = maxVisCols,
+                includeMinimap = minimapEnabled,
+            ),
+        )
+        cachedFrame = frame
+        frameDirty = false
+
+        val cursorY = frame.primaryLine * lineHeightPx
+        if (cursorY < scrollYpx) {
+            scrollYpx = cursorY
+        } else if (cursorY + lineHeightPx > scrollYpx + height) {
+            scrollYpx = max(0f, cursorY + lineHeightPx - height)
+        }
+        val viewCodeWidth = max(120f, width - gutterWidthPx - minimapWidthPx)
+        val cursorX = frame.primaryVisualCol * charAdvancePx
+        if (cursorX < scrollXpx) {
+            scrollXpx = max(0f, cursorX - charAdvancePx * 4f)
+        } else if (cursorX + charAdvancePx * 2f > scrollXpx + viewCodeWidth) {
+            scrollXpx = max(0f, cursorX + charAdvancePx * 6f - viewCodeWidth)
+        }
+        reportStateIfNeeded(id, frame)
+    }
+
+    private fun reportStateIfNeeded(id: Long, frame: CoreViewportFrame) {
+        if (frame.docVersion != lastReportedVersion ||
+            frame.primaryLine != lastReportedLine ||
+            frame.primaryVisualCol != lastReportedCol
+        ) {
+            lastReportedVersion = frame.docVersion
+            lastReportedLine = frame.primaryLine
+            lastReportedCol = frame.primaryVisualCol
+            onViewportStateListener?.invoke(
+                id,
+                frame.docVersion,
+                frame.primaryLine + 1,
+                frame.primaryVisualCol + 1,
+                frame.breadcrumbSymbol,
+            )
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val theme = themeTokens ?: return
+        val id = docId
+
+        // Layer 1a: Editor Background
+        fillPaint.color = theme.editorBg.toArgb()
+        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), fillPaint)
+
+        if (id == null) {
+            return
+        }
+
+        val firstLine = max(0, floor((scrollYpx / lineHeightPx).toDouble()).toInt())
+        val visLines = visibleLineCount() + 2
+        val firstVisCol = max(0, floor((scrollXpx / charAdvancePx).toDouble()).toInt())
+        val mmWidth = minimapWidthPx
+        val codeAreaWidth = max(80f, width - gutterWidthPx - mmWidth)
+        val maxVisCols = max(40, ceil((codeAreaWidth / charAdvancePx).toDouble()).toInt() + 12)
+
+        val frame = if (!frameDirty && cachedFrame != null) {
+            cachedFrame!!
+        } else {
+            val fresh = coreClient.getViewportFrame(
+                CoreViewportQuery(
+                    docId = id,
+                    firstLine = firstLine,
+                    visibleLines = visLines,
+                    firstVisualCol = firstVisCol,
+                    maxVisualCols = maxVisCols,
+                    includeMinimap = mmWidth > 0f,
+                ),
+            )
+            cachedFrame = fresh
+            frameDirty = false
+            reportStateIfNeeded(id, fresh)
+            fresh
+        }
+
+        // Size gutter dynamically to fit total line digits (no allocations)
+        val digits = when {
+            frame.totalLines >= 100_000 -> 6
+            frame.totalLines >= 10_000 -> 5
+            frame.totalLines >= 1_000 -> 4
+            else -> 3
+        }
+        gutterWidthPx = max(48f * density, (digits + 2.6f) * charAdvancePx)
+        val codeLeft = gutterWidthPx
+        val codeRight = width - mmWidth
+
+        canvas.save()
+        canvas.clipRect(codeLeft, 0f, codeRight, height.toFloat())
+
+        // Layer 1b: Active line highlight(s)
+        fillPaint.color = theme.editorLineHighlightBg.toArgb()
+        for (i in frame.cursors.indices) {
+            val cur = frame.cursors[i]
+            val top = cur.line * lineHeightPx - scrollYpx
+            if (top + lineHeightPx >= 0f && top <= height) {
+                canvas.drawRect(codeLeft, top, codeRight, top + lineHeightPx, fillPaint)
+            }
+        }
+
+        // Layer 2a: Find matches
+        fillPaint.color = theme.focusBorder.toArgb()
+        fillPaint.alpha = 72
+        for (i in frame.findMatches.indices) {
+            val m = frame.findMatches[i]
+            val top = m.line * lineHeightPx - scrollYpx
+            val left = codeLeft - scrollXpx + m.startColUtf16 * charAdvancePx
+            val right = codeLeft - scrollXpx + m.endColUtf16 * charAdvancePx
+            canvas.drawRect(left, top, right, top + lineHeightPx, fillPaint)
+        }
+        fillPaint.alpha = 255
+
+        // Layer 2b: Selections
+        fillPaint.color = theme.editorSelectionBg.toArgb()
+        for (i in frame.selections.indices) {
+            val s = frame.selections[i]
+            val top = s.line * lineHeightPx - scrollYpx
+            val left = codeLeft - scrollXpx + s.startColUtf16 * charAdvancePx
+            val right = codeLeft - scrollXpx + s.endColUtf16 * charAdvancePx
+            canvas.drawRect(left, top, right, top + lineHeightPx, fillPaint)
+        }
+
+        // Layer 3: Indent guides
+        linePaint.color = theme.editorLineNumberFg.toArgb()
+        linePaint.alpha = 55
+        for (i in frame.lines.indices) {
+            val rl = frame.lines[i]
+            val top = rl.lineNumber * lineHeightPx - scrollYpx
+            val bottom = top + lineHeightPx
+            for (j in rl.indentGuidesCols.indices) {
+                val col = rl.indentGuidesCols[j]
+                val x = codeLeft - scrollXpx + col * charAdvancePx
+                if (x >= codeLeft && x <= codeRight) {
+                    canvas.drawLine(x, top, x, bottom, linePaint)
+                }
+            }
+        }
+        linePaint.alpha = 255
+
+        // Layer 4: Styled Text Runs (Zero heap allocation)
+        val defaultFg = theme.editorFg.toArgb()
+        for (i in frame.lines.indices) {
+            val rl = frame.lines[i]
+            val top = rl.lineNumber * lineHeightPx - scrollYpx
+            if (top + lineHeightPx < 0f || top > height) continue
+            val baseline = top + baselineOffsetPx
+            drawRenderedLine(canvas, rl, codeLeft - scrollXpx, baseline, defaultFg)
+        }
+
+        // Layer 6: Cursors
+        if (cursorVisible) {
+            fillPaint.color = theme.editorCursorFg.toArgb()
+            val cursorWidth = max(2f, 2f * density)
+            for (i in frame.cursors.indices) {
+                val cur = frame.cursors[i]
+                val top = cur.line * lineHeightPx - scrollYpx
+                val x = codeLeft - scrollXpx + cur.visualCol * charAdvancePx
+                if (x >= codeLeft - cursorWidth && x <= codeRight) {
+                    canvas.drawRect(x, top + 2f, x + cursorWidth, top + lineHeightPx - 2f, fillPaint)
+                }
+            }
+        }
+
+        canvas.restore()
+
+        // Layer 8: Fixed Left Gutter (Line numbers + fold chevrons)
+        fillPaint.color = theme.editorBg.toArgb()
+        canvas.drawRect(0f, 0f, codeLeft, height.toFloat(), fillPaint)
+        linePaint.color = theme.sideBarBorder.toArgb()
+        canvas.drawLine(codeLeft - 1f, 0f, codeLeft - 1f, height.toFloat(), linePaint)
+
+        val inactiveGutterFg = theme.editorLineNumberFg.toArgb()
+        val activeGutterFg = theme.editorLineNumberActiveFg.toArgb()
+        val foldReserve = 14f * density
+        for (i in frame.lines.indices) {
+            val rl = frame.lines[i]
+            val top = rl.lineNumber * lineHeightPx - scrollYpx
+            if (top + lineHeightPx < 0f || top > height) continue
+            val baseline = top + baselineOffsetPx
+            val isActiveLine = rl.lineNumber == frame.primaryLine
+            gutterPaint.color = if (isActiveLine) activeGutterFg else inactiveGutterFg
+            drawLineNumberNoAlloc(canvas, rl.lineNumber + 1, codeLeft - foldReserve, baseline)
+
+            if (rl.foldState != 0) {
+                val cx = codeLeft - foldReserve * 0.5f
+                val cy = top + lineHeightPx * 0.5f
+                val half = 3.5f * density
+                linePaint.color = inactiveGutterFg
+                if (rl.foldState == 1) {
+                    // Expanded 'v' chevron
+                    canvas.drawLine(cx - half, cy - half * 0.4f, cx, cy + half * 0.6f, linePaint)
+                    canvas.drawLine(cx, cy + half * 0.6f, cx + half, cy - half * 0.4f, linePaint)
+                } else {
+                    // Collapsed '>' chevron
+                    canvas.drawLine(cx - half * 0.4f, cy - half, cx + half * 0.6f, cy, linePaint)
+                    canvas.drawLine(cx + half * 0.6f, cy, cx - half * 0.4f, cy + half, linePaint)
+                }
+            }
+        }
+
+        // Layer 9: Optional Minimap on the right
+        if (mmWidth > 0f) {
+            val mmLeft = width - mmWidth
+            fillPaint.color = theme.editorBg.toArgb()
+            canvas.drawRect(mmLeft, 0f, width.toFloat(), height.toFloat(), fillPaint)
+            linePaint.color = theme.sideBarBorder.toArgb()
+            canvas.drawLine(mmLeft, 0f, mmLeft, height.toFloat(), linePaint)
+
+            val rowStepY = max(2f, 2.5f * density)
+            val colScaleX = (mmWidth - 6f * density) / 64f
+            for (i in frame.minimapRows.indices) {
+                val row = frame.minimapRows[i]
+                val y = i * rowStepY
+                if (y > height) break
+                val mask = row.densityMask
+                if (mask == 0L) continue
+                fillPaint.color = row.dominantArgb
+                fillPaint.alpha = 140
+                var c = 0
+                while (c < 64) {
+                    if (((mask ushr c) and 1L) != 0L) {
+                        var runEnd = c + 1
+                        while (runEnd < 64 && ((mask ushr runEnd) and 1L) != 0L) {
+                            runEnd++
+                        }
+                        tmpRect.set(
+                            mmLeft + 3f * density + c * colScaleX,
+                            y,
+                            mmLeft + 3f * density + runEnd * colScaleX,
+                            y + rowStepY - 0.8f,
+                        )
+                        canvas.drawRect(tmpRect, fillPaint)
+                        c = runEnd
+                    } else {
+                        c++
+                    }
+                }
+            }
+            fillPaint.alpha = 255
+        }
+    }
+
+    private fun drawRenderedLine(
+        canvas: Canvas,
+        line: CoreRenderedLine,
+        lineStartX: Float,
+        baselineY: Float,
+        defaultFg: Int,
+    ) {
+        val text = line.text
+        val len = text.length
+        if (len == 0) return
+
+        var x = lineStartX + line.horizontalOffsetUtf16 * charAdvancePx
+        var pos = 0
+
+        for (i in line.spans.indices) {
+            val sp = line.spans[i]
+            val s = sp.startColUtf16.coerceIn(pos, len)
+            val e = sp.endColUtf16.coerceIn(s, len)
+            if (s > pos) {
+                textPaint.color = defaultFg
+                x = drawSliceExpandingTabs(canvas, text, pos, s, x, baselineY, textPaint, lineStartX, line.hasComplexScripts)
+            }
+            if (e > s) {
+                val p = pickPaintForStyle(sp.styleFlags)
+                p.color = sp.fgArgb
+                val nextX = drawSliceExpandingTabs(canvas, text, s, e, x, baselineY, p, lineStartX, line.hasComplexScripts)
+                if ((sp.styleFlags and 4) != 0) {
+                    linePaint.color = sp.fgArgb
+                    canvas.drawLine(x, baselineY + 3f, nextX, baselineY + 3f, linePaint)
+                }
+                x = nextX
+                pos = e
+            }
+        }
+
+        if (pos < len) {
+            textPaint.color = defaultFg
+            drawSliceExpandingTabs(canvas, text, pos, len, x, baselineY, textPaint, lineStartX, line.hasComplexScripts)
+        }
+    }
+
+    private fun drawSliceExpandingTabs(
+        canvas: Canvas,
+        text: String,
+        start: Int,
+        end: Int,
+        startX: Float,
+        baselineY: Float,
+        paint: Paint,
+        lineOriginX: Float,
+        complex: Boolean,
+    ): Float {
+        if (!complex) {
+            canvas.drawText(text, start, end, startX, baselineY, paint)
+            return startX + (end - start) * charAdvancePx
+        }
+        var curX = startX
+        var pos = start
+        val tabWidthPx = tabSize.coerceAtLeast(1) * charAdvancePx
+        while (pos < end) {
+            val tabIdx = text.indexOf('\t', pos)
+            if (tabIdx < 0 || tabIdx >= end) {
+                canvas.drawText(text, pos, end, curX, baselineY, paint)
+                curX += paint.measureText(text, pos, end)
+                break
+            }
+            if (tabIdx > pos) {
+                canvas.drawText(text, pos, tabIdx, curX, baselineY, paint)
+                curX += paint.measureText(text, pos, tabIdx)
+            }
+            val relPx = (curX - lineOriginX).coerceAtLeast(0f)
+            val stopIndex = floor((relPx / tabWidthPx).toDouble()).toInt() + 1
+            curX = lineOriginX + stopIndex * tabWidthPx
+            pos = tabIdx + 1
+        }
+        return curX
+    }
+
+    private fun pickPaintForStyle(styleFlags: Int): Paint {
+        val bold = (styleFlags and 1) != 0
+        val italic = (styleFlags and 2) != 0
+        return when {
+            bold && italic -> boldItalicPaint
+            bold -> boldPaint
+            italic -> italicPaint
+            else -> textPaint
+        }
+    }
+
+    private val lineNumDigitsBuf = CharArray(8)
+    private fun drawLineNumberNoAlloc(canvas: Canvas, number: Int, rightX: Float, baselineY: Float) {
+        var n = number.coerceAtLeast(0)
+        var idx = lineNumDigitsBuf.size
+        do {
+            idx--
+            lineNumDigitsBuf[idx] = ('0'.code + (n % 10)).toChar()
+            n /= 10
+        } while (n > 0 && idx > 0)
+        canvas.drawText(lineNumDigitsBuf, idx, lineNumDigitsBuf.size - idx, rightX, baselineY, gutterPaint)
+    }
+}

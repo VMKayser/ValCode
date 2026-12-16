@@ -1,10 +1,16 @@
 package dev.valcode.ide.ui.workbench
 
-import dev.valcode.ide.bridge.CoreBufferProbe
+import dev.valcode.ide.bridge.CoreDirEntry
+import dev.valcode.ide.bridge.CoreDocumentMeta
+import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreLanguage
+import dev.valcode.ide.bridge.CoreQuickOpenMatch
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.theme.ValCodeThemeTokens
+import dev.valcode.ide.ui.editor.KeyCommand
+import java.io.File
 
 enum class ActivitySection(val title: String) {
     EXPLORER("EXPLORER"),
@@ -12,6 +18,7 @@ enum class ActivitySection(val title: String) {
     SOURCE_CONTROL("SOURCE CONTROL"),
     RUN_DEBUG("RUN AND DEBUG"),
     LANGUAGES("LANGUAGES"),
+    SETTINGS("SETTINGS"),
 }
 
 enum class BottomPanelTab(val label: String) {
@@ -21,40 +28,457 @@ enum class BottomPanelTab(val label: String) {
     TERMINAL("TERMINAL"),
 }
 
+data class OpenTab(
+    val docId: Long,
+    val title: String,
+    val path: String?,
+    val languageId: String,
+    val isDirty: Boolean,
+    val lineEnding: String,
+    val version: Long = 1L,
+)
+
+data class EditorPaneState(
+    val paneId: Int,
+    val tabs: List<OpenTab> = emptyList(),
+    val activeDocId: Long? = null,
+    val findVisible: Boolean = false,
+    val replaceVisible: Boolean = false,
+    val findQuery: String = "",
+    val replaceQuery: String = "",
+    val findMatchCount: Int = 0,
+    val breadcrumbSymbol: String? = null,
+) {
+    fun activeTab(): OpenTab? = tabs.find { it.docId == activeDocId }
+}
+
+data class FileTreeNode(
+    val depth: Int,
+    val entry: CoreDirEntry,
+    val isExpanded: Boolean,
+)
+
+sealed interface WorkbenchOverlay {
+    data object None : WorkbenchOverlay
+    data class QuickOpen(val query: String, val results: List<CoreQuickOpenMatch>) : WorkbenchOverlay
+    data class CommandPalette(val query: String) : WorkbenchOverlay
+    data class ContextMenu(val xPx: Float, val yPx: Float) : WorkbenchOverlay
+    data class NewEntryDialog(val isDir: Boolean, val parentDir: String) : WorkbenchOverlay
+}
+
 data class WorkbenchUiState(
     val theme: ValCodeThemeTokens,
+    val themesList: List<String>,
+    val settings: CoreEditorSettings,
     val engineInfo: CoreEngineInfo,
     val languages: List<CoreLanguage>,
-    val activeActivity: ActivitySection = ActivitySection.LANGUAGES,
+    val workspaceRoot: String,
+    val globalSettingsPath: String?,
+    val fileTree: List<FileTreeNode>,
+    val expandedDirs: Set<String>,
+    val activeActivity: ActivitySection = ActivitySection.EXPLORER,
     val isSidebarVisible: Boolean = true,
-    val isPanelVisible: Boolean = true,
-    val activePanelTab: BottomPanelTab = BottomPanelTab.TERMINAL,
-    val selectedLanguageId: String = "rust",
-    val sampleText: String = "\tHola ñ 🦀👨‍👩‍👧‍👦 // ValCode Phase 0",
-    val bufferProbe: CoreBufferProbe,
-    val detectedSampleLanguage: String,
-)
+    val sidebarWidthDp: Float = 250f,
+    val isPanelVisible: Boolean = false,
+    val activePanelTab: BottomPanelTab = BottomPanelTab.OUTPUT,
+    val primaryPane: EditorPaneState = EditorPaneState(paneId = 1),
+    val secondaryPane: EditorPaneState? = null,
+    val focusedPaneId: Int = 1,
+    val cursorLine: Int = 1,
+    val cursorCol: Int = 1,
+    val statusMessage: String? = null,
+    val overlay: WorkbenchOverlay = WorkbenchOverlay.None,
+    val mutationTick: Long = 0L,
+) {
+    fun focusedPane(): EditorPaneState =
+        if (focusedPaneId == 2 && secondaryPane != null) secondaryPane else primaryPane
+
+    fun activeTab(): OpenTab? = focusedPane().activeTab()
+}
 
 class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
-    fun initialState(): WorkbenchUiState {
-        val sample = "\tHola ñ 🦀👨‍👩‍👧‍👦 // ValCode Phase 0"
-        val theme = ValCodeThemeTokens.fromCoreTheme(coreClient.loadTheme("Dark Modern"))
-        return WorkbenchUiState(
-            theme = theme,
+    fun initialState(workspaceRoot: String, globalSettingsPath: String?): WorkbenchUiState {
+        val settings = coreClient.loadSettings(globalSettingsPath, workspaceRoot)
+        val themeTokens = ValCodeThemeTokens.fromCoreTheme(coreClient.setTheme(settings.colorTheme))
+        val expanded = setOf(workspaceRoot, "$workspaceRoot/src")
+        val tree = buildFileTree(workspaceRoot, expanded)
+
+        var state = WorkbenchUiState(
+            theme = themeTokens,
+            themesList = coreClient.listThemes(),
+            settings = settings,
             engineInfo = coreClient.engineInfo(),
             languages = coreClient.listLanguages(),
-            sampleText = sample,
-            bufferProbe = coreClient.probeBuffer(sample),
-            detectedSampleLanguage = coreClient.detectLanguage("src/main.rs", null),
+            workspaceRoot = workspaceRoot,
+            globalSettingsPath = globalSettingsPath,
+            fileTree = tree,
+            expandedDirs = expanded,
+            statusMessage = "Workspace listo (${tree.count { !it.entry.isDir }} archivos)",
+        )
+
+        val starterFile = tree.firstOrNull { !it.entry.isDir && it.entry.name == "main.rs" }
+            ?: tree.firstOrNull { !it.entry.isDir }
+        if (starterFile != null) {
+            state = openFile(state, starterFile.entry.path)
+        }
+        return state
+    }
+
+    fun openWorkspaceRoot(state: WorkbenchUiState, newRoot: String): WorkbenchUiState {
+        val expanded = setOf(newRoot)
+        val tree = buildFileTree(newRoot, expanded)
+        val settings = coreClient.loadSettings(state.globalSettingsPath, newRoot)
+        return state.copy(
+            workspaceRoot = newRoot,
+            expandedDirs = expanded,
+            fileTree = tree,
+            settings = settings,
+            activeActivity = ActivitySection.EXPLORER,
+            isSidebarVisible = true,
+            statusMessage = "Abierto ${File(newRoot).name}",
+        )
+    }
+
+    fun openFile(state: WorkbenchUiState, path: String): WorkbenchUiState {
+        val meta = runCatching { coreClient.openFile(path) }.getOrElse { err ->
+            return state.copy(statusMessage = "Error abriendo archivo: ${err.message}")
+        }
+        val pane = state.focusedPane()
+        val updatedPane = attachMetaToPane(pane, meta)
+        return updatePane(state, updatedPane).copy(
+            overlay = WorkbenchOverlay.None,
+            cursorLine = 1,
+            cursorCol = 1,
+            statusMessage = null,
+        )
+    }
+
+    fun selectTab(state: WorkbenchUiState, paneId: Int, docId: Long): WorkbenchUiState {
+        val pane = paneById(state, paneId) ?: return state
+        if (pane.tabs.none { it.docId == docId }) return state
+        return updatePane(state, pane.copy(activeDocId = docId)).copy(focusedPaneId = paneId)
+    }
+
+    fun closeTab(state: WorkbenchUiState, paneId: Int, docId: Long): WorkbenchUiState {
+        val pane = paneById(state, paneId) ?: return state
+        val remaining = pane.tabs.filterNot { it.docId == docId }
+        val nextActive = if (pane.activeDocId == docId) {
+            remaining.lastOrNull()?.docId
+        } else {
+            pane.activeDocId
+        }
+        val updatedPane = pane.copy(tabs = remaining, activeDocId = nextActive)
+
+        // Close Rust doc only if no other split pane holds it open.
+        val otherPane = if (paneId == 1) state.secondaryPane else state.primaryPane
+        if (otherPane?.tabs?.none { it.docId == docId } != false) {
+            coreClient.closeDocument(docId)
+        }
+
+        return if (paneId == 2 && remaining.isEmpty()) {
+            state.copy(secondaryPane = null, focusedPaneId = 1)
+        } else {
+            updatePane(state, updatedPane)
+        }
+    }
+
+    fun toggleSplitEditor(state: WorkbenchUiState): WorkbenchUiState {
+        if (state.secondaryPane != null) {
+            val secTabs = state.secondaryPane.tabs
+            secTabs.forEach { t ->
+                if (state.primaryPane.tabs.none { it.docId == t.docId }) {
+                    coreClient.closeDocument(t.docId)
+                }
+            }
+            return state.copy(secondaryPane = null, focusedPaneId = 1)
+        }
+        val currentTab = state.focusedPane().activeTab()
+        val second = if (currentTab != null) {
+            EditorPaneState(paneId = 2, tabs = listOf(currentTab), activeDocId = currentTab.docId)
+        } else {
+            EditorPaneState(paneId = 2)
+        }
+        return state.copy(secondaryPane = second, focusedPaneId = 2)
+    }
+
+    fun focusPane(state: WorkbenchUiState, paneId: Int): WorkbenchUiState {
+        if (paneId == 2 && state.secondaryPane == null) return state
+        return state.copy(focusedPaneId = paneId)
+    }
+
+    fun saveActiveDocument(state: WorkbenchUiState): WorkbenchUiState {
+        val tab = state.activeTab() ?: return state
+        val meta = runCatching { coreClient.saveDocument(tab.docId) }.getOrElse { err ->
+            return state.copy(statusMessage = "No se pudo guardar: ${err.message}")
+        }
+        return syncMetaAcrossPanes(state, meta).copy(statusMessage = "Guardado ${meta.title}")
+    }
+
+    fun executeKeyCommand(
+        state: WorkbenchUiState,
+        cmd: KeyCommand,
+        clipboardTextProvider: () -> String,
+        clipboardWriter: (String) -> Unit,
+    ): WorkbenchUiState {
+        val pane = state.focusedPane()
+        val docId = pane.activeDocId
+        val now = System.currentTimeMillis()
+
+        return when (cmd) {
+            KeyCommand.SAVE -> saveActiveDocument(state)
+            KeyCommand.UNDO -> mutateDoc(state, docId, CoreEditorAction.Undo)
+            KeyCommand.REDO -> mutateDoc(state, docId, CoreEditorAction.Redo)
+            KeyCommand.SELECT_ALL -> mutateDoc(state, docId, CoreEditorAction.SelectAll)
+            KeyCommand.SELECT_NEXT_OCCURRENCE -> mutateDoc(state, docId, CoreEditorAction.SelectNextOccurrence)
+            KeyCommand.TOGGLE_COMMENT -> mutateDoc(state, docId, CoreEditorAction.ToggleComment(now))
+            KeyCommand.MOVE_LINE_UP -> mutateDoc(state, docId, CoreEditorAction.MoveLines(-1, now))
+            KeyCommand.MOVE_LINE_DOWN -> mutateDoc(state, docId, CoreEditorAction.MoveLines(1, now))
+            KeyCommand.INDENT -> mutateDoc(state, docId, CoreEditorAction.Indent(now))
+            KeyCommand.OUTDENT -> mutateDoc(state, docId, CoreEditorAction.Outdent(now))
+            KeyCommand.COPY -> {
+                if (docId != null) {
+                    val selected = coreClient.getSelectedText(docId)
+                    if (selected.isNotEmpty()) clipboardWriter(selected)
+                }
+                state
+            }
+            KeyCommand.CUT -> {
+                if (docId != null) {
+                    val selected = coreClient.getSelectedText(docId)
+                    if (selected.isNotEmpty()) {
+                        clipboardWriter(selected)
+                        mutateDoc(state, docId, CoreEditorAction.DeleteForward(now))
+                    } else state
+                } else state
+            }
+            KeyCommand.PASTE -> {
+                val clip = clipboardTextProvider()
+                if (docId != null && clip.isNotEmpty()) {
+                    mutateDoc(state, docId, CoreEditorAction.InsertText(clip, now))
+                } else state
+            }
+            KeyCommand.FIND -> toggleFind(state, pane.paneId, replace = false)
+            KeyCommand.REPLACE -> toggleFind(state, pane.paneId, replace = true)
+            KeyCommand.QUICK_OPEN -> openQuickOpen(state)
+            KeyCommand.COMMAND_PALETTE -> openCommandPalette(state)
+            KeyCommand.TOGGLE_SIDEBAR -> toggleSidebar(state)
+            KeyCommand.TOGGLE_PANEL -> togglePanel(state)
+            KeyCommand.SPLIT_EDITOR -> toggleSplitEditor(state)
+            KeyCommand.CLOSE_TAB -> if (docId != null) closeTab(state, pane.paneId, docId) else state
+            KeyCommand.NEXT_TAB -> {
+                if (pane.tabs.size <= 1 || docId == null) state
+                else {
+                    val idx = pane.tabs.indexOfFirst { it.docId == docId }
+                    val next = pane.tabs[(idx + 1) % pane.tabs.size]
+                    selectTab(state, pane.paneId, next.docId)
+                }
+            }
+            KeyCommand.ZOOM_IN -> adjustFontSize(state, 1)
+            KeyCommand.ZOOM_OUT -> adjustFontSize(state, -1)
+            KeyCommand.OPEN_SETTINGS -> openSettingsFile(state)
+            KeyCommand.OPEN_THEME_PICKER -> state.copy(
+                activeActivity = ActivitySection.LANGUAGES,
+                isSidebarVisible = true,
+                overlay = WorkbenchOverlay.None,
+            )
+            KeyCommand.CLOSE_ALL_TABS -> {
+                var next = state
+                pane.tabs.toList().forEach { t ->
+                    next = closeTab(next, pane.paneId, t.docId)
+                }
+                next
+            }
+        }
+    }
+
+    fun toggleFind(state: WorkbenchUiState, paneId: Int, replace: Boolean): WorkbenchUiState {
+        val pane = paneById(state, paneId) ?: return state
+        val next = if (!pane.findVisible || (replace && !pane.replaceVisible)) {
+            pane.copy(findVisible = true, replaceVisible = replace)
+        } else {
+            pane.activeDocId?.let { coreClient.findInDocument(it, "", false) }
+            pane.copy(findVisible = false, replaceVisible = false, findMatchCount = 0)
+        }
+        return updatePane(state, next)
+    }
+
+    fun updateFind(state: WorkbenchUiState, paneId: Int, query: String): WorkbenchUiState {
+        val pane = paneById(state, paneId) ?: return state
+        val count = pane.activeDocId?.let { coreClient.findInDocument(it, query, false) } ?: 0
+        return updatePane(state, pane.copy(findQuery = query, findMatchCount = count))
+            .copy(mutationTick = state.mutationTick + 1)
+    }
+
+    fun updateReplaceQuery(state: WorkbenchUiState, paneId: Int, replaceQuery: String): WorkbenchUiState {
+        val pane = paneById(state, paneId) ?: return state
+        return updatePane(state, pane.copy(replaceQuery = replaceQuery))
+    }
+
+    fun replaceInActive(state: WorkbenchUiState, paneId: Int, replaceAll: Boolean): WorkbenchUiState {
+        val pane = paneById(state, paneId) ?: return state
+        val docId = pane.activeDocId ?: return state
+        val replaced = coreClient.replaceInDocument(
+            docId = docId,
+            query = pane.findQuery,
+            replacement = pane.replaceQuery,
+            caseSensitive = false,
+            replaceAll = replaceAll,
+            timestampMs = System.currentTimeMillis(),
+        )
+        val remaining = coreClient.findInDocument(docId, pane.findQuery, false)
+        val meta = coreClient.getDocumentMeta(docId)
+        return syncMetaAcrossPanes(
+            updatePane(state, pane.copy(findMatchCount = remaining)),
+            meta,
+        ).copy(
+            mutationTick = state.mutationTick + 1,
+            statusMessage = "Reemplazadas $replaced coincidencia(s)",
+        )
+    }
+
+    fun toggleDirectory(state: WorkbenchUiState, dirPath: String): WorkbenchUiState {
+        val nextExpanded = state.expandedDirs.toMutableSet()
+        if (!nextExpanded.add(dirPath)) {
+            nextExpanded.remove(dirPath)
+        }
+        return state.copy(
+            expandedDirs = nextExpanded,
+            fileTree = buildFileTree(state.workspaceRoot, nextExpanded),
+        )
+    }
+
+    fun createWorkspaceEntry(
+        state: WorkbenchUiState,
+        parentDir: String,
+        rawName: String,
+        isDir: Boolean,
+    ): WorkbenchUiState {
+        val clean = rawName.trim().trim('/')
+        if (clean.isEmpty() || clean.contains("..")) {
+            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Nombre inválido")
+        }
+        val target = "$parentDir/$clean"
+        runCatching {
+            if (isDir) coreClient.createDir(target) else coreClient.createFile(target)
+        }.onFailure { err ->
+            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Error: ${err.message}")
+        }
+        val expanded = state.expandedDirs + parentDir
+        val refreshed = state.copy(
+            expandedDirs = expanded,
+            fileTree = buildFileTree(state.workspaceRoot, expanded),
+            overlay = WorkbenchOverlay.None,
+            statusMessage = "Creado $clean",
+        )
+        return if (!isDir) openFile(refreshed, target) else refreshed
+    }
+
+    fun openQuickOpen(state: WorkbenchUiState): WorkbenchUiState {
+        val results = runCatching {
+            coreClient.quickOpenSearch(state.workspaceRoot, "", 40)
+        }.getOrDefault(emptyList())
+        return state.copy(overlay = WorkbenchOverlay.QuickOpen("", results))
+    }
+
+    fun updateQuickOpenQuery(state: WorkbenchUiState, query: String): WorkbenchUiState {
+        val results = runCatching {
+            coreClient.quickOpenSearch(state.workspaceRoot, query, 40)
+        }.getOrDefault(emptyList())
+        return state.copy(overlay = WorkbenchOverlay.QuickOpen(query, results))
+    }
+
+    fun openCommandPalette(state: WorkbenchUiState): WorkbenchUiState =
+        state.copy(overlay = WorkbenchOverlay.CommandPalette(""))
+
+    fun updateCommandPaletteQuery(state: WorkbenchUiState, query: String): WorkbenchUiState =
+        state.copy(overlay = WorkbenchOverlay.CommandPalette(query))
+
+    fun setThemeByName(state: WorkbenchUiState, name: String): WorkbenchUiState {
+        val tokens = ValCodeThemeTokens.fromCoreTheme(coreClient.setTheme(name))
+        val updatedSettings = state.settings.copy(colorTheme = tokens.name)
+        coreClient.updateSettings(updatedSettings)
+        return state.copy(
+            theme = tokens,
+            settings = updatedSettings,
+            overlay = WorkbenchOverlay.None,
+            statusMessage = "Tema aplicado: ${tokens.name}",
         )
     }
 
     fun toggleTheme(state: WorkbenchUiState): WorkbenchUiState {
-        val target = if (state.theme.isDark) "Light Modern" else "Dark Modern"
-        val tokens = ValCodeThemeTokens.fromCoreTheme(coreClient.loadTheme(target))
-        return state.copy(theme = tokens)
+        val next = if (state.theme.isDark) "Light Modern" else "Dark Modern"
+        return setThemeByName(state, next)
     }
+
+    fun importVsix(state: WorkbenchUiState, vsixPath: String, storageDir: String): WorkbenchUiState {
+        val summary = runCatching { coreClient.importVsixFile(vsixPath, storageDir) }.getOrElse { err ->
+            return state.copy(statusMessage = "VSIX rechazado: ${err.message}")
+        }
+        val themes = coreClient.listThemes()
+        val autoApplied = summary.importedThemes.firstOrNull()?.let { themeName ->
+            runCatching { setThemeByName(state, themeName) }.getOrNull()
+        } ?: state
+
+        return autoApplied.copy(
+            themesList = themes,
+            statusMessage = "VSIX '${summary.extensionName}': ${summary.importedThemes.size} temas, ${summary.importedGrammars.size} gramáticas (${summary.ignoredScriptsCount} scripts ignorados)",
+        )
+    }
+
+    fun toggleMinimap(state: WorkbenchUiState): WorkbenchUiState {
+        val next = state.settings.copy(minimapEnabled = !state.settings.minimapEnabled)
+        coreClient.updateSettings(next)
+        return state.copy(settings = next, overlay = WorkbenchOverlay.None)
+    }
+
+    fun adjustFontSize(state: WorkbenchUiState, deltaSp: Int): WorkbenchUiState {
+        val nextSize = (state.settings.fontSize + deltaSp).coerceIn(8, 36)
+        val next = state.settings.copy(fontSize = nextSize)
+        coreClient.updateSettings(next)
+        return state.copy(settings = next)
+    }
+
+    fun openSettingsFile(state: WorkbenchUiState): WorkbenchUiState {
+        val path = state.globalSettingsPath ?: "${state.workspaceRoot}/.vscode/settings.json"
+        val f = File(path)
+        if (!f.exists()) {
+            f.parentFile?.mkdirs()
+            f.writeText(
+                """
+                {
+                  "workbench.colorTheme": "${state.theme.name}",
+                  "editor.fontSize": ${state.settings.fontSize},
+                  "editor.tabSize": ${state.settings.tabSize},
+                  "editor.minimap.enabled": ${state.settings.minimapEnabled},
+                  "valcode.inputMode": "${state.settings.inputMode}"
+                }
+                """.trimIndent() + "\n",
+            )
+        }
+        return openFile(state, path)
+    }
+
+    fun onViewportUpdated(
+        state: WorkbenchUiState,
+        docId: Long,
+        version: Long,
+        line: Int,
+        col: Int,
+        symbol: String?,
+    ): WorkbenchUiState {
+        val meta = runCatching { coreClient.getDocumentMeta(docId) }.getOrNull()
+        var next = if (meta != null) syncMetaAcrossPanes(state, meta) else state
+        val pane = next.focusedPane()
+        if (pane.activeDocId == docId) {
+            next = updatePane(next, pane.copy(breadcrumbSymbol = symbol))
+                .copy(cursorLine = line, cursorCol = col)
+        }
+        return next
+    }
+
+    fun resizeSidebar(state: WorkbenchUiState, deltaDp: Float): WorkbenchUiState =
+        state.copy(sidebarWidthDp = (state.sidebarWidthDp + deltaDp).coerceIn(180f, 420f))
 
     fun selectActivity(state: WorkbenchUiState, section: ActivitySection): WorkbenchUiState {
         return if (state.activeActivity == section) {
@@ -73,12 +497,80 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun selectPanelTab(state: WorkbenchUiState, tab: BottomPanelTab): WorkbenchUiState =
         state.copy(activePanelTab = tab, isPanelVisible = true)
 
-    fun selectLanguage(state: WorkbenchUiState, language: CoreLanguage): WorkbenchUiState {
-        val ext = language.primaryExtension.ifEmpty { "txt" }
-        val detected = coreClient.detectLanguage("sample.$ext", null)
-        return state.copy(
-            selectedLanguageId = language.id,
-            detectedSampleLanguage = detected,
+    fun setStatusMessage(state: WorkbenchUiState, msg: String?): WorkbenchUiState =
+        state.copy(statusMessage = msg)
+
+    fun setOverlay(state: WorkbenchUiState, overlay: WorkbenchOverlay): WorkbenchUiState =
+        state.copy(overlay = overlay)
+
+    private fun mutateDoc(
+        state: WorkbenchUiState,
+        docId: Long?,
+        action: CoreEditorAction,
+    ): WorkbenchUiState {
+        val id = docId ?: return state
+        coreClient.applyAction(id, action)
+        val meta = coreClient.getDocumentMeta(id)
+        return syncMetaAcrossPanes(state, meta).copy(mutationTick = state.mutationTick + 1)
+    }
+
+    private fun attachMetaToPane(pane: EditorPaneState, meta: CoreDocumentMeta): EditorPaneState {
+        val newTab = OpenTab(
+            docId = meta.docId,
+            title = meta.title,
+            path = meta.path,
+            languageId = meta.languageId,
+            isDirty = meta.isDirty,
+            lineEnding = meta.lineEnding,
         )
+        val updatedTabs = if (pane.tabs.any { it.docId == meta.docId }) {
+            pane.tabs.map { if (it.docId == meta.docId) newTab else it }
+        } else {
+            pane.tabs + newTab
+        }
+        return pane.copy(tabs = updatedTabs, activeDocId = meta.docId)
+    }
+
+    private fun syncMetaAcrossPanes(state: WorkbenchUiState, meta: CoreDocumentMeta): WorkbenchUiState {
+        fun updateList(list: List<OpenTab>): List<OpenTab> = list.map { t ->
+            if (t.docId == meta.docId) {
+                t.copy(
+                    title = meta.title,
+                    path = meta.path,
+                    languageId = meta.languageId,
+                    isDirty = meta.isDirty,
+                    lineEnding = meta.lineEnding,
+                    version = t.version + 1,
+                )
+            } else t
+        }
+
+        return state.copy(
+            primaryPane = state.primaryPane.copy(tabs = updateList(state.primaryPane.tabs)),
+            secondaryPane = state.secondaryPane?.let { it.copy(tabs = updateList(it.tabs)) },
+        )
+    }
+
+    private fun paneById(state: WorkbenchUiState, paneId: Int): EditorPaneState? =
+        if (paneId == 1) state.primaryPane else state.secondaryPane
+
+    private fun updatePane(state: WorkbenchUiState, pane: EditorPaneState): WorkbenchUiState =
+        if (pane.paneId == 1) state.copy(primaryPane = pane) else state.copy(secondaryPane = pane)
+
+    private fun buildFileTree(root: String, expandedDirs: Set<String>): List<FileTreeNode> {
+        val out = mutableListOf<FileTreeNode>()
+        fun walk(dirPath: String, depth: Int) {
+            if (depth > 6) return
+            val entries = runCatching { coreClient.listDirectory(dirPath, false) }.getOrDefault(emptyList())
+            for (entry in entries) {
+                val expanded = entry.isDir && expandedDirs.contains(entry.path)
+                out.add(FileTreeNode(depth = depth, entry = entry, isExpanded = expanded))
+                if (expanded) {
+                    walk(entry.path, depth + 1)
+                }
+            }
+        }
+        walk(root, 0)
+        return out
     }
 }
