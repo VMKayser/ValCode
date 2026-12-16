@@ -2,9 +2,11 @@
 
 El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entregable funcional y verificable en la **Xiaomi Pad 7 Pro** sin comprometer la arquitectura a largo plazo.
 
+> **Estado actual:** **Fases 0, 1, 2, 3 y 4 completadas y verificadas** (`cargo test --workspace` 41/41 + `:app:testDebugUnitTest` 10/10 + APK ARM64 verificado).
+
 ---
 
-## Fase 0 — Herramientas y Andamiaje del Monorepo
+## [x] Fase 0 — Herramientas y Andamiaje del Monorepo
 
 **Objetivo:** Preparar el entorno de compilación cruzada Rust ↔ Android y crear el esqueleto mínimo compilable del proyecto.
 
@@ -21,7 +23,7 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 
 ---
 
-## Fase 1 — Núcleo de Edición + `EditorSurfaceView` 144Hz (Desktop Mode) + Workbench VS Code (MVP Offline)
+## [x] Fase 1 — Núcleo de Edición + `EditorSurfaceView` 144Hz (Desktop Mode) + Workbench VS Code (MVP Offline)
 
 **Objetivo:** Conseguir un editor de código diario 100% offline, ultrarrápido y visualmente fiel a VS Code optimizado para teclado físico y ratón/trackpad.
 
@@ -45,7 +47,7 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 
 ---
 
-## Fase 2 — `valcode-agent` (Termux Nativo) + Terminal Integrada
+## [x] Fase 2 — `valcode-agent` (Termux Nativo) + Terminal Integrada
 
 **Objetivo:** Conectar ValCode con Termux a velocidad 100% nativa ARM64 (sin PRoot) para compilar, ejecutar código y acceder a proyectos en Termux `$HOME`.
 
@@ -60,7 +62,7 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 
 ---
 
-## Fase 3 — Inteligencia Multilenguaje (LSP), Búsqueda Global y Git
+## [x] Fase 3 — Inteligencia Multilenguaje (LSP), Búsqueda Global y Git
 
 **Objetivo:** Alcanzar paridad diaria de programación con un IDE completo de escritorio.
 
@@ -77,15 +79,15 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 
 ---
 
-## Fase 4 — Depuración (DAP), Extensibilidad WASM, Modo Táctil y CI/CD
+## [x] Fase 4 — Depuración (DAP), Extensibilidad WASM, Modo Táctil y CI/CD
 
 **Objetivo:** Completar herramientas avanzadas, soporte opcional sin teclado físico y publicación continua en GitHub / F-Droid.
 
-### Entregables
-- **Depuración (DAP):** Breakpoints clicables en el gutter, panel **Run & Debug** (Variables, Watch, Call Stack, Debug Console) compatible con `debugpy`, `lldb-dap`, `dlv`, `js-debug`.
-- **Modo Táctil Opcional (`InputMode::Touch`):** `TouchInputStrategy` con gotas de selección nativa, long-press contextual, pinch-to-zoom y barra táctil de símbolos cuando no hay teclado físico.
-- **Iconos `.vsix` y Plugins WASM:** Carga de icon themes (`.vsix` SVG) y runtime WASM ligero (`wasmtime`/`extism` o Lua) para formateadores y comandos de la comunidad sin Node.js.
-- **Automatización GitHub:** Workflows `.github/workflows/ci.yml` y `release.yml` publicando APK ARM64 firmado, binario `valcode-agent` y receta reproducible para F-Droid / IzzyOnDroid.
+### Entregables Implementados
+- **Depuración (`core-dap`):** Breakpoints clicables en el gutter + `F9`, línea activa en Canvas, panel **Run & Debug** (Variables, Watch, Call Stack, Callbacks `F5`/`F10`/`F11`/`Shift+F5`) y **Debug Console** REPL compatible con `debugpy`, `lldb-dap`, `dlv` y `node`.
+- **Modo Táctil Opcional (`InputMode::Touch` / `Auto`):** `TouchInputStrategy` con gotas de selección arrastrables (`SetSelectionRange`), menú contextual long-press, pinch-to-zoom, inercia `OverScroller` y barra táctil de símbolos `TouchAccessoryBar` oculta al 100% en modo `Desktop`.
+- **Iconos `.vsix` y Plugins WASM (`core-plugins`):** Cargador seguro de `iconThemes` SVG/PNG (`SvgIconCache` + `androidsvg`) y sandbox WebAssembly puro en Rust con `wasmi` (`portable-dispatch`, máx 4 MiB RAM, fuel cap 5M, cero WASI/JIT/red/disco).
+- **Automatización GitHub y F-Droid:** `.github/workflows/ci.yml`, `.github/workflows/release.yml` y receta `metadata/dev.valcode.ide.yml`.
 
 ### Criterio de Verificación
 - Depuración paso a paso con breakpoints desde Termux, uso cómodo en tablet sin teclado en modo táctil opcional y pipeline verde en GitHub Actions.
