@@ -1,0 +1,21 @@
+[package]
+name = "termux-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "valcode-agent"
+path = "src/main.rs"
+
+[dependencies]
+core-protocol = { path = "../core-protocol" }
+ignore.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

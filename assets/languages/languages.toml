@@ -1,0 +1,472 @@
+# Catálogo declarativo de lenguajes de ValCode (sin hardcodear lenguajes en UI)
+# Nivel 1: "tree-sitter" (gramáticas estáticas enlazadas en libvalcode_core.so)
+# Nivel 2: "textmate" (gramáticas TextMate en syntect pure-Rust regex-fancy)
+
+[[language]]
+id = "rust"
+name = "Rust"
+tier = "tree-sitter"
+extensions = ["rs"]
+filenames = []
+shebangs = []
+comment_line = "//"
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "rust-analyzer"
+args = []
+root_markers = ["Cargo.toml"]
+termux_install = "pkg install rust rust-analyzer"
+[language.dap]
+command = "lldb-dap"
+args = []
+adapter_id = "lldb"
+termux_install = "pkg install lldb"
+
+[[language]]
+id = "python"
+name = "Python"
+tier = "tree-sitter"
+extensions = ["py", "pyi", "pyw"]
+filenames = []
+shebangs = ["python", "python3"]
+comment_line = "#"
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "pyright-langserver"
+args = ["--stdio"]
+root_markers = ["pyproject.toml", "requirements.txt", ".git"]
+termux_install = "npm i -g pyright"
+[language.dap]
+command = "python3"
+args = ["-m", "debugpy.adapter"]
+adapter_id = "python"
+termux_install = "pip install debugpy"
+
+[[language]]
+id = "typescript"
+name = "TypeScript"
+tier = "tree-sitter"
+extensions = ["ts", "mts", "cts"]
+filenames = []
+shebangs = []
+comment_line = "//"
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "typescript-language-server"
+args = ["--stdio"]
+root_markers = ["package.json", "tsconfig.json"]
+termux_install = "npm i -g typescript typescript-language-server"
+[language.dap]
+command = "node"
+args = []
+adapter_id = "node"
+termux_install = "pkg install nodejs-lts"
+
+[[language]]
+id = "javascript"
+name = "JavaScript"
+tier = "tree-sitter"
+extensions = ["js", "mjs", "cjs"]
+filenames = []
+shebangs = ["node"]
+comment_line = "//"
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "typescript-language-server"
+args = ["--stdio"]
+root_markers = ["package.json"]
+termux_install = "npm i -g typescript typescript-language-server"
+[language.dap]
+command = "node"
+args = []
+adapter_id = "node"
+termux_install = "pkg install nodejs-lts"
+
+[[language]]
+id = "tsx"
+name = "TypeScript React"
+tier = "tree-sitter"
+extensions = ["tsx"]
+filenames = []
+shebangs = []
+comment_line = "//"
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "typescript-language-server"
+args = ["--stdio"]
+root_markers = ["package.json", "tsconfig.json"]
+termux_install = "npm i -g typescript typescript-language-server"
+[language.dap]
+command = "node"
+args = []
+adapter_id = "node"
+termux_install = "pkg install nodejs-lts"
+
+[[language]]
+id = "jsx"
+name = "JavaScript React"
+tier = "tree-sitter"
+extensions = ["jsx"]
+filenames = []
+shebangs = []
+comment_line = "//"
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "typescript-language-server"
+args = ["--stdio"]
+root_markers = ["package.json"]
+termux_install = "npm i -g typescript typescript-language-server"
+[language.dap]
+command = "node"
+args = []
+adapter_id = "node"
+termux_install = "pkg install nodejs-lts"
+
+[[language]]
+id = "c"
+name = "C"
+tier = "tree-sitter"
+extensions = ["c", "h"]
+filenames = []
+shebangs = []
+comment_line = "//"
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "clangd"
+args = []
+root_markers = ["compile_commands.json", "CMakeLists.txt", "Makefile"]
+termux_install = "pkg install clang"
+[language.dap]
+command = "lldb-dap"
+args = []
+adapter_id = "lldb"
+termux_install = "pkg install lldb"
+
+[[language]]
+id = "cpp"
+name = "C++"
+tier = "tree-sitter"
+extensions = ["cpp", "cc", "cxx", "hpp", "hh", "hxx"]
+filenames = []
+shebangs = []
+comment_line = "//"
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "clangd"
+args = []
+root_markers = ["compile_commands.json", "CMakeLists.txt"]
+termux_install = "pkg install clang"
+[language.dap]
+command = "lldb-dap"
+args = []
+adapter_id = "lldb"
+termux_install = "pkg install lldb"
+
+[[language]]
+id = "go"
+name = "Go"
+tier = "tree-sitter"
+extensions = ["go"]
+filenames = ["go.mod"]
+shebangs = []
+comment_line = "//"
+tab_size = 4
+insert_spaces = false
+[language.lsp]
+command = "gopls"
+args = []
+root_markers = ["go.mod"]
+termux_install = "pkg install golang && go install golang.org/x/tools/gopls@latest"
+[language.dap]
+command = "dlv"
+args = ["dap"]
+adapter_id = "go"
+termux_install = "pkg install golang && go install github.com/go-delve/delve/cmd/dlv@latest"
+
+[[language]]
+id = "zig"
+name = "Zig"
+tier = "tree-sitter"
+extensions = ["zig"]
+filenames = ["build.zig"]
+shebangs = []
+comment_line = "//"
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "zls"
+args = []
+root_markers = ["build.zig"]
+termux_install = "pkg install zig zls"
+
+[[language]]
+id = "java"
+name = "Java"
+tier = "tree-sitter"
+extensions = ["java"]
+filenames = []
+shebangs = []
+comment_line = "//"
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "jdtls"
+args = []
+root_markers = ["pom.xml", "build.gradle", "build.gradle.kts"]
+termux_install = "pkg install openjdk-21 jdtls"
+
+[[language]]
+id = "kotlin"
+name = "Kotlin"
+tier = "tree-sitter"
+extensions = ["kt", "kts"]
+filenames = []
+shebangs = []
+comment_line = "//"
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "kotlin-language-server"
+args = []
+root_markers = ["settings.gradle.kts", "settings.gradle", "build.gradle.kts"]
+termux_install = "pkg install openjdk-21 kotlin"
+
+[[language]]
+id = "csharp"
+name = "C#"
+tier = "tree-sitter"
+extensions = ["cs"]
+filenames = []
+shebangs = []
+comment_line = "//"
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "csharp-ls"
+args = []
+root_markers = [".sln", ".csproj"]
+termux_install = "dotnet tool install -g csharp-ls"
+
+[[language]]
+id = "php"
+name = "PHP"
+tier = "tree-sitter"
+extensions = ["php"]
+filenames = []
+shebangs = ["php"]
+comment_line = "//"
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "phpactor"
+args = ["language-server"]
+root_markers = ["composer.json"]
+termux_install = "pkg install php composer"
+
+[[language]]
+id = "ruby"
+name = "Ruby"
+tier = "tree-sitter"
+extensions = ["rb", "rake"]
+filenames = ["Gemfile", "Rakefile"]
+shebangs = ["ruby"]
+comment_line = "#"
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "solargraph"
+args = ["stdio"]
+root_markers = ["Gemfile"]
+termux_install = "pkg install ruby && gem install solargraph"
+
+[[language]]
+id = "bash"
+name = "Shell Script"
+tier = "tree-sitter"
+extensions = ["sh", "bash", "zsh"]
+filenames = [".bashrc", ".zshrc", ".profile"]
+shebangs = ["sh", "bash", "zsh"]
+comment_line = "#"
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "bash-language-server"
+args = ["start"]
+root_markers = [".git"]
+termux_install = "npm i -g bash-language-server"
+
+[[language]]
+id = "html"
+name = "HTML"
+tier = "tree-sitter"
+extensions = ["html", "htm"]
+filenames = []
+shebangs = []
+comment_line = ""
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "vscode-html-language-server"
+args = ["--stdio"]
+root_markers = ["package.json"]
+termux_install = "npm i -g vscode-langservers-extracted"
+
+[[language]]
+id = "css"
+name = "CSS"
+tier = "tree-sitter"
+extensions = ["css"]
+filenames = []
+shebangs = []
+comment_line = ""
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "vscode-css-language-server"
+args = ["--stdio"]
+root_markers = ["package.json"]
+termux_install = "npm i -g vscode-langservers-extracted"
+
+[[language]]
+id = "json"
+name = "JSON"
+tier = "tree-sitter"
+extensions = ["json", "jsonc"]
+filenames = ["package.json", "tsconfig.json"]
+shebangs = []
+comment_line = ""
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "vscode-json-language-server"
+args = ["--stdio"]
+root_markers = ["package.json"]
+termux_install = "npm i -g vscode-langservers-extracted"
+
+[[language]]
+id = "yaml"
+name = "YAML"
+tier = "tree-sitter"
+extensions = ["yml", "yaml"]
+filenames = []
+shebangs = []
+comment_line = "#"
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "yaml-language-server"
+args = ["--stdio"]
+root_markers = [".git"]
+termux_install = "npm i -g yaml-language-server"
+
+[[language]]
+id = "toml"
+name = "TOML"
+tier = "tree-sitter"
+extensions = ["toml"]
+filenames = ["Cargo.toml", "pyproject.toml"]
+shebangs = []
+comment_line = "#"
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "taplo"
+args = ["lsp", "stdio"]
+root_markers = ["Cargo.toml"]
+termux_install = "cargo install taplo-cli --features lsp"
+
+[[language]]
+id = "sql"
+name = "SQL"
+tier = "tree-sitter"
+extensions = ["sql"]
+filenames = []
+shebangs = []
+comment_line = "--"
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "sqls"
+args = []
+root_markers = [".git"]
+termux_install = "go install github.com/sqls-server/sqls@latest"
+
+[[language]]
+id = "markdown"
+name = "Markdown"
+tier = "tree-sitter"
+extensions = ["md", "markdown"]
+filenames = ["README.md"]
+shebangs = []
+comment_line = ""
+tab_size = 2
+insert_spaces = true
+
+# --- Nivel 2: Ejemplos TextMate (ampliable dinámicamente con .tmLanguage.json / .vsix) ---
+
+[[language]]
+id = "dart"
+name = "Dart"
+tier = "textmate"
+extensions = ["dart"]
+filenames = ["pubspec.yaml"]
+shebangs = ["dart"]
+comment_line = "//"
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "dart"
+args = ["language-server", "--protocol=lsp"]
+root_markers = ["pubspec.yaml"]
+termux_install = "pkg install dart"
+
+[[language]]
+id = "lua"
+name = "Lua"
+tier = "textmate"
+extensions = ["lua"]
+filenames = []
+shebangs = ["lua"]
+comment_line = "--"
+tab_size = 2
+insert_spaces = true
+[language.lsp]
+command = "lua-language-server"
+args = []
+root_markers = [".luarc.json", ".git"]
+termux_install = "pkg install lua-language-server"
+
+[[language]]
+id = "dockerfile"
+name = "Dockerfile"
+tier = "textmate"
+extensions = ["dockerfile"]
+filenames = ["Dockerfile", "Containerfile"]
+shebangs = []
+comment_line = "#"
+tab_size = 4
+insert_spaces = true
+[language.lsp]
+command = "docker-langserver"
+args = ["--stdio"]
+root_markers = ["Dockerfile"]
+termux_install = "npm i -g dockerfile-language-server-nodejs"
+
+[[language]]
+id = "makefile"
+name = "Makefile"
+tier = "textmate"
+extensions = ["mk"]
+filenames = ["Makefile", "GNUmakefile"]
+shebangs = []
+comment_line = "#"
+tab_size = 4
+insert_spaces = false

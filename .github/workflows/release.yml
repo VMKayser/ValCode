@@ -1,0 +1,83 @@
+name: ValCode Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build Release ARM64 APK & valcode-agent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Rust stable + aarch64-linux-android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Setup Android SDK & NDK 28
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 ndk;28.2.13676358'
+
+      - name: Build Release Native Libraries, Agent & APK
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew --no-daemon \
+            :rust-bridge:buildRustRelease \
+            :rust-bridge:buildTermuxAgentArm64 \
+            :rust-bridge:generateUniFFIBindings \
+            :app:testDebugUnitTest \
+            :app:assembleRelease
+
+      - name: Sign Release APK (if keystore configured) & Compute Checksums
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          cp android/app/src/main/assets/bin/valcode-agent dist/valcode-agent-aarch64
+          UNSIGNED_APK=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
+            "$APKSIGNER" sign \
+              --ks release.keystore \
+              --ks-pass env:KEYSTORE_PASS \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass env:KEY_PASS \
+              --out dist/ValCode-arm64-release.apk \
+              "$UNSIGNED_APK"
+            rm -f release.keystore
+          else
+            cp "$UNSIGNED_APK" dist/ValCode-arm64-release-unsigned.apk
+          fi
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

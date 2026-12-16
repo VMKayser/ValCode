@@ -1,0 +1,277 @@
+//! Cliente LSP multiplexado y RAM/Battery Governor de ValCode.
+
+pub mod client;
+pub mod manager;
+pub mod transport;
+pub mod types;
+
+pub use client::LspClient;
+pub use manager::{resolve_project_root, LspManager};
+pub use types::{
+    file_uri_to_path, path_to_file_uri, LspCompletionItem, LspDiagnostic, LspError, LspHoverInfo,
+    LspLocation, LspServerStatus, LspTextEdit,
+};
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use core_languages::{LanguageDefinition, LanguageTier, LspConfig};
+    use core_protocol::{
+        BackendCapabilities, BackendError, ByteDuplexChannel, DirEntryMeta, FileSnapshot,
+        GrepFileMatch, GrepSearchReq, OneshotOutput, OneshotSpec, ProcessSpawnSpec, PtyChannel,
+        PtySpawnSpec, RuntimeBackend,
+    };
+    use serde_json::{json, Value};
+    use tokio::sync::{mpsc, Mutex};
+
+    use crate::transport::{encode_lsp_message, LspFramingBuffer};
+    use crate::{path_to_file_uri, LspManager};
+
+    struct MockLspChannel {
+        id: u32,
+        in_tx: mpsc::Sender<Vec<u8>>,
+        out_rx: Mutex<mpsc::Receiver<Vec<u8>>>,
+        closed: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl ByteDuplexChannel for MockLspChannel {
+        fn channel_id(&self) -> u32 {
+            self.id
+        }
+
+        async fn send(&self, data: Vec<u8>) -> Result<(), BackendError> {
+            if self.closed.load(Ordering::Acquire) {
+                return Err(BackendError::Other("closed".into()));
+            }
+            self.in_tx
+                .send(data)
+                .await
+                .map_err(|_| BackendError::Other("closed".into()))
+        }
+
+        async fn recv(&self) -> Option<Vec<u8>> {
+            self.out_rx.lock().await.recv().await
+        }
+
+        async fn close(&self) -> Result<(), BackendError> {
+            self.closed.store(true, Ordering::Release);
+            Ok(())
+        }
+    }
+
+    struct MockLspBackend {
+        next_id: std::sync::atomic::AtomicU32,
+    }
+
+    impl MockLspBackend {
+        fn new() -> Self {
+            Self {
+                next_id: std::sync::atomic::AtomicU32::new(1),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl RuntimeBackend for MockLspBackend {
+        fn backend_id(&self) -> &'static str {
+            "mock"
+        }
+
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities {
+                supports_pty: false,
+                supports_lsp: true,
+                supports_watch: false,
+                supports_remote_grep: false,
+            }
+        }
+
+        async fn list_dir(&self, _: &str, _: bool) -> Result<Vec<DirEntryMeta>, BackendError> {
+            Err(BackendError::Unsupported("mock"))
+        }
+
+        async fn read_file(&self, _: &str) -> Result<FileSnapshot, BackendError> {
+            Err(BackendError::Unsupported("mock"))
+        }
+
+        async fn write_file_atomic(
+            &self,
+            _: &str,
+            _: Option<u64>,
+            _: &[u8],
+        ) -> Result<u64, BackendError> {
+            Err(BackendError::Unsupported("mock"))
+        }
+
+        async fn spawn_pty(&self, _: PtySpawnSpec) -> Result<Box<dyn PtyChannel>, BackendError> {
+            Err(BackendError::Unsupported("mock"))
+        }
+
+        async fn spawn_lsp(
+            &self,
+            _spec: ProcessSpawnSpec,
+        ) -> Result<Box<dyn ByteDuplexChannel>, BackendError> {
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(32);
+            let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(32);
+            let closed = Arc::new(AtomicBool::new(false));
+            let closed_srv = Arc::clone(&closed);
+
+            tokio::spawn(async move {
+                let mut framer = LspFramingBuffer::default();
+                while let Some(chunk) = in_rx.recv().await {
+                    framer.push_bytes(&chunk);
+                    while let Ok(Some(msg)) = framer.next_message() {
+                        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                        let id_val = msg.get("id").cloned();
+                        match method {
+                            "initialize" => {
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"capabilities":{"completionProvider":{},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true}}});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/didOpen" => {
+                                let uri = msg.pointer("/params/textDocument/uri").and_then(Value::as_str).unwrap_or("");
+                                let diag = json!({
+                                    "jsonrpc":"2.0",
+                                    "method":"textDocument/publishDiagnostics",
+                                    "params":{
+                                        "uri": uri,
+                                        "diagnostics":[{
+                                            "range":{"start":{"line":0,"character":3},"end":{"line":0,"character":7}},
+                                            "severity": 1,
+                                            "source": "mock-lsp",
+                                            "message": "error sintáctico de prueba"
+                                        }]
+                                    }
+                                });
+                                let _ = out_tx.send(encode_lsp_message(&diag).unwrap()).await;
+                            }
+                            "textDocument/completion" => {
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":[{"label":"println!","kind":3,"insertText":"println!(\"$1\")"}]});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/hover" => {
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"contents":{"kind":"markdown","value":"`fn main()` — punto de entrada"}}});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/definition" => {
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":[{"uri": path_to_file_uri("/ws/lib.rs"), "range":{"start":{"line":4,"character":2},"end":{"line":4,"character":6}}}]});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/formatting" => {
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":2}},"newText":"FN"}]});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "shutdown" => {
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":null});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "exit" => {
+                                closed_srv.store(true, Ordering::Release);
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            });
+
+            Ok(Box::new(MockLspChannel {
+                id,
+                in_tx,
+                out_rx: Mutex::new(out_rx),
+                closed,
+            }))
+        }
+
+        async fn exec_oneshot(&self, _: OneshotSpec) -> Result<OneshotOutput, BackendError> {
+            Err(BackendError::Unsupported("mock"))
+        }
+
+        async fn grep_search(&self, _: GrepSearchReq) -> Result<Vec<GrepFileMatch>, BackendError> {
+            Err(BackendError::Unsupported("mock"))
+        }
+    }
+
+    fn dummy_lang(id: &str, cmd: &str) -> LanguageDefinition {
+        LanguageDefinition {
+            id: id.into(),
+            name: id.into(),
+            tier: LanguageTier::TreeSitter,
+            extensions: vec![],
+            filenames: vec![],
+            shebangs: vec![],
+            comment_line: "//".into(),
+            tab_size: 4,
+            insert_spaces: true,
+            lsp: Some(LspConfig {
+                command: cmd.into(),
+                args: vec![],
+                root_markers: vec![],
+                termux_install: None,
+            }),
+            dap: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn mock_lsp_end_to_end_and_governor_lru() {
+        let backend = MockLspBackend::new();
+        let manager = LspManager::new(2);
+
+        let rust_lang = dummy_lang("rust", "rust-analyzer");
+        let client = manager
+            .ensure_server(&backend, &rust_lang, Some("/ws/main.rs"), "/ws")
+            .await
+            .expect("start rust lsp");
+
+        client
+            .did_open("/ws/main.rs", "rust", 1, "fn bad() {}\n")
+            .await
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+
+        let diags = manager.diagnostics_for_path("/ws/main.rs");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].message, "error sintáctico de prueba");
+
+        let completions = client.completion("/ws/main.rs", 0, 2).await.unwrap();
+        assert_eq!(completions[0].label, "println!");
+        assert_eq!(completions[0].insert_text, "println!(\"\")");
+
+        let hover = client.hover("/ws/main.rs", 0, 1).await.unwrap().unwrap();
+        assert!(hover.markdown.contains("fn main()"));
+
+        let def = client
+            .goto_definition("/ws/main.rs", 0, 3)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(def.path, "/ws/lib.rs");
+        assert_eq!(def.line, 4);
+
+        let edits = client.format_document("/ws/main.rs", 4, true).await.unwrap();
+        assert_eq!(edits[0].new_text, "FN");
+
+        // Abrir py y ts debe respetar el límite LRU max_active_servers=2.
+        let py_lang = dummy_lang("python", "pyright-langserver");
+        let ts_lang = dummy_lang("typescript", "typescript-language-server");
+        manager
+            .ensure_server(&backend, &py_lang, Some("/ws/a.py"), "/ws")
+            .await
+            .unwrap();
+        manager
+            .ensure_server(&backend, &ts_lang, Some("/ws/a.ts"), "/ws")
+            .await
+            .unwrap();
+
+        let active = manager.active_servers().await;
+        assert_eq!(active.len(), 2);
+
+        manager.shutdown_all().await;
+        assert!(manager.active_servers().await.is_empty());
+    }
+}

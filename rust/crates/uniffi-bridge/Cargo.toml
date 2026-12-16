@@ -1,0 +1,29 @@
+[package]
+name = "uniffi-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "valcode_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+core-buffer = { path = "../core-buffer" }
+core-dap = { path = "../core-dap" }
+core-languages = { path = "../core-languages" }
+core-lsp = { path = "../core-lsp" }
+core-plugins = { path = "../core-plugins" }
+core-protocol = { path = "../core-protocol" }
+core-syntax = { path = "../core-syntax" }
+ignore.workspace = true
+nucleo-matcher.workspace = true
+ropey.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tree-sitter.workspace = true
+uniffi.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+zip.workspace = true

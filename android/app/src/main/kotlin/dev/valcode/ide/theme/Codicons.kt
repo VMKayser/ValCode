@@ -1,0 +1,58 @@
+package dev.valcode.ide.theme
+
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
+import dev.valcode.ide.R
+
+val CodiconFontFamily = FontFamily(Font(R.font.codicon))
+
+/**
+ * Unicode codepoints extracted directly from `@vscode/codicons@0.0.46-24` (`codicon.css`).
+ */
+object Codicons {
+    const val FILES = "\uEAF0"
+    const val SEARCH = "\uEA6D"
+    const val SOURCE_CONTROL = "\uEA68"
+    const val DEBUG_ALT = "\uEB91"
+    const val EXTENSIONS = "\uEAE6"
+    const val SETTINGS_GEAR = "\uEB51"
+    const val TERMINAL = "\uEA85"
+    const val REMOTE = "\uEB3A"
+    const val SPLIT_HORIZONTAL = "\uEB56"
+    const val CHEVRON_RIGHT = "\uEAB6"
+    const val CHEVRON_DOWN = "\uEAB4"
+    const val CLOSE = "\uEA76"
+    const val BELL = "\uEAA2"
+    const val COLOR_MODE = "\uEAC6"
+    const val MENU = "\uEB94"
+    const val ARROW_LEFT = "\uEA9B"
+    const val ARROW_RIGHT = "\uEA9C"
+    const val LAYOUT_SIDEBAR_LEFT = "\uEBF3"
+    const val LAYOUT_PANEL = "\uEBF2"
+    const val ERROR = "\uEA87"
+    const val WARNING = "\uEA6C"
+    const val GIT_BRANCH = "\uEC6F"
+    const val CHECK = "\uEAB2"
+}
+
+@Composable
+fun CodiconGlyph(
+    glyph: String,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: TextUnit = 16.sp,
+) {
+    Text(
+        text = glyph,
+        fontFamily = CodiconFontFamily,
+        fontSize = size,
+        color = tint,
+        modifier = modifier,
+    )
+}

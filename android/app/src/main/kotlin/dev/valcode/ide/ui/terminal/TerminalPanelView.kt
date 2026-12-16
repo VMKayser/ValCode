@@ -1,0 +1,455 @@
+package dev.valcode.ide.ui.terminal
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.valcode.ide.bridge.CoreAgentStatus
+import dev.valcode.ide.termux.AnsiTerminalBuffer
+import dev.valcode.ide.termux.TermuxEnvironmentCheck
+import dev.valcode.ide.termux.TerminalSnapshot
+import dev.valcode.ide.theme.CodiconGlyph
+import dev.valcode.ide.theme.Codicons
+import dev.valcode.ide.theme.JetBrainsMonoFamily
+import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.workbench.TerminalTabState
+
+@Composable
+fun TerminalPanelView(
+    agentStatus: CoreAgentStatus,
+    termuxEnv: TermuxEnvironmentCheck,
+    ptyChannelId: Int?,
+    ptyExitCode: Int?,
+    terminalTabs: List<TerminalTabState>,
+    snapshot: TerminalSnapshot,
+    isConnecting: Boolean,
+    setupCommand: String?,
+    onConnectTermux: () -> Unit,
+    onDisconnectTermux: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onCopySetupCommand: () -> Unit,
+    onOpenTermuxApp: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onProbeTools: () -> Unit,
+    onSelectTerminalTab: (Int) -> Unit,
+    onNewTerminalTab: () -> Unit,
+    onCloseTerminalTab: (Int) -> Unit,
+    onClearBuffer: () -> Unit,
+    onSendPtyBytes: (ByteArray) -> Unit,
+    onSendInterrupt: () -> Unit,
+    onResizePty: (cols: Int, rows: Int) -> Unit,
+    onTerminalFocusChanged: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = ValCodeTheme.colors
+
+    if (!agentStatus.connected) {
+        TermuxSetupWizardCard(
+            termuxEnv = termuxEnv,
+            isConnecting = isConnecting,
+            setupCommand = setupCommand,
+            onConnectTermux = onConnectTermux,
+            onRequestPermission = onRequestPermission,
+            onCopySetupCommand = onCopySetupCommand,
+            onOpenTermuxApp = onOpenTermuxApp,
+            onOpenBatterySettings = onOpenBatterySettings,
+            modifier = modifier,
+        )
+        return
+    }
+
+    val focusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    var lineInput by remember { mutableStateOf("") }
+
+    val cellMetrics = remember(measurer) {
+        measurer.measure(
+            text = AnnotatedString("M"),
+            style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 13.sp),
+        )
+    }
+
+    LaunchedEffect(snapshot.revision) {
+        if (snapshot.lines.isNotEmpty()) {
+            listState.scrollToItem((snapshot.lines.size - 1).coerceAtLeast(0))
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.panelBg),
+    ) {
+        // Barra de herramientas + pestañas multi-sesión PTY.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(30.dp)
+                .background(colors.sideBarBg)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            CodiconGlyph(Codicons.TERMINAL, tint = colors.statusBarRemoteBg, size = 13.sp)
+            Text(
+                text = "PID ${agentStatus.pid} · ${agentStatus.lastRttMs}ms",
+                color = colors.sideBarFg,
+                fontSize = 10.sp,
+            )
+            terminalTabs.forEach { tab ->
+                val isSelected = tab.channelId == ptyChannelId
+                Row(
+                    modifier = Modifier
+                        .background(
+                            if (isSelected) colors.tabActiveBg else colors.panelBg,
+                            RoundedCornerShape(3.dp),
+                        )
+                        .border(
+                            1.dp,
+                            if (isSelected) colors.tabActiveBorderTop else colors.panelBorder,
+                            RoundedCornerShape(3.dp),
+                        )
+                        .clickable { onSelectTerminalTab(tab.channelId) }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = if (tab.exitCode != null) "${tab.label} [${tab.exitCode}]" else tab.label,
+                        color = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
+                        fontSize = 10.sp,
+                    )
+                    if (terminalTabs.size > 1) {
+                        Text(
+                            text = "×",
+                            color = colors.tabInactiveFg,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable { onCloseTerminalTab(tab.channelId) },
+                        )
+                    }
+                }
+            }
+            TerminalChipButton("+", colors.tabActiveBorderTop, colors.panelBorder, onNewTerminalTab)
+            Spacer(Modifier.weight(1f))
+            TerminalChipButton("Ctrl+C", colors.sideBarFg, colors.panelBorder, onSendInterrupt)
+            TerminalChipButton("Tools", colors.sideBarFg, colors.panelBorder, onProbeTools)
+            TerminalChipButton("Clear", colors.sideBarFg, colors.panelBorder, onClearBuffer)
+            TerminalChipButton("Desconectar", colors.sideBarFg, colors.panelBorder, onDisconnectTermux)
+        }
+
+        // Viewport VT100/ANSI enfocado para teclado físico.
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .focusRequester(focusRequester)
+                .onFocusChanged { onTerminalFocusChanged(it.hasFocus) }
+                .focusable()
+                .clickable { runCatching { focusRequester.requestFocus() } }
+                .onSizeChanged { size ->
+                    val cellW = cellMetrics.size.width.coerceAtLeast(6)
+                    val lineH = (cellMetrics.size.height + with(density) { 2.dp.roundToPx() }).coerceAtLeast(14)
+                    val newCols = ((size.width - with(density) { 16.dp.roundToPx() }) / cellW).coerceIn(20, 300)
+                    val newRows = (size.height / lineH).coerceIn(6, 120)
+                    onResizePty(newCols, newRows)
+                }
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val bytes = mapTerminalKeyEvent(keyEvent)
+                    if (bytes != null) {
+                        onSendPtyBytes(bytes)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            val horizScroll = rememberScrollState()
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .horizontalScroll(horizScroll),
+            ) {
+                items(snapshot.lines, key = { it.rowIndex }) { line ->
+                    val annotated = remember(line, colors.panelBg) {
+                        buildAnnotatedString {
+                            if (line.spans.isEmpty()) {
+                                append(" ")
+                            } else {
+                                for (span in line.spans) {
+                                    pushStyle(
+                                        SpanStyle(
+                                            color = Color(span.fgArgb),
+                                            background = if (span.bgArgb != AnsiTerminalBuffer.DEFAULT_BG) {
+                                                Color(span.bgArgb)
+                                            } else {
+                                                Color.Unspecified
+                                            },
+                                            fontWeight = if (span.bold) FontWeight.Bold else FontWeight.Normal,
+                                            textDecoration = if (span.underline) TextDecoration.Underline else TextDecoration.None,
+                                        ),
+                                    )
+                                    append(span.text)
+                                    pop()
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = annotated,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        // Barra rápida para atajos táctiles / entrada por IME cuando no hay teclado físico.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .background(colors.titleBarBg)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            TerminalChipButton("TAB", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x09)) }
+            TerminalChipButton("ESC", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x1B)) }
+            TerminalChipButton("↑", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes("\u001b[A".toByteArray()) }
+            TerminalChipButton("↓", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes("\u001b[B".toByteArray()) }
+            TerminalChipButton("Ctrl+D", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x04)) }
+
+            BasicTextField(
+                value = lineInput,
+                onValueChange = { lineInput = it },
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = colors.editorFg,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 12.sp,
+                ),
+                cursorBrush = SolidColor(colors.editorCursorFg),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        onSendPtyBytes((lineInput + "\r").toByteArray(Charsets.UTF_8))
+                        lineInput = ""
+                    },
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(24.dp)
+                    .onFocusChanged { onTerminalFocusChanged(it.hasFocus) }
+                    .background(colors.inputBg, RoundedCornerShape(3.dp))
+                    .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                decorationBox = { inner ->
+                    if (lineInput.isEmpty()) {
+                        Text(
+                            text = "Escribir comando y Enter...",
+                            color = colors.sideBarFg.copy(alpha = 0.55f),
+                            fontSize = 11.sp,
+                            fontFamily = JetBrainsMonoFamily,
+                        )
+                    }
+                    inner()
+                },
+            )
+            TerminalChipButton("Enviar", colors.buttonFg, colors.buttonBg) {
+                onSendPtyBytes((lineInput + "\r").toByteArray(Charsets.UTF_8))
+                lineInput = ""
+            }
+        }
+    }
+}
+
+@Composable
+private fun TermuxSetupWizardCard(
+    termuxEnv: TermuxEnvironmentCheck,
+    isConnecting: Boolean,
+    setupCommand: String?,
+    onConnectTermux: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onCopySetupCommand: () -> Unit,
+    onOpenTermuxApp: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = ValCodeTheme.colors
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.panelBg)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CodiconGlyph(Codicons.REMOTE, tint = colors.statusBarRemoteBg, size = 16.sp)
+            Text(
+                text = "Asistente Nativo Termux ARM64 (0% PRoot · valcode-agent)",
+                color = colors.editorFg,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        val step1Text = if (termuxEnv.termuxInstalled) {
+            "1. Termux detectado (v${termuxEnv.termuxVersionName ?: "?"})"
+        } else {
+            "1. Falta instalar Termux (F-Droid / GitHub >= 0.118)"
+        }
+        val step2Text = if (termuxEnv.hasRunCommandPermission) {
+            "2. Permiso RUN_COMMAND concedido"
+        } else {
+            "2. Conceder permiso com.termux.permission.RUN_COMMAND"
+        }
+
+        Text(text = step1Text, color = colors.sideBarFg, fontSize = 12.sp)
+        Text(text = step2Text, color = colors.sideBarFg, fontSize = 12.sp)
+        Text(
+            text = "3. Instalar ~/.local/bin/valcode-agent y activar allow-external-apps=true en Termux",
+            color = colors.sideBarFg,
+            fontSize = 12.sp,
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!termuxEnv.hasRunCommandPermission) {
+                TerminalChipButton("Conceder permiso", colors.buttonFg, colors.buttonBg, onRequestPermission)
+            }
+            TerminalChipButton("Copiar comando (1 vez)", colors.sideBarFg, colors.panelBorder, onCopySetupCommand)
+            if (termuxEnv.termuxInstalled) {
+                TerminalChipButton("Abrir Termux", colors.sideBarFg, colors.panelBorder, onOpenTermuxApp)
+            }
+            TerminalChipButton("Batería HyperOS", colors.sideBarFg, colors.panelBorder, onOpenBatterySettings)
+            TerminalChipButton(
+                if (isConnecting) "Conectando..." else "Conectar valcode-agent",
+                colors.buttonFg,
+                colors.buttonBg,
+                onConnectTermux,
+            )
+        }
+
+        if (!setupCommand.isNullOrBlank()) {
+            Text(
+                text = "Copiado al portapapeles (pega una sola vez en Termux): $setupCommand",
+                color = colors.sideBarFg.copy(alpha = 0.8f),
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 10.sp,
+                maxLines = 2,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TerminalChipButton(
+    label: String,
+    fg: Color,
+    bg: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .background(bg.copy(alpha = 0.28f), RoundedCornerShape(3.dp))
+            .border(1.dp, bg, RoundedCornerShape(3.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text = label, color = fg, fontSize = 11.sp)
+    }
+}
+
+private fun mapTerminalKeyEvent(event: androidx.compose.ui.input.key.KeyEvent): ByteArray? {
+    val native = event.nativeKeyEvent
+    if (event.isCtrlPressed) {
+        when (event.key) {
+            Key.C -> return byteArrayOf(0x03)
+            Key.D -> return byteArrayOf(0x04)
+            Key.Z -> return byteArrayOf(0x1A)
+            Key.L -> return byteArrayOf(0x0C)
+            else -> {
+                val u = native.getUnicodeChar(0)
+                if (u in 'a'.code..'z'.code) return byteArrayOf((u - 'a'.code + 1).toByte())
+                if (u in 'A'.code..'Z'.code) return byteArrayOf((u - 'A'.code + 1).toByte())
+            }
+        }
+    }
+    return when (event.key) {
+        Key.Enter, Key.NumPadEnter -> byteArrayOf('\r'.code.toByte())
+        Key.Backspace -> byteArrayOf(0x7F)
+        Key.Tab -> byteArrayOf('\t'.code.toByte())
+        Key.Escape -> byteArrayOf(0x1B)
+        Key.DirectionUp -> "\u001b[A".toByteArray()
+        Key.DirectionDown -> "\u001b[B".toByteArray()
+        Key.DirectionRight -> "\u001b[C".toByteArray()
+        Key.DirectionLeft -> "\u001b[D".toByteArray()
+        Key.MoveHome -> "\u001b[H".toByteArray()
+        Key.MoveEnd -> "\u001b[F".toByteArray()
+        Key.PageUp -> "\u001b[5~".toByteArray()
+        Key.PageDown -> "\u001b[6~".toByteArray()
+        Key.Delete -> "\u001b[3~".toByteArray()
+        else -> {
+            val ch = native.unicodeChar
+            if (ch > 0) String(Character.toChars(ch)).toByteArray(Charsets.UTF_8) else null
+        }
+    }
+}

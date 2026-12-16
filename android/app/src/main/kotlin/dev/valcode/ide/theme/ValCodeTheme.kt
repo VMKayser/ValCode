@@ -1,0 +1,166 @@
+package dev.valcode.ide.theme
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import dev.valcode.ide.R
+import dev.valcode.ide.bridge.CoreTheme
+
+val JetBrainsMonoFamily = FontFamily(
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal, FontStyle.Normal),
+    Font(R.font.jetbrains_mono_bold, FontWeight.Bold, FontStyle.Normal),
+    Font(R.font.jetbrains_mono_italic, FontWeight.Normal, FontStyle.Italic),
+)
+
+/**
+ * Complete VS Code Workbench + Editor color tokens resolved by Rust (Rule R-09).
+ * UI composables must read exclusively from `ValCodeTheme.colors` with zero hardcoded hex literals.
+ */
+@Immutable
+data class ValCodeThemeTokens(
+    val name: String,
+    val isDark: Boolean,
+    val titleBarBg: Color,
+    val titleBarFg: Color,
+    val titleBarBorder: Color,
+    val activityBarBg: Color,
+    val activityBarFg: Color,
+    val activityBarInactiveFg: Color,
+    val activityBarBorder: Color,
+    val activityBarActiveBorder: Color,
+    val activityBarBadgeBg: Color,
+    val activityBarBadgeFg: Color,
+    val sideBarBg: Color,
+    val sideBarFg: Color,
+    val sideBarBorder: Color,
+    val sideBarTitleFg: Color,
+    val editorBg: Color,
+    val editorFg: Color,
+    val editorLineHighlightBg: Color,
+    val editorSelectionBg: Color,
+    val editorCursorFg: Color,
+    val editorLineNumberFg: Color,
+    val editorLineNumberActiveFg: Color,
+    val editorGutterAddedBg: Color,
+    val editorGutterModifiedBg: Color,
+    val editorGutterDeletedBg: Color,
+    val tabsBg: Color,
+    val tabsBorder: Color,
+    val tabActiveBg: Color,
+    val tabActiveFg: Color,
+    val tabInactiveBg: Color,
+    val tabInactiveFg: Color,
+    val tabBorder: Color,
+    val tabActiveBorderTop: Color,
+    val breadcrumbBg: Color,
+    val breadcrumbFg: Color,
+    val panelBg: Color,
+    val panelBorder: Color,
+    val panelTitleActiveBorder: Color,
+    val panelTitleActiveFg: Color,
+    val panelTitleInactiveFg: Color,
+    val statusBarBg: Color,
+    val statusBarFg: Color,
+    val statusBarBorder: Color,
+    val statusBarRemoteBg: Color,
+    val statusBarRemoteFg: Color,
+    val listHoverBg: Color,
+    val listActiveSelectionBg: Color,
+    val listActiveSelectionFg: Color,
+    val inputBg: Color,
+    val inputFg: Color,
+    val inputBorder: Color,
+    val focusBorder: Color,
+    val errorFg: Color,
+    val warningFg: Color,
+    val buttonBg: Color,
+    val buttonFg: Color,
+) {
+    companion object {
+        fun fromCoreTheme(t: CoreTheme): ValCodeThemeTokens = ValCodeThemeTokens(
+            name = t.name,
+            isDark = t.isDark,
+            titleBarBg = Color(t.titleBarBg.toInt()),
+            titleBarFg = Color(t.titleBarFg.toInt()),
+            titleBarBorder = Color(t.titleBarBorder.toInt()),
+            activityBarBg = Color(t.activityBarBg.toInt()),
+            activityBarFg = Color(t.activityBarFg.toInt()),
+            activityBarInactiveFg = Color(t.activityBarInactiveFg.toInt()),
+            activityBarBorder = Color(t.activityBarBorder.toInt()),
+            activityBarActiveBorder = Color(t.activityBarActiveBorder.toInt()),
+            activityBarBadgeBg = Color(t.activityBarBadgeBg.toInt()),
+            activityBarBadgeFg = Color(t.activityBarBadgeFg.toInt()),
+            sideBarBg = Color(t.sideBarBg.toInt()),
+            sideBarFg = Color(t.sideBarFg.toInt()),
+            sideBarBorder = Color(t.sideBarBorder.toInt()),
+            sideBarTitleFg = Color(t.sideBarTitleFg.toInt()),
+            editorBg = Color(t.editorBg.toInt()),
+            editorFg = Color(t.editorFg.toInt()),
+            editorLineHighlightBg = Color(t.editorLineHighlightBg.toInt()),
+            editorSelectionBg = Color(t.editorSelectionBg.toInt()),
+            editorCursorFg = Color(t.editorCursorFg.toInt()),
+            editorLineNumberFg = Color(t.editorLineNumberFg.toInt()),
+            editorLineNumberActiveFg = Color(t.editorLineNumberActiveFg.toInt()),
+            editorGutterAddedBg = Color(t.editorGutterAddedBg.toInt()),
+            editorGutterModifiedBg = Color(t.editorGutterModifiedBg.toInt()),
+            editorGutterDeletedBg = Color(t.editorGutterDeletedBg.toInt()),
+            tabsBg = Color(t.tabsBg.toInt()),
+            tabsBorder = Color(t.tabsBorder.toInt()),
+            tabActiveBg = Color(t.tabActiveBg.toInt()),
+            tabActiveFg = Color(t.tabActiveFg.toInt()),
+            tabInactiveBg = Color(t.tabInactiveBg.toInt()),
+            tabInactiveFg = Color(t.tabInactiveFg.toInt()),
+            tabBorder = Color(t.tabBorder.toInt()),
+            tabActiveBorderTop = Color(t.tabActiveBorderTop.toInt()),
+            breadcrumbBg = Color(t.breadcrumbBg.toInt()),
+            breadcrumbFg = Color(t.breadcrumbFg.toInt()),
+            panelBg = Color(t.panelBg.toInt()),
+            panelBorder = Color(t.panelBorder.toInt()),
+            panelTitleActiveBorder = Color(t.panelTitleActiveBorder.toInt()),
+            panelTitleActiveFg = Color(t.panelTitleActiveFg.toInt()),
+            panelTitleInactiveFg = Color(t.panelTitleInactiveFg.toInt()),
+            statusBarBg = Color(t.statusBarBg.toInt()),
+            statusBarFg = Color(t.statusBarFg.toInt()),
+            statusBarBorder = Color(t.statusBarBorder.toInt()),
+            statusBarRemoteBg = Color(t.statusBarRemoteBg.toInt()),
+            statusBarRemoteFg = Color(t.statusBarRemoteFg.toInt()),
+            listHoverBg = Color(t.listHoverBg.toInt()),
+            listActiveSelectionBg = Color(t.listActiveSelectionBg.toInt()),
+            listActiveSelectionFg = Color(t.listActiveSelectionFg.toInt()),
+            inputBg = Color(t.inputBg.toInt()),
+            inputFg = Color(t.inputFg.toInt()),
+            inputBorder = Color(t.inputBorder.toInt()),
+            focusBorder = Color(t.focusBorder.toInt()),
+            errorFg = Color(t.errorFg.toInt()),
+            warningFg = Color(t.warningFg.toInt()),
+            buttonBg = Color(t.buttonBg.toInt()),
+            buttonFg = Color(t.buttonFg.toInt()),
+        )
+    }
+}
+
+val LocalValCodeTheme = staticCompositionLocalOf<ValCodeThemeTokens> {
+    error("ValCodeThemeTokens must be provided via ValCodeTheme")
+}
+
+object ValCodeTheme {
+    val colors: ValCodeThemeTokens
+        @Composable
+        get() = LocalValCodeTheme.current
+}
+
+@Composable
+fun ValCodeTheme(
+    tokens: ValCodeThemeTokens,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalValCodeTheme provides tokens) {
+        content()
+    }
+}

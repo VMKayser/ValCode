@@ -1,0 +1,344 @@
+//! Gestión POSIX pura de PTYs para Linux y Android Bionic (cero `openpty`/`libutil`).
+//!
+//! Usa exclusivamente syscalls POSIX estándar (`posix_openpt`, `grantpt`, `unlockpt`,
+//! `ptsname`, `setsid`, `TIOCSCTTY`, `TIOCSWINSZ`, `dup2`, `fork`, `execve`) de modo
+//! que enlace estáticamente/bionic en `aarch64-linux-android` sin dependencias GNU.
+
+use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex};
+
+use tokio::io::unix::AsyncFd;
+
+static PTSNAME_LOCK: StdMutex<()> = StdMutex::new(());
+
+#[derive(Debug)]
+pub struct PtyMasterFd(OwnedFd);
+
+impl AsFd for PtyMasterFd {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl AsRawFd for PtyMasterFd {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+pub struct SpawnedPty {
+    pub pid: u32,
+    pub master: Arc<AsyncFd<PtyMasterFd>>,
+}
+
+pub fn resolve_executable(cmd: &str, path_env: Option<&str>) -> std::io::Result<PathBuf> {
+    let as_path = Path::new(cmd);
+    if cmd.contains('/') {
+        if as_path.is_file() {
+            return Ok(as_path.to_path_buf());
+        }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("Ejecutable no encontrado: {cmd}"),
+        ));
+    }
+
+    let path_str = path_env
+        .map(str::to_string)
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_else(|| {
+            "/data/data/com.termux/files/usr/bin:/usr/local/bin:/usr/bin:/bin".into()
+        });
+
+    for dir in std::env::split_paths(&path_str) {
+        let candidate = dir.join(cmd);
+        if candidate.is_file() {
+            if let Ok(c_path) = CString::new(candidate.to_string_lossy().as_bytes()) {
+                let is_exec = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0;
+                if is_exec {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("No se encontró '{cmd}' en PATH"),
+    ))
+}
+
+fn build_envp(overrides: &BTreeMap<String, String>) -> Vec<CString> {
+    let mut merged: BTreeMap<String, String> = std::env::vars().collect();
+    merged
+        .entry("TERM".into())
+        .or_insert_with(|| "xterm-256color".into());
+    merged
+        .entry("COLORTERM".into())
+        .or_insert_with(|| "truecolor".into());
+    merged
+        .entry("LANG".into())
+        .or_insert_with(|| "en_US.UTF-8".into());
+    for (k, v) in overrides {
+        merged.insert(k.clone(), v.clone());
+    }
+
+    merged
+        .into_iter()
+        .filter_map(|(k, v)| CString::new(format!("{k}={v}")).ok())
+        .collect()
+}
+
+fn set_fd_cloexec(fd: RawFd) -> std::io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn set_fd_nonblock(fd: RawFd) -> std::io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn set_winsize_raw(fd: RawFd, cols: u16, rows: u16) -> std::io::Result<()> {
+    let ws = libc::winsize {
+        ws_row: rows.max(1),
+        ws_col: cols.max(1),
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    if unsafe { libc::ioctl(fd, libc::TIOCSWINSZ as _, &ws) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub fn spawn_pty(
+    cmd: Option<&str>,
+    args: &[String],
+    cwd: &str,
+    env: &BTreeMap<String, String>,
+    cols: u16,
+    rows: u16,
+) -> std::io::Result<SpawnedPty> {
+    let default_shell = std::env::var("SHELL").unwrap_or_else(|_| {
+        if Path::new("/data/data/com.termux/files/usr/bin/bash").exists() {
+            "/data/data/com.termux/files/usr/bin/bash".into()
+        } else {
+            "/bin/sh".into()
+        }
+    });
+
+    let requested_cmd = cmd.unwrap_or(&default_shell);
+    let path_override = env.get("PATH").map(String::as_str);
+    let resolved_prog = resolve_executable(requested_cmd, path_override)?;
+
+    let c_prog = CString::new(resolved_prog.to_string_lossy().as_bytes()).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Ruta de ejecutable inválida")
+    })?;
+
+    let mut c_args = Vec::with_capacity(args.len() + 1);
+    c_args.push(c_prog.clone());
+    for arg in args {
+        c_args.push(CString::new(arg.as_str()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "Argumento nulo inválido")
+        })?);
+    }
+    let mut c_argv_ptrs: Vec<*const libc::c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
+    c_argv_ptrs.push(std::ptr::null());
+
+    let c_env = build_envp(env);
+    let mut c_env_ptrs: Vec<*const libc::c_char> = c_env.iter().map(|s| s.as_ptr()).collect();
+    c_env_ptrs.push(std::ptr::null());
+
+    let cwd_effective = if Path::new(cwd).is_dir() {
+        cwd
+    } else {
+        "/tmp"
+    };
+    let c_cwd = CString::new(cwd_effective).unwrap_or_else(|_| CString::new("/").unwrap());
+
+    let master_raw = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
+    if master_raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let master_owned = unsafe { OwnedFd::from_raw_fd(master_raw) };
+    set_fd_cloexec(master_owned.as_raw_fd())?;
+
+    if unsafe { libc::grantpt(master_owned.as_raw_fd()) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if unsafe { libc::unlockpt(master_owned.as_raw_fd()) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    let slave_name = {
+        let _guard = PTSNAME_LOCK
+            .lock()
+            .map_err(|_| std::io::Error::other("PTSNAME_LOCK envenenado"))?;
+        let ptr = unsafe { libc::ptsname(master_owned.as_raw_fd()) };
+        if ptr.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        unsafe { CStr::from_ptr(ptr) }.to_owned()
+    };
+
+    let slave_raw = unsafe { libc::open(slave_name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
+    if slave_raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let slave_owned = unsafe { OwnedFd::from_raw_fd(slave_raw) };
+    set_winsize_raw(master_owned.as_raw_fd(), cols, rows)?;
+
+    // Toda la memoria está preparada arriba; entre `fork` y `execve` solo se llaman funciones async-signal-safe.
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    if pid == 0 {
+        let slave_fd = slave_owned.as_raw_fd();
+        let master_fd = master_owned.as_raw_fd();
+        unsafe {
+            libc::close(master_fd);
+            libc::setsid();
+            libc::ioctl(slave_fd, libc::TIOCSCTTY as _, 0);
+
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+
+            libc::dup2(slave_fd, libc::STDIN_FILENO);
+            libc::dup2(slave_fd, libc::STDOUT_FILENO);
+            libc::dup2(slave_fd, libc::STDERR_FILENO);
+            if slave_fd > libc::STDERR_FILENO {
+                libc::close(slave_fd);
+            }
+            libc::chdir(c_cwd.as_ptr());
+            libc::execve(c_prog.as_ptr(), c_argv_ptrs.as_ptr(), c_env_ptrs.as_ptr());
+            libc::_exit(127);
+        }
+    }
+
+    drop(slave_owned);
+    set_fd_nonblock(master_owned.as_raw_fd())?;
+    // SAFETY: `PtyMasterFd` posee un `OwnedFd` válido que no se cierra mientras exista `AsyncFd`.
+    let async_master = unsafe { AsyncFd::register(PtyMasterFd(master_owned)) }?;
+
+    Ok(SpawnedPty {
+        pid: pid as u32,
+        master: Arc::new(async_master),
+    })
+}
+
+pub fn resize_pty(master: &AsyncFd<PtyMasterFd>, cols: u16, rows: u16) -> std::io::Result<()> {
+    set_winsize_raw(master.get_ref().as_raw_fd(), cols, rows)
+}
+
+pub fn signal_pty(pid: u32, sig: i32) -> std::io::Result<()> {
+    let pgid = -(pid as libc::pid_t);
+    let rc = unsafe { libc::kill(pgid, sig) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let rc_pid = unsafe { libc::kill(pid as libc::pid_t, sig) };
+    if rc_pid == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+pub async fn read_pty_chunk(
+    master: &AsyncFd<PtyMasterFd>,
+    buf: &mut [u8],
+) -> std::io::Result<usize> {
+    loop {
+        let mut guard = master.readable().await?;
+        match guard.try_io(|inner| {
+            let fd = inner.get_ref().as_raw_fd();
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            if n < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EIO) {
+                    // Linux/Bionic devuelve EIO en el master cuando todos los FDs slave cierran (EOF).
+                    return Ok(0);
+                }
+                Err(err)
+            } else {
+                Ok(n as usize)
+            }
+        }) {
+            Ok(result) => return result,
+            Err(_would_block) => continue,
+        }
+    }
+}
+
+pub async fn write_pty_all(master: &AsyncFd<PtyMasterFd>, mut data: &[u8]) -> std::io::Result<()> {
+    while !data.is_empty() {
+        let mut guard = master.writable().await?;
+        match guard.try_io(|inner| {
+            let fd = inner.get_ref().as_raw_fd();
+            let n = unsafe { libc::write(fd, data.as_ptr() as *const libc::c_void, data.len()) };
+            if n < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(n as usize)
+            }
+        }) {
+            Ok(Ok(0)) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "write devolvió 0 bytes hacia PTY",
+                ));
+            }
+            Ok(Ok(written)) => data = &data[written..],
+            Ok(Err(e)) => return Err(e),
+            Err(_would_block) => continue,
+        }
+    }
+    Ok(())
+}
+
+pub async fn wait_pty_exit(pid: u32) -> i32 {
+    tokio::task::spawn_blocking(move || {
+        let target = pid as libc::pid_t;
+        let mut status: libc::c_int = 0;
+        loop {
+            let waited = unsafe { libc::waitpid(target, &mut status, 0) };
+            if waited < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return -1;
+            }
+            if libc::WIFEXITED(status) {
+                return libc::WEXITSTATUS(status);
+            }
+            if libc::WIFSIGNALED(status) {
+                return 128 + libc::WTERMSIG(status);
+            }
+            return -1;
+        }
+    })
+    .await
+    .unwrap_or(-1)
+}
