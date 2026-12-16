@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 core-buffer = { path = "../core-buffer" }
+core-dap = { path = "../core-dap" }
 core-languages = { path = "../core-languages" }
 core-lsp = { path = "../core-lsp" }
 core-protocol = { path = "../core-protocol" }

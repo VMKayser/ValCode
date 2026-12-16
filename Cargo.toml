@@ -4,6 +4,7 @@ members = [
     "rust/crates/core-buffer",
     "rust/crates/core-languages",
     "rust/crates/core-lsp",
+    "rust/crates/core-dap",
     "rust/crates/core-protocol",
     "rust/crates/core-syntax",
     "rust/crates/uniffi-bridge",

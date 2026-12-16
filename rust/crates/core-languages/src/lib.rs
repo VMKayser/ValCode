@@ -23,6 +23,17 @@ impl LanguageTier {
     }
 }
 
+/// Optional Debug Adapter Protocol configuration for Termux-backed debugging.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct DapConfig {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub adapter_id: String,
+    #[serde(default)]
+    pub termux_install: Option<String>,
+}
+
 /// Optional Language Server Protocol configuration for Termux-backed intelligence.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct LspConfig {
@@ -55,6 +66,8 @@ pub struct LanguageDefinition {
     pub insert_spaces: bool,
     #[serde(default)]
     pub lsp: Option<LspConfig>,
+    #[serde(default)]
+    pub dap: Option<DapConfig>,
 }
 
 fn default_tab_size() -> u8 {
@@ -182,5 +195,7 @@ mod tests {
             "python"
         );
         assert_eq!(registry.detect("notes.unknown", None), "plaintext");
+        let py = registry.by_id("python").expect("python entry exists");
+        assert!(py.dap.is_some());
     }
 }

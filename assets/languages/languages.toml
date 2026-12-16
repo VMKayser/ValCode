@@ -17,6 +17,11 @@ command = "rust-analyzer"
 args = []
 root_markers = ["Cargo.toml"]
 termux_install = "pkg install rust rust-analyzer"
+[language.dap]
+command = "lldb-dap"
+args = []
+adapter_id = "lldb"
+termux_install = "pkg install lldb"
 
 [[language]]
 id = "python"
@@ -33,6 +38,11 @@ command = "pyright-langserver"
 args = ["--stdio"]
 root_markers = ["pyproject.toml", "requirements.txt", ".git"]
 termux_install = "npm i -g pyright"
+[language.dap]
+command = "python3"
+args = ["-m", "debugpy.adapter"]
+adapter_id = "python"
+termux_install = "pip install debugpy"
 
 [[language]]
 id = "typescript"
@@ -49,6 +59,11 @@ command = "typescript-language-server"
 args = ["--stdio"]
 root_markers = ["package.json", "tsconfig.json"]
 termux_install = "npm i -g typescript typescript-language-server"
+[language.dap]
+command = "node"
+args = []
+adapter_id = "node"
+termux_install = "pkg install nodejs-lts"
 
 [[language]]
 id = "javascript"
@@ -65,6 +80,11 @@ command = "typescript-language-server"
 args = ["--stdio"]
 root_markers = ["package.json"]
 termux_install = "npm i -g typescript typescript-language-server"
+[language.dap]
+command = "node"
+args = []
+adapter_id = "node"
+termux_install = "pkg install nodejs-lts"
 
 [[language]]
 id = "tsx"
@@ -81,6 +101,11 @@ command = "typescript-language-server"
 args = ["--stdio"]
 root_markers = ["package.json", "tsconfig.json"]
 termux_install = "npm i -g typescript typescript-language-server"
+[language.dap]
+command = "node"
+args = []
+adapter_id = "node"
+termux_install = "pkg install nodejs-lts"
 
 [[language]]
 id = "jsx"
@@ -97,6 +122,11 @@ command = "typescript-language-server"
 args = ["--stdio"]
 root_markers = ["package.json"]
 termux_install = "npm i -g typescript typescript-language-server"
+[language.dap]
+command = "node"
+args = []
+adapter_id = "node"
+termux_install = "pkg install nodejs-lts"
 
 [[language]]
 id = "c"
@@ -113,6 +143,11 @@ command = "clangd"
 args = []
 root_markers = ["compile_commands.json", "CMakeLists.txt", "Makefile"]
 termux_install = "pkg install clang"
+[language.dap]
+command = "lldb-dap"
+args = []
+adapter_id = "lldb"
+termux_install = "pkg install lldb"
 
 [[language]]
 id = "cpp"
@@ -129,6 +164,11 @@ command = "clangd"
 args = []
 root_markers = ["compile_commands.json", "CMakeLists.txt"]
 termux_install = "pkg install clang"
+[language.dap]
+command = "lldb-dap"
+args = []
+adapter_id = "lldb"
+termux_install = "pkg install lldb"
 
 [[language]]
 id = "go"
@@ -145,6 +185,11 @@ command = "gopls"
 args = []
 root_markers = ["go.mod"]
 termux_install = "pkg install golang && go install golang.org/x/tools/gopls@latest"
+[language.dap]
+command = "dlv"
+args = ["dap"]
+adapter_id = "go"
+termux_install = "pkg install golang && go install github.com/go-delve/delve/cmd/dlv@latest"
 
 [[language]]
 id = "zig"

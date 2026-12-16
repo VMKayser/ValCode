@@ -10,11 +10,12 @@ use core_buffer::{
     },
     Document, MoveDirection,
 };
+use core_dap::{DapClient, DapSnapshot};
 use core_languages::LanguageRegistry;
 use core_lsp::{LspManager, LspTextEdit};
 use core_protocol::{
     decode_hex, generate_session_token, AgentClient, GrepSearchReq, OneshotOutput, OneshotSpec,
-    PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
+    ProcessSpawnSpec, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
 use core_syntax::{
     import_vsix_file, scan_installed_extensions, uninstall_extension_dir, ByteStyleSpan,
@@ -26,7 +27,7 @@ use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
     Config as NucleoConfig, Matcher, Utf32Str,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -198,6 +199,8 @@ pub struct LanguageSummary {
     pub primary_extension: String,
     pub lsp_command: Option<String>,
     pub termux_install: Option<String>,
+    pub dap_command: Option<String>,
+    pub dap_install: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -354,6 +357,57 @@ pub struct GitStatusDto {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct DapBreakpointDto {
+    pub path: String,
+    pub line_0based: u32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DapStackFrameDto {
+    pub id: i64,
+    pub name: String,
+    pub source_path: Option<String>,
+    pub line_1based: u32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DapVariableDto {
+    pub name: String,
+    pub value: String,
+    pub var_type: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DapConsoleLineDto {
+    pub category: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DapSnapshotDto {
+    pub state: String,
+    pub language_id: String,
+    pub program: String,
+    pub active_path: Option<String>,
+    pub active_line_0based: Option<u32>,
+    pub stop_reason: Option<String>,
+    pub frames: Vec<DapStackFrameDto>,
+    pub selected_frame_id: Option<i64>,
+    pub variables: Vec<DapVariableDto>,
+    pub console: Vec<DapConsoleLineDto>,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum DapControlAction {
+    Continue,
+    Pause,
+    StepOver,
+    StepIn,
+    StepOut,
+    Stop,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct ViewportFrame {
     pub doc_version: u64,
     pub total_lines: u32,
@@ -367,6 +421,7 @@ pub struct ViewportFrame {
     pub find_matches: Vec<FindMatchRect>,
     pub minimap_rows: Vec<MinimapRow>,
     pub diagnostics: Vec<DiagnosticSpanDto>,
+    pub debug_active_line: Option<u32>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -547,6 +602,8 @@ struct EngineState {
     agent_last_rtt_ms: u64,
     lsp_manager: Arc<LspManager>,
     missing_lsp_commands: HashSet<String>,
+    breakpoints: HashMap<String, BTreeSet<u32>>,
+    dap_client: Option<Arc<DapClient>>,
 }
 
 /// Thread-safe primary Rust engine exposed to Kotlin/Compose.
@@ -590,6 +647,8 @@ impl ValCodeEngine {
                 agent_last_rtt_ms: 0,
                 lsp_manager: Arc::new(LspManager::new(2)),
                 missing_lsp_commands: HashSet::new(),
+                breakpoints: HashMap::new(),
+                dap_client: None,
             }),
         }))
     }
@@ -751,6 +810,8 @@ impl ValCodeEngine {
                     .unwrap_or_default(),
                 lsp_command: l.lsp.as_ref().map(|lsp| lsp.command.clone()),
                 termux_install: l.lsp.as_ref().and_then(|lsp| lsp.termux_install.clone()),
+                dap_command: l.dap.as_ref().map(|dap| dap.command.clone()),
+                dap_install: l.dap.as_ref().and_then(|dap| dap.termux_install.clone()),
             })
             .collect()
     }
@@ -1054,19 +1115,29 @@ impl ValCodeEngine {
         let tab_size = guard.settings.tab_size.max(1);
         let bracket_colors_enabled = guard.settings.bracket_pair_colorization;
 
-        // Determine if TextMate highlighting is needed for this doc
-        let use_textmate = {
+        let (use_textmate, total_lines, doc_bp_lines, debug_active_line) = {
             let entry = guard.docs.get(&query.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
                 detail: query.doc_id.to_string(),
             })?;
-            entry.ts_doc.is_none() && entry.language_id != "plaintext"
-        };
-
-        let total_lines = {
-            let entry = guard.docs.get(&query.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-                detail: query.doc_id.to_string(),
-            })?;
-            entry.doc.line_count() as u32
+            let key = entry.doc.file_path().unwrap_or(&entry.title).to_owned();
+            let bps = guard.breakpoints.get(&key).cloned().unwrap_or_default();
+            let active_dbg_line = guard.dap_client.as_ref().and_then(|dap| {
+                let snap = dap.snapshot();
+                if snap.state == core_dap::DapSessionState::Stopped {
+                    match (snap.active_path.as_deref(), snap.active_line_1based) {
+                        (Some(ap), Some(l1)) if ap == key => Some(l1.saturating_sub(1)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            });
+            (
+                entry.ts_doc.is_none() && entry.language_id != "plaintext",
+                entry.doc.line_count() as u32,
+                bps,
+                active_dbg_line,
+            )
         };
 
         let first_line = query.first_line.min(total_lines.saturating_sub(1));
@@ -1243,7 +1314,7 @@ impl ValCodeEngine {
                 spans: styled_spans,
                 git_marker: entry.git_markers.get(&line_num).copied().unwrap_or(0),
                 fold_state,
-                has_breakpoint: false,
+                has_breakpoint: doc_bp_lines.contains(&line_num),
                 indent_guides_cols,
             });
         }
@@ -1381,6 +1452,7 @@ impl ValCodeEngine {
             find_matches: find_match_rects,
             minimap_rows,
             diagnostics: viewport_diags,
+            debug_active_line,
         })
     }
 
@@ -2621,6 +2693,225 @@ impl ValCodeEngine {
             let _ = runtime.block_on(client.close_stream(channel_id));
         }
     }
+
+    pub fn toggle_breakpoint(&self, path: String, line_0based: u32) -> Vec<u32> {
+        let (updated_0based, lines_1based, runtime_dap) = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let set = guard.breakpoints.entry(path.clone()).or_default();
+            if !set.insert(line_0based) {
+                set.remove(&line_0based);
+            }
+            let v0: Vec<u32> = set.iter().copied().collect();
+            if v0.is_empty() {
+                guard.breakpoints.remove(&path);
+            }
+            let v1: Vec<u32> = v0.iter().map(|l| l + 1).collect();
+            let dap_pair = guard
+                .dap_client
+                .as_ref()
+                .filter(|d| d.is_alive())
+                .map(|d| (Arc::clone(&guard.runtime), Arc::clone(d)));
+            (v0, v1, dap_pair)
+        };
+        if let Some((runtime, dap)) = runtime_dap {
+            let _ = runtime.block_on(dap.set_breakpoints(&path, &lines_1based));
+        }
+        updated_0based
+    }
+
+    pub fn list_all_breakpoints(&self) -> Vec<DapBreakpointDto> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out = Vec::new();
+        for (path, lines) in &guard.breakpoints {
+            for &line in lines {
+                out.push(DapBreakpointDto {
+                    path: path.clone(),
+                    line_0based: line,
+                });
+            }
+        }
+        out.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.line_0based.cmp(&b.line_0based)));
+        out
+    }
+
+    pub fn clear_breakpoints(&self, path: Option<String>) {
+        let (cleared_paths, runtime_dap) = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let paths = match path {
+                Some(p) => {
+                    guard.breakpoints.remove(&p);
+                    vec![p]
+                }
+                None => {
+                    let keys: Vec<String> = guard.breakpoints.keys().cloned().collect();
+                    guard.breakpoints.clear();
+                    keys
+                }
+            };
+            let dap_pair = guard
+                .dap_client
+                .as_ref()
+                .filter(|d| d.is_alive())
+                .map(|d| (Arc::clone(&guard.runtime), Arc::clone(d)));
+            (paths, dap_pair)
+        };
+        if let Some((runtime, dap)) = runtime_dap {
+            for p in cleared_paths {
+                let _ = runtime.block_on(dap.set_breakpoints(&p, &[]));
+            }
+        }
+    }
+
+    pub fn dap_start_session(
+        &self,
+        language_id: String,
+        program_path: String,
+        cwd: String,
+        args: Vec<String>,
+    ) -> Result<DapSnapshotDto, ValCodeError> {
+        let (dap_cfg, runtime, agent, prev_dap, initial_bps) = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let lang_def = guard.languages.by_id(&language_id).cloned().ok_or_else(|| {
+                ValCodeError::LanguageRegistry {
+                    detail: format!("Lenguaje desconocido para DAP: '{language_id}'"),
+                }
+            })?;
+            let dap_cfg = lang_def.dap.ok_or_else(|| ValCodeError::AgentError {
+                detail: format!(
+                    "Sin adaptador DAP configurado para '{}' (prueba Python, Rust, C/C++, Go o JS/TS)",
+                    lang_def.name
+                ),
+            })?;
+            let client = guard
+                .agent
+                .as_ref()
+                .filter(|c| c.is_connected())
+                .cloned()
+                .ok_or_else(|| ValCodeError::AgentError {
+                    detail: "Conecta Termux (valcode-agent) para depurar con DAP".into(),
+                })?;
+            let initial_bps: Vec<(String, Vec<u32>)> = guard
+                .breakpoints
+                .iter()
+                .filter(|(p, lines)| !lines.is_empty() && p.starts_with('/'))
+                .map(|(p, lines)| (p.clone(), lines.iter().map(|l| l + 1).collect()))
+                .collect();
+            let prev = guard.dap_client.take();
+            (dap_cfg, Arc::clone(&guard.runtime), client, prev, initial_bps)
+        };
+
+        if let Some(old) = prev_dap {
+            runtime.block_on(old.disconnect());
+        }
+
+        let spec = ProcessSpawnSpec {
+            cmd: dap_cfg.command.clone(),
+            args: dap_cfg.args.clone(),
+            cwd: cwd.clone(),
+            env: BTreeMap::new(),
+        };
+        let channel = runtime.block_on(agent.spawn_lsp(spec)).map_err(|e| {
+            let hint = dap_cfg
+                .termux_install
+                .as_deref()
+                .map(|c| format!(" (instala en Termux: {c})"))
+                .unwrap_or_default();
+            ValCodeError::AgentError {
+                detail: format!("No se pudo lanzar DAP '{}'{}: {}", dap_cfg.command, hint, e),
+            }
+        })?;
+
+        let dap = runtime
+            .block_on(DapClient::start_launch(
+                channel,
+                &language_id,
+                &dap_cfg.adapter_id,
+                &program_path,
+                &cwd,
+                args,
+                initial_bps,
+            ))
+            .map_err(|e| {
+                let hint = dap_cfg
+                    .termux_install
+                    .as_deref()
+                    .map(|c| format!(" · Instala en Termux: {c}"))
+                    .unwrap_or_default();
+                ValCodeError::AgentError {
+                    detail: format!("Error handshake DAP '{}'{}: {}", dap_cfg.command, hint, e),
+                }
+            })?;
+
+        let dto = dap_snapshot_dto_from(&dap.snapshot());
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.dap_client = Some(dap);
+        Ok(dto)
+    }
+
+    pub fn dap_snapshot(&self) -> DapSnapshotDto {
+        let client = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.dap_client.clone()
+        };
+        match client {
+            Some(d) => dap_snapshot_dto_from(&d.snapshot()),
+            None => dap_snapshot_dto_from(&DapSnapshot::idle()),
+        }
+    }
+
+    pub fn dap_action(&self, action: DapControlAction) -> Result<DapSnapshotDto, ValCodeError> {
+        let (runtime, dap) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let client = guard.dap_client.clone().ok_or_else(|| ValCodeError::AgentError {
+                detail: "No hay sesión de depuración DAP activa".into(),
+            })?;
+            (Arc::clone(&guard.runtime), client)
+        };
+
+        let snap = match action {
+            DapControlAction::Continue => runtime.block_on(dap.continue_exec()),
+            DapControlAction::Pause => runtime.block_on(dap.pause()),
+            DapControlAction::StepOver => runtime.block_on(dap.step_over()),
+            DapControlAction::StepIn => runtime.block_on(dap.step_in()),
+            DapControlAction::StepOut => runtime.block_on(dap.step_out()),
+            DapControlAction::Stop => Ok(runtime.block_on(dap.disconnect())),
+        }
+        .map_err(|e| ValCodeError::AgentError {
+            detail: e.to_string(),
+        })?;
+        Ok(dap_snapshot_dto_from(&snap))
+    }
+
+    pub fn dap_select_frame(&self, frame_id: i64) -> Result<DapSnapshotDto, ValCodeError> {
+        let (runtime, dap) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let client = guard.dap_client.clone().ok_or_else(|| ValCodeError::AgentError {
+                detail: "No hay sesión DAP activa".into(),
+            })?;
+            (Arc::clone(&guard.runtime), client)
+        };
+        let snap = runtime
+            .block_on(dap.select_frame(frame_id))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })?;
+        Ok(dap_snapshot_dto_from(&snap))
+    }
+
+    pub fn dap_evaluate(&self, expression: String) -> Result<String, ValCodeError> {
+        let (runtime, dap) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let client = guard.dap_client.clone().ok_or_else(|| ValCodeError::AgentError {
+                detail: "No hay sesión DAP activa".into(),
+            })?;
+            (Arc::clone(&guard.runtime), client)
+        };
+        runtime
+            .block_on(dap.evaluate(&expression))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })
+    }
 }
 
 impl ValCodeEngine {
@@ -2778,6 +3069,45 @@ impl ValCodeEngine {
             stdout: output.stdout,
             stderr: output.stderr,
         })
+    }
+}
+
+fn dap_snapshot_dto_from(s: &DapSnapshot) -> DapSnapshotDto {
+    DapSnapshotDto {
+        state: s.state.as_str().to_owned(),
+        language_id: s.language_id.clone(),
+        program: s.program.clone(),
+        active_path: s.active_path.clone(),
+        active_line_0based: s.active_line_1based.map(|l| l.saturating_sub(1)),
+        stop_reason: s.stop_reason.clone(),
+        frames: s
+            .frames
+            .iter()
+            .map(|f| DapStackFrameDto {
+                id: f.id,
+                name: f.name.clone(),
+                source_path: f.source_path.clone(),
+                line_1based: f.line_1based,
+            })
+            .collect(),
+        selected_frame_id: s.selected_frame_id,
+        variables: s
+            .variables
+            .iter()
+            .map(|v| DapVariableDto {
+                name: v.name.clone(),
+                value: v.value.clone(),
+                var_type: v.var_type.clone(),
+            })
+            .collect(),
+        console: s
+            .console
+            .iter()
+            .map(|c| DapConsoleLineDto {
+                category: c.category.clone(),
+                text: c.text.clone(),
+            })
+            .collect(),
     }
 }
 
@@ -3159,5 +3489,25 @@ mod tests {
             .unwrap();
         assert!(remaining.is_empty());
         assert!(!fresh_engine.list_themes().contains(&"Drac Dark".to_owned()));
+
+        // Phase 4: breakpoints & DAP metadata
+        assert!(langs.iter().any(|l| l.id == "python" && l.dap_command.as_deref() == Some("python3")));
+        let bp_path = py_file.to_string_lossy().into_owned();
+        let bps = engine.toggle_breakpoint(bp_path.clone(), 1);
+        assert_eq!(bps, vec![1]);
+        let bp_frame = engine
+            .get_viewport_frame(ViewportQuery {
+                doc_id: meta.doc_id,
+                first_line: 0,
+                visible_lines: 10,
+                first_visual_col: 0,
+                max_visual_cols: 80,
+                include_minimap: false,
+            })
+            .unwrap();
+        assert!(bp_frame.lines[1].has_breakpoint);
+        assert_eq!(bp_frame.debug_active_line, None);
+        assert!(engine.toggle_breakpoint(bp_path, 1).is_empty());
+        assert_eq!(engine.dap_snapshot().state, "idle");
     }
 }
