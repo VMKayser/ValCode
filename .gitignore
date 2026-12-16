@@ -14,7 +14,7 @@ android/local.properties
 *.jks
 *.keystore
 android/rust-bridge/src/main/jniLibs/
-android/rust-bridge/src/main/kotlin/uniffi/
+android/rust-bridge/src/main/kotlin/dev/valcode/ide/rust/
 
 # Editors / IDEs / OS
 .idea/

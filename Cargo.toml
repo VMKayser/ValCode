@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "rust/crates/core-buffer",
+    "rust/crates/core-languages",
+    "rust/crates/core-syntax",
+    "rust/crates/uniffi-bridge",
+    "rust/crates/uniffi-bindgen",
+    "rust/crates/termux-agent",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+ropey = "1.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = "0.8"
+unicode-segmentation = "1.12"
+unicode-width = "0.2"
+uniffi = "0.33"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
