@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -26,7 +27,14 @@ class TermuxResultReceiver : BroadcastReceiver() {
         val stdout = resultBundle?.getString("stdout").orEmpty()
         val stderr = resultBundle?.getString("stderr").orEmpty()
         val exitCode = resultBundle?.getInt("exitCode", -1) ?: -1
-        val errMsg = resultBundle?.getString("errmsg")?.takeIf { it.isNotBlank() }
+        val errCode = resultBundle?.getInt("err", 0) ?: 0
+        val rawErrMsg = resultBundle?.getString("errmsg")?.takeIf { it.isNotBlank() }
+        val errMsg = rawErrMsg ?: if (errCode != 0) "Error Termux (err=$errCode)" else null
+
+        Log.d(
+            TAG,
+            "onReceive execId=$executionId hasBundle=${resultBundle != null} exit=$exitCode errCode=$errCode errMsg=${errMsg ?: "null"} stdoutLen=${stdout.length} stderr=${stderr.take(200)}",
+        )
 
         pendingResults.remove(executionId)?.complete(
             TermuxCommandResult(
@@ -39,6 +47,7 @@ class TermuxResultReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private const val TAG = "ValCodeTermux"
         const val EXTRA_EXECUTION_ID = "dev.valcode.ide.termux.EXECUTION_ID"
         private val nextId = AtomicInteger(1)
         private val pendingResults = ConcurrentHashMap<Int, CompletableFuture<TermuxCommandResult>>()

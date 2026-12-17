@@ -11,6 +11,9 @@ data class TerminalSpan(
     val bgArgb: Int,
     val bold: Boolean,
     val underline: Boolean,
+    val italic: Boolean = false,
+    val dim: Boolean = false,
+    val strikethrough: Boolean = false,
 )
 
 data class TerminalLineSnapshot(
@@ -26,6 +29,8 @@ data class TerminalSnapshot(
     val cols: Int,
     val rows: Int,
     val revision: Long,
+    val cursorVisible: Boolean = true,
+    val isAlternateScreen: Boolean = false,
 )
 
 /**
@@ -45,27 +50,48 @@ class AnsiTerminalBuffer(
         var bgArgb: Int = DEFAULT_BG,
         var bold: Boolean = false,
         var underline: Boolean = false,
+        var italic: Boolean = false,
+        var dim: Boolean = false,
+        var strikethrough: Boolean = false,
     )
 
     private enum class ParseState {
         GROUND,
         ESC,
+        ESC_INTERMEDIATE,
         CSI,
         OSC,
         OSC_ESC,
+        DCS,
+        DCS_ESC,
     }
 
     private var cols = initialCols.coerceIn(10, 400)
     private var rows = initialRows.coerceIn(4, 200)
-    private var grid = MutableList(rows) { Array(cols) { Cell(fgArgb = defaultFgArgb, bgArgb = defaultBgArgb) } }
+    private var grid = MutableList(rows) { blankRow(cols) }
     private val scrollback = ArrayDeque<Array<Cell>>()
 
     private var cursorRow = 0
     private var cursorCol = 0
+    private var pendingWrap = false
+    private var cursorVisible = true
+    private var savedCursorRow = 0
+    private var savedCursorCol = 0
+    private var savedPendingWrap = false
+
+    private var inAltScreen = false
+    private var savedPrimaryGrid: MutableList<Array<Cell>>? = null
+    private var savedPrimaryCursorRow = 0
+    private var savedPrimaryCursorCol = 0
+    private var savedPrimaryPendingWrap = false
+
     private var currentFg = defaultFgArgb
     private var currentBg = defaultBgArgb
     private var currentBold = false
+    private var currentDim = false
+    private var currentItalic = false
     private var currentUnderline = false
+    private var currentStrikethrough = false
     private var currentInverse = false
     private var windowTitle = "bash"
     private var revision = 1L
@@ -77,21 +103,36 @@ class AnsiTerminalBuffer(
         .onUnmappableCharacter(CodingErrorAction.REPLACE)
     private val utf8Pending = ByteArrayOutputStream(8)
 
+    private fun blankCell() = Cell(fgArgb = defaultFgArgb, bgArgb = defaultBgArgb)
+
+    private fun blankRow(width: Int = cols) = Array(width) { blankCell() }
+
     @Synchronized
     fun resize(newCols: Int, newRows: Int) {
         val targetCols = newCols.coerceIn(10, 400)
         val targetRows = newRows.coerceIn(4, 200)
         if (targetCols == cols && targetRows == rows) return
 
+        if (!inAltScreen && targetRows < rows && cursorRow >= targetRows) {
+            val overflow = (cursorRow - (targetRows - 1)).coerceIn(0, grid.size - targetRows)
+            repeat(overflow) {
+                val top = grid.removeAt(0)
+                scrollback.addLast(top)
+                while (scrollback.size > maxScrollback) {
+                    scrollback.removeFirst()
+                }
+            }
+            cursorRow = (cursorRow - overflow).coerceIn(0, targetRows - 1)
+        }
+
         val resized = MutableList(targetRows) { r ->
             if (r < grid.size) {
                 val oldRow = grid[r]
                 Array(targetCols) { c ->
-                    if (c < oldRow.size) oldRow[c].copy()
-                    else Cell(fgArgb = defaultFgArgb, bgArgb = defaultBgArgb)
+                    if (c < oldRow.size) oldRow[c].copy() else blankCell()
                 }
             } else {
-                Array(targetCols) { Cell(fgArgb = defaultFgArgb, bgArgb = defaultBgArgb) }
+                blankRow(targetCols)
             }
         }
         grid = resized
@@ -99,6 +140,7 @@ class AnsiTerminalBuffer(
         rows = targetRows
         cursorRow = cursorRow.coerceIn(0, rows - 1)
         cursorCol = cursorCol.coerceIn(0, cols - 1)
+        pendingWrap = false
         revision++
     }
 
@@ -107,11 +149,12 @@ class AnsiTerminalBuffer(
         scrollback.clear()
         for (r in 0 until rows) {
             for (c in 0 until cols) {
-                grid[r][c] = Cell(fgArgb = defaultFgArgb, bgArgb = defaultBgArgb)
+                grid[r][c] = blankCell()
             }
         }
         cursorRow = 0
         cursorCol = 0
+        pendingWrap = false
         revision++
     }
 
@@ -145,13 +188,39 @@ class AnsiTerminalBuffer(
 
     @Synchronized
     fun snapshot(): TerminalSnapshot {
-        val total = scrollback.size + grid.size
+        if (inAltScreen) {
+            val lines = ArrayList<TerminalLineSnapshot>(grid.size)
+            grid.forEachIndexed { idx, rowCells ->
+                lines.add(TerminalLineSnapshot(idx, compressRow(rowCells)))
+            }
+            return TerminalSnapshot(
+                lines = lines,
+                cursorRow = cursorRow,
+                cursorCol = cursorCol,
+                windowTitle = windowTitle,
+                cols = cols,
+                rows = rows,
+                revision = revision,
+                cursorVisible = cursorVisible,
+                isAlternateScreen = true,
+            )
+        }
+
+        var lastNonEmptyRow = -1
+        for (r in grid.indices.reversed()) {
+            if (compressRow(grid[r]).isNotEmpty()) {
+                lastNonEmptyRow = r
+                break
+            }
+        }
+        val lastGridRow = maxOf(cursorRow, lastNonEmptyRow).coerceIn(0, grid.lastIndex)
+        val total = scrollback.size + lastGridRow + 1
         val lines = ArrayList<TerminalLineSnapshot>(total)
         scrollback.forEachIndexed { idx, rowCells ->
             lines.add(TerminalLineSnapshot(idx, compressRow(rowCells)))
         }
-        grid.forEachIndexed { idx, rowCells ->
-            lines.add(TerminalLineSnapshot(scrollback.size + idx, compressRow(rowCells)))
+        for (idx in 0..lastGridRow) {
+            lines.add(TerminalLineSnapshot(scrollback.size + idx, compressRow(grid[idx])))
         }
         return TerminalSnapshot(
             lines = lines,
@@ -161,14 +230,18 @@ class AnsiTerminalBuffer(
             cols = cols,
             rows = rows,
             revision = revision,
+            cursorVisible = cursorVisible,
+            isAlternateScreen = false,
         )
     }
 
     @Synchronized
     fun plainText(): String {
         val all = ArrayList<String>(scrollback.size + grid.size)
-        for (row in scrollback) {
-            all.add(row.joinToString("") { it.ch.toString() }.trimEnd())
+        if (!inAltScreen) {
+            for (row in scrollback) {
+                all.add(row.joinToString("") { it.ch.toString() }.trimEnd())
+            }
         }
         for (row in grid) {
             all.add(row.joinToString("") { it.ch.toString() }.trimEnd())
@@ -183,7 +256,7 @@ class AnsiTerminalBuffer(
         var lastNonSpace = -1
         for (i in cells.indices.reversed()) {
             val c = cells[i]
-            if (c.ch != ' ' || c.bgArgb != defaultBgArgb || c.underline) {
+            if (c.ch != ' ' || c.bgArgb != defaultBgArgb || c.underline || c.strikethrough) {
                 lastNonSpace = i
                 break
             }
@@ -196,23 +269,57 @@ class AnsiTerminalBuffer(
         var curBg = cells[0].bgArgb
         var curBold = cells[0].bold
         var curUnder = cells[0].underline
+        var curItalic = cells[0].italic
+        var curDim = cells[0].dim
+        var curStrike = cells[0].strikethrough
 
         for (i in 0..lastNonSpace) {
             val c = cells[i]
             if (sb.isNotEmpty() &&
-                (c.fgArgb != curFg || c.bgArgb != curBg || c.bold != curBold || c.underline != curUnder)
+                (c.fgArgb != curFg ||
+                    c.bgArgb != curBg ||
+                    c.bold != curBold ||
+                    c.underline != curUnder ||
+                    c.italic != curItalic ||
+                    c.dim != curDim ||
+                    c.strikethrough != curStrike)
             ) {
-                spans.add(TerminalSpan(sb.toString(), curFg, curBg, curBold, curUnder))
+                spans.add(
+                    TerminalSpan(
+                        text = sb.toString(),
+                        fgArgb = curFg,
+                        bgArgb = curBg,
+                        bold = curBold,
+                        underline = curUnder,
+                        italic = curItalic,
+                        dim = curDim,
+                        strikethrough = curStrike,
+                    ),
+                )
                 sb.clear()
                 curFg = c.fgArgb
                 curBg = c.bgArgb
                 curBold = c.bold
                 curUnder = c.underline
+                curItalic = c.italic
+                curDim = c.dim
+                curStrike = c.strikethrough
             }
             sb.append(c.ch)
         }
         if (sb.isNotEmpty()) {
-            spans.add(TerminalSpan(sb.toString(), curFg, curBg, curBold, curUnder))
+            spans.add(
+                TerminalSpan(
+                    text = sb.toString(),
+                    fgArgb = curFg,
+                    bgArgb = curBg,
+                    bold = curBold,
+                    underline = curUnder,
+                    italic = curItalic,
+                    dim = curDim,
+                    strikethrough = curStrike,
+                ),
+            )
         }
         return spans
     }
@@ -220,27 +327,20 @@ class AnsiTerminalBuffer(
     private fun processChar(ch: Char) {
         when (parseState) {
             ParseState.GROUND -> handleGroundChar(ch)
-            ParseState.ESC -> when (ch) {
-                '[' -> {
-                    escapeBuf.clear()
-                    parseState = ParseState.CSI
-                }
-                ']' -> {
-                    escapeBuf.clear()
-                    parseState = ParseState.OSC
-                }
-                'c' -> {
-                    clear()
-                    resetSgr()
+            ParseState.ESC -> handleEscChar(ch)
+            ParseState.ESC_INTERMEDIATE -> {
+                if (ch.code !in 0x20..0x2f) {
                     parseState = ParseState.GROUND
                 }
-                else -> parseState = ParseState.GROUND
             }
             ParseState.CSI -> {
                 if (ch.code in 0x40..0x7e) {
                     applyCsi(escapeBuf.toString(), ch)
                     escapeBuf.clear()
                     parseState = ParseState.GROUND
+                } else if (ch == '\u001b') {
+                    escapeBuf.clear()
+                    parseState = ParseState.ESC
                 } else {
                     if (escapeBuf.length < 128) escapeBuf.append(ch)
                 }
@@ -261,25 +361,108 @@ class AnsiTerminalBuffer(
                 escapeBuf.clear()
                 parseState = ParseState.GROUND
             }
+            ParseState.DCS -> when (ch) {
+                '\u0007' -> parseState = ParseState.GROUND
+                '\u001b' -> parseState = ParseState.DCS_ESC
+                else -> Unit
+            }
+            ParseState.DCS_ESC -> {
+                parseState = when (ch) {
+                    '\\' -> ParseState.GROUND
+                    '\u001b' -> ParseState.DCS_ESC
+                    else -> ParseState.DCS
+                }
+            }
+        }
+    }
+
+    private fun handleEscChar(ch: Char) {
+        when (ch) {
+            '[' -> {
+                escapeBuf.clear()
+                parseState = ParseState.CSI
+            }
+            ']' -> {
+                escapeBuf.clear()
+                parseState = ParseState.OSC
+            }
+            'P' -> {
+                escapeBuf.clear()
+                parseState = ParseState.DCS
+            }
+            '(', ')', '*', '+', '#', '%', ' ' -> {
+                parseState = ParseState.ESC_INTERMEDIATE
+            }
+            'c' -> {
+                clear()
+                resetSgr()
+                parseState = ParseState.GROUND
+            }
+            '7' -> {
+                savedCursorRow = cursorRow
+                savedCursorCol = cursorCol
+                savedPendingWrap = pendingWrap
+                parseState = ParseState.GROUND
+            }
+            '8' -> {
+                cursorRow = savedCursorRow.coerceIn(0, rows - 1)
+                cursorCol = savedCursorCol.coerceIn(0, cols - 1)
+                pendingWrap = savedPendingWrap
+                parseState = ParseState.GROUND
+            }
+            'M' -> {
+                reverseIndex()
+                pendingWrap = false
+                parseState = ParseState.GROUND
+            }
+            'D' -> {
+                lineFeed()
+                pendingWrap = false
+                parseState = ParseState.GROUND
+            }
+            'E' -> {
+                cursorCol = 0
+                lineFeed()
+                pendingWrap = false
+                parseState = ParseState.GROUND
+            }
+            '=', '>' -> {
+                parseState = ParseState.GROUND
+            }
+            else -> parseState = ParseState.GROUND
         }
     }
 
     private fun handleGroundChar(ch: Char) {
         when (ch) {
             '\u001b' -> parseState = ParseState.ESC
-            '\r' -> cursorCol = 0
-            '\n' -> lineFeed()
-            '\b' -> if (cursorCol > 0) cursorCol--
+            '\r' -> {
+                cursorCol = 0
+                pendingWrap = false
+            }
+            '\n' -> {
+                lineFeed()
+                pendingWrap = false
+            }
+            '\b' -> {
+                if (pendingWrap) {
+                    pendingWrap = false
+                } else if (cursorCol > 0) {
+                    cursorCol--
+                }
+            }
             '\t' -> {
+                pendingWrap = false
                 val nextStop = ((cursorCol / 8) + 1) * 8
                 cursorCol = nextStop.coerceAtMost(cols - 1)
             }
             '\u0007' -> Unit
             else -> {
                 if (ch.code < 0x20) return
-                if (cursorCol >= cols) {
+                if (pendingWrap) {
                     cursorCol = 0
                     lineFeed()
+                    pendingWrap = false
                 }
                 val fg = if (currentInverse) currentBg else currentFg
                 val bg = if (currentInverse) currentFg else currentBg
@@ -289,8 +472,15 @@ class AnsiTerminalBuffer(
                     bgArgb = bg,
                     bold = currentBold,
                     underline = currentUnderline,
+                    italic = currentItalic,
+                    dim = currentDim,
+                    strikethrough = currentStrikethrough,
                 )
-                cursorCol++
+                if (cursorCol < cols - 1) {
+                    cursorCol++
+                } else {
+                    pendingWrap = true
+                }
             }
         }
     }
@@ -300,11 +490,22 @@ class AnsiTerminalBuffer(
             cursorRow++
         } else {
             val top = grid.removeAt(0)
-            scrollback.addLast(top)
-            while (scrollback.size > maxScrollback) {
-                scrollback.removeFirst()
+            if (!inAltScreen) {
+                scrollback.addLast(top)
+                while (scrollback.size > maxScrollback) {
+                    scrollback.removeFirst()
+                }
             }
-            grid.add(Array(cols) { Cell(fgArgb = defaultFgArgb, bgArgb = defaultBgArgb) })
+            grid.add(blankRow())
+        }
+    }
+
+    private fun reverseIndex() {
+        if (cursorRow > 0) {
+            cursorRow--
+        } else {
+            grid.removeAt(rows - 1)
+            grid.add(0, blankRow())
         }
     }
 
@@ -321,9 +522,71 @@ class AnsiTerminalBuffer(
         }
     }
 
+    private fun applyDecPrivateCsi(paramsRaw: String, finalChar: Char) {
+        if (finalChar != 'h' && finalChar != 'l') return
+        val enable = finalChar == 'h'
+        val codes = paramsRaw.substring(1).split(';').mapNotNull { it.toIntOrNull() }
+        for (code in codes) {
+            when (code) {
+                25 -> cursorVisible = enable
+                47, 1047, 1049 -> {
+                    if (enable) {
+                        enterAltScreen(saveCursor = (code == 1049), clearScreen = (code == 1049 || code == 1047))
+                    } else {
+                        exitAltScreen(restoreCursor = (code == 1049))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun enterAltScreen(saveCursor: Boolean, clearScreen: Boolean) {
+        if (saveCursor) {
+            savedPrimaryCursorRow = cursorRow
+            savedPrimaryCursorCol = cursorCol
+            savedPrimaryPendingWrap = pendingWrap
+        }
+        if (!inAltScreen) {
+            savedPrimaryGrid = MutableList(grid.size) { r ->
+                Array(grid[r].size) { c -> grid[r][c].copy() }
+            }
+            inAltScreen = true
+        }
+        if (clearScreen) {
+            grid = MutableList(rows) { blankRow() }
+            cursorRow = 0
+            cursorCol = 0
+            pendingWrap = false
+        }
+    }
+
+    private fun exitAltScreen(restoreCursor: Boolean) {
+        val saved = savedPrimaryGrid
+        if (inAltScreen && saved != null) {
+            grid = MutableList(rows) { r ->
+                if (r < saved.size) {
+                    val oldRow = saved[r]
+                    Array(cols) { c -> if (c < oldRow.size) oldRow[c].copy() else blankCell() }
+                } else {
+                    blankRow()
+                }
+            }
+            savedPrimaryGrid = null
+            inAltScreen = false
+        }
+        if (restoreCursor) {
+            cursorRow = savedPrimaryCursorRow.coerceIn(0, rows - 1)
+            cursorCol = savedPrimaryCursorCol.coerceIn(0, cols - 1)
+            pendingWrap = savedPrimaryPendingWrap
+        }
+    }
+
     private fun applyCsi(paramsRaw: String, finalChar: Char) {
-        if (paramsRaw.startsWith("?") || paramsRaw.startsWith(">")) {
-            // Secuencias privadas DEC (cursor show/hide, bracketed paste, etc.) se ignoran limpiamente.
+        if (paramsRaw.startsWith("?")) {
+            applyDecPrivateCsi(paramsRaw, finalChar)
+            return
+        }
+        if (paramsRaw.startsWith(">") || paramsRaw.startsWith("=")) {
             return
         }
         val params = if (paramsRaw.isEmpty()) {
@@ -334,21 +597,128 @@ class AnsiTerminalBuffer(
         val p1 = params.firstOrNull()?.coerceAtLeast(1) ?: 1
 
         when (finalChar) {
-            'A' -> cursorRow = (cursorRow - p1).coerceAtLeast(0)
-            'B' -> cursorRow = (cursorRow + p1).coerceAtMost(rows - 1)
-            'C' -> cursorCol = (cursorCol + p1).coerceAtMost(cols - 1)
-            'D' -> cursorCol = (cursorCol - p1).coerceAtLeast(0)
-            'G' -> cursorCol = (p1 - 1).coerceIn(0, cols - 1)
+            'A' -> {
+                cursorRow = (cursorRow - p1).coerceAtLeast(0)
+                pendingWrap = false
+            }
+            'B' -> {
+                cursorRow = (cursorRow + p1).coerceAtMost(rows - 1)
+                pendingWrap = false
+            }
+            'C' -> {
+                cursorCol = (cursorCol + p1).coerceAtMost(cols - 1)
+                pendingWrap = false
+            }
+            'D' -> {
+                cursorCol = (cursorCol - p1).coerceAtLeast(0)
+                pendingWrap = false
+            }
+            'E' -> {
+                cursorRow = (cursorRow + p1).coerceAtMost(rows - 1)
+                cursorCol = 0
+                pendingWrap = false
+            }
+            'F' -> {
+                cursorRow = (cursorRow - p1).coerceAtLeast(0)
+                cursorCol = 0
+                pendingWrap = false
+            }
+            'G' -> {
+                cursorCol = (p1 - 1).coerceIn(0, cols - 1)
+                pendingWrap = false
+            }
+            'd' -> {
+                cursorRow = (p1 - 1).coerceIn(0, rows - 1)
+                pendingWrap = false
+            }
             'H', 'f' -> {
                 val r = (params.getOrNull(0)?.coerceAtLeast(1) ?: 1) - 1
                 val c = (params.getOrNull(1)?.coerceAtLeast(1) ?: 1) - 1
                 cursorRow = r.coerceIn(0, rows - 1)
                 cursorCol = c.coerceIn(0, cols - 1)
+                pendingWrap = false
+            }
+            '@' -> {
+                val count = p1.coerceAtMost(cols - cursorCol)
+                val row = grid[cursorRow]
+                for (c in (cols - 1) downTo (cursorCol + count)) {
+                    row[c] = row[c - count]
+                }
+                clearRowRange(cursorRow, cursorCol, cursorCol + count)
+                pendingWrap = false
+            }
+            'P' -> {
+                val count = p1.coerceAtMost(cols - cursorCol)
+                val row = grid[cursorRow]
+                for (c in cursorCol until (cols - count)) {
+                    row[c] = row[c + count]
+                }
+                clearRowRange(cursorRow, cols - count, cols)
+                pendingWrap = false
+            }
+            'X' -> {
+                clearRowRange(cursorRow, cursorCol, (cursorCol + p1).coerceAtMost(cols))
+                pendingWrap = false
+            }
+            'L' -> {
+                val count = p1.coerceAtMost(rows - cursorRow)
+                repeat(count) {
+                    grid.removeAt(rows - 1)
+                    grid.add(cursorRow, blankRow())
+                }
+                pendingWrap = false
+            }
+            'M' -> {
+                val count = p1.coerceAtMost(rows - cursorRow)
+                repeat(count) {
+                    grid.removeAt(cursorRow)
+                    grid.add(blankRow())
+                }
+                pendingWrap = false
+            }
+            'S' -> {
+                val count = p1.coerceAtMost(rows)
+                repeat(count) {
+                    val top = grid.removeAt(0)
+                    if (!inAltScreen) {
+                        scrollback.addLast(top)
+                        while (scrollback.size > maxScrollback) {
+                            scrollback.removeFirst()
+                        }
+                    }
+                    grid.add(blankRow())
+                }
+                pendingWrap = false
+            }
+            'T' -> {
+                val count = p1.coerceAtMost(rows)
+                repeat(count) {
+                    grid.removeAt(rows - 1)
+                    grid.add(0, blankRow())
+                }
+                pendingWrap = false
+            }
+            's' -> {
+                savedCursorRow = cursorRow
+                savedCursorCol = cursorCol
+                savedPendingWrap = pendingWrap
+            }
+            'u' -> {
+                cursorRow = savedCursorRow.coerceIn(0, rows - 1)
+                cursorCol = savedCursorCol.coerceIn(0, cols - 1)
+                pendingWrap = savedPendingWrap
             }
             'J' -> {
                 val mode = params.firstOrNull() ?: 0
+                pendingWrap = false
                 when (mode) {
-                    2, 3 -> {
+                    2 -> {
+                        for (r in 0 until rows) {
+                            clearRowRange(r, 0, cols)
+                        }
+                    }
+                    3 -> {
+                        if (!inAltScreen) scrollback.clear()
                         for (r in 0 until rows) {
                             clearRowRange(r, 0, cols)
                         }
@@ -365,6 +735,7 @@ class AnsiTerminalBuffer(
             }
             'K' -> {
                 val mode = params.firstOrNull() ?: 0
+                pendingWrap = false
                 when (mode) {
                     2 -> clearRowRange(cursorRow, 0, cols)
                     1 -> clearRowRange(cursorRow, 0, (cursorCol + 1).coerceAtMost(cols))
@@ -379,7 +750,7 @@ class AnsiTerminalBuffer(
         val s = startCol.coerceIn(0, cols)
         val e = endColExclusive.coerceIn(0, cols)
         for (c in s until e) {
-            grid[row][c] = Cell(fgArgb = defaultFgArgb, bgArgb = defaultBgArgb)
+            grid[row][c] = blankCell()
         }
     }
 
@@ -387,7 +758,10 @@ class AnsiTerminalBuffer(
         currentFg = defaultFgArgb
         currentBg = defaultBgArgb
         currentBold = false
+        currentDim = false
+        currentItalic = false
         currentUnderline = false
+        currentStrikethrough = false
         currentInverse = false
     }
 
@@ -397,11 +771,19 @@ class AnsiTerminalBuffer(
             when (val code = codes[i]) {
                 0 -> resetSgr()
                 1 -> currentBold = true
+                2 -> currentDim = true
+                3 -> currentItalic = true
                 4 -> currentUnderline = true
                 7 -> currentInverse = true
-                22 -> currentBold = false
+                9 -> currentStrikethrough = true
+                22 -> {
+                    currentBold = false
+                    currentDim = false
+                }
+                23 -> currentItalic = false
                 24 -> currentUnderline = false
                 27 -> currentInverse = false
+                29 -> currentStrikethrough = false
                 39 -> currentFg = defaultFgArgb
                 49 -> currentBg = defaultBgArgb
                 in 30..37 -> currentFg = ANSI_STANDARD[code - 30]

@@ -104,3 +104,48 @@ async fn loopback_end_to_end_auth_fs_and_pty() {
     let _ = shutdown_tx.send(true);
     srv_task.await.unwrap().expect("server exit");
 }
+
+#[tokio::test]
+async fn pty_nonexistent_cwd_falls_back_cleanly() {
+    let spawned = termux_agent::pty::spawn_pty(
+        Some("/bin/sh"),
+        &[],
+        "/nonexistent/valcode/cwd/12345",
+        &BTreeMap::new(),
+        80,
+        24,
+    )
+    .expect("spawn_pty con cwd inexistente debe hacer fallback sin fallar");
+
+    termux_agent::pty::write_pty_all(&spawned.master, b"echo CWD_OK; exit 0\n")
+        .await
+        .expect("write pty");
+
+    let mut out = Vec::new();
+    let mut buf = [0u8; 1024];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(
+            Duration::from_millis(400),
+            termux_agent::pty::read_pty_chunk(&spawned.master, &mut buf),
+        )
+        .await
+        {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => {
+                out.extend_from_slice(&buf[..n]);
+                if String::from_utf8_lossy(&out).contains("CWD_OK") {
+                    break;
+                }
+            }
+            _ => continue,
+        }
+    }
+    let text = String::from_utf8_lossy(&out);
+    assert!(
+        text.contains("CWD_OK"),
+        "Se esperaba CWD_OK en PTY con fallback cwd, se obtuvo: {text:?}"
+    );
+    let _ = termux_agent::pty::signal_pty(spawned.pid, libc::SIGTERM);
+    let _ = termux_agent::pty::wait_pty_exit(spawned.pid).await;
+}
