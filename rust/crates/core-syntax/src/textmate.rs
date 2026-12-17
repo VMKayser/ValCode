@@ -3,6 +3,7 @@
 
 use crate::theme::WorkbenchThemeColors;
 use crate::{flatten_byte_spans, ByteStyleSpan};
+use std::fmt::Write as _;
 use std::path::Path;
 use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet, SyntaxSetBuilder};
 
@@ -55,25 +56,29 @@ impl TextMateEngine {
             .unwrap_or_else(|| self.syntax_set.find_syntax_plain_text())
     }
 
-    /// Highlights `[first_line..end_line_exclusive)` using cached checkpoints.
-    pub fn highlight_lines(
+    /// Highlights `[first_line..end_line_exclusive)` fetching ONLY lines from the nearest checkpoint.
+    pub fn highlight_lines_with<F>(
         &self,
         syntax: &SyntaxReference,
         cache: &mut TextMateDocCache,
-        lines_with_newlines: &[String],
+        total_lines: usize,
         first_line: usize,
         end_line_exclusive: usize,
         theme: &WorkbenchThemeColors,
-    ) -> Vec<Vec<ByteStyleSpan>> {
-        if lines_with_newlines.is_empty() || first_line >= lines_with_newlines.len() {
+        mut get_line_with_newline: F,
+    ) -> Vec<Vec<ByteStyleSpan>>
+    where
+        F: FnMut(usize) -> String,
+    {
+        if total_lines == 0 || first_line >= total_lines {
             return Vec::new();
         }
-        let end_line = end_line_exclusive.min(lines_with_newlines.len());
-
+        let end_line = end_line_exclusive.min(total_lines);
         let (start_line, mut parse_state, mut scope_stack) = cache.checkpoint_for(first_line, syntax);
 
         for idx in start_line..first_line {
-            if let Ok(ops) = parse_state.parse_line(&lines_with_newlines[idx], &self.syntax_set) {
+            let line = get_line_with_newline(idx);
+            if let Ok(ops) = parse_state.parse_line(&line, &self.syntax_set) {
                 for (_, op) in ops {
                     let _ = scope_stack.apply(&op);
                 }
@@ -83,18 +88,19 @@ impl TextMateEngine {
             }
         }
 
+        let mut scope_buf = String::with_capacity(128);
         let mut out = Vec::with_capacity(end_line.saturating_sub(first_line));
         for idx in first_line..end_line {
-            let line = &lines_with_newlines[idx];
+            let line = get_line_with_newline(idx);
             let mut line_spans = Vec::new();
             let mut pos = 0usize;
 
-            if let Ok(ops) = parse_state.parse_line(line, &self.syntax_set) {
+            if let Ok(ops) = parse_state.parse_line(&line, &self.syntax_set) {
                 for (op_pos, op) in ops {
                     let clamped = op_pos.min(line.len());
                     if clamped > pos {
-                        let scope_str = scope_stack.as_slice().iter().map(|s| s.build_string()).collect::<Vec<_>>().join(" ");
-                        let (fg_argb, style_flags) = theme.resolve_scope_style(&scope_str);
+                        fill_scope_buf(&scope_stack, &mut scope_buf);
+                        let (fg_argb, style_flags) = theme.resolve_scope_style(&scope_buf);
                         line_spans.push(ByteStyleSpan {
                             start_byte: pos,
                             end_byte: clamped,
@@ -108,8 +114,8 @@ impl TextMateEngine {
             }
 
             if pos < line.len() {
-                let scope_str = scope_stack.as_slice().iter().map(|s| s.build_string()).collect::<Vec<_>>().join(" ");
-                let (fg_argb, style_flags) = theme.resolve_scope_style(&scope_str);
+                fill_scope_buf(&scope_stack, &mut scope_buf);
+                let (fg_argb, style_flags) = theme.resolve_scope_style(&scope_buf);
                 line_spans.push(ByteStyleSpan {
                     start_byte: pos,
                     end_byte: line.len(),
@@ -128,8 +134,39 @@ impl TextMateEngine {
         out
     }
 
+    /// Highlights `[first_line..end_line_exclusive)` using cached checkpoints.
+    pub fn highlight_lines(
+        &self,
+        syntax: &SyntaxReference,
+        cache: &mut TextMateDocCache,
+        lines_with_newlines: &[String],
+        first_line: usize,
+        end_line_exclusive: usize,
+        theme: &WorkbenchThemeColors,
+    ) -> Vec<Vec<ByteStyleSpan>> {
+        self.highlight_lines_with(
+            syntax,
+            cache,
+            lines_with_newlines.len(),
+            first_line,
+            end_line_exclusive,
+            theme,
+            |idx| lines_with_newlines[idx].clone(),
+        )
+    }
+
     pub fn build_empty_builder() -> SyntaxSetBuilder {
         SyntaxSetBuilder::new()
+    }
+}
+
+fn fill_scope_buf(scope_stack: &ScopeStack, out: &mut String) {
+    out.clear();
+    for (i, scope) in scope_stack.as_slice().iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let _ = write!(out, "{scope}");
     }
 }
 

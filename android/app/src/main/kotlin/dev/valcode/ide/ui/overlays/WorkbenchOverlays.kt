@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.valcode.ide.bridge.CoreDocumentSymbol
+import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreLanguage
 import dev.valcode.ide.bridge.CoreLspCompletionItem
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
@@ -52,6 +54,7 @@ import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.editor.KeyCommand
+import dev.valcode.ide.ui.editor.KeybindingCatalog
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import kotlin.math.roundToInt
 
@@ -68,6 +71,10 @@ fun WorkbenchOverlayHost(
     overlay: WorkbenchOverlay,
     languages: List<CoreLanguage>,
     wasmPlugins: List<CoreWasmPlugin> = emptyList(),
+    engineInfo: CoreEngineInfo? = null,
+    themesCount: Int = 0,
+    installedExtensionsCount: Int = 0,
+    activeInputModeLabel: String = "Desktop",
     onDismiss: () -> Unit,
     onQuickOpenQueryChange: (String) -> Unit,
     onOpenFile: (String) -> Unit,
@@ -75,12 +82,18 @@ fun WorkbenchOverlayHost(
     onExecuteCommand: (KeyCommand) -> Unit,
     onImportVsixRequested: () -> Unit,
     onToggleMinimap: () -> Unit,
+    onToggleStickyScroll: () -> Unit = {},
+    onToggleAutoSave: () -> Unit = {},
     onCreateEntry: (parentDir: String, name: String, isDir: Boolean) -> Unit,
+    onRenameEntry: (oldPath: String, newName: String, isDir: Boolean) -> Unit = { _, _, _ -> },
+    onDeleteEntry: (path: String, isDir: Boolean) -> Unit = { _, _ -> },
     onSelectLanguage: (String) -> Unit,
     onInsertCompletion: (String) -> Unit,
     onRefreshGit: () -> Unit,
     onCycleInputMode: () -> Unit = {},
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit = { _, _ -> },
+    onGoToLine: (line1Based: Int, col1Based: Int) -> Unit = { _, _ -> },
+    onGoToSymbolJump: (line0Based: Int, colUtf16: Int) -> Unit = { _, _ -> },
 ) {
     if (overlay is WorkbenchOverlay.None) return
 
@@ -112,6 +125,8 @@ fun WorkbenchOverlayHost(
                 onExecuteCommand = onExecuteCommand,
                 onImportVsixRequested = onImportVsixRequested,
                 onToggleMinimap = onToggleMinimap,
+                onToggleStickyScroll = onToggleStickyScroll,
+                onToggleAutoSave = onToggleAutoSave,
                 onRefreshGit = onRefreshGit,
                 onCycleInputMode = onCycleInputMode,
                 onRunWasmPlugin = onRunWasmPlugin,
@@ -152,6 +167,58 @@ fun WorkbenchOverlayHost(
                 isDir = overlay.isDir,
                 parentDir = overlay.parentDir,
                 onConfirm = { name -> onCreateEntry(overlay.parentDir, name, overlay.isDir) },
+                onDismiss = onDismiss,
+            )
+
+            is WorkbenchOverlay.GoToLine -> GoToLineModal(
+                initialInput = overlay.input,
+                onConfirm = { ln, col ->
+                    onDismiss()
+                    onGoToLine(ln, col)
+                },
+                onDismiss = onDismiss,
+            )
+
+            is WorkbenchOverlay.GoToSymbol -> GoToSymbolModal(
+                initialQuery = overlay.query,
+                symbols = overlay.symbols,
+                onSelect = { sym ->
+                    onDismiss()
+                    onGoToSymbolJump(sym.line, sym.colUtf16)
+                },
+                onDismiss = onDismiss,
+            )
+
+            is WorkbenchOverlay.KeyboardShortcuts -> KeyboardShortcutsModal(
+                initialQuery = overlay.query,
+                onExecuteCommand = {
+                    onDismiss()
+                    onExecuteCommand(it)
+                },
+                onDismiss = onDismiss,
+            )
+
+            WorkbenchOverlay.AboutValCode -> AboutValCodeModal(
+                engineInfo = engineInfo,
+                languagesCount = languages.size,
+                themesCount = themesCount,
+                extensionsCount = installedExtensionsCount,
+                wasmPluginsCount = wasmPlugins.size,
+                inputModeLabel = activeInputModeLabel,
+                onDismiss = onDismiss,
+            )
+
+            is WorkbenchOverlay.RenameEntryDialog -> RenameEntryModal(
+                currentName = overlay.currentName,
+                isDir = overlay.isDir,
+                onConfirm = { newName -> onRenameEntry(overlay.path, newName, overlay.isDir) },
+                onDismiss = onDismiss,
+            )
+
+            is WorkbenchOverlay.ConfirmDeleteDialog -> ConfirmDeleteModal(
+                name = overlay.name,
+                isDir = overlay.isDir,
+                onConfirm = { onDeleteEntry(overlay.path, overlay.isDir) },
                 onDismiss = onDismiss,
             )
 
@@ -243,6 +310,8 @@ private fun CommandPaletteModal(
     onExecuteCommand: (KeyCommand) -> Unit,
     onImportVsixRequested: () -> Unit,
     onToggleMinimap: () -> Unit,
+    onToggleStickyScroll: () -> Unit,
+    onToggleAutoSave: () -> Unit,
     onRefreshGit: () -> Unit,
     onCycleInputMode: () -> Unit,
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
@@ -252,8 +321,32 @@ private fun CommandPaletteModal(
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
-    val commands = remember(wasmPlugins, onImportVsixRequested, onToggleMinimap, onRefreshGit, onCycleInputMode, onRunWasmPlugin) {
+    val commands = remember(
+        wasmPlugins,
+        onImportVsixRequested,
+        onToggleMinimap,
+        onToggleStickyScroll,
+        onToggleAutoSave,
+        onRefreshGit,
+        onCycleInputMode,
+        onRunWasmPlugin,
+    ) {
         val base = listOf(
+            PaletteActionItem(KeyCommand.NEW_UNTITLED_FILE, "new_file", "Archivo: Nuevo archivo sin título", "Ctrl+N"),
+            PaletteActionItem(KeyCommand.QUICK_OPEN, "quick_open", "Ir a archivo (Quick Open)", "Ctrl+P"),
+            PaletteActionItem(KeyCommand.GOTO_LINE, "goto_line", "Ir a línea / columna", "Ctrl+G"),
+            PaletteActionItem(KeyCommand.GOTO_SYMBOL, "goto_symbol", "Ir a símbolo en el editor", "Ctrl+Shift+O"),
+            PaletteActionItem(KeyCommand.JUMP_TO_BRACKET, "goto_bracket", "Ir al paréntesis pareja", "Ctrl+Shift+\\"),
+            PaletteActionItem(KeyCommand.NAVIGATE_BACK, "nav_back", "Navegación: Ir atrás", "Alt+←"),
+            PaletteActionItem(KeyCommand.NAVIGATE_FORWARD, "nav_fwd", "Navegación: Ir adelante", "Alt+→"),
+            PaletteActionItem(KeyCommand.SAVE, "save", "Archivo: Guardar", "Ctrl+S"),
+            PaletteActionItem(KeyCommand.SAVE_ALL, "save_all", "Archivo: Guardar todo", "Ctrl+K S"),
+            PaletteActionItem(KeyCommand.REOPEN_CLOSED_TAB, "reopen_tab", "Archivo: Reabrir pestaña cerrada", "Ctrl+Shift+T"),
+            PaletteActionItem(null, "auto_save", "Archivo: Alternar Guardado automático", "", onToggleAutoSave),
+            PaletteActionItem(KeyCommand.TOGGLE_ZEN_MODE, "zen_mode", "Ver: Alternar Modo Zen", "Ctrl+K Z"),
+            PaletteActionItem(null, "sticky_scroll", "Ver: Alternar Sticky Scroll", "", onToggleStickyScroll),
+            PaletteActionItem(KeyCommand.TOGGLE_WORD_WRAP, "word_wrap", "Ver: Alternar ajuste de línea", "Alt+Z"),
+            PaletteActionItem(null, "minimap", "Ver: Alternar Minimap", "", onToggleMinimap),
             PaletteActionItem(KeyCommand.DEBUG_START_OR_CONTINUE, "dap_start", "Depurar: Iniciar / Continuar (Debug)", "F5"),
             PaletteActionItem(KeyCommand.TOGGLE_BREAKPOINT, "dap_bp", "Depurar: Alternar Breakpoint en línea actual", "F9"),
             PaletteActionItem(KeyCommand.DEBUG_STEP_OVER, "dap_over", "Depurar: Paso por encima (Step Over)", "F10"),
@@ -261,27 +354,34 @@ private fun CommandPaletteModal(
             PaletteActionItem(KeyCommand.DEBUG_STEP_OUT, "dap_out", "Depurar: Salir de función (Step Out)", "Shift+F11"),
             PaletteActionItem(KeyCommand.DEBUG_STOP, "dap_stop", "Depurar: Detener sesión DAP", "Shift+F5"),
             PaletteActionItem(null, "input_mode", "Preferencias: Alternar Modo Desktop / Táctil / Auto", "", onCycleInputMode),
+            PaletteActionItem(KeyCommand.OPEN_KEYBINDINGS, "keybindings", "Preferencias: Ver Atajos de Teclado", "Ctrl+K Ctrl+R"),
             PaletteActionItem(KeyCommand.CHANGE_LANGUAGE_MODE, "lang_mode", "Cambiar modo de lenguaje (Change Language Mode)", "Ctrl+K M"),
             PaletteActionItem(KeyCommand.GLOBAL_SEARCH, "global_search", "Buscar en todo el proyecto (Search in Files)", "Ctrl+Shift+F"),
             PaletteActionItem(KeyCommand.TRIGGER_COMPLETION, "lsp_completion", "LSP: Mostrar sugerencias (Autocomplete)", "Ctrl+Space"),
             PaletteActionItem(KeyCommand.GOTO_DEFINITION, "lsp_def", "LSP: Ir a definición (Go to Definition)", "F12"),
             PaletteActionItem(KeyCommand.SHOW_HOVER, "lsp_hover", "LSP: Mostrar documentación Hover", "Ctrl+K Ctrl+I"),
             PaletteActionItem(KeyCommand.FORMAT_DOCUMENT, "lsp_fmt", "LSP: Formatear documento", "Alt+Shift+F"),
+            PaletteActionItem(KeyCommand.NEXT_PROBLEM, "next_prob", "Problemas: Siguiente error o advertencia", "F8"),
+            PaletteActionItem(KeyCommand.PREV_PROBLEM, "prev_prob", "Problemas: Error o advertencia anterior", "Shift+F8"),
             PaletteActionItem(null, "git_refresh", "Git: Actualizar estado y marcas", "", onRefreshGit),
-            PaletteActionItem(KeyCommand.SAVE, "save", "Archivo: Guardar", "Ctrl+S"),
+            PaletteActionItem(KeyCommand.NEW_TERMINAL, "new_term", "Terminal: Nueva terminal integrada", "Ctrl+Shift+`"),
             PaletteActionItem(KeyCommand.SPLIT_EDITOR, "split", "Ver: Dividir Editor (Split View)", "Ctrl+\\"),
             PaletteActionItem(KeyCommand.TOGGLE_SIDEBAR, "sidebar", "Ver: Alternar Barra Lateral", "Ctrl+B"),
             PaletteActionItem(KeyCommand.TOGGLE_PANEL, "panel", "Ver: Alternar Panel Inferior", "Ctrl+J"),
             PaletteActionItem(KeyCommand.FIND, "find", "Editar: Buscar en archivo", "Ctrl+F"),
             PaletteActionItem(KeyCommand.REPLACE, "replace", "Editar: Reemplazar en archivo", "Ctrl+H"),
             PaletteActionItem(KeyCommand.TOGGLE_COMMENT, "comment", "Editar: Comentar / Descomentar línea", "Ctrl+/"),
+            PaletteActionItem(KeyCommand.DELETE_LINE, "del_line", "Editar: Eliminar línea", "Ctrl+Shift+K"),
+            PaletteActionItem(KeyCommand.DUPLICATE_LINE_DOWN, "dup_down", "Selección: Duplicar línea abajo", "Shift+Alt+↓"),
             PaletteActionItem(KeyCommand.SELECT_NEXT_OCCURRENCE, "ctrl_d", "Selección: Añadir siguiente ocurrencia", "Ctrl+D"),
+            PaletteActionItem(KeyCommand.SELECT_ALL_OCCURRENCES, "all_occ", "Selección: Seleccionar todas las ocurrencias", "Ctrl+Shift+L"),
             PaletteActionItem(KeyCommand.OPEN_THEME_PICKER, "themes", "Preferencias: Elegir Tema de Color", "Ctrl+K Ctrl+T"),
             PaletteActionItem(KeyCommand.OPEN_SETTINGS, "settings", "Preferencias: Abrir settings.json", "Ctrl+K Ctrl+S"),
-            PaletteActionItem(null, "minimap", "Ver: Alternar Minimap", "", onToggleMinimap),
             PaletteActionItem(null, "vsix", "Extensiones: Importar tema, iconos o gramática .vsix", "", onImportVsixRequested),
             PaletteActionItem(KeyCommand.ZOOM_IN, "zoom_in", "Ver: Aumentar tamaño de fuente", "Ctrl++"),
             PaletteActionItem(KeyCommand.ZOOM_OUT, "zoom_out", "Ver: Reducir tamaño de fuente", "Ctrl+-"),
+            PaletteActionItem(KeyCommand.ZOOM_RESET, "zoom_reset", "Ver: Restablecer tamaño de fuente", "Ctrl+0"),
+            PaletteActionItem(KeyCommand.OPEN_ABOUT, "about", "Ayuda: Acerca de ValCode", ""),
         )
         val pluginItems = wasmPlugins.flatMap { plugin ->
             plugin.commands.map { cmd ->
@@ -558,11 +658,15 @@ private fun EditorContextMenuPopup(
 ) {
     val colors = ValCodeTheme.colors
     val items = listOf(
+        Triple("Ir a definición", "F12", KeyCommand.GOTO_DEFINITION),
+        Triple("Ir a símbolo", "Ctrl+Shift+O", KeyCommand.GOTO_SYMBOL),
+        Triple("Formatear documento", "Alt+Shift+F", KeyCommand.FORMAT_DOCUMENT),
         Triple("Copiar", "Ctrl+C", KeyCommand.COPY),
         Triple("Cortar", "Ctrl+X", KeyCommand.CUT),
         Triple("Pegar", "Ctrl+V", KeyCommand.PASTE),
         Triple("Seleccionar todo", "Ctrl+A", KeyCommand.SELECT_ALL),
         Triple("Comentar línea", "Ctrl+/", KeyCommand.TOGGLE_COMMENT),
+        Triple("Eliminar línea", "Ctrl+Shift+K", KeyCommand.DELETE_LINE),
         Triple("Paleta de comandos", "Ctrl+Shift+P", KeyCommand.COMMAND_PALETTE),
     )
 
@@ -703,5 +807,455 @@ private fun OverlaySearchField(
                 .fillMaxWidth()
                 .focusRequester(focusRequester),
         )
+    }
+}
+
+@Composable
+private fun GoToLineModal(
+    initialInput: String,
+    onConfirm: (line1Based: Int, col1Based: Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    var text by remember { mutableStateOf(initialInput) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    fun submit() {
+        val parts = text.trim().split(':', ',').filter { it.isNotBlank() }
+        val line1 = parts.getOrNull(0)?.toIntOrNull()?.coerceAtLeast(1) ?: return
+        val col1 = parts.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        onConfirm(line1, col1)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 42.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(420.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OverlaySearchField(
+                value = text,
+                placeholder = "Ir a línea[:columna] (ej. 42 o 42:10)...",
+                focusRequester = focusRequester,
+                onValueChange = { text = it },
+                onSubmit = { submit() },
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Ctrl+G · Presiona Enter para saltar", color = colors.tabInactiveFg, fontSize = 11.sp)
+                Text("Cerrar", color = colors.tabInactiveFg, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onDismiss))
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoToSymbolModal(
+    initialQuery: String,
+    symbols: List<CoreDocumentSymbol>,
+    onSelect: (CoreDocumentSymbol) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    var query by remember { mutableStateOf(initialQuery) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    val filtered = remember(query, symbols) {
+        val q = query.trim().removePrefix("@").trim()
+        if (q.isEmpty()) symbols
+        else symbols.filter {
+            it.name.contains(q, ignoreCase = true) || it.kind.contains(q, ignoreCase = true)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 42.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(520.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(8.dp),
+        ) {
+            OverlaySearchField(
+                value = query,
+                placeholder = "@ Ir a símbolo en el editor (Ctrl+Shift+O)...",
+                focusRequester = focusRequester,
+                onValueChange = { query = it },
+                onSubmit = { filtered.firstOrNull()?.let { onSelect(it) } },
+            )
+            Spacer(Modifier.height(6.dp))
+            if (filtered.isEmpty()) {
+                Text(
+                    text = if (symbols.isEmpty()) "Sin símbolos AST disponibles para este archivo" else "Sin coincidencias",
+                    color = colors.tabInactiveFg,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(10.dp),
+                )
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                    items(filtered, key = { "${it.kind}:${it.name}:${it.line}:${it.colUtf16}" }) { sym ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { onSelect(sym) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = sym.kind,
+                                color = colors.tabActiveBorderTop,
+                                fontSize = 10.5.sp,
+                                fontFamily = JetBrainsMonoFamily,
+                                modifier = Modifier.width(54.dp),
+                            )
+                            Text(
+                                text = sym.name,
+                                color = colors.sideBarFg,
+                                fontSize = 12.sp,
+                                fontFamily = JetBrainsMonoFamily,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = ":${sym.line + 1}",
+                                color = colors.tabInactiveFg,
+                                fontSize = 11.sp,
+                                fontFamily = JetBrainsMonoFamily,
+                            )
+                        }
+                    }
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+                Text("Esc para cerrar", color = colors.tabInactiveFg, fontSize = 10.5.sp, modifier = Modifier.clickable(onClick = onDismiss))
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyboardShortcutsModal(
+    initialQuery: String,
+    onExecuteCommand: (KeyCommand) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    var query by remember { mutableStateOf(initialQuery) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    val filtered = remember(query) {
+        val q = query.trim()
+        if (q.isEmpty()) KeybindingCatalog.all
+        else KeybindingCatalog.all.filter {
+            it.label.contains(q, ignoreCase = true) ||
+                it.category.contains(q, ignoreCase = true) ||
+                it.shortcut.contains(q, ignoreCase = true)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 40.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(640.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "ATAJOS DE TECLADO (${filtered.size})",
+                    color = colors.sideBarTitleFg,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text("Esc", color = colors.tabInactiveFg, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onDismiss))
+            }
+            OverlaySearchField(
+                value = query,
+                placeholder = "Buscar atajo por acción, categoría o tecla (Ctrl+K Ctrl+R)...",
+                focusRequester = focusRequester,
+                onValueChange = { query = it },
+                onSubmit = { filtered.firstOrNull()?.let { onExecuteCommand(it.command) } },
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
+                items(filtered, key = { "${it.category}:${it.label}" }) { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { onExecuteCommand(item.command) }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = item.category,
+                            color = colors.tabActiveBorderTop,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.width(74.dp),
+                        )
+                        Text(
+                            text = item.label,
+                            color = colors.sideBarFg,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(colors.inputBg)
+                                .border(1.dp, colors.panelBorder, RoundedCornerShape(3.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = item.shortcut,
+                                color = colors.editorFg,
+                                fontSize = 10.5.sp,
+                                fontFamily = JetBrainsMonoFamily,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AboutValCodeModal(
+    engineInfo: CoreEngineInfo?,
+    languagesCount: Int,
+    themesCount: Int,
+    extensionsCount: Int,
+    wasmPluginsCount: Int,
+    inputModeLabel: String,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    val rt = Runtime.getRuntime()
+    val jvmUsedMb = ((rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)).coerceAtLeast(1)
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .width(460.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "ValCode IDE",
+                color = colors.tabActiveBorderTop,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "IDE nativo offline para tablet Android (Rust + UniFFI + Compose + Termux ARM64)",
+                color = colors.sideBarFg,
+                fontSize = 12.sp,
+            )
+            Text(
+                text = buildString {
+                    appendLine("Core Rust: v${engineInfo?.coreVersion ?: "0.1.0"} (${engineInfo?.targetArch ?: "aarch64"})")
+                    appendLine("Lenguajes: $languagesCount (Tree-sitter ${engineInfo?.treeSitterCount ?: 0} + TextMate 100+)")
+                    appendLine("Temas cargados: $themesCount · VSIX instalados: $extensionsCount · WASM: $wasmPluginsCount")
+                    appendLine("Modo de entrada: $inputModeLabel · Heap JVM usado: ${jvmUsedMb} MB")
+                    append("Seguridad: Sandbox W^X WASM (sin ejecución de JS .vsix)")
+                },
+                color = colors.editorFg,
+                fontSize = 11.sp,
+                fontFamily = JetBrainsMonoFamily,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(colors.buttonBg)
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Text("Aceptar", color = colors.buttonFg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenameEntryModal(
+    currentName: String,
+    isDir: Boolean,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    var text by remember(currentName) { mutableStateOf(currentName) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .width(380.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = if (isDir) "Renombrar carpeta" else "Renombrar archivo",
+                color = colors.sideBarTitleFg,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            OverlaySearchField(
+                value = text,
+                placeholder = currentName,
+                focusRequester = focusRequester,
+                onValueChange = { text = it },
+                onSubmit = { if (text.isNotBlank()) onConfirm(text) },
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Text(
+                    text = "Cancelar",
+                    color = colors.tabInactiveFg,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(colors.buttonBg)
+                        .clickable { if (text.isNotBlank()) onConfirm(text) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Text("Renombrar", color = colors.buttonFg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmDeleteModal(
+    name: String,
+    isDir: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .width(380.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.errorFg, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = if (isDir) "¿Eliminar carpeta y su contenido?" else "¿Eliminar archivo?",
+                color = colors.sideBarTitleFg,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = name,
+                color = colors.editorFg,
+                fontSize = 12.sp,
+                fontFamily = JetBrainsMonoFamily,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Text(
+                    text = "Cancelar",
+                    color = colors.tabInactiveFg,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(colors.errorFg)
+                        .clickable(onClick = onConfirm)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Text("Eliminar", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
     }
 }

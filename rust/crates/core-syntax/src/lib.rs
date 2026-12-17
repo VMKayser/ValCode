@@ -17,7 +17,7 @@ pub use theme::{
     parse_vscode_hex_to_argb, ThemeRegistry, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC,
     STYLE_STRIKETHROUGH, STYLE_UNDERLINE,
 };
-pub use treesitter::{TreeSitterDoc, TreeSitterRegistry};
+pub use treesitter::{DocumentSymbol, TreeSitterDoc, TreeSitterRegistry};
 pub use vsix::{
     import_vsix_bytes, import_vsix_file, scan_installed_extensions, uninstall_extension_dir,
     InstalledExtensionInfo, VsixIconThemeRef, VsixImportReport,
@@ -211,5 +211,63 @@ mod tests {
             import_vsix_bytes(&bad_buf, dir.path()),
             Err(SyntaxError::VsixSecurity(_))
         ));
+    }
+
+    #[test]
+    fn incremental_treesitter_symbols_sticky_scroll_and_textmate_checkpoint_work() {
+        let ts = TreeSitterRegistry::new();
+        let src = "pub struct Engine {\n    x: i32,\n}\n\nimpl Engine {\n    pub fn run(&self) {\n        let a = 1;\n        let b = 2;\n    }\n}\n";
+        let mut ts_doc = ts.parse_document("rust", src).unwrap();
+
+        let syms = ts_doc.list_symbols_with(|s, e| std::str::from_utf8(src.as_bytes().get(s..e)?).ok().map(str::to_owned));
+        assert!(syms.iter().any(|s| s.kind == "struct" && s.name == "Engine"));
+        assert!(syms.iter().any(|s| s.kind == "impl" && s.name == "Engine"));
+        assert!(syms.iter().any(|s| s.kind == "fn" && s.name == "run"));
+
+        let sticky = ts_doc.sticky_header_lines(7, 3);
+        assert_eq!(sticky, vec![4, 5]);
+
+        // Incremental edit: replace "1;" with "42;"
+        let edited_src = src.replace("1;", "42;");
+        let pos = src.find("1;").unwrap();
+        let edit = tree_sitter::InputEdit {
+            start_byte: pos,
+            old_end_byte: pos + 1,
+            new_end_byte: pos + 2,
+            start_position: tree_sitter::Point { row: 6, column: 16 },
+            old_end_position: tree_sitter::Point { row: 6, column: 17 },
+            new_end_position: tree_sitter::Point { row: 6, column: 18 },
+        };
+        assert!(ts.reparse_incremental(&mut ts_doc, &[edit], |b| {
+            edited_src.as_bytes().get(b..).unwrap_or(&[])
+        }));
+        let full_fresh = ts.parse_document("rust", &edited_src).unwrap();
+        assert_eq!(ts_doc.tree.root_node().to_sexp(), full_fresh.tree.root_node().to_sexp());
+
+        // TextMate checkpoint avoids touching lines before 128 on subsequent viewport read
+        let tm = TextMateEngine::new();
+        let dark = ThemeRegistry::load_builtin("Dark Modern").unwrap();
+        let syn = tm.find_syntax("lua", Some("big.lua"));
+        let mut cache = TextMateDocCache::default();
+        let lines: Vec<String> = (0..150).map(|i| format!("local x_{i} = {i}\n")).collect();
+        let _ = tm.highlight_lines_with(syn, &mut cache, lines.len(), 130, 140, &dark, |i| lines[i].clone());
+        let mut min_touched = usize::MAX;
+        let second = tm.highlight_lines_with(syn, &mut cache, lines.len(), 132, 138, &dark, |i| {
+            min_touched = min_touched.min(i);
+            lines[i].clone()
+        });
+        assert_eq!(second.len(), 6);
+        assert!(min_touched >= 128, "expected checkpoint skip < 128, touched {min_touched}");
+
+        // Settings save & load round-trip
+        let dir = tempdir().unwrap();
+        let settings_path = dir.path().join("settings.json");
+        let mut s = EditorSettings::default();
+        s.font_size = 18;
+        s.sticky_scroll_enabled = false;
+        s.save_to_file(&settings_path).unwrap();
+        let loaded = EditorSettings::load_layered(Some(&settings_path), None);
+        assert_eq!(loaded.font_size, 18);
+        assert!(!loaded.sticky_scroll_enabled);
     }
 }

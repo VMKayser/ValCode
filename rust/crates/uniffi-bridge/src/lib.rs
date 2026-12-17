@@ -20,8 +20,8 @@ use core_protocol::{
 };
 use core_syntax::{
     import_vsix_file, scan_installed_extensions, uninstall_extension_dir, ByteStyleSpan,
-    EditorSettings, IconThemeRegistry, TextMateDocCache, TextMateEngine, ThemeRegistry,
-    TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors, STYLE_BOLD,
+    DocumentSymbol, EditorSettings, IconThemeRegistry, TextMateDocCache, TextMateEngine,
+    ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors, STYLE_BOLD,
 };
 use ignore::WalkBuilder;
 use nucleo_matcher::{
@@ -409,6 +409,29 @@ pub enum DapControlAction {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct MatchingBracketDto {
+    pub open_line: u32,
+    pub open_col_utf16: u32,
+    pub close_line: u32,
+    pub close_col_utf16: u32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct StickyLineDto {
+    pub line_number: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DocumentSymbolDto {
+    pub name: String,
+    pub kind: String,
+    pub line: u32,
+    pub col_utf16: u32,
+    pub end_line: u32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct ViewportFrame {
     pub doc_version: u64,
     pub total_lines: u32,
@@ -423,6 +446,8 @@ pub struct ViewportFrame {
     pub minimap_rows: Vec<MinimapRow>,
     pub diagnostics: Vec<DiagnosticSpanDto>,
     pub debug_active_line: Option<u32>,
+    pub matching_bracket: Option<MatchingBracketDto>,
+    pub sticky_lines: Vec<StickyLineDto>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -469,6 +494,14 @@ pub enum EditorAction {
     ClickAt { line: u32, visual_col: u32, extend: bool, add_cursor: bool, click_count: u8 },
     ToggleFold { line: u32 },
     SetSelectionRange { anchor_line: u32, anchor_col_utf16: u32, active_line: u32, active_col_utf16: u32 },
+    DeleteLines { timestamp_ms: u64 },
+    DuplicateLines { up: bool, timestamp_ms: u64 },
+    InsertLineRelative { above: bool, timestamp_ms: u64 },
+    IndentStrict { timestamp_ms: u64 },
+    SelectLine,
+    SelectAllOccurrences,
+    AddCursorVertical { delta: i32 },
+    JumpToMatchingBracket,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -623,6 +656,7 @@ struct EngineState {
     icon_themes: IconThemeRegistry,
     active_theme: WorkbenchThemeColors,
     settings: EditorSettings,
+    global_settings_path: Option<String>,
     ts_registry: TreeSitterRegistry,
     tm_engine: TextMateEngine,
     plugins: PluginRegistry,
@@ -670,6 +704,7 @@ impl ValCodeEngine {
                 icon_themes: IconThemeRegistry::new_with_builtins(),
                 active_theme,
                 settings: EditorSettings::default(),
+                global_settings_path: None,
                 ts_registry: TreeSitterRegistry::new(),
                 tm_engine: TextMateEngine::new(),
                 plugins: PluginRegistry::new_with_builtins(),
@@ -728,6 +763,7 @@ impl ValCodeEngine {
         })?;
         guard.active_theme = colors.clone();
         guard.settings.color_theme = colors.name.clone();
+        persist_global_settings(&guard);
         Ok(ThemeTokens::from(&colors))
     }
 
@@ -864,6 +900,7 @@ impl ValCodeEngine {
             detail: e.to_string(),
         })?;
         guard.settings.icon_theme = resolved.clone();
+        persist_global_settings(&guard);
         Ok(resolved)
     }
 
@@ -958,20 +995,18 @@ impl ValCodeEngine {
             })?;
 
         if outcome.replaced_document {
-            let (full_text, lang_id) = {
-                let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-                    detail: doc_id.to_string(),
-                })?;
-                entry
-                    .doc
-                    .apply_line_col_edits(&[(s_line, s_u16, e_line, e_u16, outcome.output_text)], now_ms);
-                (entry.doc.full_text(), entry.language_id.clone())
-            };
-            let new_ts = guard.ts_registry.parse_document(&lang_id, &full_text);
-            if let Some(entry) = guard.docs.get_mut(&doc_id) {
-                entry.ts_doc = new_ts;
-                entry.tm_cache = TextMateDocCache::default();
-            }
+            let EngineState {
+                ref ts_registry,
+                ref mut docs,
+                ..
+            } = *guard;
+            let entry = docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+                detail: doc_id.to_string(),
+            })?;
+            entry
+                .doc
+                .apply_line_col_edits(&[(s_line, s_u16, e_line, e_u16, outcome.output_text)], now_ms);
+            sync_syntax_incremental(ts_registry, entry);
         }
 
         Ok(WasmExecResultDto {
@@ -1168,11 +1203,10 @@ impl ValCodeEngine {
         };
 
         let mut text_mutated = false;
-        let edited_line_hint = {
+        {
             let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
                 detail: doc_id.to_string(),
             })?;
-            let before_line = entry.doc.primary_cursor_position(tab_size as u32).0 as usize;
             match action {
                 EditorAction::InsertText { text, timestamp_ms } => {
                     entry.doc.insert_text(&text, timestamp_ms);
@@ -1274,31 +1308,39 @@ impl ValCodeEngine {
                         active_col_utf16,
                     );
                 }
+                EditorAction::DeleteLines { timestamp_ms } => {
+                    entry.doc.delete_lines(timestamp_ms);
+                    text_mutated = true;
+                }
+                EditorAction::DuplicateLines { up, timestamp_ms } => {
+                    entry.doc.duplicate_lines(up, timestamp_ms);
+                    text_mutated = true;
+                }
+                EditorAction::InsertLineRelative { above, timestamp_ms } => {
+                    entry.doc.insert_line_relative(above, timestamp_ms);
+                    text_mutated = true;
+                }
+                EditorAction::IndentStrict { timestamp_ms } => {
+                    entry.doc.indent_lines_strict(true, tab_size, insert_spaces, timestamp_ms);
+                    text_mutated = true;
+                }
+                EditorAction::SelectLine => entry.doc.select_current_line(),
+                EditorAction::SelectAllOccurrences => entry.doc.select_all_occurrences(),
+                EditorAction::AddCursorVertical { delta } => entry.doc.add_cursor_vertical(delta),
+                EditorAction::JumpToMatchingBracket => {
+                    let _ = entry.doc.jump_to_matching_bracket();
+                }
             }
-            before_line
-        };
+        }
 
         if text_mutated {
-            let full = guard
-                .docs
-                .get(&doc_id)
-                .map(|e| e.doc.full_text())
-                .unwrap_or_default();
-            let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-                detail: doc_id.to_string(),
-            })?;
-            entry.tm_cache.invalidate_from_line(edited_line_hint.saturating_sub(1));
-            if let Some(ts_doc) = entry.ts_doc.as_mut() {
-                // Borrow conflict avoided: split ts_registry before mutating entry
-                let _ = ts_doc;
-            }
-            // Reparse Tree-sitter outside mutable doc borrow:
-            if entry.ts_doc.is_some() {
-                let lang_id = entry.language_id.clone();
-                let new_ts = guard.ts_registry.parse_document(&lang_id, &full);
-                if let Some(e) = guard.docs.get_mut(&doc_id) {
-                    e.ts_doc = new_ts;
-                }
+            let EngineState {
+                ref ts_registry,
+                ref mut docs,
+                ..
+            } = *guard;
+            if let Some(entry) = docs.get_mut(&doc_id) {
+                sync_syntax_incremental(ts_registry, entry);
             }
         }
 
@@ -1310,12 +1352,72 @@ impl ValCodeEngine {
         Ok(ver)
     }
 
+    /// VS Code `Ctrl+X`: cuts active selections, or cuts the full line when selection is empty.
+    pub fn cut_selection_or_line(
+        &self,
+        doc_id: u64,
+        timestamp_ms: u64,
+    ) -> Result<String, ValCodeError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let EngineState {
+            ref ts_registry,
+            ref mut docs,
+            ..
+        } = *guard;
+        let entry = docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+        let cut = entry.doc.cut_or_delete_lines(timestamp_ms);
+        sync_syntax_incremental(ts_registry, entry);
+        Ok(cut)
+    }
+
+    /// Lists Tree-sitter outline symbols (`Ctrl+Shift+O`) with 0-based line/UTF-16 coords.
+    pub fn list_document_symbols(
+        &self,
+        doc_id: u64,
+    ) -> Result<Vec<DocumentSymbolDto>, ValCodeError> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+        let Some(ref ts_doc) = entry.ts_doc else {
+            return Ok(Vec::new());
+        };
+        let rope = entry.doc.rope();
+        let raw: Vec<DocumentSymbol> = ts_doc.list_symbols_with(|s, e| {
+            let s_c = rope.byte_to_char(s.min(rope.len_bytes()));
+            let e_c = rope.byte_to_char(e.min(rope.len_bytes()).max(s_c));
+            Some(rope.slice(s_c..e_c).to_string())
+        });
+        Ok(raw
+            .into_iter()
+            .map(|sym| {
+                let col_u16 = if (sym.line as usize) < rope.len_lines() {
+                    let slice = rope.line(sym.line as usize);
+                    let col_b = (sym.col_utf16 as usize).min(slice.len_bytes());
+                    line_byte_to_utf16(slice, col_b).map(|u| u.0).unwrap_or(0)
+                } else {
+                    sym.col_utf16
+                };
+                DocumentSymbolDto {
+                    name: sym.name,
+                    kind: sym.kind,
+                    line: sym.line,
+                    col_utf16: col_u16,
+                    end_line: sym.end_line,
+                }
+            })
+            .collect())
+    }
+
     /// Single batched FFI call building the entire visible viewport (Rule R-02).
     pub fn get_viewport_frame(&self, query: ViewportQuery) -> Result<ViewportFrame, ValCodeError> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let theme = guard.active_theme.clone();
         let tab_size = guard.settings.tab_size.max(1);
         let bracket_colors_enabled = guard.settings.bracket_pair_colorization;
+        let sticky_scroll_enabled = guard.settings.sticky_scroll_enabled;
 
         let (use_textmate, total_lines, doc_bp_lines, debug_active_line) = {
             let entry = guard.docs.get(&query.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
@@ -1345,35 +1447,35 @@ impl ValCodeEngine {
         let first_line = query.first_line.min(total_lines.saturating_sub(1));
         let end_line = (first_line + query.visible_lines.max(1)).min(total_lines);
 
-        // Compute TextMate lines upfront if Tier 2 applies
+        // Compute TextMate lines upfront via checkpoint-sliced incremental feeder (O(viewport))
         let tm_spans_by_line: Option<Vec<Vec<ByteStyleSpan>>> = if use_textmate {
-            let (lines_with_nl, lang_id, title) = {
-                let entry = guard.docs.get(&query.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-                    detail: query.doc_id.to_string(),
-                })?;
-                let mut ls = Vec::with_capacity(end_line as usize);
-                for idx in 0..end_line as usize {
-                    let mut txt = entry.doc.line_text(idx).unwrap_or_default();
-                    txt.push('\n');
-                    ls.push(txt);
-                }
-                (ls, entry.language_id.clone(), entry.title.clone())
-            };
-            // Split borrows cleanly on EngineState
             let EngineState {
                 ref tm_engine,
                 ref mut docs,
                 ..
             } = *guard;
             if let Some(entry) = docs.get_mut(&query.doc_id) {
-                let syn = tm_engine.find_syntax(&lang_id, Some(&title));
-                Some(tm_engine.highlight_lines(
+                let OpenDocumentEntry {
+                    ref doc,
+                    ref mut tm_cache,
+                    ref language_id,
+                    ref title,
+                    ..
+                } = *entry;
+                let syn = tm_engine.find_syntax(language_id, Some(title));
+                let line_count = doc.line_count();
+                Some(tm_engine.highlight_lines_with(
                     syn,
-                    &mut entry.tm_cache,
-                    &lines_with_nl,
+                    tm_cache,
+                    line_count,
                     first_line as usize,
                     end_line as usize,
                     &theme,
+                    |idx| {
+                        let mut txt = doc.line_text(idx).unwrap_or_default();
+                        txt.push('\n');
+                        txt
+                    },
                 ))
             } else {
                 None
@@ -1641,6 +1743,35 @@ impl ValCodeEngine {
             })
             .unwrap_or_default();
 
+        let matching_bracket = entry.doc.find_matching_bracket().map(|((ol, oc), (cl, cc))| {
+            MatchingBracketDto {
+                open_line: ol,
+                open_col_utf16: oc,
+                close_line: cl,
+                close_col_utf16: cc,
+            }
+        });
+
+        let sticky_lines = if sticky_scroll_enabled && first_line > 0 {
+            entry
+                .ts_doc
+                .as_ref()
+                .map(|d| {
+                    d.sticky_header_lines(first_line, 3)
+                        .into_iter()
+                        .filter_map(|ln| {
+                            entry.doc.line_text(ln as usize).map(|text| StickyLineDto {
+                                line_number: ln,
+                                text,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
         Ok(ViewportFrame {
             doc_version: entry.doc.version(),
             total_lines,
@@ -1655,6 +1786,8 @@ impl ValCodeEngine {
             minimap_rows,
             diagnostics: viewport_diags,
             debug_active_line,
+            matching_bracket,
+            sticky_lines,
         })
     }
 
@@ -1702,25 +1835,23 @@ impl ValCodeEngine {
         timestamp_ms: u64,
     ) -> Result<u32, ValCodeError> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let (replaced, full_text, lang_id) = {
-            let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-                detail: doc_id.to_string(),
-            })?;
-            let count = entry.doc.replace_matches(
-                &query,
-                &replacement,
-                case_sensitive,
-                replace_all,
-                timestamp_ms,
-            );
-            (count, entry.doc.full_text(), entry.language_id.clone())
-        };
+        let EngineState {
+            ref ts_registry,
+            ref mut docs,
+            ..
+        } = *guard;
+        let entry = docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+        let replaced = entry.doc.replace_matches(
+            &query,
+            &replacement,
+            case_sensitive,
+            replace_all,
+            timestamp_ms,
+        );
         if replaced > 0 {
-            let new_ts = guard.ts_registry.parse_document(&lang_id, &full_text);
-            if let Some(entry) = guard.docs.get_mut(&doc_id) {
-                entry.ts_doc = new_ts;
-                entry.tm_cache = TextMateDocCache::default();
-            }
+            sync_syntax_incremental(ts_registry, entry);
         }
         Ok(replaced)
     }
@@ -1886,6 +2017,7 @@ impl ValCodeEngine {
             global_path.as_deref().map(Path::new),
             workspace_root.as_deref().map(Path::new),
         );
+        guard.global_settings_path = global_path;
         if let Ok(theme) = guard.themes.get(&merged.color_theme) {
             guard.active_theme = theme;
         }
@@ -1912,6 +2044,7 @@ impl ValCodeEngine {
             auto_save: dto.auto_save,
             input_mode: dto.input_mode,
         };
+        persist_global_settings(&guard);
     }
 
     fn open_internal(
@@ -2748,18 +2881,16 @@ impl ValCodeEngine {
             .unwrap_or(0);
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let (full_text, lang_id) = {
-            let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-                detail: doc_id.to_string(),
-            })?;
-            entry.doc.apply_line_col_edits(&tuple_edits, now_ms);
-            (entry.doc.full_text(), entry.language_id.clone())
-        };
-        let new_ts = guard.ts_registry.parse_document(&lang_id, &full_text);
-        if let Some(entry) = guard.docs.get_mut(&doc_id) {
-            entry.ts_doc = new_ts;
-            entry.tm_cache = TextMateDocCache::default();
-        }
+        let EngineState {
+            ref ts_registry,
+            ref mut docs,
+            ..
+        } = *guard;
+        let entry = docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+        entry.doc.apply_line_col_edits(&tuple_edits, now_ms);
+        sync_syntax_incremental(ts_registry, entry);
         Ok(applied_count)
     }
 
@@ -3368,6 +3499,72 @@ fn truncate_utf8_char_safe(s: &str, max_bytes: usize) -> String {
     s[..end].to_string()
 }
 
+fn persist_global_settings(guard: &EngineState) {
+    if let Some(ref gp) = guard.global_settings_path {
+        let _ = guard.settings.save_to_file(Path::new(gp));
+    }
+}
+
+fn sync_syntax_incremental(ts_registry: &TreeSitterRegistry, entry: &mut OpenDocumentEntry) {
+    let edits = entry.doc.take_pending_edits();
+    if edits.is_empty() {
+        return;
+    }
+    let min_row = edits.iter().map(|e| e.start_point.row).min().unwrap_or(0);
+    entry
+        .tm_cache
+        .invalidate_from_line(min_row.saturating_sub(1));
+
+    let OpenDocumentEntry {
+        ref doc,
+        ref mut ts_doc,
+        ref language_id,
+        ..
+    } = *entry;
+
+    if let Some(ref mut ts) = *ts_doc {
+        let ts_edits: Vec<tree_sitter::InputEdit> = edits
+            .into_iter()
+            .map(|e| tree_sitter::InputEdit {
+                start_byte: e.start_byte,
+                old_end_byte: e.old_end_byte,
+                new_end_byte: e.new_end_byte,
+                start_position: tree_sitter::Point {
+                    row: e.start_point.row,
+                    column: e.start_point.col_byte,
+                },
+                old_end_position: tree_sitter::Point {
+                    row: e.old_end_point.row,
+                    column: e.old_end_point.col_byte,
+                },
+                new_end_position: tree_sitter::Point {
+                    row: e.new_end_point.row,
+                    column: e.new_end_point.col_byte,
+                },
+            })
+            .collect();
+        let rope = doc.rope();
+        let ok = ts_registry.reparse_incremental(ts, &ts_edits, |byte_idx| {
+            if byte_idx >= rope.len_bytes() {
+                &[]
+            } else {
+                let (chunk, chunk_start, _, _) = rope.chunk_at_byte(byte_idx);
+                &chunk.as_bytes()[byte_idx - chunk_start..]
+            }
+        });
+        if !ok {
+            *ts_doc = ts_registry.parse_document_with(language_id, |byte_idx| {
+                if byte_idx >= rope.len_bytes() {
+                    &[]
+                } else {
+                    let (chunk, chunk_start, _, _) = rope.chunk_at_byte(byte_idx);
+                    &chunk.as_bytes()[byte_idx - chunk_start..]
+                }
+            });
+        }
+    }
+}
+
 fn meta_from_entry(entry: &OpenDocumentEntry) -> DocumentMeta {
     DocumentMeta {
         doc_id: entry.doc.id(),
@@ -3762,5 +3959,53 @@ mod tests {
             )
             .unwrap();
         assert_eq!(engine.get_selected_text(wasm_doc.doc_id).unwrap(), "hello");
+
+        // Phase 5: persistence, outline symbols, sticky scroll, matching brackets & cut line
+        let settings_file = dir.path().join("global_settings.json");
+        let mut loaded_cfg = engine.load_settings(
+            Some(settings_file.to_string_lossy().into_owned()),
+            None,
+        );
+        loaded_cfg.font_size = 16;
+        engine.update_settings(loaded_cfg);
+        assert!(settings_file.exists());
+        let reloaded_engine = ValCodeEngine::new().unwrap();
+        let reloaded_cfg = reloaded_engine.load_settings(
+            Some(settings_file.to_string_lossy().into_owned()),
+            None,
+        );
+        assert_eq!(reloaded_cfg.font_size, 16);
+
+        let sym_doc = engine
+            .open_scratch(
+                "lib.rs".to_owned(),
+                "struct Foo {\n    x: i32,\n}\n\nimpl Foo {\n    fn calc(&self) -> i32 {\n        let a = (1 + 2);\n        a\n    }\n}\n".to_owned(),
+                Some("rust".to_owned()),
+            )
+            .unwrap();
+        let syms = engine.list_document_symbols(sym_doc.doc_id).unwrap();
+        assert!(syms.iter().any(|s| s.kind == "struct" && s.name == "Foo"));
+        assert!(syms.iter().any(|s| s.kind == "fn" && s.name == "calc"));
+
+        engine.jump_to_location(sym_doc.doc_id, 6, 16).unwrap(); // on '(' in (1 + 2)
+        let sym_frame = engine
+            .get_viewport_frame(ViewportQuery {
+                doc_id: sym_doc.doc_id,
+                first_line: 6,
+                visible_lines: 10,
+                first_visual_col: 0,
+                max_visual_cols: 80,
+                include_minimap: false,
+            })
+            .unwrap();
+        assert!(!sym_frame.sticky_lines.is_empty());
+        assert_eq!(sym_frame.sticky_lines[0].line_number, 4);
+        assert!(sym_frame.matching_bracket.is_some());
+        let mb = sym_frame.matching_bracket.unwrap();
+        assert_eq!((mb.open_line, mb.open_col_utf16), (6, 16));
+        assert_eq!((mb.close_line, mb.close_col_utf16), (6, 22));
+
+        let cut = engine.cut_selection_or_line(sym_doc.doc_id, 500).unwrap();
+        assert!(cut.contains("(1 + 2)"));
     }
 }

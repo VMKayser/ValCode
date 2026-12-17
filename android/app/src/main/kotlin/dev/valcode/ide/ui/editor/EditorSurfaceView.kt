@@ -3,6 +3,7 @@ package dev.valcode.ide.ui.editor
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.PowerManager
@@ -20,6 +21,7 @@ import androidx.compose.ui.graphics.toArgb
 import dev.valcode.ide.R
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreRenderedLine
+import dev.valcode.ide.bridge.CoreStickyLine
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
 import dev.valcode.ide.bridge.ValCodeCoreClient
@@ -60,6 +62,7 @@ class EditorSurfaceView(
     private var docId: Long? = null
     private var docVersion: Long = -1L
     private var minimapEnabled: Boolean = true
+    private var stickyScrollEnabled: Boolean = true
     private var tabSize: Int = 4
     private var fontSizeSp: Int = 14
     private var themeTokens: ValCodeThemeTokens? = null
@@ -68,6 +71,7 @@ class EditorSurfaceView(
     private var scrollYpx: Float = 0f
     private var frameDirty: Boolean = true
     private var cachedFrame: CoreViewportFrame? = null
+    private var lastStickyLines: List<CoreStickyLine> = emptyList()
     private var lastReportedVersion: Long = -1L
     private var lastReportedLine: Int = -1
     private var lastReportedCol: Int = -1
@@ -96,8 +100,13 @@ class EditorSurfaceView(
         strokeWidth = 2.2f
     }
     private val tmpRect = RectF()
+    private val squigglePath = Path()
 
     private val density = context.resources.displayMetrics.density
+    private val bracketStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = max(1f, 1.2f * density)
+    }
     private var charAdvancePx: Float = 18f
     private var lineHeightPx: Float = 40f
     private var baselineOffsetPx: Float = 28f
@@ -132,12 +141,16 @@ class EditorSurfaceView(
         tabSize: Int,
         minimap: Boolean,
         inputMode: InputMode = InputMode.DESKTOP,
+        stickyScroll: Boolean = true,
     ) {
         val docChanged = docId != newDocId
         val versionChanged = docVersion != newDocVersion
         val fontChanged = fontSizeSp != fontSize
         val themeChanged = themeTokens != theme
-        val layoutChanged = minimapEnabled != minimap || this.tabSize != tabSize || currentInputMode != inputMode
+        val layoutChanged = minimapEnabled != minimap ||
+            stickyScrollEnabled != stickyScroll ||
+            this.tabSize != tabSize ||
+            currentInputMode != inputMode
 
         docId = newDocId
         docVersion = newDocVersion
@@ -145,6 +158,7 @@ class EditorSurfaceView(
         fontSizeSp = fontSize.coerceIn(8, 36)
         this.tabSize = tabSize.coerceIn(1, 16)
         minimapEnabled = minimap
+        stickyScrollEnabled = stickyScroll
         currentInputMode = if (inputMode == InputMode.TOUCH) InputMode.TOUCH else InputMode.DESKTOP
         inputStrategy = if (currentInputMode == InputMode.TOUCH) touchStrategy else desktopStrategy
 
@@ -153,6 +167,7 @@ class EditorSurfaceView(
             scrollXpx = 0f
             scrollYpx = 0f
             cachedFrame = null
+            lastStickyLines = emptyList()
         }
         if (fontChanged) {
             applyFontMetrics()
@@ -293,6 +308,20 @@ class EditorSurfaceView(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+            stickyScrollEnabled &&
+            scrollYpx > 0f &&
+            lastStickyLines.isNotEmpty()
+        ) {
+            val stickyHeight = lastStickyLines.size * lineHeightPx
+            val codeRight = width - minimapWidthPx
+            if (event.y >= 0f && event.y < stickyHeight && event.x < codeRight) {
+                val idx = floor((event.y / lineHeightPx).toDouble()).toInt()
+                    .coerceIn(0, lastStickyLines.size - 1)
+                scrollToLine(lastStickyLines[idx].lineNumber)
+                return true
+            }
+        }
         if (inputStrategy.onTouchEvent(event)) {
             return true
         }
@@ -450,9 +479,15 @@ class EditorSurfaceView(
         cachedFrame = frame
         frameDirty = false
 
+        val oldScrollY = scrollYpx
+        val stickyClearance = if (stickyScrollEnabled && scrollYpx > 0f) {
+            frame.stickyLines.size * lineHeightPx
+        } else {
+            0f
+        }
         val cursorY = frame.primaryLine * lineHeightPx
-        if (cursorY < scrollYpx) {
-            scrollYpx = cursorY
+        if (cursorY < scrollYpx + stickyClearance) {
+            scrollYpx = max(0f, cursorY - stickyClearance)
         } else if (cursorY + lineHeightPx > scrollYpx + height) {
             scrollYpx = max(0f, cursorY + lineHeightPx - height)
         }
@@ -462,6 +497,9 @@ class EditorSurfaceView(
             scrollXpx = max(0f, cursorX - charAdvancePx * 4f)
         } else if (cursorX + charAdvancePx * 2f > scrollXpx + viewCodeWidth) {
             scrollXpx = max(0f, cursorX + charAdvancePx * 6f - viewCodeWidth)
+        }
+        if (scrollYpx != oldScrollY) {
+            frameDirty = true
         }
         reportStateIfNeeded(id, frame)
     }
@@ -605,8 +643,19 @@ class EditorSurfaceView(
             drawRenderedLine(canvas, rl, codeLeft - scrollXpx, baseline, defaultFg)
         }
 
-        // Layer 5: LSP Diagnostic Underlines
-        diagPaint.strokeWidth = max(1.5f, 1.8f * density)
+        // Layer 5a: Matching Bracket Highlight
+        frame.matchingBracket?.let { mb ->
+            fillPaint.color = theme.focusBorder.toArgb()
+            fillPaint.alpha = 46
+            bracketStrokePaint.color = theme.focusBorder.toArgb()
+            bracketStrokePaint.alpha = 190
+            drawBracketCell(canvas, mb.openLine, mb.openColUtf16, codeLeft, codeRight)
+            drawBracketCell(canvas, mb.closeLine, mb.closeColUtf16, codeLeft, codeRight)
+            fillPaint.alpha = 255
+        }
+
+        // Layer 5b: LSP Diagnostic Wavy Squiggles (Zero-alloc reusable Path)
+        diagPaint.strokeWidth = max(1.3f, 1.5f * density)
         for (i in frame.diagnostics.indices) {
             val d = frame.diagnostics[i]
             val top = d.line * lineHeightPx - scrollYpx
@@ -616,11 +665,24 @@ class EditorSurfaceView(
                 2 -> theme.warningFg.toArgb()
                 else -> theme.focusBorder.toArgb()
             }
-            val yUnderline = top + baselineOffsetPx + 3f * density
+            val yBase = top + baselineOffsetPx + 2.5f * density
             val xStart = max(codeLeft, codeLeft - scrollXpx + d.startColUtf16 * charAdvancePx)
             val xEnd = min(codeRight, max(xStart + charAdvancePx, codeLeft - scrollXpx + d.endColUtf16 * charAdvancePx))
             if (xEnd > xStart) {
-                canvas.drawLine(xStart, yUnderline, xEnd, yUnderline, diagPaint)
+                val amp = 1.4f * density
+                val step = 3.2f * density
+                squigglePath.rewind()
+                squigglePath.moveTo(xStart, yBase)
+                var sx = xStart
+                var up = true
+                while (sx < xEnd) {
+                    val nx = min(xEnd, sx + step)
+                    val ny = if (up) yBase - amp else yBase + amp
+                    squigglePath.lineTo(nx, ny)
+                    sx = nx
+                    up = !up
+                }
+                canvas.drawPath(squigglePath, diagPaint)
             }
         }
 
@@ -763,6 +825,60 @@ class EditorSurfaceView(
             }
             fillPaint.alpha = 255
         }
+
+        // Layer 7a: Sticky Scroll Enclosing Scope Header (occludes scrolled rows underneath)
+        lastStickyLines = if (stickyScrollEnabled && scrollYpx > 0f && frame.stickyLines.isNotEmpty()) {
+            frame.stickyLines
+        } else {
+            emptyList()
+        }
+        if (lastStickyLines.isNotEmpty()) {
+            val stickyHeight = lastStickyLines.size * lineHeightPx
+            fillPaint.color = theme.editorBg.toArgb()
+            canvas.drawRect(0f, 0f, codeRight, stickyHeight, fillPaint)
+            for (i in lastStickyLines.indices) {
+                val sl = lastStickyLines[i]
+                val top = i * lineHeightPx
+                val baseline = top + baselineOffsetPx
+                gutterPaint.color = inactiveGutterFg
+                drawLineNumberNoAlloc(canvas, sl.lineNumber + 1, codeLeft - foldReserve, baseline)
+                canvas.save()
+                canvas.clipRect(codeLeft, top, codeRight, top + lineHeightPx)
+                textPaint.color = defaultFg
+                drawSliceExpandingTabs(
+                    canvas = canvas,
+                    text = sl.text,
+                    start = 0,
+                    end = sl.text.length.coerceAtMost(240),
+                    startX = codeLeft - scrollXpx,
+                    baselineY = baseline,
+                    paint = textPaint,
+                    lineOriginX = codeLeft - scrollXpx,
+                    complex = true,
+                )
+                canvas.restore()
+            }
+            linePaint.color = theme.sideBarBorder.toArgb()
+            canvas.drawLine(codeLeft - 1f, 0f, codeLeft - 1f, stickyHeight, linePaint)
+            canvas.drawLine(0f, stickyHeight, codeRight, stickyHeight, linePaint)
+        }
+    }
+
+    private fun drawBracketCell(
+        canvas: Canvas,
+        line: Int,
+        colUtf16: Int,
+        codeLeft: Float,
+        codeRight: Float,
+    ) {
+        val top = line * lineHeightPx - scrollYpx
+        if (top + lineHeightPx < 0f || top > height) return
+        val left = codeLeft - scrollXpx + colUtf16 * charAdvancePx
+        val right = left + charAdvancePx
+        if (right < codeLeft || left > codeRight) return
+        tmpRect.set(left, top + 1f, right, top + lineHeightPx - 1f)
+        canvas.drawRect(tmpRect, fillPaint)
+        canvas.drawRect(tmpRect, bracketStrokePaint)
     }
 
     private fun drawRenderedLine(

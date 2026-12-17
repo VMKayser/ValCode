@@ -3,7 +3,17 @@
 use crate::theme::WorkbenchThemeColors;
 use crate::{flatten_byte_spans, ByteStyleSpan};
 use std::collections::{BTreeSet, HashMap};
-use tree_sitter::{Language, Node, Parser, Query, QueryCursor, StreamingIterator, TextProvider, Tree};
+use tree_sitter::{InputEdit, Language, Node, Parser, Query, QueryCursor, StreamingIterator, TextProvider, Tree};
+
+/// Document outline symbol extracted from Tree-sitter AST (`Ctrl+Shift+O`).
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct DocumentSymbol {
+    pub name: String,
+    pub kind: String,
+    pub line: u32,
+    pub col_utf16: u32,
+    pub end_line: u32,
+}
 
 struct GrammarSpec {
     language: Language,
@@ -158,6 +168,51 @@ impl TreeSitterRegistry {
         })
     }
 
+    /// Parses a document streaming byte chunks without copying the entire buffer into one `String`.
+    pub fn parse_document_with<'a, F>(&self, language_id: &str, mut read_chunk: F) -> Option<TreeSitterDoc>
+    where
+        F: FnMut(usize) -> &'a [u8],
+    {
+        let spec = self.grammars.get(language_id)?;
+        let mut parser = Parser::new();
+        parser.set_language(&spec.language).ok()?;
+        let mut cb = |byte_idx: usize, _pt: tree_sitter::Point| read_chunk(byte_idx);
+        let tree = parser.parse_with_options(&mut cb, None, None)?;
+        Some(TreeSitterDoc {
+            language_id: language_id.to_owned(),
+            tree,
+        })
+    }
+
+    /// Incrementally updates `doc.tree` from rope edit deltas (`O(changed AST)`).
+    pub fn reparse_incremental<'a, F>(
+        &self,
+        doc: &mut TreeSitterDoc,
+        edits: &[InputEdit],
+        mut read_chunk: F,
+    ) -> bool
+    where
+        F: FnMut(usize) -> &'a [u8],
+    {
+        let Some(spec) = self.grammars.get(doc.language_id.as_str()) else {
+            return false;
+        };
+        for edit in edits {
+            doc.tree.edit(edit);
+        }
+        let mut parser = Parser::new();
+        if parser.set_language(&spec.language).is_err() {
+            return false;
+        }
+        let mut cb = |byte_idx: usize, _pt: tree_sitter::Point| read_chunk(byte_idx);
+        if let Some(new_tree) = parser.parse_with_options(&mut cb, Some(&doc.tree), None) {
+            doc.tree = new_tree;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn highlight_range(
         &self,
         doc: &TreeSitterDoc,
@@ -273,10 +328,7 @@ impl TreeSitterDoc {
         let mut parts = Vec::new();
         loop {
             if is_symbol_container(current.kind()) {
-                if let Some(name_node) = current
-                    .child_by_field_name("name")
-                    .or_else(|| current.child_by_field_name("declarator"))
-                {
+                if let Some(name_node) = extract_container_name_node(current) {
                     if let Some(txt) = read_range(name_node.start_byte(), name_node.end_byte()) {
                         let clean = txt.split('(').next().unwrap_or(&txt).trim();
                         if !clean.is_empty() && clean.len() <= 48 {
@@ -295,6 +347,100 @@ impl TreeSitterDoc {
         } else {
             parts.reverse();
             Some(parts.join(" > "))
+        }
+    }
+
+    /// Collects outline symbols (`fn`, `struct`, `impl`, `class`, ...) across the AST (max 500).
+    pub fn list_symbols_with<F>(&self, read_range: F) -> Vec<DocumentSymbol>
+    where
+        F: Fn(usize, usize) -> Option<String>,
+    {
+        let mut out = Vec::new();
+        collect_symbols(self.tree.root_node(), &read_range, &mut out);
+        out
+    }
+
+    /// Collects 0-based header lines enclosing `top_line` (outermost to innermost) for Sticky Scroll.
+    pub fn sticky_header_lines(&self, top_line: u32, max_depth: usize) -> Vec<u32> {
+        if max_depth == 0 {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        collect_sticky_ancestors(self.tree.root_node(), top_line, &mut lines);
+        lines.dedup();
+        lines.truncate(max_depth);
+        lines
+    }
+}
+
+fn extract_container_name_node(node: Node<'_>) -> Option<Node<'_>> {
+    node.child_by_field_name("name")
+        .or_else(|| node.child_by_field_name("declarator"))
+        .or_else(|| node.child_by_field_name("type"))
+}
+
+fn symbol_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "function_item" | "function_definition" | "function_declaration" => "fn",
+        "method_declaration" | "method_definition" => "method",
+        "struct_item" => "struct",
+        "impl_item" => "impl",
+        "enum_item" => "enum",
+        "trait_item" => "trait",
+        "class_definition" | "class_declaration" => "class",
+        "interface_declaration" => "interface",
+        "mod_item" => "mod",
+        "object_declaration" => "object",
+        "type_item" | "type_spec" => "type",
+        _ => "symbol",
+    }
+}
+
+fn collect_symbols<F>(node: Node<'_>, read_range: &F, out: &mut Vec<DocumentSymbol>)
+where
+    F: Fn(usize, usize) -> Option<String>,
+{
+    if out.len() >= 500 {
+        return;
+    }
+    if is_symbol_container(node.kind()) {
+        if let Some(name_node) = extract_container_name_node(node) {
+            if let Some(txt) = read_range(name_node.start_byte(), name_node.end_byte()) {
+                let clean = txt.split('(').next().unwrap_or(&txt).trim();
+                if !clean.is_empty() && clean.len() <= 64 {
+                    let pos = name_node.start_position();
+                    out.push(DocumentSymbol {
+                        name: clean.to_owned(),
+                        kind: symbol_kind_label(node.kind()).to_owned(),
+                        line: node.start_position().row as u32,
+                        col_utf16: pos.column as u32,
+                        end_line: node.end_position().row as u32,
+                    });
+                }
+            }
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if out.len() >= 500 {
+            break;
+        }
+        collect_symbols(child, read_range, out);
+    }
+}
+
+fn collect_sticky_ancestors(node: Node<'_>, top_line: u32, out: &mut Vec<u32>) {
+    let s_row = node.start_position().row as u32;
+    let e_row = node.end_position().row as u32;
+    if s_row < top_line && e_row > top_line && is_symbol_container(node.kind()) {
+        out.push(s_row);
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        let cs = child.start_position().row as u32;
+        let ce = child.end_position().row as u32;
+        if cs <= top_line && ce > top_line {
+            collect_sticky_ancestors(child, top_line, out);
         }
     }
 }
@@ -343,13 +489,18 @@ fn is_symbol_container(kind: &str) -> bool {
             | "function_definition"
             | "function_declaration"
             | "method_declaration"
+            | "method_definition"
             | "struct_item"
             | "impl_item"
             | "enum_item"
+            | "trait_item"
             | "class_definition"
             | "class_declaration"
+            | "interface_declaration"
             | "mod_item"
             | "object_declaration"
+            | "type_item"
+            | "type_spec"
     )
 }
 

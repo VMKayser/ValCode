@@ -82,6 +82,74 @@ class KeybindingEngineTest {
             KeyMatchResult.Matched(KeyCommand.DEBUG_STEP_OUT),
             engine.match(KeyStroke(KeyEvent.KEYCODE_F11, shift = true), 840L),
         )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.COMMAND_PALETTE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F1), 850L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.NEXT_PROBLEM),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F8), 860L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.PREV_PROBLEM),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F8, shift = true), 870L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.NEW_UNTITLED_FILE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_N, ctrl = true), 880L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.GOTO_LINE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_G, ctrl = true), 890L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.GOTO_SYMBOL),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_O, ctrl = true, shift = true), 900L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.DELETE_LINE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true, shift = true), 910L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.SELECT_LINE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_L, ctrl = true), 920L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.SELECT_ALL_OCCURRENCES),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_L, ctrl = true, shift = true), 930L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.DUPLICATE_LINE_UP),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_DPAD_UP, alt = true, shift = true), 940L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.ADD_CURSOR_BELOW),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_DPAD_DOWN, ctrl = true, alt = true), 950L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.NAVIGATE_BACK),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_DPAD_LEFT, alt = true), 960L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.TOGGLE_WORD_WRAP),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_Z, alt = true), 970L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.NEW_TERMINAL),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_GRAVE, ctrl = true, shift = true), 980L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.JUMP_TO_BRACKET),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_BACKSLASH, ctrl = true, shift = true), 990L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.INDENT_LINE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_RIGHT_BRACKET, ctrl = true), 1000L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.ZOOM_RESET),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_0, ctrl = true), 1010L),
+        )
     }
 
     @Test
@@ -94,10 +162,28 @@ class KeybindingEngineTest {
         val step2 = engine.match(KeyStroke(KeyEvent.KEYCODE_S, ctrl = true), 1400L)
         assertEquals(KeyMatchResult.Matched(KeyCommand.OPEN_SETTINGS), step2)
 
+        assertTrue(engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 1450L) is KeyMatchResult.PendingChord)
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.SAVE_ALL),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_S), 1480L),
+        )
+
         assertTrue(engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 1500L) is KeyMatchResult.PendingChord)
         assertEquals(
             KeyMatchResult.Matched(KeyCommand.SHOW_HOVER),
             engine.match(KeyStroke(KeyEvent.KEYCODE_I, ctrl = true), 1600L),
+        )
+
+        assertTrue(engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 1650L) is KeyMatchResult.PendingChord)
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.OPEN_KEYBINDINGS),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_R, ctrl = true), 1680L),
+        )
+
+        assertTrue(engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 1690L) is KeyMatchResult.PendingChord)
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.TOGGLE_ZEN_MODE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_Z), 1695L),
         )
 
         assertTrue(engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 1700L) is KeyMatchResult.PendingChord)

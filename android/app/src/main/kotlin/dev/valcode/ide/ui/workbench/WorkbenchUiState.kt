@@ -5,6 +5,7 @@ import dev.valcode.ide.bridge.CoreDapBreakpoint
 import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
+import dev.valcode.ide.bridge.CoreDocumentSymbol
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
@@ -86,6 +87,13 @@ data class TerminalTabState(
     val exitCode: Int? = null,
 )
 
+data class NavigationPoint(
+    val path: String?,
+    val docId: Long,
+    val line0Based: Int,
+    val colUtf16: Int,
+)
+
 sealed interface WorkbenchOverlay {
     data object None : WorkbenchOverlay
     data class QuickOpen(val query: String, val results: List<CoreQuickOpenMatch>) : WorkbenchOverlay
@@ -95,6 +103,12 @@ sealed interface WorkbenchOverlay {
     data class HoverCard(val markdown: String) : WorkbenchOverlay
     data class ContextMenu(val xPx: Float, val yPx: Float) : WorkbenchOverlay
     data class NewEntryDialog(val isDir: Boolean, val parentDir: String) : WorkbenchOverlay
+    data class GoToLine(val input: String = "") : WorkbenchOverlay
+    data class GoToSymbol(val query: String = "", val symbols: List<CoreDocumentSymbol> = emptyList()) : WorkbenchOverlay
+    data class KeyboardShortcuts(val query: String = "") : WorkbenchOverlay
+    data object AboutValCode : WorkbenchOverlay
+    data class RenameEntryDialog(val path: String, val currentName: String, val isDir: Boolean) : WorkbenchOverlay
+    data class ConfirmDeleteDialog(val path: String, val name: String, val isDir: Boolean) : WorkbenchOverlay
 }
 
 data class WorkbenchUiState(
@@ -153,6 +167,14 @@ data class WorkbenchUiState(
     val dapArgsInput: String = "",
     val debugConsoleInput: String = "",
     val effectiveInputMode: InputMode = InputMode.DESKTOP,
+    val activeTopMenu: TopMenuCategory? = null,
+    val isZenMode: Boolean = false,
+    val preZenSidebarVisible: Boolean = true,
+    val preZenPanelVisible: Boolean = false,
+    val navBackStack: List<NavigationPoint> = emptyList(),
+    val navForwardStack: List<NavigationPoint> = emptyList(),
+    val closedTabPaths: List<String> = emptyList(),
+    val untitledSeq: Int = 1,
     val primaryPane: EditorPaneState = EditorPaneState(paneId = 1),
     val secondaryPane: EditorPaneState? = null,
     val focusedPaneId: Int = 1,
@@ -266,6 +288,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     fun closeTab(state: WorkbenchUiState, paneId: Int, docId: Long): WorkbenchUiState {
         val pane = paneById(state, paneId) ?: return state
+        val closingTab = pane.tabs.find { it.docId == docId }
         val remaining = pane.tabs.filterNot { it.docId == docId }
         val nextActive = if (pane.activeDocId == docId) {
             remaining.lastOrNull()?.docId
@@ -280,10 +303,16 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             coreClient.closeDocument(docId)
         }
 
-        return if (paneId == 2 && remaining.isEmpty()) {
-            state.copy(secondaryPane = null, focusedPaneId = 1)
+        val updatedClosed = if (closingTab?.path != null) {
+            (state.closedTabPaths.filterNot { it == closingTab.path } + closingTab.path).takeLast(20)
         } else {
-            updatePane(state, updatedPane)
+            state.closedTabPaths
+        }
+
+        return if (paneId == 2 && remaining.isEmpty()) {
+            state.copy(secondaryPane = null, focusedPaneId = 1, closedTabPaths = updatedClosed)
+        } else {
+            updatePane(state, updatedPane).copy(closedTabPaths = updatedClosed)
         }
     }
 
@@ -331,15 +360,29 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
         return when (cmd) {
             KeyCommand.SAVE -> saveActiveDocument(state)
+            KeyCommand.SAVE_ALL -> saveAllDocuments(state)
+            KeyCommand.NEW_UNTITLED_FILE -> newUntitledFile(state)
+            KeyCommand.REOPEN_CLOSED_TAB -> reopenClosedTab(state)
             KeyCommand.UNDO -> mutateDoc(state, docId, CoreEditorAction.Undo)
             KeyCommand.REDO -> mutateDoc(state, docId, CoreEditorAction.Redo)
             KeyCommand.SELECT_ALL -> mutateDoc(state, docId, CoreEditorAction.SelectAll)
+            KeyCommand.SELECT_LINE -> mutateDoc(state, docId, CoreEditorAction.SelectLine)
             KeyCommand.SELECT_NEXT_OCCURRENCE -> mutateDoc(state, docId, CoreEditorAction.SelectNextOccurrence)
+            KeyCommand.SELECT_ALL_OCCURRENCES -> mutateDoc(state, docId, CoreEditorAction.SelectAllOccurrences)
+            KeyCommand.ADD_CURSOR_ABOVE -> mutateDoc(state, docId, CoreEditorAction.AddCursorVertical(-1))
+            KeyCommand.ADD_CURSOR_BELOW -> mutateDoc(state, docId, CoreEditorAction.AddCursorVertical(1))
             KeyCommand.TOGGLE_COMMENT -> mutateDoc(state, docId, CoreEditorAction.ToggleComment(now))
             KeyCommand.MOVE_LINE_UP -> mutateDoc(state, docId, CoreEditorAction.MoveLines(-1, now))
             KeyCommand.MOVE_LINE_DOWN -> mutateDoc(state, docId, CoreEditorAction.MoveLines(1, now))
+            KeyCommand.DUPLICATE_LINE_UP -> mutateDoc(state, docId, CoreEditorAction.DuplicateLines(true, now))
+            KeyCommand.DUPLICATE_LINE_DOWN -> mutateDoc(state, docId, CoreEditorAction.DuplicateLines(false, now))
+            KeyCommand.DELETE_LINE -> mutateDoc(state, docId, CoreEditorAction.DeleteLines(now))
+            KeyCommand.INSERT_LINE_BELOW -> mutateDoc(state, docId, CoreEditorAction.InsertLineRelative(false, now))
+            KeyCommand.INSERT_LINE_ABOVE -> mutateDoc(state, docId, CoreEditorAction.InsertLineRelative(true, now))
             KeyCommand.INDENT -> mutateDoc(state, docId, CoreEditorAction.Indent(now))
+            KeyCommand.INDENT_LINE -> mutateDoc(state, docId, CoreEditorAction.IndentStrict(now))
             KeyCommand.OUTDENT -> mutateDoc(state, docId, CoreEditorAction.Outdent(now))
+            KeyCommand.JUMP_TO_BRACKET -> mutateDoc(state, docId, CoreEditorAction.JumpToMatchingBracket)
             KeyCommand.COPY -> {
                 if (docId != null) {
                     val selected = coreClient.getSelectedText(docId)
@@ -349,11 +392,10 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             }
             KeyCommand.CUT -> {
                 if (docId != null) {
-                    val selected = coreClient.getSelectedText(docId)
-                    if (selected.isNotEmpty()) {
-                        clipboardWriter(selected)
-                        mutateDoc(state, docId, CoreEditorAction.DeleteForward(now))
-                    } else state
+                    val cut = coreClient.cutSelectionOrLine(docId, now)
+                    if (cut.isNotEmpty()) clipboardWriter(cut)
+                    val meta = coreClient.getDocumentMeta(docId)
+                    syncMetaAcrossPanes(state, meta).copy(mutationTick = state.mutationTick + 1)
                 } else state
             }
             KeyCommand.PASTE -> {
@@ -366,9 +408,52 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.REPLACE -> toggleFind(state, pane.paneId, replace = true)
             KeyCommand.QUICK_OPEN -> openQuickOpen(state)
             KeyCommand.COMMAND_PALETTE -> openCommandPalette(state)
+            KeyCommand.GOTO_LINE -> if (docId != null) state.copy(overlay = WorkbenchOverlay.GoToLine("")) else state
+            KeyCommand.GOTO_SYMBOL -> openGoToSymbol(state)
+            KeyCommand.NAVIGATE_BACK -> navigateBack(state)
+            KeyCommand.NAVIGATE_FORWARD -> navigateForward(state)
+            KeyCommand.NEXT_PROBLEM -> jumpToProblem(state, forward = true)
+            KeyCommand.PREV_PROBLEM -> jumpToProblem(state, forward = false)
             KeyCommand.TOGGLE_SIDEBAR -> toggleSidebar(state)
+            KeyCommand.SHOW_EXPLORER -> state.copy(
+                activeActivity = ActivitySection.EXPLORER,
+                isSidebarVisible = true,
+                overlay = WorkbenchOverlay.None,
+            )
+            KeyCommand.SHOW_SOURCE_CONTROL -> state.copy(
+                activeActivity = ActivitySection.SOURCE_CONTROL,
+                isSidebarVisible = true,
+                overlay = WorkbenchOverlay.None,
+            )
+            KeyCommand.SHOW_RUN_DEBUG -> state.copy(
+                activeActivity = ActivitySection.RUN_DEBUG,
+                isSidebarVisible = true,
+                overlay = WorkbenchOverlay.None,
+            )
+            KeyCommand.SHOW_EXTENSIONS -> state.copy(
+                activeActivity = ActivitySection.LANGUAGES,
+                isSidebarVisible = true,
+                overlay = WorkbenchOverlay.None,
+            )
             KeyCommand.TOGGLE_PANEL -> togglePanel(state)
+            KeyCommand.SHOW_PROBLEMS -> state.copy(
+                activePanelTab = BottomPanelTab.PROBLEMS,
+                isPanelVisible = true,
+                overlay = WorkbenchOverlay.None,
+            )
+            KeyCommand.SHOW_DEBUG_CONSOLE -> state.copy(
+                activePanelTab = BottomPanelTab.DEBUG_CONSOLE,
+                isPanelVisible = true,
+                overlay = WorkbenchOverlay.None,
+            )
+            KeyCommand.NEW_TERMINAL -> state.copy(
+                activePanelTab = BottomPanelTab.TERMINAL,
+                isPanelVisible = true,
+                overlay = WorkbenchOverlay.None,
+            )
             KeyCommand.SPLIT_EDITOR -> toggleSplitEditor(state)
+            KeyCommand.TOGGLE_ZEN_MODE -> toggleZenMode(state)
+            KeyCommand.TOGGLE_WORD_WRAP -> toggleWordWrap(state)
             KeyCommand.CLOSE_TAB -> if (docId != null) closeTab(state, pane.paneId, docId) else state
             KeyCommand.NEXT_TAB -> {
                 if (pane.tabs.size <= 1 || docId == null) state
@@ -380,7 +465,10 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             }
             KeyCommand.ZOOM_IN -> adjustFontSize(state, 1)
             KeyCommand.ZOOM_OUT -> adjustFontSize(state, -1)
+            KeyCommand.ZOOM_RESET -> resetFontSize(state)
             KeyCommand.OPEN_SETTINGS -> openSettingsFile(state)
+            KeyCommand.OPEN_KEYBINDINGS -> state.copy(overlay = WorkbenchOverlay.KeyboardShortcuts(""))
+            KeyCommand.OPEN_ABOUT -> state.copy(overlay = WorkbenchOverlay.AboutValCode)
             KeyCommand.OPEN_THEME_PICKER -> state.copy(
                 activeActivity = ActivitySection.LANGUAGES,
                 isSidebarVisible = true,
@@ -576,6 +664,254 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         val next = state.settings.copy(fontSize = nextSize)
         coreClient.updateSettings(next)
         return state.copy(settings = next)
+    }
+
+    fun toggleStickyScroll(state: WorkbenchUiState): WorkbenchUiState {
+        val next = state.settings.copy(stickyScrollEnabled = !state.settings.stickyScrollEnabled)
+        coreClient.updateSettings(next)
+        return state.copy(
+            settings = next,
+            mutationTick = state.mutationTick + 1,
+            statusMessage = "Sticky Scroll: ${if (next.stickyScrollEnabled) "activado" else "oculto"}",
+        )
+    }
+
+    fun toggleWordWrap(state: WorkbenchUiState): WorkbenchUiState {
+        val wrapped = if (state.settings.wordWrap == "on") "off" else "on"
+        val next = state.settings.copy(wordWrap = wrapped)
+        coreClient.updateSettings(next)
+        return state.copy(
+            settings = next,
+            statusMessage = "Ajuste de línea: ${if (wrapped == "on") "on" else "off"}",
+        )
+    }
+
+    fun toggleAutoSave(state: WorkbenchUiState): WorkbenchUiState {
+        val mode = if (state.settings.autoSave == "afterDelay") "off" else "afterDelay"
+        val next = state.settings.copy(autoSave = mode)
+        coreClient.updateSettings(next)
+        return state.copy(
+            settings = next,
+            statusMessage = "Auto-guardado: ${if (mode == "afterDelay") "tras pausa" else "manual"}",
+        )
+    }
+
+    fun resetFontSize(state: WorkbenchUiState): WorkbenchUiState {
+        val next = state.settings.copy(fontSize = 14)
+        coreClient.updateSettings(next)
+        return state.copy(settings = next, statusMessage = "Zoom restablecido (14sp)")
+    }
+
+    fun setTopMenu(state: WorkbenchUiState, category: TopMenuCategory?): WorkbenchUiState =
+        state.copy(activeTopMenu = category)
+
+    fun newUntitledFile(state: WorkbenchUiState): WorkbenchUiState {
+        val seq = state.untitledSeq
+        val name = "Untitled-$seq"
+        val meta = runCatching { coreClient.openScratch(name, "", null) }.getOrElse { err ->
+            return state.copy(statusMessage = "Error creando archivo: ${err.message}")
+        }
+        val updatedPane = attachMetaToPane(state.focusedPane(), meta)
+        return updatePane(recordNavigation(state), updatedPane).copy(
+            untitledSeq = seq + 1,
+            overlay = WorkbenchOverlay.None,
+            activeTopMenu = null,
+            cursorLine = 1,
+            cursorCol = 1,
+            statusMessage = "Creado $name",
+        )
+    }
+
+    fun saveAllDocuments(state: WorkbenchUiState): WorkbenchUiState {
+        val allDirtyWithPaths = (state.primaryPane.tabs + state.secondaryPane?.tabs.orEmpty())
+            .distinctBy { it.docId }
+            .filter { it.isDirty && it.path != null }
+        if (allDirtyWithPaths.isEmpty()) {
+            return state.copy(statusMessage = "Todos los archivos con ruta ya están guardados")
+        }
+        var current = state
+        var savedCount = 0
+        for (tab in allDirtyWithPaths) {
+            runCatching { coreClient.saveDocument(tab.docId) }.onSuccess { meta ->
+                current = syncMetaAcrossPanes(current, meta)
+                savedCount++
+            }
+        }
+        return current.copy(statusMessage = "Guardado(s) $savedCount archivo(s)")
+    }
+
+    fun reopenClosedTab(state: WorkbenchUiState): WorkbenchUiState {
+        val lastPath = state.closedTabPaths.lastOrNull()
+            ?: return state.copy(statusMessage = "No hay pestañas cerradas recientes")
+        val trimmed = state.closedTabPaths.dropLast(1)
+        return openFile(state.copy(closedTabPaths = trimmed), lastPath)
+    }
+
+    fun toggleZenMode(state: WorkbenchUiState): WorkbenchUiState {
+        return if (!state.isZenMode) {
+            state.copy(
+                isZenMode = true,
+                preZenSidebarVisible = state.isSidebarVisible,
+                preZenPanelVisible = state.isPanelVisible,
+                isSidebarVisible = false,
+                isPanelVisible = false,
+                activeTopMenu = null,
+                overlay = WorkbenchOverlay.None,
+                statusMessage = "Modo Zen activado (Ctrl+K Z para salir)",
+            )
+        } else {
+            state.copy(
+                isZenMode = false,
+                isSidebarVisible = state.preZenSidebarVisible,
+                isPanelVisible = state.preZenPanelVisible,
+                activeTopMenu = null,
+                statusMessage = null,
+            )
+        }
+    }
+
+    fun recordNavigation(state: WorkbenchUiState): WorkbenchUiState {
+        val tab = state.activeTab() ?: return state
+        val pt = NavigationPoint(
+            path = tab.path,
+            docId = tab.docId,
+            line0Based = (state.cursorLine - 1).coerceAtLeast(0),
+            colUtf16 = (state.cursorCol - 1).coerceAtLeast(0),
+        )
+        if (state.navBackStack.lastOrNull() == pt) return state
+        return state.copy(
+            navBackStack = (state.navBackStack + pt).takeLast(50),
+            navForwardStack = emptyList(),
+        )
+    }
+
+    fun navigateBack(state: WorkbenchUiState): WorkbenchUiState {
+        val target = state.navBackStack.lastOrNull() ?: return state
+        val remainingBack = state.navBackStack.dropLast(1)
+        val curPt = state.activeTab()?.let { tab ->
+            NavigationPoint(
+                path = tab.path,
+                docId = tab.docId,
+                line0Based = (state.cursorLine - 1).coerceAtLeast(0),
+                colUtf16 = (state.cursorCol - 1).coerceAtLeast(0),
+            )
+        }
+        val nextFwd = if (curPt != null) (state.navForwardStack + curPt).takeLast(50) else state.navForwardStack
+        val base = state.copy(navBackStack = remainingBack, navForwardStack = nextFwd)
+        return jumpToNavPoint(base, target)
+    }
+
+    fun navigateForward(state: WorkbenchUiState): WorkbenchUiState {
+        val target = state.navForwardStack.lastOrNull() ?: return state
+        val remainingFwd = state.navForwardStack.dropLast(1)
+        val curPt = state.activeTab()?.let { tab ->
+            NavigationPoint(
+                path = tab.path,
+                docId = tab.docId,
+                line0Based = (state.cursorLine - 1).coerceAtLeast(0),
+                colUtf16 = (state.cursorCol - 1).coerceAtLeast(0),
+            )
+        }
+        val nextBack = if (curPt != null) (state.navBackStack + curPt).takeLast(50) else state.navBackStack
+        val base = state.copy(navBackStack = nextBack, navForwardStack = remainingFwd)
+        return jumpToNavPoint(base, target)
+    }
+
+    private fun jumpToNavPoint(state: WorkbenchUiState, pt: NavigationPoint): WorkbenchUiState {
+        return if (pt.path != null) {
+            jumpToFileLocation(state, pt.path, pt.line0Based, pt.colUtf16)
+        } else {
+            val pane = state.focusedPane()
+            if (pane.tabs.any { it.docId == pt.docId }) {
+                runCatching { coreClient.jumpToLocation(pt.docId, pt.line0Based, pt.colUtf16) }
+                selectTab(state, pane.paneId, pt.docId).copy(
+                    cursorLine = pt.line0Based + 1,
+                    cursorCol = pt.colUtf16 + 1,
+                    mutationTick = state.mutationTick + 1,
+                )
+            } else state
+        }
+    }
+
+    fun jumpToProblem(state: WorkbenchUiState, forward: Boolean): WorkbenchUiState {
+        val diags = state.diagnostics
+        if (diags.isEmpty()) {
+            return state.copy(statusMessage = "0 problemas detectados")
+        }
+        val activePath = state.activeTab()?.path
+        val curLine0 = (state.cursorLine - 1).coerceAtLeast(0)
+        val chosen = if (forward) {
+            diags.firstOrNull { it.path == activePath && it.line > curLine0 } ?: diags.first()
+        } else {
+            diags.lastOrNull { it.path == activePath && it.line < curLine0 } ?: diags.last()
+        }
+        val recorded = recordNavigation(state)
+        return jumpToFileLocation(recorded, chosen.path, chosen.line, chosen.startColUtf16)
+            .copy(statusMessage = chosen.message)
+    }
+
+    fun openGoToSymbol(state: WorkbenchUiState): WorkbenchUiState {
+        val docId = state.activeTab()?.docId ?: return state
+        val syms = runCatching { coreClient.listDocumentSymbols(docId) }.getOrDefault(emptyList())
+        return state.copy(
+            overlay = WorkbenchOverlay.GoToSymbol("", syms),
+            activeTopMenu = null,
+        )
+    }
+
+    fun renameWorkspaceEntry(
+        state: WorkbenchUiState,
+        oldPath: String,
+        newName: String,
+        isDir: Boolean,
+    ): WorkbenchUiState {
+        val clean = newName.trim().trim('/')
+        if (clean.isEmpty() || clean.contains("..") || clean.contains('/')) {
+            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Nombre inválido")
+        }
+        val parent = oldPath.substringBeforeLast('/', "")
+        val newPath = if (parent.isEmpty()) clean else "$parent/$clean"
+        if (newPath == oldPath) {
+            return state.copy(overlay = WorkbenchOverlay.None)
+        }
+        runCatching {
+            val remote = state.isTermuxWorkspace || oldPath.startsWith("/data/data/com.termux/")
+            if (remote) {
+                coreClient.termuxRenamePath(oldPath, newPath)
+            } else {
+                coreClient.renamePath(oldPath, newPath)
+            }
+        }.onFailure { err ->
+            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Error renombrando: ${err.message}")
+        }
+
+        val updatedExpanded = if (isDir) {
+            state.expandedDirs.map { dir ->
+                when {
+                    dir == oldPath -> newPath
+                    dir.startsWith("$oldPath/") -> "$newPath/${dir.removePrefix("$oldPath/")}"
+                    else -> dir
+                }
+            }.toSet()
+        } else {
+            state.expandedDirs
+        }
+
+        var next = state.copy(
+            expandedDirs = updatedExpanded,
+            fileTree = buildFileTree(state.workspaceRoot, updatedExpanded, useTermux = state.isTermuxWorkspace),
+            overlay = WorkbenchOverlay.None,
+            statusMessage = "Renombrado a $clean",
+        )
+        if (!isDir) {
+            val openMatch = (next.primaryPane.tabs + next.secondaryPane?.tabs.orEmpty())
+                .find { it.path == oldPath && !it.isDirty }
+            if (openMatch != null) {
+                next = closeTab(next, next.focusedPaneId, openMatch.docId)
+                next = openFile(next, newPath)
+            }
+        }
+        return next
     }
 
     fun openSettingsFile(state: WorkbenchUiState): WorkbenchUiState {

@@ -107,4 +107,18 @@ impl EditorSettings {
             if let Some(v) = p.input_mode { self.input_mode = v; }
         }
     }
+
+    /// Atomically persists settings as formatted VS Code `settings.json`.
+    pub fn save_to_file(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        json.push('\n');
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, json.as_bytes())?;
+        fs::rename(tmp, path)?;
+        Ok(())
+    }
 }

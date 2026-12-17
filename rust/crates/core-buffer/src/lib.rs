@@ -55,6 +55,24 @@ pub enum MoveDirection {
     PageDown(u32),
 }
 
+/// 0-based `(row, byte_col)` position matching Tree-sitter `Point` semantics.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct BufferPoint {
+    pub row: usize,
+    pub col_byte: usize,
+}
+
+/// Byte/point edit delta emitted on every rope mutation for incremental AST reparsing.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct BufferEdit {
+    pub start_byte: usize,
+    pub old_end_byte: usize,
+    pub new_end_byte: usize,
+    pub start_point: BufferPoint,
+    pub old_end_point: BufferPoint,
+    pub new_end_point: BufferPoint,
+}
+
 /// Detects the dominant line-ending style of `text`, defaulting to `Lf`.
 pub fn detect_line_ending(text: &str) -> LineEnding {
     if text.contains("\r\n") {
@@ -78,6 +96,7 @@ pub struct Document {
     find_matches: Vec<(usize, usize)>,
     folded_lines: BTreeSet<u32>,
     file_path: Option<String>,
+    pending_edits: Vec<BufferEdit>,
 }
 
 impl Document {
@@ -95,6 +114,7 @@ impl Document {
             find_matches: Vec::new(),
             folded_lines: BTreeSet::new(),
             file_path: None,
+            pending_edits: Vec::new(),
         }
     }
 
@@ -338,11 +358,8 @@ impl Document {
             }
         };
 
-        let start_char = self.rope.byte_to_char(start);
-        let end_char = self.rope.byte_to_char(end);
-        self.rope.remove(start_char..end_char);
-        self.rope.insert(start_char, text);
         let new_end = start + text.len();
+        self.replace_rope_bytes(start, end, text);
         self.composing = if text.is_empty() {
             None
         } else {
@@ -620,10 +637,7 @@ impl Document {
             running_delta += e.inserted.len() as isize - e.deleted.len() as isize;
         }
         for (post_start, ins_len, deleted) in post_edits.into_iter().rev() {
-            let start_char = self.rope.byte_to_char(post_start);
-            let end_char = self.rope.byte_to_char(post_start + ins_len);
-            self.rope.remove(start_char..end_char);
-            self.rope.insert(start_char, &deleted);
+            self.replace_rope_bytes(post_start, post_start + ins_len, &deleted);
         }
         self.selections = tx.before;
         self.version += 1;
@@ -637,10 +651,7 @@ impl Document {
             return false;
         };
         for e in tx.edits.iter().rev() {
-            let start_char = self.rope.byte_to_char(e.start_byte);
-            let end_char = self.rope.byte_to_char(e.start_byte + e.deleted.len());
-            self.rope.remove(start_char..end_char);
-            self.rope.insert(start_char, &e.inserted);
+            self.replace_rope_bytes(e.start_byte, e.start_byte + e.deleted.len(), &e.inserted);
         }
         self.selections = tx.after;
         self.version += 1;
@@ -819,10 +830,7 @@ impl Document {
         let deleted = self.slice_bytes_to_string(range_start, range_end);
 
         let before = self.selections.clone();
-        let start_char = self.rope.byte_to_char(range_start);
-        let end_char = self.rope.byte_to_char(range_end);
-        self.rope.remove(start_char..end_char);
-        self.rope.insert(start_char, &new_block);
+        self.replace_rope_bytes(range_start, range_end, &new_block);
 
         let new_primary_line = if delta < 0 {
             first.saturating_sub(1)
@@ -849,16 +857,32 @@ impl Document {
     /// Indents or outdents selected lines (or inserts spaces/tab when single empty selection).
     pub fn indent_lines(&mut self, indent: bool, tab_size: u8, insert_spaces: bool, now_ms: u64) {
         self.finish_composing_text();
+        if indent && self.selections.ranges.len() == 1 && self.selections.primary().is_empty() {
+            let indent_str = if insert_spaces {
+                " ".repeat(tab_size.max(1) as usize)
+            } else {
+                "\t".to_owned()
+            };
+            self.insert_text(&indent_str, now_ms);
+            return;
+        }
+        self.indent_lines_strict(indent, tab_size, insert_spaces, now_ms);
+    }
+
+    /// Always indents or outdents the whole covered lines (`Ctrl+]` / `Ctrl+[`).
+    pub fn indent_lines_strict(
+        &mut self,
+        indent: bool,
+        tab_size: u8,
+        insert_spaces: bool,
+        now_ms: u64,
+    ) {
+        self.finish_composing_text();
         let indent_str = if insert_spaces {
             " ".repeat(tab_size.max(1) as usize)
         } else {
             "\t".to_owned()
         };
-
-        if indent && self.selections.ranges.len() == 1 && self.selections.primary().is_empty() {
-            self.insert_text(&indent_str, now_ms);
-            return;
-        }
 
         let target_lines = self.covered_line_indices();
         let mut edits = Vec::new();
@@ -892,6 +916,294 @@ impl Document {
         if !edits.is_empty() {
             self.apply_edits_as_transaction(edits, now_ms, false);
         }
+    }
+
+    /// Drains pending rope edit deltas emitted since the last call (for incremental Tree-sitter).
+    pub fn take_pending_edits(&mut self) -> Vec<BufferEdit> {
+        std::mem::take(&mut self.pending_edits)
+    }
+
+    /// VS Code `Ctrl+Shift+K`: deletes all lines covered by active selections.
+    pub fn delete_lines(&mut self, now_ms: u64) {
+        self.finish_composing_text();
+        let blocks = self.covered_line_blocks();
+        if blocks.is_empty() {
+            return;
+        }
+        let total = self.rope.len_lines();
+        let mut edits = Vec::with_capacity(blocks.len());
+        for (first, last) in blocks {
+            let (del_start, del_end) = if total <= 1 || (first == 0 && last + 1 >= total) {
+                (0usize, self.rope.len_bytes())
+            } else if last + 1 < total {
+                (self.rope.line_to_byte(first), self.rope.line_to_byte(last + 1))
+            } else {
+                let prev_line = first - 1;
+                let prev_end =
+                    self.rope.line_to_byte(prev_line) + line_content_byte_len(self.rope.line(prev_line));
+                (prev_end, self.rope.len_bytes())
+            };
+            if del_end > del_start {
+                edits.push(TextEdit {
+                    start_byte: del_start,
+                    deleted: self.slice_bytes_to_string(del_start, del_end),
+                    inserted: String::new(),
+                });
+            }
+        }
+        if !edits.is_empty() {
+            self.apply_edits_as_transaction(edits, now_ms, false);
+        }
+    }
+
+    /// VS Code `Shift+Alt+Up` / `Shift+Alt+Down`: duplicates the selected lines above or below.
+    pub fn duplicate_lines(&mut self, up: bool, now_ms: u64) {
+        self.finish_composing_text();
+        let blocks = self.covered_line_blocks();
+        if blocks.is_empty() {
+            return;
+        }
+        let nl = self.line_ending.as_str();
+        let mut edits = Vec::with_capacity(blocks.len());
+        let mut caret_offsets_in_insert = Vec::with_capacity(blocks.len());
+        for (first, last) in blocks {
+            let block_text: String = (first..=last)
+                .map(|l| self.line_text(l).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join(nl);
+            if up {
+                let start_b = self.rope.line_to_byte(first);
+                let inserted = format!("{block_text}{nl}");
+                caret_offsets_in_insert.push(0usize);
+                edits.push(TextEdit {
+                    start_byte: start_b,
+                    deleted: String::new(),
+                    inserted,
+                });
+            } else {
+                let end_b =
+                    self.rope.line_to_byte(last) + line_content_byte_len(self.rope.line(last));
+                let inserted = format!("{nl}{block_text}");
+                caret_offsets_in_insert.push(inserted.len());
+                edits.push(TextEdit {
+                    start_byte: end_b,
+                    deleted: String::new(),
+                    inserted,
+                });
+            }
+        }
+        self.apply_edits_with_caret_offsets(edits, &caret_offsets_in_insert, now_ms, false);
+    }
+
+    /// VS Code `Ctrl+Enter` / `Ctrl+Shift+Enter`: inserts an indented blank line below or above.
+    pub fn insert_line_relative(&mut self, above: bool, now_ms: u64) {
+        self.finish_composing_text();
+        let mut lines = BTreeSet::new();
+        for sel in &self.selections.ranges {
+            let (l, _) = self.byte_to_line_col(sel.head.0);
+            lines.insert(l);
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let nl = self.line_ending.as_str();
+        let mut edits = Vec::with_capacity(lines.len());
+        let mut caret_offsets = Vec::with_capacity(lines.len());
+        for line_idx in lines {
+            let line_str = self.line_text(line_idx).unwrap_or_default();
+            let indent: String = line_str
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
+            if above {
+                let start_b = self.rope.line_to_byte(line_idx);
+                let inserted = format!("{indent}{nl}");
+                caret_offsets.push(indent.len());
+                edits.push(TextEdit {
+                    start_byte: start_b,
+                    deleted: String::new(),
+                    inserted,
+                });
+            } else {
+                let end_b = self.rope.line_to_byte(line_idx)
+                    + line_content_byte_len(self.rope.line(line_idx));
+                let inserted = format!("{nl}{indent}");
+                caret_offsets.push(inserted.len());
+                edits.push(TextEdit {
+                    start_byte: end_b,
+                    deleted: String::new(),
+                    inserted,
+                });
+            }
+        }
+        self.apply_edits_with_caret_offsets(edits, &caret_offsets, now_ms, false);
+    }
+
+    /// VS Code `Ctrl+X`: cuts active selections, or the full line(s) when selection is empty.
+    pub fn cut_or_delete_lines(&mut self, now_ms: u64) -> String {
+        self.finish_composing_text();
+        if self.selections.ranges.iter().any(|s| !s.is_empty()) {
+            let copied = self.selected_text();
+            let edits: Vec<TextEdit> = self
+                .selections
+                .ranges
+                .iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| TextEdit {
+                    start_byte: s.start(),
+                    deleted: self.slice_bytes_to_string(s.start(), s.end()),
+                    inserted: String::new(),
+                })
+                .collect();
+            self.apply_edits_as_transaction(edits, now_ms, false);
+            return copied;
+        }
+        let lines = self.covered_line_indices();
+        if lines.is_empty() {
+            return String::new();
+        }
+        let nl = self.line_ending.as_str();
+        let mut copied = lines
+            .iter()
+            .map(|&l| self.line_text(l).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join(nl);
+        copied.push_str(nl);
+        self.delete_lines(now_ms);
+        copied
+    }
+
+    /// VS Code `Ctrl+L`: selects the current line, or extends to the next line on repeat.
+    pub fn select_current_line(&mut self) {
+        self.finish_composing_text();
+        let total = self.rope.len_lines().max(1);
+        let next_line_end = |line_idx: usize| -> usize {
+            if line_idx + 1 < total {
+                self.rope.line_to_byte(line_idx + 1)
+            } else {
+                self.rope.len_bytes()
+            }
+        };
+        let primary = self.selections.primary();
+        let (start_l, _) = self.byte_to_line_col(primary.start());
+        let line_start = self.rope.line_to_byte(start_l);
+        let target_end = if !primary.is_empty() && primary.start() == line_start {
+            let (end_l, end_b) = self.byte_to_line_col(primary.end());
+            if end_b == 0 && end_l > start_l {
+                next_line_end(end_l.min(total - 1))
+            } else {
+                let candidate = next_line_end(end_l);
+                if candidate == primary.end() && end_l + 1 < total {
+                    next_line_end(end_l + 1)
+                } else {
+                    candidate
+                }
+            }
+        } else {
+            let (end_l, _) = self.byte_to_line_col(primary.end());
+            next_line_end(end_l)
+        };
+        self.selections = SelectionSet::single_range(line_start, target_end);
+        self.version += 1;
+    }
+
+    /// VS Code `Ctrl+Shift+L`: selects all occurrences of the current selection or word under cursor.
+    pub fn select_all_occurrences(&mut self) {
+        self.finish_composing_text();
+        let primary = self.selections.primary();
+        if primary.is_empty() {
+            let (line_idx, byte_in_line) = self.byte_to_line_col(primary.head.0);
+            let line_start = self.rope.line_to_byte(line_idx);
+            let line_str = self.line_text(line_idx).unwrap_or_default();
+            let (ws, we) = word_bounds_at(&line_str, byte_in_line);
+            if ws >= we {
+                return;
+            }
+            self.selections.ranges[self.selections.primary_index] =
+                Selection::new(line_start + ws, line_start + we);
+        }
+
+        let current_primary = self.selections.primary();
+        let needle = self.slice_bytes_to_string(current_primary.start(), current_primary.end());
+        if needle.is_empty() {
+            return;
+        }
+        let haystack = self.rope.to_string();
+        let mut ranges = Vec::new();
+        let mut prim_idx = 0usize;
+        let mut search_from = 0usize;
+        while let Some(rel) = haystack[search_from..].find(&needle) {
+            let abs_s = search_from + rel;
+            let abs_e = abs_s + needle.len();
+            if abs_s == current_primary.start() && abs_e == current_primary.end() {
+                prim_idx = ranges.len();
+            }
+            ranges.push(Selection::new(abs_s, abs_e));
+            search_from = abs_e.max(abs_s + 1);
+            if ranges.len() >= 256 {
+                break;
+            }
+        }
+        if !ranges.is_empty() {
+            self.selections = SelectionSet {
+                ranges,
+                primary_index: prim_idx,
+            };
+            self.selections.normalize();
+            self.version += 1;
+        }
+    }
+
+    /// VS Code `Ctrl+Alt+Up` / `Ctrl+Alt+Down`: adds an extra cursor above or below.
+    pub fn add_cursor_vertical(&mut self, delta: i32) {
+        if delta == 0 {
+            return;
+        }
+        self.finish_composing_text();
+        let total = self.rope.len_lines();
+        let source = if delta < 0 {
+            self.selections.ranges.first().copied()
+        } else {
+            self.selections.ranges.last().copied()
+        };
+        let Some(sel) = source else { return };
+        let (line_idx, byte_in_line) = self.byte_to_line_col(sel.head.0);
+        if (delta < 0 && line_idx == 0) || (delta > 0 && line_idx + 1 >= total) {
+            return;
+        }
+        let target_line = if delta < 0 { line_idx - 1 } else { line_idx + 1 };
+        let vis = sel.desired_visual_col.unwrap_or_else(|| {
+            let l = self.rope.line(line_idx);
+            let utf16 = Utf16Col(l.char_to_utf16_cu(l.byte_to_char(byte_in_line)) as u32);
+            line_utf16_to_visual_col(l, utf16, 4).map(|v| v.0).unwrap_or(utf16.0)
+        });
+        let target_byte = self.resolve_visual_col_byte(target_line, vis, 4);
+        self.selections.ranges.push(Selection {
+            anchor: ByteOffset(target_byte),
+            head: ByteOffset(target_byte),
+            desired_visual_col: Some(vis),
+        });
+        self.selections.primary_index = self.selections.ranges.len() - 1;
+        self.selections.normalize();
+        self.version += 1;
+    }
+
+    /// Finds matching `()[]{} ` pair near primary cursor as 0-based `((open_line, open_u16), (close_line, close_u16))`.
+    pub fn find_matching_bracket(&self) -> Option<((u32, u32), (u32, u32))> {
+        let (b1, b2) = self.match_bracket_bytes()?;
+        let (min_b, max_b) = if b1 <= b2 { (b1, b2) } else { (b2, b1) };
+        Some((self.byte_to_line_col_utf16(min_b), self.byte_to_line_col_utf16(max_b)))
+    }
+
+    /// VS Code `Ctrl+Shift+\`: jumps primary cursor to matching bracket partner.
+    pub fn jump_to_matching_bracket(&mut self) -> bool {
+        self.finish_composing_text();
+        let Some((_cur_b, partner_b)) = self.match_bracket_bytes() else {
+            return false;
+        };
+        self.selections = SelectionSet::single(partner_b);
+        self.version += 1;
+        true
     }
 
     /// Handles mouse/pointer clicks (single, double=word, triple=line, Shift=extend, Alt=multi-cursor).
@@ -1138,6 +1450,91 @@ impl Document {
         lines.into_iter().collect()
     }
 
+    fn covered_line_blocks(&self) -> Vec<(usize, usize)> {
+        let lines = self.covered_line_indices();
+        let mut blocks: Vec<(usize, usize)> = Vec::new();
+        for l in lines {
+            if let Some(last_block) = blocks.last_mut() {
+                if l == last_block.1 + 1 {
+                    last_block.1 = l;
+                    continue;
+                }
+            }
+            blocks.push((l, l));
+        }
+        blocks
+    }
+
+    fn byte_to_line_col_utf16(&self, abs_byte: usize) -> (u32, u32) {
+        let (line_idx, col_b) = self.byte_to_line_col(abs_byte);
+        let slice = self.rope.line(line_idx);
+        let u16_col = encoding::line_byte_to_utf16(slice, col_b).map(|u| u.0).unwrap_or(0);
+        (line_idx as u32, u16_col)
+    }
+
+    fn match_bracket_bytes(&self) -> Option<(usize, usize)> {
+        const MAX_SCAN_BYTES: usize = 32 * 1024;
+        let len = self.rope.len_bytes();
+        if len == 0 {
+            return None;
+        }
+        let head = self.selections.primary().head.0.min(len);
+        let byte_at = |idx: usize| -> Option<u8> {
+            if idx >= len {
+                return None;
+            }
+            self.rope.byte_slice(idx..idx + 1).bytes().next()
+        };
+        let is_bracket = |b: u8| matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}');
+        let origin = if byte_at(head).map(is_bracket).unwrap_or(false) {
+            head
+        } else if head > 0 && byte_at(head - 1).map(is_bracket).unwrap_or(false) {
+            head - 1
+        } else {
+            return None;
+        };
+        let ch = byte_at(origin)?;
+        let (open_ch, close_ch, forward) = match ch {
+            b'(' => (b'(', b')', true),
+            b'[' => (b'[', b']', true),
+            b'{' => (b'{', b'}', true),
+            b')' => (b'(', b')', false),
+            b']' => (b'[', b']', false),
+            b'}' => (b'{', b'}', false),
+            _ => return None,
+        };
+
+        let mut depth = 1i32;
+        if forward {
+            for (rel, b) in self.rope.bytes_at(origin + 1).take(MAX_SCAN_BYTES).enumerate() {
+                if b == open_ch {
+                    depth += 1;
+                } else if b == close_ch {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((origin, origin + 1 + rel));
+                    }
+                }
+            }
+        } else {
+            let mut bytes = self.rope.bytes_at(origin);
+            let mut walked = 0usize;
+            while walked < MAX_SCAN_BYTES {
+                let Some(b) = bytes.prev() else { break };
+                walked += 1;
+                if b == close_ch {
+                    depth += 1;
+                } else if b == open_ch {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((origin, origin - walked));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn slice_bytes_to_string(&self, start_byte: usize, end_byte: usize) -> String {
         let s = start_byte.min(self.rope.len_bytes());
         let e = end_byte.min(self.rope.len_bytes()).max(s);
@@ -1146,41 +1543,84 @@ impl Document {
         self.rope.slice(sc..ec).to_string()
     }
 
+    fn replace_rope_bytes(&mut self, start_byte: usize, end_byte: usize, inserted: &str) {
+        let s = start_byte.min(self.rope.len_bytes());
+        let e = end_byte.min(self.rope.len_bytes()).max(s);
+        let start_point = byte_to_point(&self.rope, s);
+        let old_end_point = byte_to_point(&self.rope, e);
+        let start_char = self.rope.byte_to_char(s);
+        let end_char = self.rope.byte_to_char(e);
+        if start_char < end_char {
+            self.rope.remove(start_char..end_char);
+        }
+        if !inserted.is_empty() {
+            self.rope.insert(start_char, inserted);
+        }
+        let new_end_byte = s + inserted.len();
+        let new_end_point = byte_to_point(&self.rope, new_end_byte);
+        self.pending_edits.push(BufferEdit {
+            start_byte: s,
+            old_end_byte: e,
+            new_end_byte,
+            start_point,
+            old_end_point,
+            new_end_point,
+        });
+    }
+
     fn apply_edits_as_transaction(
         &mut self,
+        edits: Vec<TextEdit>,
+        timestamp_ms: u64,
+        coalescable: bool,
+    ) {
+        let offsets: Vec<usize> = edits.iter().map(|e| e.inserted.len()).collect();
+        self.apply_edits_with_caret_offsets(edits, &offsets, timestamp_ms, coalescable);
+    }
+
+    fn apply_edits_with_caret_offsets(
+        &mut self,
         mut edits: Vec<TextEdit>,
+        caret_offsets: &[usize],
         timestamp_ms: u64,
         coalescable: bool,
     ) {
         if edits.is_empty() {
             return;
         }
-        edits.sort_by_key(|e| e.start_byte);
+        let mut paired: Vec<(TextEdit, usize)> = edits
+            .drain(..)
+            .enumerate()
+            .map(|(i, e)| {
+                let off = caret_offsets.get(i).copied().unwrap_or(e.inserted.len());
+                (e, off)
+            })
+            .collect();
+        paired.sort_by_key(|(e, _)| e.start_byte);
         let before = self.selections.clone();
 
-        for e in edits.iter().rev() {
-            let start_char = self.rope.byte_to_char(e.start_byte);
-            let end_char = self.rope.byte_to_char(e.start_byte + e.deleted.len());
-            self.rope.remove(start_char..end_char);
-            self.rope.insert(start_char, &e.inserted);
+        for (e, _) in paired.iter().rev() {
+            self.replace_rope_bytes(e.start_byte, e.start_byte + e.deleted.len(), &e.inserted);
         }
 
         let mut running_delta: isize = 0;
-        let mut new_ranges = Vec::with_capacity(edits.len());
-        for e in &edits {
-            let caret = (e.start_byte as isize + running_delta + e.inserted.len() as isize) as usize;
+        let mut new_ranges = Vec::with_capacity(paired.len());
+        let mut sorted_edits = Vec::with_capacity(paired.len());
+        for (e, caret_off) in paired {
+            let caret = (e.start_byte as isize + running_delta + caret_off as isize) as usize;
             new_ranges.push(Selection::caret(caret));
             running_delta += e.inserted.len() as isize - e.deleted.len() as isize;
+            sorted_edits.push(e);
         }
         let mut after = SelectionSet {
             ranges: new_ranges,
-            primary_index: before.primary_index.min(edits.len() - 1),
+            primary_index: before.primary_index.min(sorted_edits.len() - 1),
         };
         after.normalize();
 
         self.selections = after.clone();
         self.history.push(Transaction {
-            edits,
+            edits: sorted_edits,
             before,
             after,
             timestamp_ms,
@@ -1188,6 +1628,14 @@ impl Document {
         });
         self.version += 1;
     }
+}
+
+fn byte_to_point(rope: &Rope, byte_idx: usize) -> BufferPoint {
+    let clamped = byte_idx.min(rope.len_bytes());
+    let char_idx = rope.byte_to_char(clamped);
+    let row = rope.char_to_line(char_idx);
+    let col_byte = clamped.saturating_sub(rope.line_to_byte(row));
+    BufferPoint { row, col_byte }
 }
 
 fn line_content_byte_len(line: RopeSlice<'_>) -> usize {
@@ -1328,5 +1776,84 @@ mod tests {
             "viewport slice exceeded 2.0 ms budget: {:?}",
             elapsed
         );
+    }
+
+    #[test]
+    fn phase5_vscode_editing_primitives_and_pending_edits_work() {
+        let mut doc = Document::from_str(1, "  one\n  two\nthree\n");
+        let _ = doc.take_pending_edits();
+
+        // Insert line below & above preserving indentation
+        doc.click_at(0, 3, 4, false, false, 1);
+        doc.insert_line_relative(false, 100);
+        doc.insert_text("mid", 101);
+        assert_eq!(doc.line_text(1).as_deref(), Some("  mid"));
+        assert!(!doc.take_pending_edits().is_empty());
+
+        doc.click_at(1, 3, 4, false, false, 1);
+        doc.insert_line_relative(true, 110);
+        doc.insert_text("top", 111);
+        assert_eq!(doc.line_text(1).as_deref(), Some("  top"));
+
+        // Duplicate line down / up
+        doc.click_at(0, 2, 4, false, false, 1);
+        doc.duplicate_lines(false, 120);
+        assert_eq!(doc.line_text(0).as_deref(), Some("  one"));
+        assert_eq!(doc.line_text(1).as_deref(), Some("  one"));
+
+        doc.duplicate_lines(true, 130);
+        assert_eq!(doc.line_text(2).as_deref(), Some("  one"));
+
+        // Strict indent & outdent mid-line
+        doc.click_at(0, 4, 4, false, false, 1);
+        doc.indent_lines_strict(true, 4, true, 140);
+        assert_eq!(doc.line_text(0).as_deref(), Some("      one"));
+        doc.indent_lines_strict(false, 4, true, 150);
+        assert_eq!(doc.line_text(0).as_deref(), Some("  one"));
+
+        // Delete line
+        doc.delete_lines(160);
+        assert_ne!(doc.line_count(), 0);
+        assert!(doc.undo());
+        assert_eq!(doc.line_text(0).as_deref(), Some("  one"));
+
+        // Cut whole line when selection is empty
+        doc.click_at(0, 3, 4, false, false, 1);
+        let cut = doc.cut_or_delete_lines(170);
+        assert_eq!(cut, "  one\n");
+
+        // Select current line & repeat to extend
+        let mut sel_doc = Document::from_str(2, "alpha\nbeta\ngamma");
+        sel_doc.click_at(0, 2, 4, false, false, 1);
+        sel_doc.select_current_line();
+        assert_eq!(sel_doc.selected_text(), "alpha\n");
+        sel_doc.select_current_line();
+        assert_eq!(sel_doc.selected_text(), "alpha\nbeta\n");
+
+        // Select all occurrences (Ctrl+Shift+L)
+        let mut occ_doc = Document::from_str(3, "let val = 1; val + val;");
+        occ_doc.click_at(0, 5, 4, false, false, 1);
+        occ_doc.select_all_occurrences();
+        assert_eq!(occ_doc.selections().ranges.len(), 3);
+        occ_doc.insert_text("num", 200);
+        assert_eq!(occ_doc.full_text(), "let num = 1; num + num;");
+
+        // Add cursor above/below (Ctrl+Alt+Up/Down)
+        let mut mc_doc = Document::from_str(4, "aaa\nbbb\nccc\n");
+        mc_doc.click_at(1, 1, 4, false, false, 1);
+        mc_doc.add_cursor_vertical(-1);
+        mc_doc.add_cursor_vertical(1);
+        assert_eq!(mc_doc.selections().ranges.len(), 3);
+        mc_doc.insert_text("X", 210);
+        assert_eq!(mc_doc.full_text(), "aXaa\nbXbb\ncXcc\n");
+
+        // Matching brackets (Ctrl+Shift+\)
+        let mut br_doc = Document::from_str(5, "fn f(a: [u8; 2]) { a }");
+        br_doc.click_at(0, 4, 4, false, false, 1); // on '(' at col 4
+        let pair = br_doc.find_matching_bracket().unwrap();
+        assert_eq!(pair.0, (0, 4));
+        assert_eq!(pair.1, (0, 15)); // matching ')' at col 15
+        assert!(br_doc.jump_to_matching_bracket());
+        assert_eq!(br_doc.primary_cursor_position(4).1, 15);
     }
 }
