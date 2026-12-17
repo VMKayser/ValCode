@@ -12,6 +12,7 @@ import dev.valcode.ide.rust.DapVariableDto
 import dev.valcode.ide.rust.DiagnosticSpanDto
 import dev.valcode.ide.rust.DirEntry
 import dev.valcode.ide.rust.DocumentMeta
+import dev.valcode.ide.rust.DocumentSymbolDto
 import dev.valcode.ide.rust.EditorAction
 import dev.valcode.ide.rust.EditorSettingsDto
 import dev.valcode.ide.rust.EngineInfo
@@ -25,6 +26,7 @@ import dev.valcode.ide.rust.LspDiagnosticDto
 import dev.valcode.ide.rust.LspHoverDto
 import dev.valcode.ide.rust.LspLocationDto
 import dev.valcode.ide.rust.LspServerStatusDto
+import dev.valcode.ide.rust.MatchingBracketDto
 import dev.valcode.ide.rust.MinimapRow
 import dev.valcode.ide.rust.MoveDir
 import dev.valcode.ide.rust.PtyOutputChunkDto
@@ -32,6 +34,7 @@ import dev.valcode.ide.rust.PtySessionDto
 import dev.valcode.ide.rust.QuickOpenMatch
 import dev.valcode.ide.rust.RenderedLine
 import dev.valcode.ide.rust.SelectionRect
+import dev.valcode.ide.rust.StickyLineDto
 import dev.valcode.ide.rust.StyledSpan
 import dev.valcode.ide.rust.TermuxToolCheckDto
 import dev.valcode.ide.rust.TextAroundCursor
@@ -146,6 +149,26 @@ data class CoreDiagnosticSpan(
     val severity: Int,
 )
 
+data class CoreMatchingBracket(
+    val openLine: Int,
+    val openColUtf16: Int,
+    val closeLine: Int,
+    val closeColUtf16: Int,
+)
+
+data class CoreStickyLine(
+    val lineNumber: Int,
+    val text: String,
+)
+
+data class CoreDocumentSymbol(
+    val name: String,
+    val kind: String,
+    val line: Int,
+    val colUtf16: Int,
+    val endLine: Int,
+)
+
 data class CoreViewportFrame(
     val docVersion: Long,
     val totalLines: Int,
@@ -160,6 +183,8 @@ data class CoreViewportFrame(
     val minimapRows: List<CoreMinimapRow>,
     val diagnostics: List<CoreDiagnosticSpan> = emptyList(),
     val debugActiveLine: Int? = null,
+    val matchingBracket: CoreMatchingBracket? = null,
+    val stickyLines: List<CoreStickyLine> = emptyList(),
 )
 
 data class CoreLspDiagnostic(
@@ -358,6 +383,14 @@ sealed interface CoreEditorAction {
         val activeLine: Int,
         val activeColUtf16: Int,
     ) : CoreEditorAction
+    data class DeleteLines(val timestampMs: Long) : CoreEditorAction
+    data class DuplicateLines(val up: Boolean, val timestampMs: Long) : CoreEditorAction
+    data class InsertLineRelative(val above: Boolean, val timestampMs: Long) : CoreEditorAction
+    data class IndentStrict(val timestampMs: Long) : CoreEditorAction
+    data object SelectLine : CoreEditorAction
+    data object SelectAllOccurrences : CoreEditorAction
+    data class AddCursorVertical(val delta: Int) : CoreEditorAction
+    data object JumpToMatchingBracket : CoreEditorAction
 }
 
 data class CoreDirEntry(
@@ -530,6 +563,8 @@ interface ValCodeCoreClient {
     fun closeDocument(docId: Long): Boolean
 
     fun applyAction(docId: Long, action: CoreEditorAction): Long
+    fun cutSelectionOrLine(docId: Long, timestampMs: Long): String
+    fun listDocumentSymbols(docId: Long): List<CoreDocumentSymbol>
     fun getViewportFrame(query: CoreViewportQuery): CoreViewportFrame
     fun getSelectedText(docId: Long): String
     fun getTextAroundCursor(docId: Long, maxUtf16: Int = 256): CoreTextAroundCursor
@@ -665,6 +700,12 @@ class NativeValCodeCoreClient(
 
     override fun applyAction(docId: Long, action: CoreEditorAction): Long =
         engine.applyAction(docId.toULong(), action.toRust()).toLong()
+
+    override fun cutSelectionOrLine(docId: Long, timestampMs: Long): String =
+        engine.cutSelectionOrLine(docId.toULong(), timestampMs.toULong())
+
+    override fun listDocumentSymbols(docId: Long): List<CoreDocumentSymbol> =
+        engine.listDocumentSymbols(docId.toULong()).map { it.toCore() }
 
     override fun getViewportFrame(query: CoreViewportQuery): CoreViewportFrame =
         engine.getViewportFrame(query.toRust()).toCore()
@@ -1073,6 +1114,26 @@ private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
     untracked = untracked.map { it.toCore() },
 )
 
+private fun MatchingBracketDto.toCore(): CoreMatchingBracket = CoreMatchingBracket(
+    openLine = openLine.toInt(),
+    openColUtf16 = openColUtf16.toInt(),
+    closeLine = closeLine.toInt(),
+    closeColUtf16 = closeColUtf16.toInt(),
+)
+
+private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
+    lineNumber = lineNumber.toInt(),
+    text = text,
+)
+
+private fun DocumentSymbolDto.toCore(): CoreDocumentSymbol = CoreDocumentSymbol(
+    name = name,
+    kind = kind,
+    line = line.toInt(),
+    colUtf16 = colUtf16.toInt(),
+    endLine = endLine.toInt(),
+)
+
 private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     docVersion = docVersion.toLong(),
     totalLines = totalLines.toInt(),
@@ -1087,6 +1148,8 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     minimapRows = minimapRows.map { it.toCore() },
     diagnostics = diagnostics.map { it.toCore() },
     debugActiveLine = debugActiveLine?.toInt(),
+    matchingBracket = matchingBracket?.toCore(),
+    stickyLines = stickyLines.map { it.toCore() },
 )
 
 private fun CoreMoveDir.toRust(): MoveDir = when (this) {
@@ -1136,6 +1199,14 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
         activeLine = activeLine.coerceAtLeast(0).toUInt(),
         activeColUtf16 = activeColUtf16.coerceAtLeast(0).toUInt(),
     )
+    is CoreEditorAction.DeleteLines -> EditorAction.DeleteLines(timestampMs.toULong())
+    is CoreEditorAction.DuplicateLines -> EditorAction.DuplicateLines(up, timestampMs.toULong())
+    is CoreEditorAction.InsertLineRelative -> EditorAction.InsertLineRelative(above, timestampMs.toULong())
+    is CoreEditorAction.IndentStrict -> EditorAction.IndentStrict(timestampMs.toULong())
+    CoreEditorAction.SelectLine -> EditorAction.SelectLine
+    CoreEditorAction.SelectAllOccurrences -> EditorAction.SelectAllOccurrences
+    is CoreEditorAction.AddCursorVertical -> EditorAction.AddCursorVertical(delta)
+    CoreEditorAction.JumpToMatchingBracket -> EditorAction.JumpToMatchingBracket
 }
 
 private fun DirEntry.toCore(): CoreDirEntry = CoreDirEntry(

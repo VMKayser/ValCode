@@ -82,6 +82,9 @@ class MainActivity : ComponentActivity() {
     private val lastLspSyncedVersions = mutableMapOf<Long, Long>()
 
     @Volatile
+    private var autoSaveDebounceTask: ScheduledFuture<*>? = null
+
+    @Volatile
     private var isActivityStarted = false
 
     @Volatile
@@ -279,10 +282,17 @@ class MainActivity : ComponentActivity() {
                     onChordHint = { hint -> uiState?.let { uiState = controller.setStatusMessage(it, hint) } },
                     onViewportUpdated = { docId, ver, ln, col, sym ->
                         uiState?.let { cur ->
-                            uiState = controller.onViewportUpdated(cur, docId, ver, ln, col, sym)
+                            val updated = controller.onViewportUpdated(cur, docId, ver, ln, col, sym)
+                            uiState = updated
                             if (cur.agentStatus.connected && lastLspSyncedVersions[docId] != ver) {
                                 lastLspSyncedVersions[docId] = ver
                                 scheduleDebouncedLspSync(docId)
+                            }
+                            if (updated.settings.autoSave == "afterDelay") {
+                                val tab = updated.activeTab()
+                                if (tab != null && tab.docId == docId && tab.isDirty && tab.path != null) {
+                                    scheduleAutoSave(docId)
+                                }
                             }
                         }
                     },
@@ -438,6 +448,34 @@ class MainActivity : ComponentActivity() {
                     onTouchInsertText = { txt -> injectTouchText(txt) },
                     onTouchMoveCursor = { dir -> injectTouchMoveCursor(dir) },
                     onTouchShowKeyboard = { showTouchKeyboard() },
+                    onSelectTopMenu = { cat -> uiState = controller.setTopMenu(state, cat) },
+                    onExitZenMode = { uiState = controller.toggleZenMode(state) },
+                    onNavigateBack = { navigateBackAndScroll() },
+                    onNavigateForward = { navigateForwardAndScroll() },
+                    onOpenGoToLine = {
+                        if (state.activeTab() != null) {
+                            uiState = controller.setOverlay(state, WorkbenchOverlay.GoToLine(""))
+                        }
+                    },
+                    onGoToLine = { ln1, col1 -> jumpToLineInActive(ln1, col1) },
+                    onGoToSymbolJump = { ln0, colU16 -> jumpToLineInActive(ln0 + 1, colU16 + 1) },
+                    onOpenRenameDialog = { path, name, isDir ->
+                        uiState = controller.setOverlay(state, WorkbenchOverlay.RenameEntryDialog(path, name, isDir))
+                    },
+                    onRenameEntry = { oldPath, newName, isDir -> renameEntryPossiblyRemote(oldPath, newName, isDir) },
+                    onOpenDeleteDialog = { path, name, isDir ->
+                        uiState = controller.setOverlay(state, WorkbenchOverlay.ConfirmDeleteDialog(path, name, isDir))
+                    },
+                    onDeleteEntry = { path, isDir -> deleteEntryPossiblyRemote(path, isDir) },
+                    onToggleStickyScroll = {
+                        uiState = controller.toggleStickyScroll(state)
+                        activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+                    },
+                    onToggleWordWrap = { uiState = controller.toggleWordWrap(state) },
+                    onToggleAutoSave = { uiState = controller.toggleAutoSave(state) },
+                    onOpenKeybindings = {
+                        uiState = controller.setOverlay(state, WorkbenchOverlay.KeyboardShortcuts(""))
+                    },
                 )
             }
         }
@@ -477,12 +515,14 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        // Rule R-05: pause cursor blink, PTY polling, DAP polling, LSP debounce & evict idle LSP servers cleanly
+        // Rule R-05: pause cursor blink, PTY polling, DAP polling, LSP/auto-save debounce & evict idle LSP servers cleanly
         isActivityStarted = false
         cancelPtyPoll()
         cancelDapPoll()
         lspSyncDebounceTask?.cancel(false)
         lspSyncDebounceTask = null
+        autoSaveDebounceTask?.cancel(false)
+        autoSaveDebounceTask = null
         activeSurfaces.values.forEach { it.pauseTimers() }
         termuxRpcExecutor.execute {
             runCatching { coreClient.lspEvictIdle(300L) }
@@ -494,6 +534,7 @@ class MainActivity : ComponentActivity() {
         cancelPtyPoll()
         cancelDapPoll()
         lspSyncDebounceTask?.cancel(false)
+        autoSaveDebounceTask?.cancel(false)
         termuxRpcExecutor.shutdownNow()
         marketplaceExecutor.shutdownNow()
         ptyPollerExecutor.shutdownNow()
@@ -502,12 +543,21 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
-            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && uiState?.overlay != WorkbenchOverlay.None) {
-                uiState?.let { uiState = controller.setOverlay(it, WorkbenchOverlay.None) }
-                return true
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                val cur = uiState
+                if (cur?.activeTopMenu != null) {
+                    uiState = controller.setTopMenu(cur, null)
+                    return true
+                }
+                if (cur != null && cur.overlay != WorkbenchOverlay.None) {
+                    uiState = controller.setOverlay(cur, WorkbenchOverlay.None)
+                    return true
+                }
             }
             // Intercept global workbench shortcuts when editor surface doesn't already own focus
-            val isDebugOrNavFunctionKey = event.keyCode in KeyEvent.KEYCODE_F5..KeyEvent.KEYCODE_F12
+            val isDebugOrNavFunctionKey =
+                event.keyCode == KeyEvent.KEYCODE_F1 ||
+                    event.keyCode in KeyEvent.KEYCODE_F5..KeyEvent.KEYCODE_F12
             if (currentFocus !is EditorSurfaceView && (event.isCtrlPressed || event.isAltPressed || isDebugOrNavFunctionKey)) {
                 val stroke = KeyStroke(
                     keyCode = event.keyCode,
@@ -520,6 +570,7 @@ class MainActivity : ComponentActivity() {
                     is KeyMatchResult.Matched -> {
                         if (isTerminalFocused &&
                             res.command != KeyCommand.TOGGLE_PANEL &&
+                            res.command != KeyCommand.NEW_TERMINAL &&
                             res.command != KeyCommand.COMMAND_PALETTE
                         ) {
                             return super.dispatchKeyEvent(event)
@@ -752,7 +803,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openFilePossiblyRemote(path: String) {
-        val st = uiState ?: return
+        val raw = uiState ?: return
+        val st = if (raw.activeTab()?.path != path) controller.recordNavigation(raw) else raw
         val useTermux = st.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")
         if (!useTermux) {
             val next = controller.openFile(st, path)
@@ -945,7 +997,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun jumpToLocationAsync(path: String, line0Based: Int, colUtf16: Int) {
-        val st = uiState ?: return
+        val raw = uiState ?: return
+        val st = controller.recordNavigation(raw)
         val isRemote = st.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")
         val alreadyOpen = st.activeTab()?.path == path
         if (!isRemote || alreadyOpen) {
@@ -1171,30 +1224,75 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dispatchCommand(cmd: KeyCommand) {
-        val current = uiState ?: return
+        val raw = uiState ?: return
+        val current = if (raw.activeTopMenu != null) controller.setTopMenu(raw, null) else raw
         when (cmd) {
+            KeyCommand.NEW_TERMINAL -> {
+                val opened = controller.selectPanelTab(current, BottomPanelTab.TERMINAL)
+                uiState = opened
+                if (opened.agentStatus.connected) {
+                    spawnNewTerminalTabAsync()
+                } else {
+                    connectTermuxAsync()
+                }
+                return
+            }
+            KeyCommand.NAVIGATE_BACK -> {
+                uiState = current
+                navigateBackAndScroll()
+                return
+            }
+            KeyCommand.NAVIGATE_FORWARD -> {
+                uiState = current
+                navigateForwardAndScroll()
+                return
+            }
+            KeyCommand.NEXT_PROBLEM -> {
+                val next = controller.jumpToProblem(current, forward = true)
+                uiState = next
+                activeSurfaces[next.focusedPaneId]?.let { surf ->
+                    surf.scrollToLine((next.cursorLine - 1).coerceAtLeast(0))
+                    surf.invalidateFrameFromExternalMutation()
+                }
+                return
+            }
+            KeyCommand.PREV_PROBLEM -> {
+                val next = controller.jumpToProblem(current, forward = false)
+                uiState = next
+                activeSurfaces[next.focusedPaneId]?.let { surf ->
+                    surf.scrollToLine((next.cursorLine - 1).coerceAtLeast(0))
+                    surf.invalidateFrameFromExternalMutation()
+                }
+                return
+            }
             KeyCommand.TRIGGER_COMPLETION -> {
+                uiState = current
                 triggerLspCompletionAsync()
                 return
             }
             KeyCommand.GOTO_DEFINITION -> {
+                uiState = current
                 triggerLspGotoDefinitionAsync()
                 return
             }
             KeyCommand.SHOW_HOVER -> {
+                uiState = current
                 triggerLspHoverAsync()
                 return
             }
             KeyCommand.FORMAT_DOCUMENT -> {
+                uiState = current
                 triggerLspFormatAsync()
                 return
             }
             KeyCommand.TOGGLE_BREAKPOINT -> {
+                uiState = current
                 val tab = current.activeTab() ?: return
                 toggleBreakpointAsync(tab.path ?: tab.title, (current.cursorLine - 1).coerceAtLeast(0))
                 return
             }
             KeyCommand.DEBUG_START_OR_CONTINUE -> {
+                uiState = current
                 if (current.dapSnapshot.state == "stopped") {
                     runDapActionAsync(CoreDapAction.CONTINUE)
                 } else {
@@ -1203,18 +1301,22 @@ class MainActivity : ComponentActivity() {
                 return
             }
             KeyCommand.DEBUG_STOP -> {
+                uiState = current
                 runDapActionAsync(CoreDapAction.STOP)
                 return
             }
             KeyCommand.DEBUG_STEP_OVER -> {
+                uiState = current
                 runDapActionAsync(CoreDapAction.STEP_OVER)
                 return
             }
             KeyCommand.DEBUG_STEP_INTO -> {
+                uiState = current
                 runDapActionAsync(CoreDapAction.STEP_IN)
                 return
             }
             KeyCommand.DEBUG_STEP_OUT -> {
+                uiState = current
                 runDapActionAsync(CoreDapAction.STEP_OUT)
                 return
             }
@@ -1233,10 +1335,135 @@ class MainActivity : ComponentActivity() {
         )
         uiState = next
         activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-        if (cmd == KeyCommand.SAVE) {
+        if (cmd == KeyCommand.SAVE || cmd == KeyCommand.SAVE_ALL) {
             refreshGitStatusAsync()
             next.activeTab()?.docId?.let { syncDocLspSoon(it) }
+        } else if (cmd == KeyCommand.JUMP_TO_BRACKET) {
+            val docId = next.activeTab()?.docId
+            if (docId != null) {
+                val frame = runCatching {
+                    coreClient.getViewportFrame(
+                        dev.valcode.ide.bridge.CoreViewportQuery(docId, 0, 1, 0, 1, false),
+                    )
+                }.getOrNull()
+                if (frame != null) {
+                    activeSurfaces[next.focusedPaneId]?.scrollToLine(frame.primaryLine)
+                }
+            }
         }
+    }
+
+    private fun jumpToLineInActive(line1Based: Int, col1Based: Int) {
+        val st = uiState ?: return
+        val tab = st.activeTab() ?: return
+        val recorded = controller.recordNavigation(st)
+        val line0 = (line1Based - 1).coerceAtLeast(0)
+        val col0 = (col1Based - 1).coerceAtLeast(0)
+        runCatching { coreClient.jumpToLocation(tab.docId, line0, col0) }
+        uiState = recorded.copy(
+            cursorLine = line0 + 1,
+            cursorCol = col0 + 1,
+            overlay = WorkbenchOverlay.None,
+            mutationTick = recorded.mutationTick + 1,
+        )
+        activeSurfaces[recorded.focusedPaneId]?.let { surf ->
+            surf.scrollToLine(line0)
+            surf.invalidateFrameFromExternalMutation()
+        }
+    }
+
+    private fun navigateBackAndScroll() {
+        val st = uiState ?: return
+        val next = controller.navigateBack(st)
+        uiState = next
+        activeSurfaces[next.focusedPaneId]?.let { surf ->
+            surf.scrollToLine((next.cursorLine - 1).coerceAtLeast(0))
+            surf.invalidateFrameFromExternalMutation()
+        }
+    }
+
+    private fun navigateForwardAndScroll() {
+        val st = uiState ?: return
+        val next = controller.navigateForward(st)
+        uiState = next
+        activeSurfaces[next.focusedPaneId]?.let { surf ->
+            surf.scrollToLine((next.cursorLine - 1).coerceAtLeast(0))
+            surf.invalidateFrameFromExternalMutation()
+        }
+    }
+
+    private fun renameEntryPossiblyRemote(oldPath: String, newName: String, isDir: Boolean) {
+        val st = uiState ?: return
+        if (st.isTermuxWorkspace || oldPath.startsWith("/data/data/com.termux/")) {
+            termuxRpcExecutor.execute {
+                val updated = controller.renameWorkspaceEntry(st, oldPath, newName, isDir)
+                runOnUiThread {
+                    uiState = updated
+                    refreshGitStatusAsync()
+                }
+            }
+        } else {
+            uiState = controller.renameWorkspaceEntry(st, oldPath, newName, isDir)
+            refreshGitStatusAsync()
+        }
+    }
+
+    private fun deleteEntryPossiblyRemote(path: String, isDir: Boolean) {
+        val st = uiState ?: return
+        val dismissed = controller.setOverlay(st, WorkbenchOverlay.None)
+        if (dismissed.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")) {
+            termuxRpcExecutor.execute {
+                val updated = controller.deleteWorkspaceEntry(dismissed, path, isDir)
+                runOnUiThread {
+                    uiState = updated
+                    refreshGitStatusAsync()
+                }
+            }
+        } else {
+            uiState = controller.deleteWorkspaceEntry(dismissed, path, isDir)
+            refreshGitStatusAsync()
+        }
+    }
+
+    private fun scheduleAutoSave(docId: Long) {
+        if (!isActivityStarted) return
+        autoSaveDebounceTask?.cancel(false)
+        autoSaveDebounceTask = ptyPollerExecutor.schedule({
+            if (!isActivityStarted) return@schedule
+            val st = uiState ?: return@schedule
+            if (st.settings.autoSave != "afterDelay") return@schedule
+            val tab = st.activeTab() ?: return@schedule
+            if (tab.docId != docId || !tab.isDirty || tab.path == null) return@schedule
+            val doSave = {
+                val saved = runCatching { coreClient.saveDocument(docId) }.getOrNull()
+                if (saved != null) {
+                    runOnUiThread {
+                        uiState?.let { cur ->
+                            uiState = syncTabMetaSilently(cur, saved)
+                            refreshGitMarkersAsync()
+                        }
+                    }
+                }
+            }
+            if (st.isTermuxWorkspace || tab.path.startsWith("/data/data/com.termux/")) {
+                termuxRpcExecutor.execute { doSave() }
+            } else {
+                doSave()
+            }
+        }, 1000L, TimeUnit.MILLISECONDS)
+    }
+
+    private fun syncTabMetaSilently(
+        state: WorkbenchUiState,
+        meta: dev.valcode.ide.bridge.CoreDocumentMeta,
+    ): WorkbenchUiState {
+        fun updateList(list: List<dev.valcode.ide.ui.workbench.OpenTab>) = list.map { t ->
+            if (t.docId == meta.docId) t.copy(isDirty = meta.isDirty, version = t.version + 1) else t
+        }
+        return state.copy(
+            primaryPane = state.primaryPane.copy(tabs = updateList(state.primaryPane.tabs)),
+            secondaryPane = state.secondaryPane?.let { it.copy(tabs = updateList(it.tabs)) },
+        )
     }
 
     private fun runMarketplaceSearchAsync(query: String, category: String?) {

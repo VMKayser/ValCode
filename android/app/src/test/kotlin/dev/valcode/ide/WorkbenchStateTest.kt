@@ -7,6 +7,7 @@ import dev.valcode.ide.bridge.CoreDapBreakpoint
 import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
+import dev.valcode.ide.bridge.CoreDocumentSymbol
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
@@ -41,6 +42,7 @@ import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
 import dev.valcode.ide.ui.workbench.ExtensionsSubTab
+import dev.valcode.ide.ui.workbench.TopMenuCategory
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import org.junit.Assert.assertEquals
@@ -161,6 +163,16 @@ class WorkbenchStateTest {
             docs[docId] = docs[docId]!!.copy(isDirty = true)
             return 2L
         }
+
+        override fun cutSelectionOrLine(docId: Long, timestampMs: Long): String {
+            docs[docId] = docs[docId]!!.copy(isDirty = true)
+            return "line_cut\n"
+        }
+
+        override fun listDocumentSymbols(docId: Long): List<CoreDocumentSymbol> = listOf(
+            CoreDocumentSymbol("Engine", "struct", 0, 11, 5),
+            CoreDocumentSymbol("run", "fn", 2, 7, 4),
+        )
 
         override fun getViewportFrame(query: CoreViewportQuery) = CoreViewportFrame(
             docVersion = 1L, totalLines = 10, maxLineCols = 80, primaryLine = 0, primaryVisualCol = 0,
@@ -539,5 +551,74 @@ class WorkbenchStateTest {
         )
         assertEquals("running", dapSnap.dapSnapshot.state)
         assertTrue(dapSnap.wasmPlugins.any { it.isBuiltin })
+    }
+
+    @Test
+    fun phase5_top_menu_zen_mode_navigation_history_and_shortcuts_work() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val s0 = controller.initialState("/ws", null)
+
+        // Top menu open/close
+        val menuOpen = controller.setTopMenu(s0, TopMenuCategory.FILE)
+        assertEquals(TopMenuCategory.FILE, menuOpen.activeTopMenu)
+        assertNull(controller.setTopMenu(menuOpen, null).activeTopMenu)
+
+        // New untitled file & Save All
+        val sUntitled = controller.executeKeyCommand(s0, KeyCommand.NEW_UNTITLED_FILE, { "" }, {})
+        assertEquals("Untitled-1", sUntitled.activeTab()?.title)
+        val sEditedMain = controller.openFile(controller.recordNavigation(sUntitled), "/ws/main.rs")
+        val sDirty = controller.executeKeyCommand(sEditedMain, KeyCommand.DELETE_LINE, { "" }, {})
+        assertTrue(sDirty.activeTab()!!.isDirty)
+        val sSavedAll = controller.executeKeyCommand(sDirty, KeyCommand.SAVE_ALL, { "" }, {})
+        assertFalse(sSavedAll.activeTab()!!.isDirty)
+
+        // Cut whole line copies to clipboard cleanly
+        var clip = ""
+        val sCut = controller.executeKeyCommand(sSavedAll, KeyCommand.CUT, { "" }, { clip = it })
+        assertEquals("line_cut\n", clip)
+        assertTrue(sCut.activeTab()!!.isDirty)
+
+        // Reopen closed tab
+        val sClosed = controller.closeTab(sCut, 1, sCut.activeTab()!!.docId)
+        assertTrue(sClosed.closedTabPaths.contains("/ws/main.rs"))
+        val sReopened = controller.executeKeyCommand(sClosed, KeyCommand.REOPEN_CLOSED_TAB, { "" }, {})
+        assertEquals("/ws/main.rs", sReopened.activeTab()?.path)
+
+        // Navigate back/forward
+        val sRec = controller.recordNavigation(sReopened)
+        val sPy = controller.jumpToFileLocation(sRec, "/ws/app.py", 3, 2)
+        assertEquals("/ws/app.py", sPy.activeTab()?.path)
+        val sBack = controller.navigateBack(sPy)
+        assertEquals("/ws/main.rs", sBack.activeTab()?.path)
+        val sFwd = controller.navigateForward(sBack)
+        assertEquals("/ws/app.py", sFwd.activeTab()?.path)
+
+        // Zen mode hides sidebar & panel then restores prior visibility
+        val sWithPanel = controller.selectPanelTab(sFwd, BottomPanelTab.TERMINAL)
+        assertTrue(sWithPanel.isSidebarVisible && sWithPanel.isPanelVisible)
+        val sZen = controller.toggleZenMode(sWithPanel)
+        assertTrue(sZen.isZenMode)
+        assertFalse(sZen.isSidebarVisible)
+        assertFalse(sZen.isPanelVisible)
+        val sUnzen = controller.toggleZenMode(sZen)
+        assertFalse(sUnzen.isZenMode)
+        assertTrue(sUnzen.isSidebarVisible)
+        assertTrue(sUnzen.isPanelVisible)
+
+        // Go to Symbol, Keybindings overlay, and settings toggles
+        val sSym = controller.executeKeyCommand(sUnzen, KeyCommand.GOTO_SYMBOL, { "" }, {})
+        assertTrue(sSym.overlay is WorkbenchOverlay.GoToSymbol)
+        assertEquals(2, (sSym.overlay as WorkbenchOverlay.GoToSymbol).symbols.size)
+
+        val sKeys = controller.executeKeyCommand(sSym, KeyCommand.OPEN_KEYBINDINGS, { "" }, {})
+        assertTrue(sKeys.overlay is WorkbenchOverlay.KeyboardShortcuts)
+
+        val sSticky = controller.toggleStickyScroll(sKeys)
+        assertFalse(sSticky.settings.stickyScrollEnabled)
+        val sWrap = controller.toggleWordWrap(sSticky)
+        assertEquals("on", sWrap.settings.wordWrap)
+        val sAutoSave = controller.toggleAutoSave(sWrap)
+        assertEquals("off", sAutoSave.settings.autoSave)
     }
 }
