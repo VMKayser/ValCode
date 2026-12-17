@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -173,6 +174,10 @@ fun WorkbenchShell(
     onToggleWordWrap: () -> Unit = {},
     onToggleAutoSave: () -> Unit = {},
     onOpenKeybindings: () -> Unit = {},
+    onResizeBottomPanel: (Float) -> Unit = {},
+    onToggleMaximizeBottomPanel: () -> Unit = {},
+    onCopyTerminalText: (String) -> Unit = {},
+    onReadClipboardText: () -> String = { "" },
 ) {
     val colors = ValCodeTheme.colors
     val density = LocalDensity.current.density
@@ -356,11 +361,37 @@ fun WorkbenchShell(
                     }
 
                     if (state.isPanelVisible && !state.isZenMode) {
-                        HorizontalDividerLine()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .draggable(
+                                    orientation = Orientation.Vertical,
+                                    state = rememberDraggableState { deltaPx ->
+                                        onResizeBottomPanel(deltaPx / density)
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(colors.panelBorder),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(36.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(colors.panelBorder),
+                            )
+                        }
                         BottomPanel(
                             state = state,
                             onSelectTab = onSelectPanelTab,
                             onClose = onTogglePanel,
+                            onToggleMaximize = onToggleMaximizeBottomPanel,
                             onConnectTermux = onConnectTermux,
                             onDisconnectTermux = onDisconnectTermux,
                             onRequestTermuxPermission = onRequestTermuxPermission,
@@ -376,6 +407,8 @@ fun WorkbenchShell(
                             onSendPtyInterrupt = onSendPtyInterrupt,
                             onResizePty = onResizePty,
                             onTerminalFocusChanged = onTerminalFocusChanged,
+                            onCopyTerminalText = onCopyTerminalText,
+                            onReadClipboardText = onReadClipboardText,
                             onJumpToLocation = onJumpToLocation,
                             onDebugConsoleInputChange = onDebugConsoleInputChange,
                             onRunDebugConsoleEval = onRunDebugConsoleEval,
@@ -423,6 +456,7 @@ fun WorkbenchShell(
                 onToggleMinimap = onToggleMinimap,
                 onToggleStickyScroll = onToggleStickyScroll,
                 onConnectTermux = onConnectTermux,
+                onDisconnectTermux = onDisconnectTermux,
                 onProbeTermuxTools = onProbeTermuxTools,
                 onClearTerminal = onClearTerminal,
             )
@@ -1873,6 +1907,7 @@ private fun BottomPanel(
     state: WorkbenchUiState,
     onSelectTab: (BottomPanelTab) -> Unit,
     onClose: () -> Unit,
+    onToggleMaximize: () -> Unit,
     onConnectTermux: () -> Unit,
     onDisconnectTermux: () -> Unit,
     onRequestTermuxPermission: () -> Unit,
@@ -1888,12 +1923,14 @@ private fun BottomPanel(
     onSendPtyInterrupt: () -> Unit,
     onResizePty: (Int, Int) -> Unit,
     onTerminalFocusChanged: (Boolean) -> Unit,
+    onCopyTerminalText: (String) -> Unit,
+    onReadClipboardText: () -> String,
     onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
     onDebugConsoleInputChange: (String) -> Unit,
     onRunDebugConsoleEval: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
-    val panelHeight = if (state.activePanelTab == BottomPanelTab.TERMINAL) 230.dp else 185.dp
+    val panelHeight = if (state.isBottomPanelMaximized) 520.dp else state.bottomPanelHeightDp.dp
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1942,6 +1979,22 @@ private fun BottomPanel(
             Box(
                 modifier = Modifier
                     .size(24.dp)
+                    .clickable(onClick = onToggleMaximize),
+                contentAlignment = Alignment.Center,
+            ) {
+                CodiconGlyph(
+                    glyph = Codicons.CHEVRON_DOWN,
+                    tint = colors.panelTitleInactiveFg,
+                    size = 14.sp,
+                    modifier = Modifier.graphicsLayer {
+                        rotationZ = if (state.isBottomPanelMaximized) 0f else 180f
+                    },
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
                     .clickable(onClick = onClose),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1960,6 +2013,7 @@ private fun BottomPanel(
                     snapshot = state.terminalSnapshot,
                     isConnecting = state.isConnectingAgent,
                     setupCommand = state.termuxSetupCommand,
+                    errorMessage = state.termuxErrorMessage,
                     onConnectTermux = onConnectTermux,
                     onDisconnectTermux = onDisconnectTermux,
                     onRequestPermission = onRequestTermuxPermission,
@@ -1975,6 +2029,8 @@ private fun BottomPanel(
                     onSendInterrupt = onSendPtyInterrupt,
                     onResizePty = onResizePty,
                     onTerminalFocusChanged = onTerminalFocusChanged,
+                    onCopyOutput = onCopyTerminalText,
+                    onPasteClipboard = onReadClipboardText,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

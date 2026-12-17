@@ -621,4 +621,64 @@ class WorkbenchStateTest {
         val sAutoSave = controller.toggleAutoSave(sWrap)
         assertEquals("off", sAutoSave.settings.autoSave)
     }
+
+    @Test
+    fun bottom_panel_resize_maximize_and_termux_error_lifecycle_work() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val s0 = controller.initialState("/ws", null)
+
+        // Resize clamps cleanly to [150f, 560f] and upward drag increases height
+        val sMaxed = controller.toggleMaximizeBottomPanel(s0)
+        assertTrue(sMaxed.isBottomPanelMaximized)
+        val sDraggedUp = controller.resizeBottomPanel(sMaxed, -120f)
+        assertFalse(sDraggedUp.isBottomPanelMaximized)
+        assertEquals(380f, sDraggedUp.bottomPanelHeightDp, 0.01f)
+        assertEquals(560f, controller.resizeBottomPanel(sDraggedUp, -900f).bottomPanelHeightDp, 0.01f)
+        assertEquals(150f, controller.resizeBottomPanel(sDraggedUp, 900f).bottomPanelHeightDp, 0.01f)
+
+        // Termux error lifecycle: connecting clears error -> error sets it -> connect clears it -> disconnect preserves errorReason
+        val sFail = controller.setConnectingAgent(
+            sDraggedUp,
+            connecting = false,
+            errorMessage = "allow-external-apps=true requerido",
+        )
+        assertEquals("allow-external-apps=true requerido", sFail.termuxErrorMessage)
+
+        val sConnStart = controller.setConnectingAgent(sFail, connecting = true)
+        assertNull(sConnStart.termuxErrorMessage)
+
+        val sConnErr = controller.setConnectingAgent(sConnStart, connecting = false, errorMessage = "Timeout")
+        assertEquals("Timeout", sConnErr.termuxErrorMessage)
+
+        val connected = controller.onAgentConnected(
+            sConnErr,
+            CoreAgentStatus(
+                connected = true,
+                port = 51001,
+                agentVersion = "0.1.0",
+                pid = 4242,
+                home = "/data/data/com.termux/files/home",
+                prefix = "/data/data/com.termux/files/usr",
+                shell = "/bin/bash",
+                arch = "aarch64",
+                ramMb = 8192,
+                lastRttMs = 1,
+            ),
+            ptyChannelId = 7,
+        )
+        assertNull(connected.termuxErrorMessage)
+        assertTrue(connected.agentStatus.connected)
+
+        val lost = controller.onAgentDisconnected(
+            connected,
+            reason = "HyperOS congeló Termux",
+            errorReason = "HyperOS congeló Termux",
+        )
+        assertFalse(lost.agentStatus.connected)
+        assertEquals("HyperOS congeló Termux", lost.termuxErrorMessage)
+
+        val cleanDisconnect = controller.onAgentDisconnected(connected, reason = "Apagado", errorReason = null)
+        assertNull(cleanDisconnect.termuxErrorMessage)
+    }
 }

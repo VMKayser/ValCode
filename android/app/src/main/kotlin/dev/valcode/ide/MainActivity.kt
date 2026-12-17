@@ -13,6 +13,7 @@ import android.os.Environment
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -54,6 +55,10 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
+
+    private companion object {
+        private const val TAG = "ValCode"
+    }
 
     private lateinit var coreClient: NativeValCodeCoreClient
     private lateinit var controller: WorkbenchController
@@ -192,6 +197,7 @@ class MainActivity : ComponentActivity() {
             withKeyboardMode
         }
         uiState = initial
+        Log.i(TAG, "MainActivity onCreate complete arch=${initial.engineInfo.targetArch} langs=${initial.languages.size}")
         refreshGitStatusAsync()
 
         setContent {
@@ -476,6 +482,21 @@ class MainActivity : ComponentActivity() {
                     onOpenKeybindings = {
                         uiState = controller.setOverlay(state, WorkbenchOverlay.KeyboardShortcuts(""))
                     },
+                    onResizeBottomPanel = { deltaDp ->
+                        uiState = controller.resizeBottomPanel(state, deltaDp)
+                    },
+                    onToggleMaximizeBottomPanel = {
+                        uiState = controller.toggleMaximizeBottomPanel(state)
+                    },
+                    onCopyTerminalText = { txt ->
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("ValCode Terminal", txt))
+                        uiState?.let { cur -> uiState = controller.setStatusMessage(cur, "Salida de terminal copiada") }
+                    },
+                    onReadClipboardText = {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+                    },
                 )
             }
         }
@@ -505,6 +526,23 @@ class MainActivity : ComponentActivity() {
         activeSurfaces.values.forEach { it.resumeTimersIfFocused() }
         val env = TermuxBridgeManager.inspectEnvironment(this)
         uiState?.let { uiState = controller.updateTermuxEnv(it, env) }
+        if (uiState?.agentStatus?.connected == true) {
+            termuxRpcExecutor.execute {
+                val pingRes = runCatching { coreClient.termuxPingAgent() }
+                pingRes.onSuccess { refreshedStatus ->
+                    runOnUiThread {
+                        uiState?.let { cur ->
+                            if (cur.agentStatus.connected) {
+                                uiState = cur.copy(agentStatus = refreshedStatus)
+                            }
+                        }
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "onResume ping failed: ${err.message}")
+                    handleLostAgentConnection("La sesión de valcode-agent se detuvo en segundo plano. Pulsa Conectar.")
+                }
+            }
+        }
         if (pendingSdcardSwitch && hasAllFilesPermission()) {
             pendingSdcardSwitch = false
             uiState?.let {
@@ -554,6 +592,33 @@ class MainActivity : ComponentActivity() {
                     return true
                 }
             }
+            // When terminal holds focus, pass keys straight through except 4 workbench toggle shortcuts
+            val isTerminalActive = isTerminalFocused &&
+                currentFocus !is EditorSurfaceView &&
+                uiState?.overlay == WorkbenchOverlay.None &&
+                uiState?.activeTopMenu == null
+            if (isTerminalActive) {
+                val cmdForTerminal: KeyCommand? = when {
+                    event.isCtrlPressed && !event.isShiftPressed && !event.isAltPressed &&
+                        (event.keyCode == KeyEvent.KEYCODE_J || event.keyCode == KeyEvent.KEYCODE_GRAVE) ->
+                        KeyCommand.TOGGLE_PANEL
+                    event.isCtrlPressed && event.isShiftPressed && !event.isAltPressed &&
+                        event.keyCode == KeyEvent.KEYCODE_GRAVE ->
+                        KeyCommand.NEW_TERMINAL
+                    event.isCtrlPressed && event.isShiftPressed && !event.isAltPressed &&
+                        event.keyCode == KeyEvent.KEYCODE_P ->
+                        KeyCommand.COMMAND_PALETTE
+                    !event.isCtrlPressed && !event.isShiftPressed && !event.isAltPressed &&
+                        event.keyCode == KeyEvent.KEYCODE_F1 ->
+                        KeyCommand.COMMAND_PALETTE
+                    else -> null
+                }
+                if (cmdForTerminal != null) {
+                    dispatchCommand(cmdForTerminal)
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
             // Intercept global workbench shortcuts when editor surface doesn't already own focus
             val isDebugOrNavFunctionKey =
                 event.keyCode == KeyEvent.KEYCODE_F1 ||
@@ -568,21 +633,27 @@ class MainActivity : ComponentActivity() {
                 )
                 when (val res = globalKeybindings.match(stroke, SystemClock.uptimeMillis())) {
                     is KeyMatchResult.Matched -> {
-                        if (isTerminalFocused &&
-                            res.command != KeyCommand.TOGGLE_PANEL &&
-                            res.command != KeyCommand.NEW_TERMINAL &&
-                            res.command != KeyCommand.COMMAND_PALETTE
-                        ) {
+                        val isTextFieldEditCmd = res.command in setOf(
+                            KeyCommand.COPY,
+                            KeyCommand.CUT,
+                            KeyCommand.PASTE,
+                            KeyCommand.SELECT_ALL,
+                            KeyCommand.UNDO,
+                            KeyCommand.REDO,
+                            KeyCommand.INDENT,
+                            KeyCommand.OUTDENT,
+                            KeyCommand.INSERT_LINE_BELOW,
+                            KeyCommand.INSERT_LINE_ABOVE,
+                        )
+                        if (isTextFieldEditCmd) {
                             return super.dispatchKeyEvent(event)
                         }
                         dispatchCommand(res.command)
                         return true
                     }
                     is KeyMatchResult.PendingChord -> {
-                        if (!isTerminalFocused) {
-                            uiState?.let { uiState = controller.setStatusMessage(it, res.hint) }
-                            return true
-                        }
+                        uiState?.let { uiState = controller.setStatusMessage(it, res.hint) }
+                        return true
                     }
                     KeyMatchResult.Unmatched -> Unit
                 }
@@ -594,22 +665,28 @@ class MainActivity : ComponentActivity() {
     private fun connectTermuxAsync() {
         val current = uiState ?: return
         if (current.isConnectingAgent) return
+        Log.i(TAG, "connectTermuxAsync requested cols=$lastPtyCols rows=$lastPtyRows")
         uiState = controller.setConnectingAgent(
             state = controller.selectPanelTab(current, BottomPanelTab.TERMINAL),
             connecting = true,
             statusMessage = "Lanzando valcode-agent en Termux...",
+            errorMessage = null,
         )
         val cols = lastPtyCols
         val rows = lastPtyRows
+        val preferredCwd = if (current.isTermuxWorkspace) current.workspaceRoot else null
 
         termuxRpcExecutor.execute {
             val sessionHex = runCatching { coreClient.termuxGenerateSessionHex() }.getOrElse { err ->
+                Log.e(TAG, "termuxGenerateSessionHex failed", err)
                 runOnUiThread {
                     uiState?.let { st ->
+                        val msg = "Error generando clave HMAC: ${err.message}"
                         uiState = controller.setConnectingAgent(
                             st,
                             connecting = false,
-                            statusMessage = "Error generando clave HMAC: ${err.message}",
+                            statusMessage = msg,
+                            errorMessage = msg,
                         )
                     }
                 }
@@ -620,12 +697,13 @@ class MainActivity : ComponentActivity() {
                 is AgentLaunchOutcome.Ready -> {
                     val connResult = runCatching {
                         val status = coreClient.termuxConnectAgent(launch.port, launch.sessionHex)
-                        val pty = coreClient.ptySpawnShell(status.home, cols, rows)
+                        val pty = coreClient.ptySpawnShell(preferredCwd ?: status.home, cols, rows)
                         status to pty
                     }
                     runOnUiThread {
                         val st = uiState ?: return@runOnUiThread
                         connResult.onSuccess { (status, pty) ->
+                            Log.i(TAG, "Termux connected port=${launch.port} pid=${status.pid} rtt=${status.lastRttMs}ms ch=${pty.channelId}")
                             val buf = bufferForChannel(pty.channelId)
                             buf.clear()
                             buf.resize(cols, rows)
@@ -638,15 +716,19 @@ class MainActivity : ComponentActivity() {
                             refreshGitStatusAsync()
                             st.activeTab()?.docId?.let { syncDocLspSoon(it) }
                         }.onFailure { err ->
+                            Log.e(TAG, "Handshake/PTY spawn failed port=${launch.port}", err)
+                            val msg = "Error conectando con valcode-agent (${launch.port}): ${err.message}"
                             uiState = controller.setConnectingAgent(
                                 st,
                                 connecting = false,
                                 statusMessage = "Handshake HMAC falló: ${err.message}",
+                                errorMessage = msg,
                             )
                         }
                     }
                 }
                 is AgentLaunchOutcome.NeedsSetup -> {
+                    Log.w(TAG, "connectTermuxAsync NeedsSetup: ${launch.reason}")
                     runOnUiThread {
                         uiState?.let { st ->
                             uiState = controller.setConnectingAgent(
@@ -654,17 +736,20 @@ class MainActivity : ComponentActivity() {
                                 connecting = false,
                                 setupCommand = launch.installCommand,
                                 statusMessage = launch.reason,
+                                errorMessage = launch.reason,
                             )
                         }
                     }
                 }
                 is AgentLaunchOutcome.Failed -> {
+                    Log.e(TAG, "connectTermuxAsync Failed: ${launch.reason}")
                     runOnUiThread {
                         uiState?.let { st ->
                             uiState = controller.setConnectingAgent(
                                 st,
                                 connecting = false,
                                 statusMessage = launch.reason,
+                                errorMessage = launch.reason,
                             )
                         }
                     }
@@ -674,6 +759,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun disconnectTermuxAsync() {
+        Log.i(TAG, "disconnectTermuxAsync invoked by user")
         cancelPtyPoll()
         terminalBuffers.clear()
         termuxRpcExecutor.execute {
@@ -681,7 +767,25 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 uiState?.let { st ->
                     uiState = controller.updateTerminalSnapshot(
-                        controller.onAgentDisconnected(st, "Agente Termux apagado"),
+                        controller.onAgentDisconnected(st, reason = "Agente Termux apagado", errorReason = null),
+                        emptyTerminalBuffer.snapshot(),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleLostAgentConnection(reason: String) {
+        Log.w(TAG, "Lost Termux agent connection: $reason")
+        cancelPtyPoll()
+        terminalBuffers.clear()
+        termuxRpcExecutor.execute {
+            runCatching { coreClient.termuxDisconnectAgent(shutdownRemote = false) }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                if (cur.agentStatus.connected) {
+                    uiState = controller.updateTerminalSnapshot(
+                        controller.onAgentDisconnected(cur, reason = reason, errorReason = reason),
                         emptyTerminalBuffer.snapshot(),
                     )
                 }
@@ -851,6 +955,13 @@ class MainActivity : ComponentActivity() {
         val cid = uiState?.ptyChannelId ?: return
         termuxRpcExecutor.execute {
             runCatching { coreClient.ptyWrite(cid, bytes) }
+                .onFailure { err ->
+                    Log.w(TAG, "ptyWrite(cid=$cid) failed: ${err.message}")
+                    if (!runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)) {
+                        handleLostAgentConnection("Conexión con valcode-agent perdida. Pulsa Conectar para reabrir la sesión.")
+                        return@execute
+                    }
+                }
             if (isActivityStarted) scheduleNextPtyPoll(16L)
         }
     }
@@ -859,6 +970,13 @@ class MainActivity : ComponentActivity() {
         val cid = uiState?.ptyChannelId ?: return
         termuxRpcExecutor.execute {
             runCatching { coreClient.ptySignal(cid, 2) } // SIGINT
+                .onFailure { err ->
+                    Log.w(TAG, "ptySignal(SIGINT, cid=$cid) failed: ${err.message}")
+                    if (!runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)) {
+                        handleLostAgentConnection("Conexión con valcode-agent perdida. Pulsa Conectar para reabrir la sesión.")
+                        return@execute
+                    }
+                }
             if (isActivityStarted) scheduleNextPtyPoll(16L)
         }
     }
@@ -868,6 +986,15 @@ class MainActivity : ComponentActivity() {
         lastPtyCols = cols
         lastPtyRows = rows
         terminalBuffers.values.forEach { it.resize(cols, rows) }
+        val activeCid = uiState?.ptyChannelId
+        if (activeCid != null) {
+            val snap = bufferForChannel(activeCid).snapshot()
+            uiState?.let { cur ->
+                if (cur.ptyChannelId == activeCid) {
+                    uiState = controller.updateTerminalSnapshot(cur, snap)
+                }
+            }
+        }
         val tabs = uiState?.terminalTabs.orEmpty()
         if (tabs.isEmpty()) return
         termuxRpcExecutor.execute {
@@ -904,6 +1031,16 @@ class MainActivity : ComponentActivity() {
                 }
                 if (chunk.closed) {
                     newlyClosed.add(tab.channelId to (chunk.exitCode ?: -1))
+                }
+            }
+
+            if (newlyClosed.isNotEmpty()) {
+                val agentStillConnected = runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)
+                if (!agentStillConnected) {
+                    handleLostAgentConnection(
+                        "Conexión con valcode-agent perdida (HyperOS pudo congelar Termux). Pon Termux en Batería: Sin restricciones y pulsa Conectar.",
+                    )
+                    return@schedule
                 }
             }
 
@@ -1319,6 +1456,63 @@ class MainActivity : ComponentActivity() {
                 uiState = current
                 runDapActionAsync(CoreDapAction.STEP_OUT)
                 return
+            }
+            KeyCommand.SAVE -> {
+                val tab = current.activeTab()
+                val isRemote = tab != null && (current.isTermuxWorkspace || tab.path?.startsWith("/data/data/com.termux/") == true)
+                if (isRemote && tab?.path != null) {
+                    uiState = current
+                    val docId = tab.docId
+                    termuxRpcExecutor.execute {
+                        val res = runCatching { coreClient.saveDocument(docId) }
+                        runOnUiThread {
+                            val cur = uiState ?: return@runOnUiThread
+                            res.onSuccess { meta ->
+                                uiState = syncTabMetaSilently(cur, meta).copy(statusMessage = "Guardado ${meta.title}")
+                                refreshGitStatusAsync()
+                                syncDocLspSoon(meta.docId)
+                            }.onFailure { err ->
+                                Log.w(TAG, "Remote save failed doc=$docId: ${err.message}")
+                                uiState = controller.setStatusMessage(cur, "No se pudo guardar en Termux: ${err.message}")
+                            }
+                        }
+                    }
+                    return
+                }
+            }
+            KeyCommand.SAVE_ALL -> {
+                val dirtyTabs = (current.primaryPane.tabs + current.secondaryPane?.tabs.orEmpty())
+                    .distinctBy { it.docId }
+                    .filter { it.isDirty && it.path != null }
+                val hasRemote = dirtyTabs.any { current.isTermuxWorkspace || it.path?.startsWith("/data/data/com.termux/") == true }
+                if (hasRemote) {
+                    uiState = current
+                    val docIds = dirtyTabs.map { it.docId }
+                    termuxRpcExecutor.execute {
+                        val savedMetas = mutableListOf<dev.valcode.ide.bridge.CoreDocumentMeta>()
+                        var firstErr: Throwable? = null
+                        for (id in docIds) {
+                            runCatching { coreClient.saveDocument(id) }
+                                .onSuccess { savedMetas.add(it) }
+                                .onFailure { if (firstErr == null) firstErr = it }
+                        }
+                        runOnUiThread {
+                            var cur = uiState ?: return@runOnUiThread
+                            for (m in savedMetas) {
+                                cur = syncTabMetaSilently(cur, m)
+                            }
+                            val msg = if (firstErr != null) {
+                                "Guardados ${savedMetas.size}/${docIds.size} (error: ${firstErr?.message})"
+                            } else {
+                                "Guardado(s) ${savedMetas.size} archivo(s)"
+                            }
+                            uiState = cur.copy(statusMessage = msg)
+                            refreshGitStatusAsync()
+                            cur.activeTab()?.docId?.let { syncDocLspSoon(it) }
+                        }
+                    }
+                    return
+                }
             }
             else -> Unit
         }

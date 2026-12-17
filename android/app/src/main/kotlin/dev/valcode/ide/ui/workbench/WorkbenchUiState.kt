@@ -125,6 +125,8 @@ data class WorkbenchUiState(
     val isSidebarVisible: Boolean = true,
     val sidebarWidthDp: Float = 250f,
     val isPanelVisible: Boolean = false,
+    val bottomPanelHeightDp: Float = 260f,
+    val isBottomPanelMaximized: Boolean = false,
     val activePanelTab: BottomPanelTab = BottomPanelTab.TERMINAL,
     val isTermuxWorkspace: Boolean = false,
     val agentStatus: CoreAgentStatus = CoreAgentStatus.DISCONNECTED,
@@ -137,6 +139,7 @@ data class WorkbenchUiState(
     ),
     val isConnectingAgent: Boolean = false,
     val termuxSetupCommand: String? = null,
+    val termuxErrorMessage: String? = null,
     val ptyChannelId: Int? = null,
     val ptyExitCode: Int? = null,
     val terminalTabs: List<TerminalTabState> = emptyList(),
@@ -956,6 +959,15 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun resizeSidebar(state: WorkbenchUiState, deltaDp: Float): WorkbenchUiState =
         state.copy(sidebarWidthDp = (state.sidebarWidthDp + deltaDp).coerceIn(180f, 420f))
 
+    fun resizeBottomPanel(state: WorkbenchUiState, deltaDp: Float): WorkbenchUiState =
+        state.copy(
+            bottomPanelHeightDp = (state.bottomPanelHeightDp - deltaDp).coerceIn(150f, 560f),
+            isBottomPanelMaximized = false,
+        )
+
+    fun toggleMaximizeBottomPanel(state: WorkbenchUiState): WorkbenchUiState =
+        state.copy(isBottomPanelMaximized = !state.isBottomPanelMaximized)
+
     fun selectActivity(state: WorkbenchUiState, section: ActivitySection): WorkbenchUiState {
         return if (state.activeActivity == section) {
             state.copy(isSidebarVisible = !state.isSidebarVisible)
@@ -987,10 +999,12 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         connecting: Boolean,
         setupCommand: String? = state.termuxSetupCommand,
         statusMessage: String? = state.statusMessage,
+        errorMessage: String? = if (connecting) null else state.termuxErrorMessage,
     ): WorkbenchUiState = state.copy(
         isConnectingAgent = connecting,
         termuxSetupCommand = setupCommand,
         statusMessage = statusMessage,
+        termuxErrorMessage = errorMessage,
     )
 
     fun onAgentConnected(
@@ -1007,6 +1021,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             agentStatus = status,
             isConnectingAgent = false,
             termuxSetupCommand = null,
+            termuxErrorMessage = null,
             ptyChannelId = ptyChannelId,
             ptyExitCode = null,
             terminalTabs = tabs,
@@ -1019,6 +1034,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun onAgentDisconnected(
         state: WorkbenchUiState,
         reason: String? = null,
+        errorReason: String? = null,
     ): WorkbenchUiState = state.copy(
         agentStatus = CoreAgentStatus.DISCONNECTED,
         isConnectingAgent = false,
@@ -1028,6 +1044,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         lspServers = emptyList(),
         diagnostics = emptyList(),
         statusMessage = reason ?: "Desconectado de valcode-agent",
+        termuxErrorMessage = errorReason,
     )
 
     fun setPtySession(

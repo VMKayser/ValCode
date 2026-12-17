@@ -55,13 +55,8 @@ pub fn resolve_executable(cmd: &str, path_env: Option<&str>) -> std::io::Result<
 
     for dir in std::env::split_paths(&path_str) {
         let candidate = dir.join(cmd);
-        if candidate.is_file() {
-            if let Ok(c_path) = CString::new(candidate.to_string_lossy().as_bytes()) {
-                let is_exec = unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0;
-                if is_exec {
-                    return Ok(candidate);
-                }
-            }
+        if is_executable_file(&candidate) {
+            return Ok(candidate);
         }
     }
 
@@ -69,6 +64,58 @@ pub fn resolve_executable(cmd: &str, path_env: Option<&str>) -> std::io::Result<
         std::io::ErrorKind::NotFound,
         format!("No se encontró '{cmd}' en PATH"),
     ))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(c_path) = CString::new(path.to_string_lossy().as_bytes()) else {
+        return false;
+    };
+    unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
+}
+
+pub fn resolve_default_shell() -> String {
+    if let Ok(sh) = std::env::var("SHELL") {
+        if !sh.is_empty() && is_executable_file(Path::new(&sh)) {
+            return sh;
+        }
+    }
+    for candidate in [
+        "/data/data/com.termux/files/usr/bin/bash",
+        "/data/data/com.termux/files/usr/bin/sh",
+        "/bin/bash",
+        "/bin/sh",
+        "/system/bin/sh",
+    ] {
+        if is_executable_file(Path::new(candidate)) {
+            return candidate.to_string();
+        }
+    }
+    "/bin/sh".into()
+}
+
+pub fn resolve_effective_cwd(cwd: &str) -> String {
+    if !cwd.is_empty() && Path::new(cwd).is_dir() {
+        return cwd.to_string();
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() && Path::new(&home).is_dir() {
+            return home;
+        }
+    }
+    if let Ok(tmpdir) = std::env::var("TMPDIR") {
+        if !tmpdir.is_empty() && Path::new(&tmpdir).is_dir() {
+            return tmpdir;
+        }
+    }
+    for fallback in ["/data/data/com.termux/files/home", "/tmp", "/"] {
+        if Path::new(fallback).is_dir() {
+            return fallback.to_string();
+        }
+    }
+    "/".into()
 }
 
 fn build_envp(overrides: &BTreeMap<String, String>) -> Vec<CString> {
@@ -82,6 +129,12 @@ fn build_envp(overrides: &BTreeMap<String, String>) -> Vec<CString> {
     merged
         .entry("LANG".into())
         .or_insert_with(|| "en_US.UTF-8".into());
+    if !merged.contains_key("TMPDIR") {
+        let termux_tmp = "/data/data/com.termux/files/usr/tmp";
+        if Path::new(termux_tmp).is_dir() {
+            merged.insert("TMPDIR".into(), termux_tmp.into());
+        }
+    }
     for (k, v) in overrides {
         merged.insert(k.clone(), v.clone());
     }
@@ -135,13 +188,7 @@ pub fn spawn_pty(
     cols: u16,
     rows: u16,
 ) -> std::io::Result<SpawnedPty> {
-    let default_shell = std::env::var("SHELL").unwrap_or_else(|_| {
-        if Path::new("/data/data/com.termux/files/usr/bin/bash").exists() {
-            "/data/data/com.termux/files/usr/bin/bash".into()
-        } else {
-            "/bin/sh".into()
-        }
-    });
+    let default_shell = resolve_default_shell();
 
     let requested_cmd = cmd.unwrap_or(&default_shell);
     let path_override = env.get("PATH").map(String::as_str);
@@ -165,11 +212,7 @@ pub fn spawn_pty(
     let mut c_env_ptrs: Vec<*const libc::c_char> = c_env.iter().map(|s| s.as_ptr()).collect();
     c_env_ptrs.push(std::ptr::null());
 
-    let cwd_effective = if Path::new(cwd).is_dir() {
-        cwd
-    } else {
-        "/tmp"
-    };
+    let cwd_effective = resolve_effective_cwd(cwd);
     let c_cwd = CString::new(cwd_effective).unwrap_or_else(|_| CString::new("/").unwrap());
 
     let master_raw = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };

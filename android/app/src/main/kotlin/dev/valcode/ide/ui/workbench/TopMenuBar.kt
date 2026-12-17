@@ -136,6 +136,7 @@ fun TopMenuDropdownOverlay(
     onToggleMinimap: () -> Unit,
     onToggleStickyScroll: () -> Unit,
     onConnectTermux: () -> Unit,
+    onDisconnectTermux: () -> Unit = {},
     onProbeTermuxTools: () -> Unit,
     onClearTerminal: () -> Unit,
 ) {
@@ -158,6 +159,7 @@ fun TopMenuDropdownOverlay(
             onToggleMinimap = onToggleMinimap,
             onToggleStickyScroll = onToggleStickyScroll,
             onConnectTermux = onConnectTermux,
+            onDisconnectTermux = onDisconnectTermux,
             onProbeTermuxTools = onProbeTermuxTools,
             onClearTerminal = onClearTerminal,
         )
@@ -262,6 +264,7 @@ private fun buildMenuEntries(
     onToggleMinimap: () -> Unit,
     onToggleStickyScroll: () -> Unit,
     onConnectTermux: () -> Unit,
+    onDisconnectTermux: () -> Unit,
     onProbeTermuxTools: () -> Unit,
     onClearTerminal: () -> Unit,
 ): List<TopMenuEntry> {
@@ -399,7 +402,11 @@ private fun buildMenuEntries(
             cmd("Mostrar / Ocultar terminal", "Ctrl+J", KeyCommand.TOGGLE_PANEL),
             TopMenuEntry.Action("Limpiar terminal activa", enabled = state.ptyChannelId != null, onClick = onClearTerminal),
             TopMenuEntry.Divider,
-            TopMenuEntry.Action("Conectar agente Termux ARM64", onClick = onConnectTermux),
+            if (state.agentStatus.connected) {
+                TopMenuEntry.Action("Desconectar agente Termux", onClick = onDisconnectTermux)
+            } else {
+                TopMenuEntry.Action("Conectar agente Termux ARM64", onClick = onConnectTermux)
+            },
             TopMenuEntry.Action("Detectar compiladores y LSPs en Termux", enabled = state.agentStatus.connected, onClick = onProbeTermuxTools),
         )
 
