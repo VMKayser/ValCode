@@ -40,14 +40,17 @@ Si el usuario quiere habilitar la terminal nativa, compiladores y LSPs en Termux
 
 ### 2.3 Arranque Normal sin Intervención del Usuario
 En usos posteriores, al abrir un proyecto en Termux o presionar `Ctrl+\``:
-- ValCode construye un `Intent` explícito hacia `com.termux/com.termux.app.RunCommandService` con acción `com.termux.RUN_COMMAND`:
-  - `com.termux.RUN_COMMAND_PATH`: `/data/data/com.termux/files/usr/bin/bash` (o directo `~/.local/bin/valcode-agent`)
-  - `com.termux.RUN_COMMAND_ARGUMENTS`: `["--daemon", "--stdin-auth", "--idle-timeout", "300"]`
+- ValCode elige un puerto libre de `127.0.0.1` (`ServerSocket(0)`) y construye un `Intent` explícito hacia `com.termux/com.termux.app.RunCommandService` con acción `com.termux.RUN_COMMAND`:
+  - `com.termux.RUN_COMMAND_PATH`: `/data/data/com.termux/files/usr/bin/bash`, con `-lc <script>`
   - `com.termux.RUN_COMMAND_WORKDIR`: `/data/data/com.termux/files/home`
   - `com.termux.RUN_COMMAND_BACKGROUND`: `true`
-  - `com.termux.RUN_COMMAND_STDIN`: `<session_token_hex>\n`
-  - `com.termux.RUN_COMMAND_PENDING_INTENT`: `PendingIntent` explícito (`Intent` dirigido a la clase receptora dentro de `dev.valcode.ide`, con `FLAG_MUTABLE` requerido en Android 14+ para que `RunCommandService` adjunte `EXTRA_PLUGIN_RESULT_BUNDLE`).
-- El proceso lanzador de `valcode-agent` lee el token por `stdin`, limpia el buffer de memoria, enlaza el socket `127.0.0.1:0`, realiza `setsid()` / doble detach para quedar como daemon en segundo plano, imprime en `stdout` una sola línea JSON `{"port":49152,"pid":18420,"proto":1}` y sale con código `0`. Termux entrega ese resultado únicamente al `PendingIntent` privado de ValCode en ~50–120 ms.
+  - `com.termux.RUN_COMMAND_PENDING_INTENT`: `PendingIntent` explícito hacia `TermuxResultReceiver` (`FLAG_MUTABLE` en Android 12+). Su `requestCode` parte de un valor aleatorio por proceso: Termux lo guarda hasta que el agente termina, y reusarlo tras reiniciar ValCode mezclaría resultados.
+- El script:
+  1. Si el binario instalado no coincide (SHA-256) con el que trae el APK, lo actualiza desde el servidor HTTP efímero de loopback de ValCode (o la copia en almacenamiento compartido), verifica el hash y lo reemplaza con `mv` atómico.
+  2. Ejecuta `exec valcode-agent --stdin-auth --port <P> --idle-timeout 300 <<< '<token_hex>'`. Con `exec`, bash se convierte en el agente (mismo PID que vigila Termux), y el token, que venía en los argumentos de bash, deja de estar en `/proc/<pid>/cmdline`. La here-string llega por una tubería, no por un archivo temporal.
+- **El agente NO usa `--daemon`.** Queda como tarea en segundo plano de Termux mientras vive. Eso mantiene activo el servicio en primer plano de Termux (la notificación «1 task»), y con él el proceso: un daemon desprendido dejaba a Termux sin tareas, Android/HyperOS lo marcaba como «en caché» y lo congelaba o mataba con el agente dentro (causa de las desconexiones).
+- ValCode no espera al `PendingIntent` (que llega cuando el agente **termina**): intenta conectar y autenticar en `127.0.0.1:P` cada 100–250 ms durante 15 s. Si el resultado llega antes, el agente salió pronto (falta el binario, permiso, puerto ocupado → se reintenta una vez con otro puerto).
+- `--daemon` se conserva en el binario para lanzamientos manuales.
 
 ---
 
@@ -134,6 +137,8 @@ Todas las operaciones (varios PTYs, múltiples LSPs, lectura de archivos y watch
 | `pty` | `pty.spawn` | `{ cmd?, cwd, env, cols, rows }` → `{ channel_id, pid }` | Crea PTY real (`openpty`); I/O vía `StreamData(channel_id)` |
 | `pty` | `pty.resize` | `{ channel_id, cols, rows }` | Envía `TIOCSWINSZ` al cambiar tamaño del panel |
 | `pty` | `pty.signal` | `{ channel_id, sig }` → evento `pty.exit { channel_id, code }` | Enviar `SIGINT`/`SIGTERM`/`SIGKILL` |
+| `pty` | `pty.list` | `()` → `Vec<{ channel_id, pid, exit_code?, end_seq }>` | Terminales que siguen en el agente (vivas o con salida sin entregar) |
+| `pty` | `pty.attach` | `{ channel_id, from_seq }` → `{ resumed_from_seq, gap }` | Reengancha una terminal tras reconectar y reenvía la salida desde `from_seq`; `gap = true` si parte se descartó del anillo |
 | `lsp` | `lsp.spawn` | `{ cmd, args, cwd, env }` → `{ channel_id, pid }` | Inicia servidor LSP; `stdin`/`stdout` viajan crudos en `StreamData(channel_id)` |
 | `lsp` | `lsp.kill` | `{ channel_id }` → evento `lsp.stderr` / `lsp.exit` | Terminación limpia de servidores LSP |
 | `proc` | `proc.exec_oneshot` | `{ cmd, args, cwd, timeout_ms }` → `{ exit_code, stdout, stderr }` | Ejecutar comandos cortos (`git status`, `git diff`, formateadores) |
@@ -152,15 +157,19 @@ stateDiagram-v2
     Authenticating --> Connected: ServerAuthOk recibido
     Authenticating --> Disconnected: Timeout o fallo HMAC
     Connected --> Reconnecting: Socket EOF o fallo heartbeat
-    Reconnecting --> Authenticating: Reconexión directa al port en RAM exitosa
-    Reconnecting --> Launching: Port caído, re-lanzar vía RUN_COMMAND
+    Reconnecting --> Connected: Mismo agente; pty.attach reenvía lo perdido
+    Reconnecting --> Launching: Agente muerto, re-lanzar vía RUN_COMMAND
     Connected --> Disconnected: App cerrada o idle-timeout expirado
 ```
 
 ### Reglas de Energía y Resiliencia
-1. **Heartbeat inteligente:** Cuando ValCode está en primer plano y conectado, envía `sys.ping` cada **15 segundos** (si no hubo tráfico en ese intervalo). Si pasa a segundo plano (`onStop()`), suspende el heartbeat activo y detiene el `fs.watch` para ahorrar batería.
-2. **Reconexión transparente ante suspensión de HyperOS:** Si al volver a primer plano el socket cayó pero el proceso `valcode-agent` sigue vivo en `127.0.0.1:P`, ValCode reconecta directamente usando el `session_token` retenido en memoria (con backoff `200ms, 500ms, 1s, 2s`). Si el proceso fue reclamado por HyperOS, re-lanza vía `RUN_COMMAND` automáticamente y reanuda los LSPs activos según el estado de las pestañas abiertas.
-3. **Auto-apagado por inactividad (`--idle-timeout 300`):** Si no hay conexión activa ni clientes conectados durante **5 minutos** (configurable), `valcode-agent` cierra limpiamente sus LSPs/PTYs huérfanos y finaliza (`0 MB` RAM, `0%` batería).
+1. **Sin sondeo:** la app no consulta cada X ms si hay salida. El núcleo Rust despierta al hilo lector de terminales cuando llega un frame (`pty_wait_output`). Las actualizaciones de UI se agrupan a ≤60 por segundo.
+2. **Heartbeat:** con ValCode en primer plano, si pasan **15 s** sin tráfico se envía `sys.ping` con plazo de 3 s: un agente congelado acepta TCP pero no contesta, y eso también cuenta como caída. En `onStop()` el lector se detiene; en `onResume()` se hace un ping de 2,5 s.
+3. **Terminales que sobreviven a la desconexión:** cada PTY guarda sus últimos **512 KiB** de salida en un anillo con secuencia absoluta. Al caer la conexión el PTY **no** se mata: queda huérfano. La salida sigue acumulándose y se reengancha con `pty.attach` (como `tmux attach`). Los LSP y los `fs.watch` sí mueren con su conexión: el núcleo los vuelve a abrir.
+4. **Reconexión automática:** ante EOF, fallo de heartbeat o fallo al escribir, ValCode reconecta al mismo puerto con el token en RAM (backoff `0, 250 ms, 750 ms, 1,5 s`) y reengancha cada pestaña desde el último byte recibido. Si el agente ya no existe, relanza vía `RUN_COMMAND` y abre una shell nueva; las pestañas anteriores quedan cerradas pero conservan su historial.
+5. **Auto-apagado:** sin cliente conectado, el agente termina tras `--idle-timeout` (300 s) si no le quedan PTYs vivas, o tras `--orphan-timeout` (por defecto 30 min, nunca menos que el idle) si las tiene. Al terminar envía `SIGHUP` a sus shells.
+6. **Cierre de pestaña:** `SIGHUP` (bash interactivo ignora `SIGTERM`) y `SIGKILL` a los 3 s si sigue vivo.
+7. **Escrituras sin bloqueo de cabeza de línea:** la entrada a un PTY/LSP pasa por una cola con su propio escritor; un programa que no lee su stdin ya no congela las RPC de la conexión.
 
 ---
 
