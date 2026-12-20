@@ -210,4 +210,85 @@ class AnsiTerminalBufferTest {
             String(pasteBytes("echo hola\r\nexit\u001b[201~", bracketedPaste = true)),
         )
     }
+
+    @Test
+    fun wide_characters_take_two_columns_and_render_as_one_cluster() {
+        val term = AnsiTerminalBuffer(initialCols = 20, initialRows = 3)
+        term.feedText("a😀b中")
+        val snap = term.snapshot()
+        assertEquals("a😀b中", term.plainText())
+        // a(1) + 😀(2) + b(1) + 中(2) = 6 columnas: el cursor queda donde lo espera readline.
+        assertEquals(6, snap.cursorCol)
+        val spans = snap.lines.first().spans
+        assertEquals(listOf("a", "😀", "b", "中"), spans.map { it.text })
+        assertEquals(listOf(1, 2, 1, 2), spans.map { it.columns })
+        assertEquals(listOf(false, true, false, true), spans.map { it.isCluster })
+    }
+
+    @Test
+    fun emoji_split_across_pty_chunks_is_still_one_character() {
+        val term = AnsiTerminalBuffer(initialCols = 20, initialRows = 3)
+        val bytes = "x🦀y".toByteArray(Charsets.UTF_8)
+        for (b in bytes) term.feedBytes(byteArrayOf(b))
+        assertEquals("x🦀y", term.plainText())
+        assertEquals(4, term.snapshot().cursorCol)
+    }
+
+    @Test
+    fun combining_marks_and_variation_selectors_stay_in_the_previous_cell() {
+        val term = AnsiTerminalBuffer(initialCols = 20, initialRows = 3)
+        term.feedText("e\u0301x\u2764\uFE0F")
+        val snap = term.snapshot()
+        assertEquals("e\u0301x\u2764\uFE0F", term.plainText())
+        assertEquals(3, snap.cursorCol)
+        val first = snap.lines.first().spans.first()
+        assertEquals("e\u0301", first.text)
+        assertEquals(1, first.columns)
+        assertTrue(first.isCluster)
+    }
+
+    @Test
+    fun wide_character_that_does_not_fit_wraps_to_the_next_line() {
+        val term = AnsiTerminalBuffer(initialCols = 10, initialRows = 3) // mínimo del buffer: 10
+        term.feedText("abcdefghi中")
+        assertEquals(listOf("abcdefghi", "中"), term.plainText().lines())
+        val snap = term.snapshot()
+        assertEquals(2, snap.cursorCol)
+        assertEquals(snap.lines[1].rowIndex, snap.cursorRow)
+    }
+
+    @Test
+    fun overwriting_half_of_a_wide_character_clears_the_other_half() {
+        val term = AnsiTerminalBuffer(initialCols = 10, initialRows = 3)
+        term.feedText("中文\rx")
+        assertEquals("x 文", term.plainText())
+        term.feedText("\r\u001b[3Cy")
+        assertEquals("x  y", term.plainText())
+    }
+
+    @Test
+    fun supplementary_private_use_icons_are_narrow() {
+        // Iconos Nerd Font v3 (Material Design) viven en U+F0001+: un par sustituto de ancho 1.
+        val term = AnsiTerminalBuffer(initialCols = 10, initialRows = 3)
+        term.feedText("\uDB80\uDC01 git")
+        assertEquals(5, term.snapshot().cursorCol)
+    }
+
+    @Test
+    fun char_width_table_matches_wcwidth_for_common_cases() {
+        assertEquals(1, TerminalCharWidth.of('a'.code))
+        assertEquals(1, TerminalCharWidth.of('ñ'.code))
+        assertEquals(1, TerminalCharWidth.of(0x2502)) // │ dibujo de cajas
+        assertEquals(1, TerminalCharWidth.of(0x2714)) // ✔ sin presentación emoji
+        assertEquals(2, TerminalCharWidth.of(0x2705)) // ✅
+        assertEquals(2, TerminalCharWidth.of(0x26A1)) // ⚡
+        assertEquals(2, TerminalCharWidth.of(0x4E2D)) // 中
+        assertEquals(2, TerminalCharWidth.of(0xAC00)) // 가
+        assertEquals(2, TerminalCharWidth.of(0x1F600)) // 😀
+        assertEquals(2, TerminalCharWidth.of(0x1F980)) // 🦀
+        assertEquals(0, TerminalCharWidth.of(0x0301)) // acento combinante
+        assertEquals(0, TerminalCharWidth.of(0x200D)) // ZWJ
+        assertEquals(0, TerminalCharWidth.of(0xFE0F)) // selector de variación
+        assertEquals(1, TerminalCharWidth.of(0xF0001)) // icono Nerd Font (uso privado)
+    }
 }

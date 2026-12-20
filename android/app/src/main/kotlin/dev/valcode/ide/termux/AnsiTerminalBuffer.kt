@@ -14,6 +14,14 @@ data class TerminalSpan(
     val italic: Boolean = false,
     val dim: Boolean = false,
     val strikethrough: Boolean = false,
+    /** Columnas que ocupa en pantalla. */
+    val columns: Int = text.length,
+    /**
+     * `true` si el tramo es una sola celda especial (emoji, ideograma, icono fuera del BMP o letra
+     * con marcas combinantes): se dibuja entera y ocupa exactamente [columns] columnas. En un tramo
+     * normal cada `Char` de `text` es una columna.
+     */
+    val isCluster: Boolean = false,
 )
 
 data class TerminalLineSnapshot(
@@ -48,8 +56,15 @@ class AnsiTerminalBuffer(
     private val defaultBgArgb: Int = DEFAULT_BG,
     private val maxScrollback: Int = 2000,
 ) {
+    /**
+     * Una celda de la rejilla. `cp` es el code point completo (un emoji no cabe en un `Char`),
+     * `extra` guarda las marcas combinantes que se le pegan (é = e + U+0301, ❤️ = ❤ + U+FE0F) y
+     * `width` vale 2 en la primera celda de un carácter ancho y 0 en la celda que le sigue.
+     */
     private data class Cell(
-        var ch: Char = ' ',
+        var cp: Int = ' '.code,
+        var extra: String? = null,
+        var width: Int = 1,
         var fgArgb: Int = DEFAULT_FG,
         var bgArgb: Int = DEFAULT_BG,
         var bold: Boolean = false,
@@ -155,7 +170,20 @@ class AnsiTerminalBuffer(
     }
 
     private fun isBlankRow(cells: Array<Cell>): Boolean = cells.all {
-        it.ch == ' ' && it.bgArgb == defaultBgArgb && !it.underline && !it.strikethrough
+        it.isBlankGlyph() && it.bgArgb == defaultBgArgb && !it.underline && !it.strikethrough
+    }
+
+    private fun Cell.isBlankGlyph(): Boolean = cp == ' '.code && width == 1 && extra == null
+
+    /** Texto visible de una fila; las celdas de continuación de un carácter ancho no aportan nada. */
+    private fun rowText(row: Array<Cell>): String {
+        val sb = StringBuilder(row.size)
+        for (cell in row) {
+            if (cell.width == 0) continue
+            sb.appendCodePoint(cell.cp)
+            cell.extra?.let { sb.append(it) }
+        }
+        return sb.toString()
     }
 
     @Synchronized
@@ -225,7 +253,22 @@ class AnsiTerminalBuffer(
         }
 
         while (outBuf.hasRemaining()) {
-            processChar(outBuf.get())
+            val ch = outBuf.get()
+            // El decodificador nunca parte un par sustituto entre fragmentos (decodifica secuencias
+            // UTF-8 completas), así que basta con mirar el siguiente `Char`.
+            if (Character.isHighSurrogate(ch) && outBuf.hasRemaining() &&
+                Character.isLowSurrogate(outBuf.get(outBuf.position()))
+            ) {
+                val low = outBuf.get()
+                if (parseState == ParseState.GROUND) {
+                    printCodePoint(Character.toCodePoint(ch, low))
+                } else {
+                    processChar(ch)
+                    processChar(low)
+                }
+            } else {
+                processChar(ch)
+            }
         }
         revision++
     }
@@ -291,11 +334,11 @@ class AnsiTerminalBuffer(
         val all = ArrayList<String>(scrollback.size + grid.size)
         if (!inAltScreen) {
             for (row in scrollback) {
-                all.add(row.joinToString("") { it.ch.toString() }.trimEnd())
+                all.add(rowText(row).trimEnd())
             }
         }
         for (row in grid) {
-            all.add(row.joinToString("") { it.ch.toString() }.trimEnd())
+            all.add(rowText(row).trimEnd())
         }
         while (all.size > 1 && all.last().isEmpty()) {
             all.removeAt(all.lastIndex)
@@ -307,7 +350,7 @@ class AnsiTerminalBuffer(
         var lastNonSpace = -1
         for (i in cells.indices.reversed()) {
             val c = cells[i]
-            if (c.ch != ' ' || c.bgArgb != defaultBgArgb || c.underline || c.strikethrough) {
+            if (!c.isBlankGlyph() || c.bgArgb != defaultBgArgb || c.underline || c.strikethrough) {
                 lastNonSpace = i
                 break
             }
@@ -324,41 +367,8 @@ class AnsiTerminalBuffer(
         var curDim = cells[0].dim
         var curStrike = cells[0].strikethrough
 
-        for (i in 0..lastNonSpace) {
-            val c = cells[i]
-            if (sb.isNotEmpty() &&
-                (c.fgArgb != curFg ||
-                    c.bgArgb != curBg ||
-                    c.bold != curBold ||
-                    c.underline != curUnder ||
-                    c.italic != curItalic ||
-                    c.dim != curDim ||
-                    c.strikethrough != curStrike)
-            ) {
-                spans.add(
-                    TerminalSpan(
-                        text = sb.toString(),
-                        fgArgb = curFg,
-                        bgArgb = curBg,
-                        bold = curBold,
-                        underline = curUnder,
-                        italic = curItalic,
-                        dim = curDim,
-                        strikethrough = curStrike,
-                    ),
-                )
-                sb.clear()
-                curFg = c.fgArgb
-                curBg = c.bgArgb
-                curBold = c.bold
-                curUnder = c.underline
-                curItalic = c.italic
-                curDim = c.dim
-                curStrike = c.strikethrough
-            }
-            sb.append(c.ch)
-        }
-        if (sb.isNotEmpty()) {
+        fun flush() {
+            if (sb.isEmpty()) return
             spans.add(
                 TerminalSpan(
                     text = sb.toString(),
@@ -371,7 +381,62 @@ class AnsiTerminalBuffer(
                     strikethrough = curStrike,
                 ),
             )
+            sb.clear()
         }
+
+        var i = 0
+        while (i <= lastNonSpace) {
+            val c = cells[i]
+            if (sb.isNotEmpty() &&
+                (c.fgArgb != curFg ||
+                    c.bgArgb != curBg ||
+                    c.bold != curBold ||
+                    c.underline != curUnder ||
+                    c.italic != curItalic ||
+                    c.dim != curDim ||
+                    c.strikethrough != curStrike)
+            ) {
+                flush()
+            }
+            curFg = c.fgArgb
+            curBg = c.bgArgb
+            curBold = c.bold
+            curUnder = c.underline
+            curItalic = c.italic
+            curDim = c.dim
+            curStrike = c.strikethrough
+
+            // Carácter ancho completo (su continuación está en la celda siguiente).
+            val wide = c.width == 2 && i + 1 < cells.size && cells[i + 1].width == 0
+            val simple = !wide && c.width == 1 && c.extra == null && c.cp <= 0xFFFF
+            when {
+                // Continuación huérfana (se borró o sobrescribió la mitad izquierda): un espacio.
+                c.width == 0 -> sb.append(' ')
+                simple -> sb.append(c.cp.toChar())
+                else -> {
+                    flush()
+                    val glyph = StringBuilder(4).appendCodePoint(c.cp)
+                    c.extra?.let { glyph.append(it) }
+                    spans.add(
+                        TerminalSpan(
+                            text = glyph.toString(),
+                            fgArgb = c.fgArgb,
+                            bgArgb = c.bgArgb,
+                            bold = c.bold,
+                            underline = c.underline,
+                            italic = c.italic,
+                            dim = c.dim,
+                            strikethrough = c.strikethrough,
+                            columns = if (wide) 2 else 1,
+                            isCluster = true,
+                        ),
+                    )
+                    if (wide) i++
+                }
+            }
+            i++
+        }
+        flush()
         return spans
     }
 
@@ -513,30 +578,87 @@ class AnsiTerminalBuffer(
             '\u0007' -> Unit
             else -> {
                 if (ch.code < 0x20) return
-                if (pendingWrap) {
-                    cursorCol = 0
-                    lineFeed()
-                    pendingWrap = false
-                }
-                val fg = if (currentInverse) currentBg else currentFg
-                val bg = if (currentInverse) currentFg else currentBg
-                grid[cursorRow][cursorCol] = Cell(
-                    ch = ch,
-                    fgArgb = fg,
-                    bgArgb = bg,
-                    bold = currentBold,
-                    underline = currentUnderline,
-                    italic = currentItalic,
-                    dim = currentDim,
-                    strikethrough = currentStrikethrough,
-                )
-                if (cursorCol < cols - 1) {
-                    cursorCol++
-                } else {
-                    pendingWrap = true
-                }
+                printCodePoint(ch.code)
             }
         }
+    }
+
+    private fun newCell(cp: Int, width: Int): Cell {
+        val fg = if (currentInverse) currentBg else currentFg
+        val bg = if (currentInverse) currentFg else currentBg
+        return Cell(
+            cp = cp,
+            width = width,
+            fgArgb = fg,
+            bgArgb = bg,
+            bold = currentBold,
+            underline = currentUnderline,
+            italic = currentItalic,
+            dim = currentDim,
+            strikethrough = currentStrikethrough,
+        )
+    }
+
+    /** Escribe un carácter en el cursor respetando su ancho (0, 1 o 2 columnas). */
+    private fun printCodePoint(cp: Int) {
+        val width = TerminalCharWidth.of(cp)
+        if (width == 0) {
+            if (cp in 0x7F..0x9F) return // controles C1: no se dibujan
+            attachCombining(cp)
+            return
+        }
+        if (pendingWrap) {
+            cursorCol = 0
+            lineFeed()
+            pendingWrap = false
+        }
+        if (width == 2 && cols < 2) return
+        if (width == 2 && cursorCol == cols - 1) {
+            // No cabe en la última columna: como xterm, se deja en blanco y pasa a la línea siguiente.
+            clearCellForOverwrite(cursorRow, cursorCol)
+            grid[cursorRow][cursorCol] = newCell(' '.code, 1)
+            cursorCol = 0
+            lineFeed()
+        }
+        val row = grid[cursorRow]
+        clearCellForOverwrite(cursorRow, cursorCol)
+        row[cursorCol] = newCell(cp, width)
+        if (width == 2) {
+            clearCellForOverwrite(cursorRow, cursorCol + 1)
+            row[cursorCol + 1] = newCell(' '.code, 0)
+        }
+        val next = cursorCol + width
+        if (next <= cols - 1) {
+            cursorCol = next
+        } else {
+            cursorCol = cols - 1
+            pendingWrap = true
+        }
+    }
+
+    /**
+     * Antes de sobrescribir una celda que es la mitad de un carácter ancho, se borra la otra
+     * mitad: si no, quedaría medio emoji colgando.
+     */
+    private fun clearCellForOverwrite(row: Int, col: Int) {
+        val cells = grid[row]
+        val cell = cells.getOrNull(col) ?: return
+        when (cell.width) {
+            2 -> cells.getOrNull(col + 1)?.takeIf { it.width == 0 }?.let { cells[col + 1] = blankCell() }
+            0 -> cells.getOrNull(col - 1)?.takeIf { it.width == 2 }?.let { cells[col - 1] = blankCell() }
+        }
+    }
+
+    /** Marca combinante, ZWJ o selector de variación: se pega al último carácter escrito. */
+    private fun attachCombining(cp: Int) {
+        var col = if (pendingWrap) cursorCol else cursorCol - 1
+        if (col < 0) return
+        val cells = grid[cursorRow]
+        if (cells[col].width == 0 && col > 0) col--
+        val target = cells[col]
+        val current = target.extra
+        if ((current?.length ?: 0) >= MAX_COMBINING_CHARS) return
+        target.extra = (current ?: "") + String(Character.toChars(cp))
     }
 
     private fun lineFeed() {
@@ -899,6 +1021,9 @@ class AnsiTerminalBuffer(
     }
 
     companion object {
+        /** Tope de marcas combinantes por celda (evita que un flujo malicioso crezca sin límite). */
+        private const val MAX_COMBINING_CHARS = 16
+
         const val DEFAULT_FG = 0xFFCCCCCC.toInt()
         const val DEFAULT_BG = 0xFF181818.toInt()
 

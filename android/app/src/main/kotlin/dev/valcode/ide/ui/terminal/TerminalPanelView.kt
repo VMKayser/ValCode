@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreAgentStatus
@@ -137,6 +138,23 @@ fun TerminalPanelView(
             text = AnnotatedString("M"),
             style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 13.sp),
         )
+    }
+
+    // Emoji, ideogramas e iconos salen de fuentes de respaldo cuyo avance no es múltiplo exacto
+    // de la celda de JetBrains Mono: se mide cada glifo una vez y se corrige con letterSpacing para
+    // que ocupe justo sus columnas y no desalinee el resto de la línea (tablas, htop, prompts).
+    val clusterSpacing: (String, Int) -> TextUnit = remember(measurer, density) {
+        val style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 13.sp)
+        val cellAdvancePx = measurer.measure(AnnotatedString("M".repeat(20)), style)
+            .multiParagraph.maxIntrinsicWidth / 20f
+        val glyphAdvancePx = HashMap<String, Float>()
+        val spacing: (String, Int) -> TextUnit = { glyph, columns ->
+            val advance = glyphAdvancePx.getOrPut(glyph) {
+                measurer.measure(AnnotatedString(glyph), style).multiParagraph.maxIntrinsicWidth
+            }
+            with(density) { (columns * cellAdvancePx - advance).toSp() }
+        }
+        spacing
     }
 
     // Igual que VS Code: la salida nueva solo arrastra al final si el usuario ya estaba abajo.
@@ -303,6 +321,7 @@ fun TerminalPanelView(
                             cursorCol = snapshot.cursorCol,
                             showCursorOnLine = showCursor,
                             colors = colors,
+                            clusterSpacing = clusterSpacing,
                         )
                     }
                     Text(
@@ -558,6 +577,7 @@ private fun buildTerminalLineAnnotatedString(
     cursorCol: Int,
     showCursorOnLine: Boolean,
     colors: ValCodeThemeTokens,
+    clusterSpacing: ((String, Int) -> TextUnit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     val defaultFg = colors.editorFg
     val cursorFg = colors.panelBg
@@ -578,7 +598,12 @@ private fun buildTerminalLineAnnotatedString(
         else -> Color(argb)
     }
 
-    fun appendStyledSegment(span: TerminalSpan, text: String, isCursorCell: Boolean) {
+    fun appendStyledSegment(
+        span: TerminalSpan,
+        text: String,
+        isCursorCell: Boolean,
+        letterSpacing: TextUnit = TextUnit.Unspecified,
+    ) {
         val deco = when {
             span.underline && span.strikethrough -> TextDecoration.combine(
                 listOf(TextDecoration.Underline, TextDecoration.LineThrough),
@@ -594,6 +619,7 @@ private fun buildTerminalLineAnnotatedString(
                 fontWeight = if (span.bold) FontWeight.Bold else FontWeight.Normal,
                 fontStyle = if (span.italic) FontStyle.Italic else FontStyle.Normal,
                 textDecoration = deco,
+                letterSpacing = letterSpacing,
             ),
         )
         append(text)
@@ -616,6 +642,20 @@ private fun buildTerminalLineAnnotatedString(
     var colOffset = 0
     var cursorDrawn = false
     for (span in line.spans) {
+        if (span.isCluster) {
+            // Una sola celda (emoji, ideograma…): se dibuja entera y ocupa justo span.columns.
+            val endCol = colOffset + span.columns
+            val isCursorCell = showCursorOnLine && !cursorDrawn && cursorCol in colOffset until endCol
+            appendStyledSegment(
+                span,
+                span.text,
+                isCursorCell,
+                letterSpacing = clusterSpacing?.invoke(span.text, span.columns) ?: TextUnit.Unspecified,
+            )
+            if (isCursorCell) cursorDrawn = true
+            colOffset = endCol
+            continue
+        }
         val text = span.text
         val endCol = colOffset + text.length
         if (showCursorOnLine && !cursorDrawn && cursorCol in colOffset until endCol) {
