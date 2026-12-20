@@ -31,6 +31,10 @@ data class TerminalSnapshot(
     val revision: Long,
     val cursorVisible: Boolean = true,
     val isAlternateScreen: Boolean = false,
+    /** DECCKM (`CSI ?1h`): las flechas deben enviarse como `ESC O A` (vim, less, htop…). */
+    val applicationCursorKeys: Boolean = false,
+    /** `CSI ?2004h`: el pegado debe ir entre `ESC[200~` y `ESC[201~`. */
+    val bracketedPaste: Boolean = false,
 )
 
 /**
@@ -71,10 +75,36 @@ class AnsiTerminalBuffer(
     private var grid = MutableList(rows) { blankRow(cols) }
     private val scrollback = ArrayDeque<Array<Cell>>()
 
+    /**
+     * Instantánea ya comprimida de cada línea del historial. Una línea que sale de la pantalla
+     * no vuelve a cambiar, así que se comprime una sola vez al entrar al historial en lugar de
+     * recomprimir las 2.000 líneas en cada actualización.
+     */
+    private val scrollbackLines = ArrayDeque<TerminalLineSnapshot>()
+
+    /**
+     * Líneas descartadas del principio del historial. Hace que `rowIndex` sea absoluto y estable
+     * (una línea conserva su índice al desplazarse), lo que evita recomponer filas sin cambios.
+     */
+    private var droppedLines = 0
+
     private var cursorRow = 0
     private var cursorCol = 0
     private var pendingWrap = false
     private var cursorVisible = true
+
+    /** Región de desplazamiento DECSTBM (filas inclusivas); por defecto, toda la pantalla. */
+    private var scrollTop = 0
+    private var scrollBottom = rows - 1
+    private var applicationCursorKeys = false
+    private var bracketedPaste = false
+
+    /**
+     * Respuestas que el programa espera por su stdin (posición del cursor, identificación de
+     * terminal). Se invoca dentro de [feedBytes]: debe ser rápida y no bloquear.
+     */
+    @Volatile
+    var onResponse: ((ByteArray) -> Unit)? = null
     private var savedCursorRow = 0
     private var savedCursorCol = 0
     private var savedPendingWrap = false
@@ -107,6 +137,27 @@ class AnsiTerminalBuffer(
 
     private fun blankRow(width: Int = cols) = Array(width) { blankCell() }
 
+    private fun pushScrollback(row: Array<Cell>) {
+        val absIndex = droppedLines + scrollback.size
+        scrollback.addLast(row)
+        scrollbackLines.addLast(TerminalLineSnapshot(absIndex, compressRow(row)))
+        while (scrollback.size > maxScrollback) {
+            scrollback.removeFirst()
+            scrollbackLines.removeFirst()
+            droppedLines++
+        }
+    }
+
+    private fun clearScrollback() {
+        droppedLines += scrollback.size
+        scrollback.clear()
+        scrollbackLines.clear()
+    }
+
+    private fun isBlankRow(cells: Array<Cell>): Boolean = cells.all {
+        it.ch == ' ' && it.bgArgb == defaultBgArgb && !it.underline && !it.strikethrough
+    }
+
     @Synchronized
     fun resize(newCols: Int, newRows: Int) {
         val targetCols = newCols.coerceIn(10, 400)
@@ -116,11 +167,7 @@ class AnsiTerminalBuffer(
         if (!inAltScreen && targetRows < rows && cursorRow >= targetRows) {
             val overflow = (cursorRow - (targetRows - 1)).coerceIn(0, grid.size - targetRows)
             repeat(overflow) {
-                val top = grid.removeAt(0)
-                scrollback.addLast(top)
-                while (scrollback.size > maxScrollback) {
-                    scrollback.removeFirst()
-                }
+                pushScrollback(grid.removeAt(0))
             }
             cursorRow = (cursorRow - overflow).coerceIn(0, targetRows - 1)
         }
@@ -138,6 +185,7 @@ class AnsiTerminalBuffer(
         grid = resized
         cols = targetCols
         rows = targetRows
+        resetScrollRegion()
         cursorRow = cursorRow.coerceIn(0, rows - 1)
         cursorCol = cursorCol.coerceIn(0, cols - 1)
         pendingWrap = false
@@ -146,7 +194,8 @@ class AnsiTerminalBuffer(
 
     @Synchronized
     fun clear() {
-        scrollback.clear()
+        clearScrollback()
+        resetScrollRegion()
         for (r in 0 until rows) {
             for (c in 0 until cols) {
                 grid[r][c] = blankCell()
@@ -203,28 +252,28 @@ class AnsiTerminalBuffer(
                 revision = revision,
                 cursorVisible = cursorVisible,
                 isAlternateScreen = true,
+                applicationCursorKeys = applicationCursorKeys,
+                bracketedPaste = bracketedPaste,
             )
         }
 
         var lastNonEmptyRow = -1
         for (r in grid.indices.reversed()) {
-            if (compressRow(grid[r]).isNotEmpty()) {
+            if (!isBlankRow(grid[r])) {
                 lastNonEmptyRow = r
                 break
             }
         }
         val lastGridRow = maxOf(cursorRow, lastNonEmptyRow).coerceIn(0, grid.lastIndex)
-        val total = scrollback.size + lastGridRow + 1
-        val lines = ArrayList<TerminalLineSnapshot>(total)
-        scrollback.forEachIndexed { idx, rowCells ->
-            lines.add(TerminalLineSnapshot(idx, compressRow(rowCells)))
-        }
+        val gridBase = droppedLines + scrollback.size
+        val lines = ArrayList<TerminalLineSnapshot>(scrollbackLines.size + lastGridRow + 1)
+        lines.addAll(scrollbackLines)
         for (idx in 0..lastGridRow) {
-            lines.add(TerminalLineSnapshot(scrollback.size + idx, compressRow(grid[idx])))
+            lines.add(TerminalLineSnapshot(gridBase + idx, compressRow(grid[idx])))
         }
         return TerminalSnapshot(
             lines = lines,
-            cursorRow = scrollback.size + cursorRow,
+            cursorRow = gridBase + cursorRow,
             cursorCol = cursorCol,
             windowTitle = windowTitle,
             cols = cols,
@@ -232,6 +281,8 @@ class AnsiTerminalBuffer(
             revision = revision,
             cursorVisible = cursorVisible,
             isAlternateScreen = false,
+            applicationCursorKeys = applicationCursorKeys,
+            bracketedPaste = bracketedPaste,
         )
     }
 
@@ -396,6 +447,9 @@ class AnsiTerminalBuffer(
             'c' -> {
                 clear()
                 resetSgr()
+                applicationCursorKeys = false
+                bracketedPaste = false
+                cursorVisible = true
                 parseState = ParseState.GROUND
             }
             '7' -> {
@@ -486,27 +540,46 @@ class AnsiTerminalBuffer(
     }
 
     private fun lineFeed() {
-        if (cursorRow < rows - 1) {
+        if (cursorRow == scrollBottom) {
+            scrollRegionUp(1)
+        } else if (cursorRow < rows - 1) {
             cursorRow++
-        } else {
-            val top = grid.removeAt(0)
-            if (!inAltScreen) {
-                scrollback.addLast(top)
-                while (scrollback.size > maxScrollback) {
-                    scrollback.removeFirst()
-                }
-            }
-            grid.add(blankRow())
         }
     }
 
     private fun reverseIndex() {
-        if (cursorRow > 0) {
+        if (cursorRow == scrollTop) {
+            scrollRegionDown(1)
+        } else if (cursorRow > 0) {
             cursorRow--
-        } else {
-            grid.removeAt(rows - 1)
-            grid.add(0, blankRow())
         }
+    }
+
+    private fun resetScrollRegion() {
+        scrollTop = 0
+        scrollBottom = rows - 1
+    }
+
+    /** Sube el contenido de la región; solo pasa al historial si la región es toda la pantalla. */
+    private fun scrollRegionUp(count: Int) {
+        val fullScreen = scrollTop == 0 && scrollBottom == rows - 1
+        repeat(count.coerceIn(0, scrollBottom - scrollTop + 1)) {
+            val top = grid.removeAt(scrollTop)
+            if (fullScreen && !inAltScreen) pushScrollback(top)
+            grid.add(scrollBottom, blankRow())
+        }
+    }
+
+    private fun scrollRegionDown(count: Int) {
+        repeat(count.coerceIn(0, scrollBottom - scrollTop + 1)) {
+            grid.removeAt(scrollBottom)
+            grid.add(scrollTop, blankRow())
+        }
+    }
+
+    private fun respond(text: String) {
+        val cb = onResponse ?: return
+        runCatching { cb(text.toByteArray(Charsets.US_ASCII)) }
     }
 
     private fun applyOsc(raw: String) {
@@ -528,13 +601,16 @@ class AnsiTerminalBuffer(
         val codes = paramsRaw.substring(1).split(';').mapNotNull { it.toIntOrNull() }
         for (code in codes) {
             when (code) {
+                1 -> applicationCursorKeys = enable
                 25 -> cursorVisible = enable
+                2004 -> bracketedPaste = enable
                 47, 1047, 1049 -> {
                     if (enable) {
                         enterAltScreen(saveCursor = (code == 1049), clearScreen = (code == 1049 || code == 1047))
                     } else {
                         exitAltScreen(restoreCursor = (code == 1049))
                     }
+                    resetScrollRegion()
                 }
             }
         }
@@ -587,6 +663,8 @@ class AnsiTerminalBuffer(
             return
         }
         if (paramsRaw.startsWith(">") || paramsRaw.startsWith("=")) {
+            // Secondary Device Attributes: algunos programas (vim, tmux) esperan la respuesta.
+            if (paramsRaw.startsWith(">") && finalChar == 'c') respond("\u001b[>1;10;0c")
             return
         }
         val params = if (paramsRaw.isEmpty()) {
@@ -661,43 +739,52 @@ class AnsiTerminalBuffer(
                 pendingWrap = false
             }
             'L' -> {
-                val count = p1.coerceAtMost(rows - cursorRow)
-                repeat(count) {
-                    grid.removeAt(rows - 1)
-                    grid.add(cursorRow, blankRow())
+                if (cursorRow in scrollTop..scrollBottom) {
+                    repeat(p1.coerceAtMost(scrollBottom - cursorRow + 1)) {
+                        grid.removeAt(scrollBottom)
+                        grid.add(cursorRow, blankRow())
+                    }
+                    cursorCol = 0
                 }
                 pendingWrap = false
             }
             'M' -> {
-                val count = p1.coerceAtMost(rows - cursorRow)
-                repeat(count) {
-                    grid.removeAt(cursorRow)
-                    grid.add(blankRow())
+                if (cursorRow in scrollTop..scrollBottom) {
+                    repeat(p1.coerceAtMost(scrollBottom - cursorRow + 1)) {
+                        grid.removeAt(cursorRow)
+                        grid.add(scrollBottom, blankRow())
+                    }
+                    cursorCol = 0
                 }
                 pendingWrap = false
             }
             'S' -> {
-                val count = p1.coerceAtMost(rows)
-                repeat(count) {
-                    val top = grid.removeAt(0)
-                    if (!inAltScreen) {
-                        scrollback.addLast(top)
-                        while (scrollback.size > maxScrollback) {
-                            scrollback.removeFirst()
-                        }
-                    }
-                    grid.add(blankRow())
-                }
+                scrollRegionUp(p1)
                 pendingWrap = false
             }
             'T' -> {
-                val count = p1.coerceAtMost(rows)
-                repeat(count) {
-                    grid.removeAt(rows - 1)
-                    grid.add(0, blankRow())
-                }
+                scrollRegionDown(p1)
                 pendingWrap = false
             }
+            'r' -> {
+                // DECSTBM: región de desplazamiento (vim, less, nano, htop, tmux la usan).
+                val top = (params.getOrNull(0)?.takeIf { it > 0 } ?: 1) - 1
+                val bottom = ((params.getOrNull(1)?.takeIf { it > 0 } ?: rows) - 1).coerceAtMost(rows - 1)
+                if (top < bottom) {
+                    scrollTop = top
+                    scrollBottom = bottom
+                } else {
+                    resetScrollRegion()
+                }
+                cursorRow = 0
+                cursorCol = 0
+                pendingWrap = false
+            }
+            'n' -> when (params.firstOrNull() ?: 0) {
+                5 -> respond("\u001b[0n")
+                6 -> respond("\u001b[${cursorRow + 1};${cursorCol + 1}R")
+            }
+            'c' -> if ((params.firstOrNull() ?: 0) == 0) respond("\u001b[?62;22c")
             's' -> {
                 savedCursorRow = cursorRow
                 savedCursorCol = cursorCol
@@ -718,7 +805,7 @@ class AnsiTerminalBuffer(
                         }
                     }
                     3 -> {
-                        if (!inAltScreen) scrollback.clear()
+                        if (!inAltScreen) clearScrollback()
                         for (r in 0 until rows) {
                             clearRowRange(r, 0, cols)
                         }

@@ -2,8 +2,11 @@ package dev.valcode.ide.termux
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import dev.valcode.ide.ui.terminal.cursorKeySequence
+import dev.valcode.ide.ui.terminal.pasteBytes
 
 class AnsiTerminalBufferTest {
 
@@ -105,5 +108,106 @@ class AnsiTerminalBufferTest {
         assertFalse(restored.isAlternateScreen)
         assertTrue(restored.cursorVisible)
         assertTrue(term.plainText().startsWith("abXY"))
+    }
+
+    @Test
+    fun scrollback_lines_are_compressed_once_and_reused_between_snapshots() {
+        val term = AnsiTerminalBuffer(initialCols = 30, initialRows = 5, maxScrollback = 100)
+        for (i in 0 until 20) term.feedText("linea-$i\r\n")
+        val first = term.snapshot()
+        term.feedText("mas")
+        val second = term.snapshot()
+
+        // La primera línea del historial no cambió: debe ser el mismo objeto (sin recomprimir).
+        assertSame(first.lines[0], second.lines[0])
+        assertTrue(second.lines[0].spans.any { it.text == "linea-0" })
+    }
+
+    @Test
+    fun row_indices_stay_stable_and_unique_after_the_scrollback_limit() {
+        val term = AnsiTerminalBuffer(initialCols = 20, initialRows = 4, maxScrollback = 50)
+        for (i in 0 until 60) term.feedText("l$i\r\n")
+        val before = term.snapshot()
+        val tracked = before.lines.first { line -> line.spans.any { it.text == "l30" } }
+
+        for (i in 60 until 70) term.feedText("l$i\r\n")
+        val after = term.snapshot()
+        val same = after.lines.first { line -> line.spans.any { it.text == "l30" } }
+
+        // Una línea conserva su índice aunque se descarten líneas antiguas (clave estable).
+        assertEquals(tracked.rowIndex, same.rowIndex)
+        val keys = after.lines.map { it.rowIndex }
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals(keys.sorted(), keys)
+        assertTrue(after.lines.any { it.rowIndex == after.cursorRow })
+    }
+
+    @Test
+    fun scroll_region_keeps_header_and_footer_fixed_like_less_or_vim() {
+        val term = AnsiTerminalBuffer(initialCols = 20, initialRows = 5)
+        term.feedText("CABECERA\r\nuno\r\ndos\r\ntres\r\nPIE")
+        // Región filas 2..4 (1-based): el desplazamiento no toca la cabecera ni el pie.
+        term.feedText("\u001b[2;4r\u001b[4;1H\n")
+        val lines = term.plainText().lines()
+        assertEquals("CABECERA", lines[0])
+        assertEquals("dos", lines[1])
+        assertEquals("tres", lines[2])
+        assertEquals("", lines[3])
+        assertEquals("PIE", lines[4])
+        // Lo que sale de una región parcial no va al historial.
+        assertEquals(5, term.snapshot().lines.size)
+    }
+
+    @Test
+    fun reverse_index_at_region_top_scrolls_region_down() {
+        val term = AnsiTerminalBuffer(initialCols = 20, initialRows = 4)
+        term.feedText("A\r\nB\r\nC\r\nD")
+        term.feedText("\u001b[2;3r\u001b[2;1H\u001bM")
+        assertEquals(listOf("A", "", "B", "D"), term.plainText().lines())
+    }
+
+    @Test
+    fun insert_and_delete_lines_respect_the_scroll_region() {
+        val term = AnsiTerminalBuffer(initialCols = 20, initialRows = 4)
+        term.feedText("A\r\nB\r\nC\r\nD")
+        term.feedText("\u001b[1;3r\u001b[1;1H\u001b[L")
+        assertEquals(listOf("", "A", "B", "D"), term.plainText().lines())
+        term.feedText("\u001b[M")
+        assertEquals(listOf("A", "B", "", "D"), term.plainText().lines())
+    }
+
+    @Test
+    fun answers_cursor_position_and_device_attribute_queries() {
+        val term = AnsiTerminalBuffer(initialCols = 20, initialRows = 5)
+        val replies = mutableListOf<String>()
+        term.onResponse = { replies.add(String(it, Charsets.US_ASCII)) }
+        term.feedText("ab\r\ncde\u001b[6n\u001b[c\u001b[>c\u001b[5n")
+        assertEquals(
+            listOf("\u001b[2;4R", "\u001b[?62;22c", "\u001b[>1;10;0c", "\u001b[0n"),
+            replies,
+        )
+    }
+
+    @Test
+    fun tracks_application_cursor_keys_and_bracketed_paste_modes() {
+        val term = AnsiTerminalBuffer(initialCols = 20, initialRows = 5)
+        assertFalse(term.snapshot().applicationCursorKeys)
+        term.feedText("\u001b[?1h\u001b[?2004h")
+        assertTrue(term.snapshot().applicationCursorKeys)
+        assertTrue(term.snapshot().bracketedPaste)
+        term.feedText("\u001b[?1l\u001b[?2004l")
+        assertFalse(term.snapshot().applicationCursorKeys)
+        assertFalse(term.snapshot().bracketedPaste)
+    }
+
+    @Test
+    fun cursor_keys_and_paste_are_encoded_like_xterm() {
+        assertEquals("\u001b[A", String(cursorKeySequence('A', applicationCursorKeys = false)))
+        assertEquals("\u001bOA", String(cursorKeySequence('A', applicationCursorKeys = true)))
+        assertEquals("ls\rpwd", String(pasteBytes("ls\npwd", bracketedPaste = false)))
+        assertEquals(
+            "\u001b[200~echo hola\rexit\u001b[201~",
+            String(pasteBytes("echo hola\r\nexit\u001b[201~", bracketedPaste = true)),
+        )
     }
 }
