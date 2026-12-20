@@ -681,4 +681,39 @@ class WorkbenchStateTest {
         val cleanDisconnect = controller.onAgentDisconnected(connected, reason = "Apagado", errorReason = null)
         assertNull(cleanDisconnect.termuxErrorMessage)
     }
+
+    @Test
+    fun resuming_the_same_agent_keeps_tabs_and_closes_only_lost_ones() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val status = fake.termuxConnectAgent(49100, "a".repeat(64))
+        var st = controller.onAgentConnected(controller.initialState("/ws", null), status, ptyChannelId = 1)
+        st = controller.addTerminalTab(st, 2)
+        st = controller.setConnectingAgent(st, connecting = true, statusMessage = "Reconectando con Termux...")
+
+        val resumed = controller.onAgentResumed(st, status.copy(lastRttMs = 4), lostChannels = listOf(1))
+
+        assertFalse(resumed.isConnectingAgent)
+        assertEquals(listOf(1, 2), resumed.terminalTabs.map { it.channelId })
+        assertEquals(-1, resumed.terminalTabs.first { it.channelId == 1 }.exitCode)
+        assertNull(resumed.terminalTabs.first { it.channelId == 2 }.exitCode)
+        assertTrue(resumed.statusMessage.orEmpty().contains("Reconectado"))
+    }
+
+    @Test
+    fun relaunching_the_agent_keeps_old_tabs_as_history_and_opens_a_new_shell() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val status = fake.termuxConnectAgent(49100, "a".repeat(64))
+        val st = controller.onAgentConnected(controller.initialState("/ws", null), status, ptyChannelId = 7)
+
+        val relaunched = controller.onAgentRelaunched(st, status.copy(pid = 999), newChannelId = 123456)
+
+        assertEquals(listOf(7, 123456), relaunched.terminalTabs.map { it.channelId })
+        assertEquals(-1, relaunched.terminalTabs[0].exitCode)
+        assertNull(relaunched.terminalTabs[1].exitCode)
+        assertEquals(123456, relaunched.ptyChannelId)
+        assertTrue(relaunched.agentStatus.connected)
+        assertFalse(relaunched.isConnectingAgent)
+    }
 }

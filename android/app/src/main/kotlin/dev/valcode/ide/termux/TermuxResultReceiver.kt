@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import java.util.concurrent.CompletableFuture
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -49,7 +50,12 @@ class TermuxResultReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "ValCodeTermux"
         const val EXTRA_EXECUTION_ID = "dev.valcode.ide.termux.EXECUTION_ID"
-        private val nextId = AtomicInteger(1)
+        /**
+         * Empieza en un valor aleatorio: Termux conserva el PendingIntent hasta que el agente
+         * termina (puede ser horas después). Si ValCode se reinicia y reusara el 1, el resultado
+         * tardío del agente anterior completaría el lanzamiento nuevo como si hubiera fallado.
+         */
+        private val nextId = AtomicInteger(SecureRandom().nextInt(1 shl 30) + 1)
         private val pendingResults = ConcurrentHashMap<Int, CompletableFuture<TermuxCommandResult>>()
 
         fun allocatePending(): Pair<Int, CompletableFuture<TermuxCommandResult>> {

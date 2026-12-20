@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -18,8 +19,8 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 data class TermuxEnvironmentCheck(
@@ -49,9 +50,18 @@ object TermuxBridgeManager {
     private const val TERMUX_HOME = "/data/data/com.termux/files/home"
     private const val REMOTE_AGENT_BIN = "\$HOME/.local/bin/valcode-agent"
     private const val HTTP_SERVER_TTL_MS = 300_000L
+    private const val LAUNCH_TIMEOUT_MS = 15_000L
+    private const val AGENT_IDLE_TIMEOUT_SECS = 300
     private val SESSION_HEX_REGEX = Regex("^[0-9a-fA-F]{32,128}$")
 
     private val serverLock = Any()
+    private val stageLock = Any()
+
+    @Volatile
+    private var agentStagedThisProcess = false
+
+    @Volatile
+    private var cachedAgentSha256: String? = null
 
     @Volatile
     private var activeServerSocket: ServerSocket? = null
@@ -181,9 +191,26 @@ object TermuxBridgeManager {
         openTermuxAppInfo(context)
     }
 
+    /**
+     * Lanza `valcode-agent` como tarea en segundo plano de Termux y espera a poder conectarse.
+     *
+     * A diferencia del antiguo modo `--daemon` (que se desligaba de Termux y salía), el agente
+     * queda como tarea viva de `RunCommandService`. Así Termux mantiene su servicio en primer
+     * plano mientras el agente existe y Android/HyperOS no congela ni mata su proceso al pasar a
+     * segundo plano: esa congelación era la causa de terminales colgadas sin error visible.
+     *
+     * Como el resultado del `PendingIntent` solo llega cuando la tarea termina, el puerto lo
+     * elige ValCode y se detecta que el agente está listo intentando conectar con [tryConnect]
+     * (handshake HMAC mutuo: un proceso ajeno en ese puerto no puede hacerse pasar por él).
+     * Si el resultado llega antes, el agente falló al arrancar y se explica por qué.
+     *
+     * Antes de arrancar, el script compara el SHA-256 del agente instalado en Termux con el del
+     * APK y, si difieren (p. ej. tras actualizar ValCode), lo reemplaza de forma atómica.
+     */
     fun launchAgentViaRunCommand(
         context: Context,
         sessionHex: String,
+        tryConnect: (port: Int) -> Boolean,
     ): AgentLaunchOutcome {
         if (!SESSION_HEX_REGEX.matches(sessionHex)) {
             Log.e(TAG, "launchAgentViaRunCommand rechazado: sessionHex inválido")
@@ -198,6 +225,34 @@ object TermuxBridgeManager {
             return AgentLaunchOutcome.Failed("Falta el permiso com.termux.permission.RUN_COMMAND.")
         }
 
+        var lastFailure: AgentLaunchOutcome = AgentLaunchOutcome.Failed("No se pudo iniciar valcode-agent.")
+        repeat(2) { attempt ->
+            val outcome = launchOnce(context, sessionHex, tryConnect)
+            if (outcome !is AgentLaunchOutcome.Failed || !outcome.reason.contains(PORT_IN_USE_HINT)) {
+                return outcome
+            }
+            Log.w(TAG, "launchAgentViaRunCommand puerto ocupado (intento ${attempt + 1}); se elige otro")
+            lastFailure = outcome
+        }
+        return lastFailure
+    }
+
+    private const val PORT_IN_USE_HINT = "No se pudo enlazar"
+
+    private fun launchOnce(
+        context: Context,
+        sessionHex: String,
+        tryConnect: (port: Int) -> Boolean,
+    ): AgentLaunchOutcome {
+        val port = runCatching {
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        }.getOrElse { err ->
+            return AgentLaunchOutcome.Failed("No hay puertos libres en 127.0.0.1: ${err.message}")
+        }
+        val updateSource = runCatching { prepareAgentUpdateSource(context) }
+            .onFailure { Log.w(TAG, "Sin fuente de actualización del agente: ${it.message}") }
+            .getOrNull()
+
         val (execId, future) = TermuxResultReceiver.allocatePending()
         val resultIntent = Intent(context, TermuxResultReceiver::class.java).apply {
             putExtra(TermuxResultReceiver.EXTRA_EXECUTION_ID, execId)
@@ -206,10 +261,7 @@ object TermuxBridgeManager {
         val piFlags = PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag
         val pendingIntent = PendingIntent.getBroadcast(context, execId, resultIntent, piFlags)
 
-        // Pasamos el token por pipe interno hacia stdin del daemon para mantener limpio su argv
-        // sin depender de com.termux.RUN_COMMAND_STDIN entre versiones/forks de Termux.
-        val script = "if [ -x \"$REMOTE_AGENT_BIN\" ]; then printf '%s\\n' '$sessionHex' | \"$REMOTE_AGENT_BIN\" --daemon --stdin-auth --idle-timeout 300; else echo 'VALCODE_MISSING_AGENT' >&2; exit 127; fi"
-
+        val script = buildLaunchScript(sessionHex, port, updateSource)
         val intent = Intent().apply {
             component = ComponentName(TERMUX_PACKAGE, TERMUX_RUN_COMMAND_SERVICE)
             action = ACTION_RUN_COMMAND
@@ -218,11 +270,11 @@ object TermuxBridgeManager {
             putExtra("com.termux.RUN_COMMAND_WORKDIR", TERMUX_HOME)
             putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
             putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "ValCode Agent")
-            putExtra("com.termux.RUN_COMMAND_SESSION_ACTION", "0")
+            putExtra("com.termux.RUN_COMMAND_COMMAND_DESCRIPTION", "Terminal, archivos y LSP para ValCode")
             putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent)
         }
 
-        Log.i(TAG, "launchAgentViaRunCommand execId=$execId starting RunCommandService")
+        Log.i(TAG, "launchAgentViaRunCommand execId=$execId port=$port update=${updateSource != null}")
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -241,75 +293,152 @@ object TermuxBridgeManager {
             return AgentLaunchOutcome.Failed("No se pudo iniciar RunCommandService: ${t.message}")
         }
 
-        val result = try {
-            future.get(10, TimeUnit.SECONDS)
-        } catch (t: Throwable) {
-            TermuxResultReceiver.cancelPending(execId)
-            Log.w(TAG, "launchAgentViaRunCommand execId=$execId timeout/error: ${t::class.simpleName} ${t.message}")
-            val cmd = prepareOneShotInstallCommand(context)
-            return AgentLaunchOutcome.NeedsSetup(
-                reason = "Termux no respondió a tiempo. Abre Termux, pega el comando de abajo (activa allow-external-apps=true e instala valcode-agent), y luego pulsa Conectar.",
-                installCommand = cmd,
-            )
+        val deadline = SystemClock.elapsedRealtime() + LAUNCH_TIMEOUT_MS
+        var attempt = 0
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (future.isDone) {
+                val result = runCatching { future.getNow(null) }.getOrNull()
+                return interpretEarlyExit(context, execId, result)
+            }
+            if (runCatching { tryConnect(port) }.getOrDefault(false)) {
+                // El resultado llegará cuando el agente termine; ya nadie lo espera.
+                TermuxResultReceiver.cancelPending(execId)
+                Log.i(TAG, "launchAgentViaRunCommand execId=$execId Ready port=$port tras ${attempt + 1} intentos")
+                return AgentLaunchOutcome.Ready(port = port, pid = 0, version = "", sessionHex = sessionHex)
+            }
+            attempt++
+            Thread.sleep(if (attempt < 20) 100L else 250L)
         }
 
+        TermuxResultReceiver.cancelPending(execId)
+        Log.w(TAG, "launchAgentViaRunCommand execId=$execId sin respuesta en ${LAUNCH_TIMEOUT_MS}ms")
+        return AgentLaunchOutcome.NeedsSetup(
+            reason = "Termux no respondió a tiempo. Abre Termux, pega el comando de abajo (activa allow-external-apps=true e instala valcode-agent), y luego pulsa Conectar.",
+            installCommand = prepareOneShotInstallCommand(context),
+        )
+    }
+
+    private fun interpretEarlyExit(
+        context: Context,
+        execId: Int,
+        result: TermuxCommandResult?,
+    ): AgentLaunchOutcome {
+        if (result == null) {
+            return AgentLaunchOutcome.Failed("Termux canceló el arranque de valcode-agent.")
+        }
+        Log.w(TAG, "launch execId=$execId terminó antes de conectar exit=${result.exitCode} err=${result.errorMessage} stderr=${result.stderr.take(300)}")
         if (result.exitCode == 127 || result.stderr.contains("VALCODE_MISSING_AGENT")) {
-            Log.w(TAG, "launchAgentViaRunCommand execId=$execId missing valcode-agent (exit=${result.exitCode})")
-            val cmd = prepareOneShotInstallCommand(context)
             return AgentLaunchOutcome.NeedsSetup(
                 reason = "valcode-agent aún no está instalado dentro de Termux (~/.local/bin/valcode-agent).",
-                installCommand = cmd,
+                installCommand = prepareOneShotInstallCommand(context),
             )
         }
-
         if (!result.errorMessage.isNullOrBlank()) {
-            Log.w(TAG, "launchAgentViaRunCommand execId=$execId termux error=${result.errorMessage}")
-            val cmd = prepareOneShotInstallCommand(context)
             return AgentLaunchOutcome.NeedsSetup(
                 reason = "Termux devolvió: ${result.errorMessage}",
-                installCommand = cmd,
+                installCommand = prepareOneShotInstallCommand(context),
             )
         }
-
-        val jsonLine = result.stdout
-            .lineSequence()
+        val detail = result.stderr.lineSequence()
             .map { it.trim() }
-            .firstOrNull { it.startsWith("{") && it.endsWith("}") }
-            ?: run {
-                Log.e(TAG, "launchAgentViaRunCommand execId=$execId unexpected output exit=${result.exitCode} stderr=${result.stderr.take(200)}")
-                return AgentLaunchOutcome.Failed(
-                    "Salida inesperada de valcode-agent (exit=${result.exitCode}): ${result.stderr.ifBlank { result.stdout }}",
-                )
-            }
-
-        return runCatching {
-            val obj = JSONObject(jsonLine)
-            val port = obj.getInt("port")
-            val pid = obj.optInt("pid", 0)
-            val version = obj.optString("version", "0.1.0")
-            Log.i(TAG, "launchAgentViaRunCommand execId=$execId Ready port=$port pid=$pid version=$version")
-            AgentLaunchOutcome.Ready(
-                port = port,
-                pid = pid,
-                version = version,
-                sessionHex = sessionHex,
-            )
-        }.getOrElse { err ->
-            Log.e(TAG, "launchAgentViaRunCommand execId=$execId invalid JSON: ${err.message}")
-            AgentLaunchOutcome.Failed("JSON inválido desde valcode-agent: ${err.message}")
-        }
+            .filter { it.isNotEmpty() && !it.startsWith("VALCODE_AGENT_UPDATED") }
+            .joinToString(" · ")
+            .ifBlank { result.stdout.trim() }
+        return AgentLaunchOutcome.Failed("valcode-agent terminó al arrancar (exit=${result.exitCode}): $detail")
     }
+
+    private data class AgentUpdateSource(
+        val sha256: String,
+        val httpPort: Int,
+        val httpToken: String,
+        val mediaCopyPath: String?,
+    )
+
+    /** Deja listo el binario del APK para que Termux lo descargue por loopback si hace falta. */
+    private fun prepareAgentUpdateSource(context: Context): AgentUpdateSource? {
+        val sha = bundledAgentSha256(context) ?: return null
+        val staged = stageAgentBinary(context)
+        @Suppress("DEPRECATION")
+        val mediaCopy = context.externalMediaDirs.firstOrNull()?.let { dir ->
+            runCatching {
+                val dest = File(dir, "valcode-agent")
+                if (dest.length() != staged.length()) {
+                    dest.parentFile?.mkdirs()
+                    staged.copyTo(dest, overwrite = true)
+                }
+                dest.absolutePath
+            }.getOrNull()
+        }
+        val (httpPort, token) = ensureLocalAgentHttpServer(staged, forceNewPort = false)
+        return AgentUpdateSource(sha, httpPort, token, mediaCopy)
+    }
+
+    /**
+     * Script de arranque. Todo valor interpolado es controlado por ValCode (hex, dígitos o rutas
+     * propias), y aun así se citan con comillas simples.
+     */
+    private fun buildLaunchScript(sessionHex: String, port: Int, update: AgentUpdateSource?): String =
+        buildString {
+            append("A=\"$REMOTE_AGENT_BIN\"; ")
+            append("[ -x \"\$A\" ] || { echo VALCODE_MISSING_AGENT >&2; exit 127; }; ")
+            if (update != null) {
+                val url = "http://127.0.0.1:${update.httpPort}/valcode-agent?t=${update.httpToken}"
+                append("W='${update.sha256}'; ")
+                append("H=\$(sha256sum \"\$A\" 2>/dev/null | cut -d' ' -f1); ")
+                append("if [ \"\$H\" != \"\$W\" ]; then ")
+                append("T=\"\$A.new.\$\$\"; ")
+                append("if curl -fsS --connect-timeout 2 --max-time 30 '$url' -o \"\$T\" </dev/null 2>/dev/null")
+                if (update.mediaCopyPath != null) {
+                    append(" || cp '${update.mediaCopyPath}' \"\$T\" 2>/dev/null")
+                }
+                append("; then ")
+                append("if [ \"\$(sha256sum \"\$T\" | cut -d' ' -f1)\" = \"\$W\" ]; then ")
+                append("chmod 700 \"\$T\" && mv -f \"\$T\" \"\$A\" && echo VALCODE_AGENT_UPDATED >&2; ")
+                append("else rm -f \"\$T\"; echo 'VALCODE_UPDATE_BAD_HASH: se usa el agente instalado' >&2; fi; ")
+                append("else rm -f \"\$T\"; echo 'VALCODE_UPDATE_FAILED: se usa el agente instalado' >&2; fi; ")
+                append("fi; ")
+            }
+            // Sin --daemon: el agente queda como tarea viva de Termux (ver KDoc).
+            // `exec` reemplaza a bash por el agente (mismo PID que sigue Termux), así el token,
+            // que viaja en los argumentos de bash, no queda en /proc/<pid>/cmdline mientras el
+            // agente vive. La here-string llega por una tubería (bash ≥ 5.1), no por disco.
+            append("exec \"\$A\" --stdin-auth --port $port --idle-timeout $AGENT_IDLE_TIMEOUT_SECS <<< '$sessionHex'")
+        }
 
     private fun stageAgentBinary(context: Context): File {
         val outFile = File(context.filesDir, "bin/valcode-agent")
-        outFile.parentFile?.mkdirs()
-        context.assets.open(ASSET_AGENT_PATH).use { input ->
-            outFile.outputStream().use { output ->
-                input.copyTo(output)
+        synchronized(stageLock) {
+            // Una vez por proceso basta: al actualizar el APK el proceso se reinicia.
+            if (agentStagedThisProcess && outFile.isFile) return outFile
+            outFile.parentFile?.mkdirs()
+            context.assets.open(ASSET_AGENT_PATH).use { input ->
+                outFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
             }
+            outFile.setExecutable(true, false)
+            agentStagedThisProcess = true
         }
-        outFile.setExecutable(true, false)
         return outFile
+    }
+
+    /** SHA-256 del `valcode-agent` incluido en el APK (se calcula una vez por proceso). */
+    fun bundledAgentSha256(context: Context): String? {
+        cachedAgentSha256?.let { return it }
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            context.assets.open(ASSET_AGENT_PATH).use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }.onFailure { Log.w(TAG, "No se pudo calcular SHA-256 del agente: ${it.message}") }
+            .getOrNull()
+            ?.also { cachedAgentSha256 = it }
     }
 
     private fun ensureLocalAgentHttpServer(agentFile: File, forceNewPort: Boolean): Pair<Int, String> {
