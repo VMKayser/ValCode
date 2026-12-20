@@ -7,7 +7,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use core_protocol::decode_hex;
-use termux_agent::server::{bind_loopback_sync, print_ready_banner, serve_listener};
+use termux_agent::server::{
+    bind_loopback_sync, print_ready_banner, serve_listener_with_orphan_timeout, DEFAULT_ORPHAN_TIMEOUT,
+};
 use tokio::sync::watch;
 
 struct CliArgs {
@@ -17,6 +19,7 @@ struct CliArgs {
     daemon: bool,
     port: u16,
     idle_timeout_secs: u64,
+    orphan_timeout_secs: u64,
     ready_file: Option<String>,
 }
 
@@ -28,6 +31,7 @@ fn parse_args() -> Result<CliArgs, String> {
         daemon: false,
         port: 0,
         idle_timeout_secs: 300,
+        orphan_timeout_secs: DEFAULT_ORPHAN_TIMEOUT.as_secs(),
         ready_file: None,
     };
 
@@ -45,6 +49,12 @@ fn parse_args() -> Result<CliArgs, String> {
             "--idle-timeout" => {
                 let val = args.next().ok_or("Falta valor para --idle-timeout")?;
                 cfg.idle_timeout_secs = val
+                    .parse()
+                    .map_err(|_| format!("Timeout inválido: {val}"))?;
+            }
+            "--orphan-timeout" => {
+                let val = args.next().ok_or("Falta valor para --orphan-timeout")?;
+                cfg.orphan_timeout_secs = val
                     .parse()
                     .map_err(|_| format!("Timeout inválido: {val}"))?;
             }
@@ -116,7 +126,14 @@ fn redirect_stdio_to_devnull() {
     }
 }
 
-fn run_server(port: u16, idle_secs: u64, key: Vec<u8>, ready_file: Option<String>, pipe_write_fd: Option<i32>) -> i32 {
+fn run_server(
+    port: u16,
+    idle_secs: u64,
+    orphan_secs: u64,
+    key: Vec<u8>,
+    ready_file: Option<String>,
+    pipe_write_fd: Option<i32>,
+) -> i32 {
     let started = Instant::now();
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -180,7 +197,10 @@ fn run_server(port: u16, idle_secs: u64, key: Vec<u8>, ready_file: Option<String
             Some(Duration::from_secs(idle_secs))
         };
 
-        if let Err(e) = serve_listener(listener, key, idle, Some(sig_rx)).await {
+        let orphan = Duration::from_secs(orphan_secs);
+        if let Err(e) =
+            serve_listener_with_orphan_timeout(listener, key, idle, orphan, Some(sig_rx)).await
+        {
             eprintln!("Error en bucle de servidor: {e}");
             return 1;
         }
@@ -215,7 +235,9 @@ fn main() {
     }
 
     if !args.stdin_auth {
-        eprintln!("Uso requerido: valcode-agent --stdin-auth [--daemon] [--port N] [--idle-timeout S]");
+        eprintln!(
+            "Uso requerido: valcode-agent --stdin-auth [--daemon] [--port N] [--idle-timeout S] [--orphan-timeout S]"
+        );
         std::process::exit(2);
     }
 
@@ -262,13 +284,21 @@ fn main() {
         let code = run_server(
             args.port,
             args.idle_timeout_secs,
+            args.orphan_timeout_secs,
             key,
             args.ready_file,
             Some(pipe_fds[1]),
         );
         std::process::exit(code);
     } else {
-        let code = run_server(args.port, args.idle_timeout_secs, key, args.ready_file, None);
+        let code = run_server(
+            args.port,
+            args.idle_timeout_secs,
+            args.orphan_timeout_secs,
+            key,
+            args.ready_file,
+            None,
+        );
         std::process::exit(code);
     }
 }

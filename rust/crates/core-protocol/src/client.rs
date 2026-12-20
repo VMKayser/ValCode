@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::net::TcpStream;
@@ -18,29 +18,72 @@ use crate::framing::{
 };
 use crate::rpc::{
     DirEntryMeta, FileChunk, FileSnapshot, FileStatInfo, GrepFileMatch, GrepSearchReq,
-    OneshotOutput, OneshotSpec, ProcessSpawnSpec, PtySpawnSpec, RpcEvent, RpcMethod, RpcOutcome,
-    RpcRequest, RpcResponse, RpcResult, SysEnvInfo,
+    OneshotOutput, OneshotSpec, ProcessSpawnSpec, PtyInfo, PtySpawnSpec, RpcEvent, RpcMethod,
+    RpcOutcome, RpcRequest, RpcResponse, RpcResult, SysEnvInfo,
 };
 
-const STREAM_QUEUE_CAPACITY: usize = 64;
 const OUTBOUND_QUEUE_CAPACITY: usize = 256;
+/// Si el consumidor FFI deja de drenar un PTY (app congelada), se conserva como máximo esto;
+/// el agente guarda además su propio búfer circular para reenviar tras reconectar.
+const PTY_CLIENT_BUFFER_LIMIT: usize = 4 * 1024 * 1024;
 const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const READ_CHUNK_SIZE: u32 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PtyOutputPoll {
     pub bytes: Vec<u8>,
+    /// `true` solo si el PTY terminó de verdad (no por perder la conexión con el agente).
     pub closed: bool,
     pub exit_code: Option<i32>,
+}
+
+/// Señal compartida entre conexiones: despierta a quien espere salida de PTY sin sondeo.
+///
+/// Se dispara con cada dato de PTY, cada cierre y cuando se cae la conexión, de modo que un
+/// hilo de la app pueda dormir indefinidamente en [`OutputSignal::wait`] con 0 % de CPU.
+#[derive(Default)]
+pub struct OutputSignal {
+    generation: StdMutex<u64>,
+    cv: Condvar,
+}
+
+impl OutputSignal {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.lock().map(|g| *g).unwrap_or(0)
+    }
+
+    pub fn notify(&self) {
+        if let Ok(mut g) = self.generation.lock() {
+            *g = g.wrapping_add(1);
+        }
+        self.cv.notify_all();
+    }
+
+    /// Espera hasta que la generación cambie respecto a `seen` o venza `max_wait`.
+    /// Devuelve la generación actual (distinta de `seen` si hubo novedades).
+    pub fn wait(&self, seen: u64, max_wait: Duration) -> u64 {
+        let Ok(guard) = self.generation.lock() else {
+            return seen;
+        };
+        match self.cv.wait_timeout_while(guard, max_wait, |g| *g == seen) {
+            Ok((g, _)) => *g,
+            Err(_) => seen,
+        }
+    }
 }
 
 struct ClientShared {
     next_req_id: AtomicU64,
     connected: AtomicBool,
     pending_rpcs: StdMutex<HashMap<u64, oneshot::Sender<RpcResponse>>>,
-    stream_consumers: StdMutex<HashMap<u32, mpsc::Sender<Vec<u8>>>>,
+    stream_consumers: StdMutex<HashMap<u32, mpsc::UnboundedSender<Vec<u8>>>>,
     pty_buffers: StdMutex<HashMap<u32, PtyBufferState>>,
     events_tx: broadcast::Sender<RpcEvent>,
+    output_signal: Arc<OutputSignal>,
 }
 
 #[derive(Default)]
@@ -48,6 +91,9 @@ struct PtyBufferState {
     pending_bytes: Vec<u8>,
     closed: bool,
     exit_code: Option<i32>,
+    /// Bytes de salida del PTY recibidos (o descartados por límite) desde su creación:
+    /// es la secuencia desde la que el agente debe reenviar al reconectar.
+    received_seq: u64,
 }
 
 impl ClientShared {
@@ -57,8 +103,16 @@ impl ClientShared {
         }
     }
 
-    fn register_stream_consumer(&self, channel_id: u32) -> mpsc::Receiver<Vec<u8>> {
-        let (tx, rx) = mpsc::channel(STREAM_QUEUE_CAPACITY);
+    fn register_resumed_stream(&self, channel_id: u32, from_seq: u64) {
+        if let Ok(mut map) = self.pty_buffers.lock() {
+            let state = map.entry(channel_id).or_default();
+            // Si ya llegaron bytes del reenvío antes que la respuesta, se suman a la base.
+            state.received_seq = state.received_seq.saturating_add(from_seq);
+        }
+    }
+
+    fn register_stream_consumer(&self, channel_id: u32) -> mpsc::UnboundedReceiver<Vec<u8>> {
+        let (tx, rx) = mpsc::unbounded_channel();
         let early_bytes = self
             .pty_buffers
             .lock()
@@ -67,7 +121,7 @@ impl ClientShared {
             .map(|state| state.pending_bytes)
             .filter(|b| !b.is_empty());
         if let Some(bytes) = early_bytes {
-            let _ = tx.try_send(bytes);
+            let _ = tx.send(bytes);
         }
         if let Ok(mut map) = self.stream_consumers.lock() {
             map.insert(channel_id, tx);
@@ -85,7 +139,7 @@ impl ClientShared {
     }
 
     fn fail_all(&self) {
-        self.connected.store(false, Ordering::Release);
+        let was_connected = self.connected.swap(false, Ordering::AcqRel);
         if let Ok(mut pending) = self.pending_rpcs.lock() {
             for (req_id, tx) in pending.drain() {
                 let _ = tx.send(RpcResponse {
@@ -100,10 +154,9 @@ impl ClientShared {
         if let Ok(mut consumers) = self.stream_consumers.lock() {
             consumers.clear();
         }
-        if let Ok(mut buffers) = self.pty_buffers.lock() {
-            for state in buffers.values_mut() {
-                state.closed = true;
-            }
+        // Los PTYs NO se marcan cerrados: siguen vivos en el agente y se pueden reenganchar.
+        if was_connected {
+            self.output_signal.notify();
         }
     }
 }
@@ -126,6 +179,15 @@ impl Drop for AgentClient {
 
 impl AgentClient {
     pub async fn connect(addr: &str, session_key: &[u8]) -> Result<Arc<Self>, ProtocolError> {
+        Self::connect_with_signal(addr, session_key, OutputSignal::new()).await
+    }
+
+    /// Conecta compartiendo una [`OutputSignal`] que sobrevive a las reconexiones.
+    pub async fn connect_with_signal(
+        addr: &str,
+        session_key: &[u8],
+        output_signal: Arc<OutputSignal>,
+    ) -> Result<Arc<Self>, ProtocolError> {
         let mut stream = timeout(Duration::from_secs(3), TcpStream::connect(addr))
             .await
             .map_err(|_| ProtocolError::Timeout)??;
@@ -143,6 +205,7 @@ impl AgentClient {
             stream_consumers: StdMutex::new(HashMap::new()),
             pty_buffers: StdMutex::new(HashMap::new()),
             events_tx,
+            output_signal,
         });
 
         let writer_shared = Arc::clone(&shared);
@@ -187,6 +250,7 @@ impl AgentClient {
                                     state.exit_code = Some(*exit_code);
                                     state.closed = true;
                                 }
+                                reader_shared.output_signal.notify();
                             }
                             let _ = reader_shared.events_tx.send(evt);
                         }
@@ -197,14 +261,19 @@ impl AgentClient {
                             .lock()
                             .ok()
                             .and_then(|map| map.get(&frame.channel_id).cloned());
+                        // Nunca se espera aquí: un consumidor lento no puede frenar las respuestas
+                        // RPC ni la salida de las demás terminales del mismo socket.
                         if let Some(tx) = consumer_tx {
-                            let _ = tx.send(frame.payload).await;
-                        } else if let Ok(mut bufs) = reader_shared.pty_buffers.lock() {
-                            let state = bufs.entry(frame.channel_id).or_default();
-                            // Límite suave de 4 MiB si el consumidor FFI dejara de drenar.
-                            if state.pending_bytes.len() < 4 * 1024 * 1024 {
-                                state.pending_bytes.extend_from_slice(&frame.payload);
+                            let _ = tx.send(frame.payload);
+                        } else {
+                            if let Ok(mut bufs) = reader_shared.pty_buffers.lock() {
+                                let state = bufs.entry(frame.channel_id).or_default();
+                                state.received_seq += frame.payload.len() as u64;
+                                if state.pending_bytes.len() < PTY_CLIENT_BUFFER_LIMIT {
+                                    state.pending_bytes.extend_from_slice(&frame.payload);
+                                }
                             }
+                            reader_shared.output_signal.notify();
                         }
                     }
                     FrameType::StreamClose => {
@@ -218,6 +287,7 @@ impl AgentClient {
                             let state = bufs.entry(frame.channel_id).or_default();
                             state.closed = true;
                         }
+                        reader_shared.output_signal.notify();
                     }
                     FrameType::Control | FrameType::RpcReq => {}
                 }
@@ -244,6 +314,10 @@ impl AgentClient {
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<RpcEvent> {
         self.shared.events_tx.subscribe()
+    }
+
+    pub fn output_signal(&self) -> Arc<OutputSignal> {
+        Arc::clone(&self.shared.output_signal)
     }
 
     pub async fn call(&self, method: RpcMethod) -> Result<RpcResult, ProtocolError> {
@@ -297,11 +371,20 @@ impl AgentClient {
     }
 
     pub async fn ping(&self) -> Result<u64, ProtocolError> {
+        self.ping_with_timeout(DEFAULT_RPC_TIMEOUT).await
+    }
+
+    /// Ping con plazo corto: un agente congelado por el sistema acepta la conexión TCP pero no
+    /// responde, y no conviene esperar los 15 s de una RPC normal para notarlo.
+    pub async fn ping_with_timeout(&self, max_wait: Duration) -> Result<u64, ProtocolError> {
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        match self.call(RpcMethod::SysPing { ts_ms: now_ms }).await? {
+        match self
+            .call_with_timeout(RpcMethod::SysPing { ts_ms: now_ms }, max_wait)
+            .await?
+        {
             RpcResult::Pong { ts_ms, .. } => {
                 let end_ms = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -446,6 +529,71 @@ impl AgentClient {
         }
     }
 
+    /// PTYs que el agente conserva (vivos o terminados con salida pendiente).
+    pub async fn list_ptys(&self) -> Result<Vec<PtyInfo>, ProtocolError> {
+        match self.call(RpcMethod::PtyList).await? {
+            RpcResult::PtyList(list) => Ok(list),
+            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para PtyList".into())),
+        }
+    }
+
+    /// Reengancha un PTY tras reconectar: el agente reenvía la salida desde `from_seq`.
+    /// Devuelve `(secuencia_reanudada, hubo_pérdida)`.
+    pub async fn attach_pty(
+        &self,
+        channel_id: u32,
+        from_seq: u64,
+    ) -> Result<(u64, bool), ProtocolError> {
+        // Registrar antes de pedirlo: los primeros bytes pueden adelantarse a la respuesta.
+        self.shared.register_resumed_stream(channel_id, from_seq);
+        let res = self
+            .call(RpcMethod::PtyAttach {
+                channel_id,
+                from_seq,
+            })
+            .await;
+        match res {
+            Ok(RpcResult::PtyAttached {
+                resumed_from_seq,
+                gap,
+                ..
+            }) => {
+                if resumed_from_seq != from_seq {
+                    if let Ok(mut map) = self.shared.pty_buffers.lock() {
+                        if let Some(state) = map.get_mut(&channel_id) {
+                            state.received_seq = state
+                                .received_seq
+                                .saturating_add(resumed_from_seq.saturating_sub(from_seq));
+                        }
+                    }
+                }
+                Ok((resumed_from_seq, gap))
+            }
+            Ok(_) => {
+                self.shared.unregister_stream(channel_id);
+                Err(ProtocolError::Decode("Respuesta RPC inválida para PtyAttach".into()))
+            }
+            Err(e) => {
+                self.shared.unregister_stream(channel_id);
+                Err(e)
+            }
+        }
+    }
+
+    /// Secuencia recibida por cada PTY abierto en esta conexión (para reanudar en otra).
+    pub fn pty_received_seqs(&self) -> Vec<(u32, u64)> {
+        self.shared
+            .pty_buffers
+            .lock()
+            .map(|map| {
+                map.iter()
+                    .filter(|(_, st)| !st.closed)
+                    .map(|(cid, st)| (*cid, st.received_seq))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn poll_pty_output(&self, channel_id: u32) -> PtyOutputPoll {
         if let Ok(mut bufs) = self.shared.pty_buffers.lock() {
             if let Some(state) = bufs.get_mut(&channel_id) {
@@ -513,7 +661,7 @@ pub struct AgentDuplexChannel {
     pid: u32,
     outbound_tx: mpsc::Sender<Frame>,
     shared: Arc<ClientShared>,
-    rx: Mutex<mpsc::Receiver<Vec<u8>>>,
+    rx: Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
 }
 
 #[async_trait::async_trait]
