@@ -72,10 +72,11 @@ Para cumplir `R-01` y `R-02`, Kotlin solicita **un único objeto `ViewportFrame`
 #[derive(uniffi::Record)]
 pub struct ViewportQuery {
     pub doc_id: u64,
-    pub first_line: u32,
-    pub visible_lines: u32,
+    pub first_row: u32,       // Filas de la pantalla; sin ajuste de línea, fila == línea
+    pub visible_rows: u32,
     pub first_visual_col: u32,
     pub max_visual_cols: u32,
+    pub wrap_cols: u32,       // Celdas por fila; 0 = sin ajuste de línea
     pub include_minimap: bool,
 }
 
@@ -89,37 +90,39 @@ pub struct StyledSpan {
 }
 
 #[derive(uniffi::Record)]
-pub struct DiagnosticUnderline {
-    pub line: u32,
-    pub start_col_utf16: u32,
-    pub end_col_utf16: u32,
-    pub severity: u8,      // 1: Error, 2: Warning, 3: Info, 4: Hint
+pub struct CellRect {         // Selecciones, búsqueda y paréntesis: un tramo de una fila
+    pub row: u32,
+    pub start_cell: u32,      // Celdas: tabuladores y caracteres anchos ya contados
+    pub end_cell: u32,
 }
 
 #[derive(uniffi::Record)]
-pub struct RenderedLine {
-    pub line_number: u32,  // 0-indexed en buffer; UI muestra line_number + 1
-    pub text: String,      // Solo esta línea visible (o slice acotado si es minificada > 4k chars)
+pub struct DiagnosticSpanDto {
+    pub rect: CellRect,
+    pub severity: u8,         // 1: Error, 2: Warning, 3: Info, 4: Hint
+}
+
+#[derive(uniffi::Record)]
+pub struct RenderedLine {     // Una fila: la línea entera o uno de sus tramos
+    pub row: u32,
+    pub line_number: u32,     // 0-indexed en buffer; UI muestra line_number + 1
+    pub is_continuation: bool, // La línea empezó en una fila anterior: sin número
+    pub text: String,         // Solo esta fila (o slice acotado si es minificada > 4k chars)
+    pub start_col_utf16: u32,
+    pub text_cell: u32,       // Celda donde empieza `text`
+    pub origin_cell: i32,     // Celda de la columna 0: desde ahí se cuentan los tabuladores
+    pub has_complex_scripts: bool,
     pub spans: Vec<StyledSpan>,
-    pub git_marker: u8,    // 0: none, 1: added, 2: modified, 3: deleted_above
-    pub fold_state: u8,    // 0: none, 1: expanded, 2: collapsed
+    pub git_marker: u8,       // 0: none, 1: added, 2: modified, 3: deleted
+    pub fold_state: u8,       // 0: none, 1: expanded, 2: collapsed
     pub has_breakpoint: bool,
     pub indent_guides_cols: Vec<u16>,
 }
 
 #[derive(uniffi::Record)]
 pub struct CursorVisual {
-    pub line: u32,
-    pub col_utf16: u32,
-    pub visual_col: u32,
-    pub is_primary: bool,
-}
-
-#[derive(uniffi::Record)]
-pub struct SelectionRect {
-    pub line: u32,
-    pub start_col_utf16: u32,
-    pub end_col_utf16: u32,
+    pub row: u32,
+    pub cell: u32,
 }
 
 #[derive(uniffi::Record)]
@@ -141,15 +144,23 @@ pub struct MinimapRow {
 pub struct ViewportFrame {
     pub doc_version: u64,
     pub total_lines: u32,
+    pub total_rows: u32,
     pub max_line_cols: u32,
+    pub primary_row: u32,
+    pub primary_cell: u32,
     pub lines: Vec<RenderedLine>,
     pub cursors: Vec<CursorVisual>,
-    pub selections: Vec<SelectionRect>,
-    pub diagnostics: Vec<DiagnosticUnderline>,
+    pub selections: Vec<CellRect>,
+    pub primary_selection: Option<SelectionEnds>, // Extremos, para las gotas táctiles
+    pub find_matches: Vec<CellRect>,
+    pub matching_brackets: Vec<CellRect>,
+    pub diagnostics: Vec<DiagnosticSpanDto>,
     pub sticky_lines: Vec<StickyLine>,
     pub minimap_rows: Vec<MinimapRow>,
 }
 ```
+
+Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el alto de fila y el ancho de celda. Para el camino inverso (tocar, arrastrar, saltar a una línea) están `text_position_at(row, cell)` y `row_of_position(line, col)`, que se llaman por gesto y nunca dentro de un frame ya calculado.
 
 ### Presupuesto de Latencia
 - Sobre un archivo de **100,000 líneas**, `get_viewport_frame()` consulta únicamente ~45–65 líneas visibles en `ropey::Rope` + árbol `tree-sitter` (usando `QueryCursor::set_byte_range`) y completa en **< 2.0 ms** en un solo núcleo ARM64.
@@ -163,10 +174,10 @@ pub struct ViewportFrame {
 
 ### 4.1 Orden Exacto de Capas (`Z-Order` en `onDraw`)
 1. **Capa 1 — Fondo y línea activa:** Fondo `editor.background` + rectángulo de resaltado de la línea de cada cursor (`editor.lineHighlightBackground`).
-2. **Capa 2 — Selecciones y coincidencias de búsqueda:** Rectángulos `SelectionRect` (`editor.selectionBackground`) y matches de `Ctrl+F` (`editor.findMatchHighlightBackground`).
+2. **Capa 2 — Selecciones y coincidencias de búsqueda:** Rectángulos `CellRect` (`editor.selectionBackground`) y matches de `Ctrl+F` (`editor.findMatchHighlightBackground`).
 3. **Capa 3 — Guías de indentación (`Indent Guides`):** Líneas verticales de `1px` en `indent_guides_cols` (`editorIndentGuide.background` / `activeBackground`).
 4. **Capa 4 — Texto estilizado:** Dibujo por runs usando `Canvas.drawTextRun()` (o `drawText(text, start, end, x, y, textPaint)`) iterando `StyledSpan` pre-resueltos en ARGB, sin crear objetos `String` temporales por span.
-5. **Capa 5 — Paréntesis emparejados y subrayados LSP (`DiagnosticUnderline`):** Ondas senoidales pre-calculadas en un `Path` reutilizable de 1 periodo repetido con traslación (cero asignaciones por frame).
+5. **Capa 5 — Paréntesis emparejados y subrayados LSP (`DiagnosticSpanDto`):** Ondas senoidales pre-calculadas en un `Path` reutilizable de 1 periodo repetido con traslación (cero asignaciones por frame).
 6. **Capa 6 — Cursores:** Barras verticales de `2dp` (`editorCursor.foreground`) en fase con el estado de parpadeo.
 7. **Capa 7 — Sticky Scroll Overlay (opcional):** Encabezados de clase/función fijados arriba con sombra sutil (`editorStickyScroll.background`).
 8. **Capa 8 — Gutter izquierdo (fijo respecto al scroll horizontal):** Fondo del gutter, números de línea alineados a la derecha, barras verticales de Git (`3dp`), chevrons de *Code Folding* y puntos rojos de breakpoints.
@@ -187,7 +198,11 @@ pub struct ViewportFrame {
 
 ### 4.4 Soft Wrap Opcional (`editor.wordWrap`)
 - `"off"` (por defecto para máxima velocidad en archivos enormes): mapeo 1:1 `line_number == visual_row`.
-- `"on"`: `core-buffer` mantiene una tabla perezosa de saltos visuales (*visual line breaks*) calculada únicamente alrededor del viewport y cacheada por ancho de columnas `wrap_columns`, invalidando solo las líneas editadas.
+- `"on"`: `core-buffer` (`wrap.rs`) guarda cuántas filas ocupa cada línea para un ancho dado. Se recorre el texto una sola vez por ancho; cada edición recalcula solo las líneas que toca. Los puntos donde se parte se calculan solo para las líneas visibles.
+- Se parte entre palabras; las filas que continúan conservan la sangría, y un espacio que no entra cuelga al final de la fila.
+- Las flechas arriba y abajo van por filas de la pantalla. `Inicio` y `Fin` siguen yendo a los extremos de la línea completa.
+- Al cambiar el ancho (girar, dividir, zoom, activar el ajuste) se mantiene arriba el mismo texto.
+- Coste medido (x86_64, release): repartir 100,000 líneas (10 MB) lleva 0.1–0.3 s la primera vez; después el frame cuesta lo mismo que sin ajuste (~0.1 ms) y cada tecla añade ~0.07 ms. En una única línea de 1 MB, cada tecla cuesta ~15 ms.
 
 ---
 

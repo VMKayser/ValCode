@@ -25,6 +25,7 @@ import dev.valcode.ide.bridge.CoreTerminalFrame
 import dev.valcode.ide.bridge.CoreTerminalStatus
 import dev.valcode.ide.bridge.CoreTermuxToolCheck
 import dev.valcode.ide.bridge.CoreTextAroundCursor
+import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.CoreTheme
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
@@ -177,11 +178,16 @@ class WorkbenchStateTest {
         )
 
         override fun getViewportFrame(query: CoreViewportQuery) = CoreViewportFrame(
-            docVersion = 1L, totalLines = 10, maxLineCols = 80, primaryLine = 0, primaryVisualCol = 0,
+            docVersion = 1L, totalLines = 10, totalRows = 10, maxLineCols = 80,
+            primaryLine = 0, primaryVisualCol = 0, primaryRow = 0, primaryCell = 0,
             breadcrumbSymbol = null, lines = emptyList(), cursors = emptyList(),
             selections = emptyList(), findMatches = emptyList(), minimapRows = emptyList(),
         )
 
+        override fun textPositionAt(docId: Long, row: Int, cell: Int, wrapCols: Int) =
+            CoreTextPosition(row, cell, cell)
+
+        override fun rowOfPosition(docId: Long, line: Int, colUtf16: Int, wrapCols: Int) = line
         override fun getSelectedText(docId: Long) = "selected"
         override fun getTextAroundCursor(docId: Long, maxUtf16: Int) = CoreTextAroundCursor("", "")
         override fun findInDocument(docId: Long, query: String, caseSensitive: Boolean): Int =

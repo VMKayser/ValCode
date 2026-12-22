@@ -2846,16 +2846,20 @@ class MainActivity : ComponentActivity() {
         uiState = synced.copy(mutationTick = st.mutationTick + 1)
         activeSurfaces[st.focusedPaneId]?.let { surface ->
             surface.requestEditorFocus()
-            surface.invalidateFrameFromExternalMutation()
+            surface.revealCursor()
         }
     }
 
     private fun injectTouchMoveCursor(dir: CoreMoveDir) {
         val st = uiState ?: return
         val docId = st.activeTab()?.docId ?: return
-        coreClient.applyAction(docId, buildMoveCursorAction(dir))
-        uiState = st.copy(mutationTick = st.mutationTick + 1)
-        activeSurfaces[st.focusedPaneId]?.invalidateFrameFromExternalMutation()
+        val surface = activeSurfaces[st.focusedPaneId]
+        if (surface != null) {
+            surface.dispatchCoreAction(buildMoveCursorAction(dir))
+        } else {
+            coreClient.applyAction(docId, buildMoveCursorAction(dir))
+        }
+        uiState = (uiState ?: st).let { it.copy(mutationTick = it.mutationTick + 1) }
     }
 
     private fun showTouchKeyboard() {

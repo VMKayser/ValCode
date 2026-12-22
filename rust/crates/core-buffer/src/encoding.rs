@@ -108,13 +108,15 @@ pub fn line_utf16_to_visual_col(
     utf16_col: Utf16Col,
     tab_size: u32,
 ) -> Result<VisualCol, BufferError> {
-    let tab = tab_size.max(1);
     let byte_end = utf16_to_line_byte(line, utf16_col)?;
-    let line_str = line.to_string();
-    let prefix = &line_str[..byte_end];
+    let prefix = line.byte_slice(..byte_end).to_string();
+    Ok(VisualCol(advance_visual_col(&prefix, 0, tab_size)))
+}
 
-    let mut visual_col = 0u32;
-    for grapheme in prefix.graphemes(true) {
+/// Visual column reached after writing `text` from `visual_col`.
+pub(crate) fn advance_visual_col(text: &str, mut visual_col: u32, tab_size: u32) -> u32 {
+    let tab = tab_size.max(1);
+    for grapheme in text.graphemes(true) {
         if grapheme == "\t" {
             let rem = visual_col % tab;
             visual_col += tab - rem;
@@ -126,11 +128,10 @@ pub fn line_utf16_to_visual_col(
             visual_col += width;
         }
     }
-
-    Ok(VisualCol(visual_col))
+    visual_col
 }
 
-fn grapheme_cell_width(grapheme: &str) -> u32 {
+pub(crate) fn grapheme_cell_width(grapheme: &str) -> u32 {
     // Multi-scalar ZWJ emoji sequences render as a single wide glyph cell.
     if grapheme.contains('\u{200D}') || grapheme.contains('\u{FE0F}') {
         return 2;

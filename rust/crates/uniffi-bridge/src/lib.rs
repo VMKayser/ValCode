@@ -6,8 +6,9 @@
 use core_buffer::{
     encoding::{
         line_byte_to_utf16, line_content_char_len, line_has_complex_scripts,
-        line_utf16_to_visual_col, Utf16Col,
+        line_visual_col_to_utf16, utf16_to_line_byte, Utf16Col,
     },
+    wrap::{LineRows, RowLayout, RowMetrics},
     Document, MoveDirection,
 };
 use core_dap::{DapClient, DapSnapshot};
@@ -32,6 +33,7 @@ use nucleo_matcher::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write as _;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -236,10 +238,12 @@ pub struct BufferProbeResult {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ViewportQuery {
     pub doc_id: u64,
-    pub first_line: u32,
-    pub visible_lines: u32,
+    pub first_row: u32,
+    pub visible_rows: u32,
     pub first_visual_col: u32,
     pub max_visual_cols: u32,
+    /// Celdas por fila con el ajuste de línea; `0` = desactivado, una fila por línea.
+    pub wrap_cols: u32,
     pub include_minimap: bool,
 }
 
@@ -252,11 +256,20 @@ pub struct StyledSpan {
     pub style_flags: u8,
 }
 
+/// Una fila de la pantalla: una línea entera o, con el ajuste de línea, uno de sus tramos.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RenderedLine {
+    pub row: u32,
     pub line_number: u32,
+    /// La línea empezó en una fila anterior.
+    pub is_continuation: bool,
     pub text: String,
-    pub horizontal_offset_utf16: u32,
+    /// Columna de la línea donde empieza `text`.
+    pub start_col_utf16: u32,
+    /// Celda donde empieza `text`.
+    pub text_cell: u32,
+    /// Celda donde caería la columna 0 de la línea: desde ahí se cuentan los tabuladores.
+    pub origin_cell: i32,
     pub has_complex_scripts: bool,
     pub spans: Vec<StyledSpan>,
     pub git_marker: u8,
@@ -267,24 +280,38 @@ pub struct RenderedLine {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct CursorVisual {
+    pub row: u32,
+    pub cell: u32,
+}
+
+/// Tramo de una fila de la pantalla, en celdas (tabuladores y caracteres anchos ya contados).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CellRect {
+    pub row: u32,
+    pub start_cell: u32,
+    pub end_cell: u32,
+}
+
+/// Un extremo de la selección: dónde está en el texto y dónde se ve.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SelectionEnd {
     pub line: u32,
     pub col_utf16: u32,
+    pub row: u32,
+    pub cell: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SelectionEnds {
+    pub start: SelectionEnd,
+    pub end: SelectionEnd,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TextPosition {
+    pub line: u32,
     pub visual_col: u32,
-    pub is_primary: bool,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct SelectionRect {
-    pub line: u32,
-    pub start_col_utf16: u32,
-    pub end_col_utf16: u32,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct FindMatchRect {
-    pub line: u32,
-    pub start_col_utf16: u32,
-    pub end_col_utf16: u32,
+    pub col_utf16: u32,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -297,9 +324,7 @@ pub struct MinimapRow {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DiagnosticSpanDto {
-    pub line: u32,
-    pub start_col_utf16: u32,
-    pub end_col_utf16: u32,
+    pub rect: CellRect,
     pub severity: u8,
 }
 
@@ -428,14 +453,6 @@ pub enum DapControlAction {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct MatchingBracketDto {
-    pub open_line: u32,
-    pub open_col_utf16: u32,
-    pub close_line: u32,
-    pub close_col_utf16: u32,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
 pub struct StickyLineDto {
     pub line_number: u32,
     pub text: String,
@@ -454,18 +471,23 @@ pub struct DocumentSymbolDto {
 pub struct ViewportFrame {
     pub doc_version: u64,
     pub total_lines: u32,
+    pub total_rows: u32,
     pub max_line_cols: u32,
     pub primary_line: u32,
     pub primary_visual_col: u32,
+    pub primary_row: u32,
+    pub primary_cell: u32,
     pub breadcrumb_symbol: Option<String>,
     pub lines: Vec<RenderedLine>,
     pub cursors: Vec<CursorVisual>,
-    pub selections: Vec<SelectionRect>,
-    pub find_matches: Vec<FindMatchRect>,
+    pub selections: Vec<CellRect>,
+    /// Extremos de la selección principal, estén o no a la vista.
+    pub primary_selection: Option<SelectionEnds>,
+    pub find_matches: Vec<CellRect>,
     pub minimap_rows: Vec<MinimapRow>,
     pub diagnostics: Vec<DiagnosticSpanDto>,
     pub debug_active_line: Option<u32>,
-    pub matching_bracket: Option<MatchingBracketDto>,
+    pub matching_brackets: Vec<CellRect>,
     pub sticky_lines: Vec<StickyLineDto>,
 }
 
@@ -524,7 +546,14 @@ pub enum EditorAction {
     FinishComposing,
     Backspace { timestamp_ms: u64 },
     DeleteForward { timestamp_ms: u64 },
-    MoveCursor { dir: MoveDir, extend: bool, by_word: bool, page_lines: u32 },
+    MoveCursor {
+        dir: MoveDir,
+        extend: bool,
+        by_word: bool,
+        page_lines: u32,
+        /// Igual que en [`ViewportQuery`]: arriba y abajo van por filas de la pantalla.
+        wrap_cols: u32,
+    },
     Undo,
     Redo,
     SelectAll,
@@ -1542,6 +1571,7 @@ impl ValCodeEngine {
                     extend,
                     by_word,
                     page_lines,
+                    wrap_cols,
                 } => {
                     let mapped = match dir {
                         MoveDir::Left => MoveDirection::Left,
@@ -1555,7 +1585,8 @@ impl ValCodeEngine {
                         MoveDir::PageUp => MoveDirection::PageUp(page_lines),
                         MoveDir::PageDown => MoveDirection::PageDown(page_lines),
                     };
-                    entry.doc.move_cursors(mapped, extend, by_word);
+                    let metrics = RowMetrics { tab_size: tab_size.into(), wrap_cols };
+                    entry.doc.move_cursors(mapped, extend, by_word, metrics);
                 }
                 EditorAction::Undo => {
                     if entry.doc.undo() {
@@ -1635,7 +1666,9 @@ impl ValCodeEngine {
                 }
                 EditorAction::SelectLine => entry.doc.select_current_line(),
                 EditorAction::SelectAllOccurrences => entry.doc.select_all_occurrences(),
-                EditorAction::AddCursorVertical { delta } => entry.doc.add_cursor_vertical(delta),
+                EditorAction::AddCursorVertical { delta } => {
+                    entry.doc.add_cursor_vertical(delta, tab_size.into());
+                }
                 EditorAction::JumpToMatchingBracket => {
                     let _ = entry.doc.jump_to_matching_bracket();
                 }
@@ -1753,8 +1786,19 @@ impl ValCodeEngine {
             )
         };
 
-        let first_line = query.first_line.min(total_lines.saturating_sub(1));
-        let end_line = (first_line + query.visible_lines.max(1)).min(total_lines);
+        let metrics = RowMetrics { tab_size, wrap_cols: query.wrap_cols };
+        if let Some(entry) = guard.docs.get_mut(&query.doc_id) {
+            entry.doc.prepare_rows(metrics);
+        }
+        let entry = guard.docs.get(&query.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: query.doc_id.to_string(),
+        })?;
+        let layout = entry.doc.rows(metrics);
+        let total_rows = layout.total_rows();
+        let first_row = query.first_row.min(total_rows.saturating_sub(1));
+        let end_row = first_row.saturating_add(query.visible_rows.max(1)).min(total_rows);
+        let first_line = layout.line_at_row(first_row).0 as u32;
+        let end_line = layout.line_at_row(end_row.saturating_sub(1)).0 as u32 + 1;
 
         // Compute TextMate lines upfront via checkpoint-sliced incremental feeder (O(viewport))
         let tm_spans_by_line: Option<Vec<Vec<ByteStyleSpan>>> = if use_textmate {
@@ -1834,11 +1878,14 @@ impl ValCodeEngine {
             })
         });
 
-        let mut rendered_lines = Vec::with_capacity((end_line - first_line) as usize);
+        let layout = entry.doc.rows(metrics);
+        let visible = VisibleRows::new(layout, rope, first_line, first_row..end_row);
+        let mut rendered_lines = Vec::with_capacity((end_row - first_row) as usize);
         let mut max_line_cols = 0u32;
 
-        for line_num in first_line..end_line {
-            let l_idx = line_num as usize;
+        for vl in &visible.lines {
+            let l_idx = vl.line;
+            let line_num = l_idx as u32;
             let line_slice = rope.line(l_idx);
             let content_chars = line_content_char_len(line_slice);
             let full_line_text = line_slice.slice(..content_chars).to_string();
@@ -1848,21 +1895,19 @@ impl ValCodeEngine {
             max_line_cols = max_line_cols.max(content_chars as u32);
             let complex = line_has_complex_scripts(&full_line_text);
 
-            // Slice huge single lines (> 4096 chars) horizontally to avoid huge JNI transfers.
-            let (display_text, horiz_utf16, byte_window_start, byte_window_end) =
-                if full_line_text.len() > 4096 {
-                    let approx_char_start = (query.first_visual_col as usize).saturating_sub(64);
-                    let approx_char_end = (approx_char_start + query.max_visual_cols as usize + 256)
-                        .min(content_chars);
-                    let safe_start = approx_char_start.min(approx_char_end);
-                    let sub = line_slice.slice(safe_start..approx_char_end).to_string();
-                    let u16_off = line_slice.char_to_utf16_cu(safe_start) as u32;
-                    let b_start = line_slice.char_to_byte(safe_start);
-                    let b_end = line_slice.char_to_byte(approx_char_end);
-                    (sub, u16_off, b_start, b_end)
-                } else {
-                    (full_line_text.clone(), 0u32, 0usize, full_line_text.len())
-                };
+            // De una línea enorme (> 4096 bytes) solo se prepara lo que se ve.
+            let window = if full_line_text.len() <= 4096 {
+                0..full_line_text.len()
+            } else if query.wrap_cols > 0 {
+                vl.row_bytes(vl.shown.start).start..vl.row_bytes(vl.shown.end - 1).end
+            } else {
+                let approx_char_start = (query.first_visual_col as usize).saturating_sub(64);
+                let approx_char_end = (approx_char_start + query.max_visual_cols as usize + 256)
+                    .min(content_chars);
+                let safe_start = approx_char_start.min(approx_char_end);
+                line_slice.char_to_byte(safe_start)..line_slice.char_to_byte(approx_char_end)
+            };
+            let to_utf16 = |byte: usize| line_byte_to_utf16(line_slice, byte).map_or(0, |u| u.0);
 
             let line_byte_spans: Vec<ByteStyleSpan> = if let Some(ref tm_lines) = tm_spans_by_line {
                 tm_lines
@@ -1882,19 +1927,16 @@ impl ValCodeEngine {
                     .collect()
             };
 
+            let window_u16 = to_utf16(window.start);
             let mut styled_spans = Vec::with_capacity(line_byte_spans.len());
             for bs in line_byte_spans {
-                let s_b = bs.start_byte.max(byte_window_start);
-                let e_b = bs.end_byte.min(byte_window_end);
+                let s_b = bs.start_byte.max(window.start);
+                let e_b = bs.end_byte.min(window.end);
                 if s_b >= e_b {
                     continue;
                 }
-                let s_u16 = line_byte_to_utf16(line_slice, s_b)
-                    .map(|u| u.0.saturating_sub(horiz_utf16))
-                    .unwrap_or(0);
-                let e_u16 = line_byte_to_utf16(line_slice, e_b)
-                    .map(|u| u.0.saturating_sub(horiz_utf16))
-                    .unwrap_or(s_u16);
+                let s_u16 = to_utf16(s_b).saturating_sub(window_u16);
+                let e_u16 = to_utf16(e_b).saturating_sub(window_u16);
                 if s_u16 < e_u16 {
                     styled_spans.push(StyledSpan {
                         start_col_utf16: s_u16,
@@ -1906,8 +1948,8 @@ impl ValCodeEngine {
                 }
             }
 
-            if bracket_colors_enabled && display_text.len() <= 1024 {
-                apply_bracket_highlights(&display_text, &mut styled_spans);
+            if bracket_colors_enabled && window.len() <= 1024 {
+                apply_bracket_highlights(&full_line_text[window.clone()], &mut styled_spans);
             }
 
             let indent_guides_cols = compute_indent_guides(&full_line_text, tab_size);
@@ -1918,67 +1960,102 @@ impl ValCodeEngine {
             } else {
                 0
             };
+            let git_marker = entry.git_markers.get(&line_num).copied().unwrap_or(0);
+            let has_breakpoint = doc_bp_lines.contains(&line_num);
 
-            rendered_lines.push(RenderedLine {
-                line_number: line_num,
-                text: display_text,
-                horizontal_offset_utf16: horiz_utf16,
-                has_complex_scripts: complex,
-                spans: styled_spans,
-                git_marker: entry.git_markers.get(&line_num).copied().unwrap_or(0),
-                fold_state,
-                has_breakpoint: doc_bp_lines.contains(&line_num),
-                indent_guides_cols,
-            });
+            for row in vl.shown.clone() {
+                let row_bytes = vl.row_bytes(row);
+                let bytes = row_bytes.start.max(window.start)..row_bytes.end.min(window.end);
+                let start_u16 = to_utf16(bytes.start) - window_u16;
+                let end_u16 = to_utf16(bytes.end) - window_u16;
+                let is_first = row == 0;
+                let is_last = row + 1 == vl.rows.starts.len();
+                rendered_lines.push(RenderedLine {
+                    row: vl.first_row + row as u32,
+                    line_number: line_num,
+                    is_continuation: !is_first,
+                    start_col_utf16: window_u16 + start_u16,
+                    text_cell: if complex || !is_first {
+                        layout.cell_at_byte(l_idx, &vl.rows, row, bytes.start)
+                    } else {
+                        bytes.start as u32
+                    },
+                    origin_cell: vl.rows.origin_cell(row),
+                    text: full_line_text[bytes].to_owned(),
+                    has_complex_scripts: complex,
+                    spans: styled_spans
+                        .iter()
+                        .filter(|s| s.end_col_utf16 > start_u16 && s.start_col_utf16 < end_u16)
+                        .map(|s| StyledSpan {
+                            start_col_utf16: s.start_col_utf16.max(start_u16) - start_u16,
+                            end_col_utf16: s.end_col_utf16.min(end_u16) - start_u16,
+                            ..s.clone()
+                        })
+                        .collect(),
+                    // La marca de «aquí se borró» va al pie de la línea; las otras, en toda ella.
+                    git_marker: if git_marker == 3 && !is_last { 0 } else { git_marker },
+                    fold_state: if is_first { fold_state } else { 0 },
+                    has_breakpoint: has_breakpoint && is_first,
+                    indent_guides_cols: indent_guides_cols
+                        .iter()
+                        .copied()
+                        .filter(|&col| is_first || u32::from(col) < vl.rows.indent_of(row))
+                        .collect(),
+                });
+            }
         }
 
-        // Cursors & Selections inside or relevant to viewport
+        // Cursores y selecciones a la vista
         let sels = entry.doc.selections();
         let mut cursors = Vec::with_capacity(sels.ranges.len());
         let mut selection_rects = Vec::new();
+        let (primary_head_line, primary_head_byte) = entry.doc.byte_to_line_col(primary_head);
+        let (primary_row, primary_cell) = layout.position_of(primary_head_line, primary_head_byte);
 
-        for (idx, sel) in sels.ranges.iter().enumerate() {
-            let (head_l, head_b) = entry.doc.byte_to_line_col(sel.head.0);
-            let h_slice = rope.line(head_l);
-            let h_utf16 = line_byte_to_utf16(h_slice, head_b).map(|u| u.0).unwrap_or(0);
-            let h_vis = line_utf16_to_visual_col(h_slice, Utf16Col(h_utf16), tab_size)
-                .map(|v| v.0)
-                .unwrap_or(h_utf16);
-            cursors.push(CursorVisual {
-                line: head_l as u32,
-                col_utf16: h_utf16,
-                visual_col: h_vis,
-                is_primary: idx == sels.primary_index,
-            });
+        for sel in &sels.ranges {
+            let (head_line, head_byte) = entry.doc.byte_to_line_col(sel.head.0);
+            if let Some(vl) = visible.line(head_line) {
+                let row = vl.rows.row_at_byte(head_byte);
+                if vl.shown.contains(&row) {
+                    cursors.push(CursorVisual {
+                        row: vl.first_row + row as u32,
+                        cell: layout.cell_at_byte(head_line, &vl.rows, row, head_byte),
+                    });
+                }
+            }
 
             if !sel.is_empty() {
                 let (s_line, s_b) = entry.doc.byte_to_line_col(sel.start());
                 let (e_line, e_b) = entry.doc.byte_to_line_col(sel.end());
-                let vis_s = s_line.max(first_line as usize);
-                let vis_e = e_line.min(end_line.saturating_sub(1) as usize);
-                for l in vis_s..=vis_e {
-                    let l_slice = rope.line(l);
-                    let content_len_b =
-                        l_slice.char_to_byte(line_content_char_len(l_slice));
-                    let start_col_b = if l == s_line { s_b } else { 0 };
-                    let end_col_b = if l == e_line { e_b } else { content_len_b };
-                    let start_u16 = line_byte_to_utf16(l_slice, start_col_b).map(|u| u.0).unwrap_or(0);
-                    let end_u16 = line_byte_to_utf16(l_slice, end_col_b).map(|u| u.0).unwrap_or(start_u16);
-                    let end_visual_rect = if l < e_line && start_u16 == end_u16 {
-                        end_u16 + 1
+                for vl in visible.lines.iter().filter(|vl| (s_line..=e_line).contains(&vl.line)) {
+                    let start = if vl.line == s_line { s_b } else { 0 };
+                    let end = if vl.line == e_line { e_b } else { vl.content_len };
+                    if vl.line < e_line && start >= vl.content_len {
+                        // Solo se seleccionó el salto de línea: se ve como una celda.
+                        selection_rects.extend(visible.one_cell_at(vl, vl.content_len));
                     } else {
-                        end_u16
-                    };
-                    if end_visual_rect > start_u16 {
-                        selection_rects.push(SelectionRect {
-                            line: l as u32,
-                            start_col_utf16: start_u16,
-                            end_col_utf16: end_visual_rect,
-                        });
+                        visible.push_rects(vl, start..end, &mut selection_rects);
                     }
                 }
             }
         }
+        let primary_sel = sels.primary();
+        let selection_end = |byte: usize, back: usize| {
+            let (line, byte_in_line) = entry.doc.byte_to_line_col(byte);
+            let rows = layout.line_rows(line);
+            let row = rows.row_at_byte(byte_in_line.saturating_sub(back));
+            SelectionEnd {
+                line: line as u32,
+                col_utf16: line_byte_to_utf16(rope.line(line), byte_in_line).map_or(0, |u| u.0),
+                row: layout.row_of_line(line) + row as u32,
+                cell: layout.cell_at_byte(line, &rows, row, byte_in_line),
+            }
+        };
+        let primary_selection = (!primary_sel.is_empty()).then(|| SelectionEnds {
+            start: selection_end(primary_sel.start(), 0),
+            // Si acaba justo donde se parte la línea, se ve al final de esa fila y no en la otra.
+            end: selection_end(primary_sel.end(), 1),
+        });
 
         // Find match rects in viewport
         let mut find_match_rects = Vec::new();
@@ -1988,17 +2065,8 @@ impl ValCodeEngine {
             }
             let (ml, sb) = entry.doc.byte_to_line_col(ms);
             let (el, eb) = entry.doc.byte_to_line_col(me);
-            if ml == el && ml >= first_line as usize && (ml as u32) < end_line {
-                let l_slice = rope.line(ml);
-                let s_u16 = line_byte_to_utf16(l_slice, sb).map(|u| u.0).unwrap_or(0);
-                let e_u16 = line_byte_to_utf16(l_slice, eb).map(|u| u.0).unwrap_or(s_u16);
-                if e_u16 > s_u16 {
-                    find_match_rects.push(FindMatchRect {
-                        line: ml as u32,
-                        start_col_utf16: s_u16,
-                        end_col_utf16: e_u16,
-                    });
-                }
+            if let (true, Some(vl)) = (ml == el, visible.line(ml)) {
+                visible.push_rects(vl, sb..eb, &mut find_match_rects);
             }
         }
 
@@ -2017,7 +2085,8 @@ impl ValCodeEngine {
                     }
                 }
                 let dominant = rendered_lines
-                    .get((line_num - first_line) as usize)
+                    .iter()
+                    .find(|rl| rl.line_number == line_num)
                     .and_then(|rl| rl.spans.first().map(|s| s.fg_argb))
                     .unwrap_or(theme.editor_fg);
                 minimap_rows.push(MinimapRow {
@@ -2029,37 +2098,34 @@ impl ValCodeEngine {
             }
         }
 
-        let viewport_diags = entry
-            .doc
-            .file_path()
-            .map(|fp| {
-                guard
-                    .lsp_manager
-                    .diagnostics_for_path(fp)
-                    .into_iter()
-                    .filter(|d| d.line >= first_line && d.line < end_line)
-                    .map(|d| DiagnosticSpanDto {
-                        line: d.line,
-                        start_col_utf16: d.start_col_utf16,
-                        end_col_utf16: if d.end_line == d.line {
-                            d.end_col_utf16.max(d.start_col_utf16 + 1)
-                        } else {
-                            d.start_col_utf16 + 8
-                        },
-                        severity: d.severity,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let matching_bracket = entry.doc.find_matching_bracket().map(|((ol, oc), (cl, cc))| {
-            MatchingBracketDto {
-                open_line: ol,
-                open_col_utf16: oc,
-                close_line: cl,
-                close_col_utf16: cc,
+        let mut viewport_diags = Vec::new();
+        let file_diags =
+            entry.doc.file_path().map(|fp| guard.lsp_manager.diagnostics_for_path(fp)).unwrap_or_default();
+        for d in file_diags {
+            let Some(vl) = visible.line(d.line as usize) else { continue };
+            let end_col = if d.end_line == d.line { d.end_col_utf16 } else { d.start_col_utf16 + 8 };
+            let to_byte = |col: u32| {
+                utf16_to_line_byte(rope.line(vl.line), Utf16Col(col))
+                    .map_or(vl.content_len, |byte| byte.min(vl.content_len))
+            };
+            let mut rects = Vec::new();
+            visible.push_rects(vl, to_byte(d.start_col_utf16)..to_byte(end_col), &mut rects);
+            if rects.is_empty() {
+                rects.extend(visible.one_cell_at(vl, to_byte(d.start_col_utf16)));
             }
-        });
+            viewport_diags
+                .extend(rects.into_iter().map(|rect| DiagnosticSpanDto { rect, severity: d.severity }));
+        }
+
+        let mut matching_brackets = Vec::new();
+        if let Some((open, close)) = entry.doc.find_matching_bracket() {
+            for (line, col) in [open, close] {
+                let Some(vl) = visible.line(line as usize) else { continue };
+                if let Ok(byte) = utf16_to_line_byte(rope.line(vl.line), Utf16Col(col)) {
+                    visible.push_rects(vl, byte..byte + 1, &mut matching_brackets);
+                }
+            }
+        }
 
         let sticky_lines = if sticky_scroll_enabled && first_line > 0 {
             entry
@@ -2084,19 +2150,53 @@ impl ValCodeEngine {
         Ok(ViewportFrame {
             doc_version: entry.doc.version(),
             total_lines,
+            total_rows,
             max_line_cols: max_line_cols.max(80),
             primary_line,
             primary_visual_col,
+            primary_row,
+            primary_cell,
             breadcrumb_symbol,
             lines: rendered_lines,
             cursors,
             selections: selection_rects,
+            primary_selection,
             find_matches: find_match_rects,
             minimap_rows,
             diagnostics: viewport_diags,
             debug_active_line,
-            matching_bracket,
+            matching_brackets,
             sticky_lines,
+        })
+    }
+
+    /// Posición del texto que se ve en una celda de la pantalla (para tocar y arrastrar).
+    pub fn text_position_at(
+        &self,
+        doc_id: u64,
+        row: u32,
+        cell: u32,
+        wrap_cols: u32,
+    ) -> Result<TextPosition, ValCodeError> {
+        self.with_rows(doc_id, wrap_cols, |doc, layout, tab_size| {
+            let (line, visual_col) = layout.line_col_at(row, cell);
+            let col = line_visual_col_to_utf16(doc.rope().line(line), visual_col, tab_size);
+            TextPosition { line: line as u32, visual_col, col_utf16: col.0 }
+        })
+    }
+
+    /// Fila de la pantalla donde se ve una posición del texto.
+    pub fn row_of_position(
+        &self,
+        doc_id: u64,
+        line: u32,
+        col_utf16: u32,
+        wrap_cols: u32,
+    ) -> Result<u32, ValCodeError> {
+        self.with_rows(doc_id, wrap_cols, |doc, layout, _| {
+            let line = (line as usize).min(doc.line_count() - 1);
+            let byte = utf16_to_line_byte(doc.rope().line(line), Utf16Col(col_utf16)).unwrap_or(0);
+            layout.position_of(line, byte).0
         })
     }
 
@@ -3738,6 +3838,22 @@ impl ValCodeEngine {
 }
 
 impl ValCodeEngine {
+    fn with_rows<T>(
+        &self,
+        doc_id: u64,
+        wrap_cols: u32,
+        read: impl FnOnce(&Document, RowLayout<'_>, u32) -> T,
+    ) -> Result<T, ValCodeError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let tab_size = guard.settings.tab_size.max(1);
+        let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+        let metrics = RowMetrics { tab_size, wrap_cols };
+        entry.doc.prepare_rows(metrics);
+        Ok(read(&entry.doc, entry.doc.rows(metrics), tab_size))
+    }
+
     fn terminal_context(&self) -> (Arc<tokio::runtime::Runtime>, Arc<TerminalHub>) {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         (Arc::clone(&guard.runtime), Arc::clone(&guard.terminals))
@@ -4288,6 +4404,85 @@ fn apply_bracket_highlights(text: &str, spans: &mut Vec<StyledSpan>) {
     spans.sort_by_key(|s| s.start_col_utf16);
 }
 
+/// Una línea del documento con alguna fila a la vista.
+struct VisibleLine {
+    line: usize,
+    rows: LineRows,
+    /// Fila de la pantalla donde empieza la línea.
+    first_row: u32,
+    /// Cuáles de sus filas se ven.
+    shown: Range<usize>,
+    content_len: usize,
+}
+
+impl VisibleLine {
+    fn row_bytes(&self, row: usize) -> Range<usize> {
+        let end = self.rows.starts.get(row + 1).map_or(self.content_len, |next| next.byte);
+        self.rows.starts[row].byte..end
+    }
+}
+
+struct VisibleRows<'a> {
+    layout: RowLayout<'a>,
+    lines: Vec<VisibleLine>,
+}
+
+impl<'a> VisibleRows<'a> {
+    fn new(layout: RowLayout<'a>, rope: &ropey::Rope, first_line: u32, shown_rows: Range<u32>) -> Self {
+        let mut lines = Vec::new();
+        let mut first_row = layout.row_of_line(first_line as usize);
+        for line in first_line as usize..rope.len_lines() {
+            if first_row >= shown_rows.end {
+                break;
+            }
+            let rows = layout.line_rows(line);
+            let count = rows.starts.len() as u32;
+            let slice = rope.line(line);
+            lines.push(VisibleLine {
+                line,
+                rows,
+                first_row,
+                shown: shown_rows.start.saturating_sub(first_row) as usize
+                    ..count.min(shown_rows.end - first_row) as usize,
+                content_len: slice.char_to_byte(line_content_char_len(slice)),
+            });
+            first_row += count;
+        }
+        Self { layout, lines }
+    }
+
+    fn line(&self, line: usize) -> Option<&VisibleLine> {
+        let first = self.lines.first()?.line;
+        self.lines.get(line.checked_sub(first)?)
+    }
+
+    /// Añade un rectángulo por cada fila a la vista que toque `bytes`.
+    fn push_rects(&self, vl: &VisibleLine, bytes: Range<usize>, out: &mut Vec<CellRect>) {
+        for row in vl.shown.clone() {
+            let row_bytes = vl.row_bytes(row);
+            if bytes.start >= row_bytes.end || bytes.end <= row_bytes.start {
+                continue;
+            }
+            let cell = |byte| self.layout.cell_at_byte(vl.line, &vl.rows, row, byte);
+            out.push(CellRect {
+                row: vl.first_row + row as u32,
+                start_cell: cell(bytes.start.max(row_bytes.start)),
+                end_cell: cell(bytes.end.min(row_bytes.end)),
+            });
+        }
+    }
+
+    fn one_cell_at(&self, vl: &VisibleLine, byte: usize) -> Option<CellRect> {
+        let row = vl.rows.row_at_byte(byte);
+        let cell = self.layout.cell_at_byte(vl.line, &vl.rows, row, byte);
+        vl.shown.contains(&row).then(|| CellRect {
+            row: vl.first_row + row as u32,
+            start_cell: cell,
+            end_cell: cell + 1,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4358,6 +4553,119 @@ mod tests {
         }
     }
 
+    fn frame_with_wrap(engine: &ValCodeEngine, doc_id: u64, first_row: u32, wrap_cols: u32) -> ViewportFrame {
+        engine
+            .get_viewport_frame(ViewportQuery {
+                doc_id,
+                first_row,
+                visible_rows: 20,
+                first_visual_col: 0,
+                max_visual_cols: 80,
+                wrap_cols,
+                include_minimap: true,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn wrapped_frame_splits_lines_into_rows() {
+        let engine = ValCodeEngine::new().unwrap();
+        let text = "    let suma = primero + segundo;\n\nfn fin() {}\n";
+        let doc = engine.open_scratch("a.rs".to_owned(), text.to_owned(), None).unwrap().doc_id;
+        let frame = frame_with_wrap(&engine, doc, 0, 20);
+        let rows: Vec<_> = frame
+            .lines
+            .iter()
+            .map(|l| (l.row, l.line_number, l.is_continuation, l.text_cell, l.origin_cell, l.text.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (0, 0, false, 0, 0, "    let suma = "),
+                (1, 0, true, 4, -11, "primero + "),
+                (2, 0, true, 4, -21, "segundo;"),
+                (3, 1, false, 0, 0, ""),
+                (4, 2, false, 0, 0, "fn fin() {}"),
+                (5, 3, false, 0, 0, ""),
+            ],
+        );
+        assert_eq!((frame.total_lines, frame.total_rows), (4, 6));
+        assert_eq!((frame.lines[4].fold_state, frame.lines[1].indent_guides_cols.as_slice()), (0, &[0u16][..]));
+
+        // Los colores de cada fila son los mismos que sin ajuste, corridos a su sitio.
+        let whole = &frame_with_wrap(&engine, doc, 0, 0).lines[0];
+        let color_at = |spans: &[StyledSpan], col: u32| {
+            spans.iter().find(|s| (s.start_col_utf16..s.end_col_utf16).contains(&col)).map(|s| s.fg_argb)
+        };
+        for (row, start, len) in [(0, 0, 15), (1, 15, 10), (2, 25, 8)] {
+            for col in 0..len {
+                assert_eq!(color_at(&frame.lines[row].spans, col), color_at(&whole.spans, start + col));
+            }
+        }
+
+        // A partir de la segunda fila de una línea, solo lo que se ve.
+        let scrolled = frame_with_wrap(&engine, doc, 2, 20);
+        assert_eq!((scrolled.lines[0].row, scrolled.lines[0].text.as_str()), (2, "segundo;"));
+        assert_eq!(scrolled.lines[0].start_col_utf16, 25);
+        assert_eq!(scrolled.lines[1].line_number, 1);
+    }
+
+    #[test]
+    fn wrapped_frame_places_cursor_selection_and_matches_by_cell() {
+        let engine = ValCodeEngine::new().unwrap();
+        let text = "\tuno dos tres cuatro\n\nfin (a)";
+        let doc = engine.open_scratch("a.txt".to_owned(), text.to_owned(), None).unwrap().doc_id;
+        let rect = |row, start_cell, end_cell| CellRect { row, start_cell, end_cell };
+        engine
+            .apply_action(
+                doc,
+                EditorAction::SetSelectionRange {
+                    anchor_line: 0,
+                    anchor_col_utf16: 5,
+                    active_line: 2,
+                    active_col_utf16: 3,
+                },
+            )
+            .unwrap();
+        engine.find_in_document(doc, "s tres c".to_owned(), true).unwrap();
+        // Filas: «→uno dos |tres |cuatro», vacía, «fin (a)».
+        let frame = frame_with_wrap(&engine, doc, 0, 12);
+        assert_eq!(
+            frame.selections,
+            [rect(0, 8, 12), rect(1, 4, 9), rect(2, 4, 10), rect(3, 0, 1), rect(4, 0, 3)],
+        );
+        assert_eq!(frame.find_matches, [rect(0, 10, 12), rect(1, 4, 9), rect(2, 4, 5)]);
+        assert_eq!((frame.primary_row, frame.primary_cell, frame.primary_line), (4, 3, 2));
+        let ends = frame.primary_selection.unwrap();
+        assert_eq!(ends.start, SelectionEnd { line: 0, col_utf16: 5, row: 0, cell: 8 });
+        assert_eq!(ends.end, SelectionEnd { line: 2, col_utf16: 3, row: 4, cell: 3 });
+        // Sin ajuste, el tabulador también cuenta sus celdas.
+        assert_eq!(frame_with_wrap(&engine, doc, 0, 0).selections, [rect(0, 8, 23), rect(1, 0, 1), rect(2, 0, 3)]);
+
+        engine.jump_to_location(doc, 2, 4).unwrap();
+        assert_eq!(frame_with_wrap(&engine, doc, 0, 12).matching_brackets, [rect(4, 4, 5), rect(4, 6, 7)]);
+
+        let position = |line, visual_col, col_utf16| TextPosition { line, visual_col, col_utf16 };
+        assert_eq!(engine.text_position_at(doc, 1, 6, 12).unwrap(), position(0, 14, 11));
+        assert_eq!(engine.text_position_at(doc, 1, 99, 12).unwrap(), position(0, 16, 13));
+        assert_eq!(engine.text_position_at(doc, 0, 2, 0).unwrap(), position(0, 2, 0));
+        assert_eq!(engine.row_of_position(doc, 0, 14, 12).unwrap(), 2);
+        assert_eq!(engine.row_of_position(doc, 2, 0, 12).unwrap(), 4);
+        assert_eq!(engine.row_of_position(doc, 99, 99, 0).unwrap(), 2);
+    }
+
+    #[test]
+    fn huge_single_line_wraps_without_sending_it_whole() {
+        let engine = ValCodeEngine::new().unwrap();
+        let text = "{\"clave\": [1, 2, 3]}, ".repeat(20_000);
+        let doc = engine.open_scratch("a.json".to_owned(), text, None).unwrap().doc_id;
+        let rows = frame_with_wrap(&engine, doc, 0, 40).total_rows;
+        let frame = frame_with_wrap(&engine, doc, rows / 2, 40);
+        assert!(rows > 10_000);
+        assert_eq!((frame.lines.len(), frame.lines[0].row), (20, rows / 2));
+        assert!(frame.lines.iter().all(|l| l.text.trim_end().len() <= 40 && l.is_continuation));
+    }
+
     #[test]
     fn local_shell_runs_commands_without_termux() {
         let project = tempdir().unwrap();
@@ -4423,10 +4731,11 @@ mod tests {
         let frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: rust_meta.doc_id,
-                first_line: 0,
-                visible_lines: 10,
+                first_row: 0,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 120,
+                wrap_cols: 0,
                 include_minimap: true,
             })
             .unwrap();
@@ -4444,10 +4753,11 @@ mod tests {
         let py_frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: py_meta.doc_id,
-                first_line: 0,
-                visible_lines: 10,
+                first_row: 0,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 120,
+                wrap_cols: 0,
                 include_minimap: false,
             })
             .unwrap();
@@ -4463,10 +4773,11 @@ mod tests {
         let lua_frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: lua_meta.doc_id,
-                first_line: 0,
-                visible_lines: 10,
+                first_row: 0,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 120,
+                wrap_cols: 0,
                 include_minimap: false,
             })
             .unwrap();
@@ -4815,15 +5126,16 @@ mod tests {
         let frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: meta.doc_id,
-                first_line: 0,
-                visible_lines: 10,
+                first_row: 0,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 80,
+                wrap_cols: 0,
                 include_minimap: false,
             })
             .unwrap();
         assert_eq!(frame.primary_line, 1);
-        assert_eq!(frame.cursors[0].col_utf16, 4);
+        assert_eq!((frame.cursors[0].row, frame.cursors[0].cell), (1, 4));
         assert!(!frame.lines[1].spans.is_empty());
 
         let search_hits = engine
@@ -4877,10 +5189,11 @@ mod tests {
         let bp_frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: meta.doc_id,
-                first_line: 0,
-                visible_lines: 10,
+                first_row: 0,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 80,
+                wrap_cols: 0,
                 include_minimap: false,
             })
             .unwrap();
@@ -4947,19 +5260,20 @@ mod tests {
         let sym_frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: sym_doc.doc_id,
-                first_line: 6,
-                visible_lines: 10,
+                first_row: 6,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 80,
+                wrap_cols: 0,
                 include_minimap: false,
             })
             .unwrap();
         assert!(!sym_frame.sticky_lines.is_empty());
         assert_eq!(sym_frame.sticky_lines[0].line_number, 4);
-        assert!(sym_frame.matching_bracket.is_some());
-        let mb = sym_frame.matching_bracket.unwrap();
-        assert_eq!((mb.open_line, mb.open_col_utf16), (6, 16));
-        assert_eq!((mb.close_line, mb.close_col_utf16), (6, 22));
+        assert_eq!(
+            sym_frame.matching_brackets,
+            [CellRect { row: 6, start_cell: 16, end_cell: 17 }, CellRect { row: 6, start_cell: 22, end_cell: 23 }],
+        );
 
         let cut = engine.cut_selection_or_line(sym_doc.doc_id, 500).unwrap();
         assert!(cut.contains("(1 + 2)"));

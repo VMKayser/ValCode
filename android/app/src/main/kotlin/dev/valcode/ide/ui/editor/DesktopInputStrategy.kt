@@ -180,7 +180,7 @@ class DesktopInputStrategy(
                 }
 
                 if (host.isOverGutter(x)) {
-                    val (line, _) = host.hitTestLineAndCol(x, y)
+                    val (line, _) = host.hitTest(x, y)
                     if (host.isOverBreakpointGutter(x)) {
                         host.toggleBreakpointAtLine(line)
                     } else {
@@ -200,7 +200,7 @@ class DesktopInputStrategy(
                 lastClickX = x
                 lastClickY = y
 
-                val (line, col) = host.hitTestLineAndCol(x, y)
+                val (line, col) = host.hitTest(x, y)
                 host.dispatchCoreAction(
                     CoreEditorAction.ClickAt(
                         line = line,
@@ -216,7 +216,7 @@ class DesktopInputStrategy(
 
             MotionEvent.ACTION_MOVE -> {
                 if (isDraggingSelection) {
-                    val (line, col) = host.hitTestLineAndCol(x, y)
+                    val (line, col) = host.hitTest(x, y)
                     host.dispatchCoreAction(
                         CoreEditorAction.ClickAt(
                             line = line,

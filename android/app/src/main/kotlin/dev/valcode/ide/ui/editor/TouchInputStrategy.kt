@@ -7,6 +7,7 @@ import android.view.MotionEvent
 import android.view.PointerIcon
 import android.view.ScaleGestureDetector
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreSelectionEnd
 
 /**
  * Estrategia táctil opcional (`InputMode.TOUCH`) para uso sin teclado/ratón físico:
@@ -24,7 +25,10 @@ class TouchInputStrategy(
 ) : EditorInputStrategy {
 
     private var activeHandle: Int = 0 // 0 = ninguno, 1 = ancla inicio, 2 = cabeza fin
-    private var fixedEndpoint: Pair<Int, Int>? = null
+    private var fixedEnd: CoreSelectionEnd? = null
+
+    /** La gota cuelga bajo el texto: lo que hay del dedo a la fila que se está ajustando. */
+    private var handleDropPx: Float = 0f
     private var zoomAccumScale: Float = 1f
 
     private val scaleDetector = ScaleGestureDetector(
@@ -60,7 +64,7 @@ class TouchInputStrategy(
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 host.requestEditorFocus()
                 if (host.isOverGutter(e.x)) {
-                    val (line, _) = host.hitTestLineAndCol(e.x, e.y)
+                    val (line, _) = host.hitTest(e.x, e.y)
                     if (host.isOverBreakpointGutter(e.x)) {
                         host.toggleBreakpointAtLine(line)
                     } else {
@@ -68,7 +72,7 @@ class TouchInputStrategy(
                     }
                     return true
                 }
-                val (line, col) = host.hitTestLineAndCol(e.x, e.y)
+                val (line, col) = host.hitTest(e.x, e.y)
                 host.dispatchCoreAction(
                     CoreEditorAction.ClickAt(
                         line = line,
@@ -84,7 +88,7 @@ class TouchInputStrategy(
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 host.requestEditorFocus()
-                val (line, col) = host.hitTestLineAndCol(e.x, e.y)
+                val (line, col) = host.hitTest(e.x, e.y)
                 host.dispatchCoreAction(
                     CoreEditorAction.ClickAt(
                         line = line,
@@ -100,7 +104,7 @@ class TouchInputStrategy(
             override fun onLongPress(e: MotionEvent) {
                 host.requestEditorFocus()
                 if (host.isOverGutter(e.x)) return
-                val (line, col) = host.hitTestLineAndCol(e.x, e.y)
+                val (line, col) = host.hitTest(e.x, e.y)
                 host.dispatchCoreAction(
                     CoreEditorAction.ClickAt(
                         line = line,
@@ -151,10 +155,12 @@ class TouchInputStrategy(
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val hitHandle = host.hitTestSelectionHandle(event.x, event.y)
             if (hitHandle != 0) {
-                val endpoints = host.getSelectionEndpoints()
-                if (endpoints != null) {
+                val ends = host.selectionEnds()
+                if (ends != null) {
                     activeHandle = hitHandle
-                    fixedEndpoint = if (hitHandle == 1) endpoints.second else endpoints.first
+                    val dragged = if (hitHandle == 1) ends.start else ends.end
+                    fixedEnd = if (hitHandle == 1) ends.end else ends.start
+                    handleDropPx = event.y - host.rowCenterY(dragged.row)
                     host.cancelFling()
                     return true
                 }
@@ -164,21 +170,21 @@ class TouchInputStrategy(
         if (activeHandle != 0) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
-                    val anchor = fixedEndpoint ?: return true
-                    val (dragLine, dragCol) = host.hitTestLineAndCol(event.x, event.y)
+                    val anchor = fixedEnd ?: return true
+                    val dragged = host.hitTest(event.x, event.y - handleDropPx)
                     host.dispatchCoreAction(
                         CoreEditorAction.SetSelectionRange(
-                            anchorLine = anchor.first,
-                            anchorColUtf16 = anchor.second,
-                            activeLine = dragLine,
-                            activeColUtf16 = dragCol,
+                            anchorLine = anchor.line,
+                            anchorColUtf16 = anchor.colUtf16,
+                            activeLine = dragged.line,
+                            activeColUtf16 = dragged.colUtf16,
                         ),
                     )
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     activeHandle = 0
-                    fixedEndpoint = null
+                    fixedEnd = null
                     return true
                 }
             }

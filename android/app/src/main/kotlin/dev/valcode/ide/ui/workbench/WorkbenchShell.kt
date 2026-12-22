@@ -2024,6 +2024,7 @@ private fun EditorPaneColumn(
                             minimap = state.settings.minimapEnabled,
                             inputMode = state.effectiveInputMode,
                             stickyScroll = state.settings.stickyScrollEnabled,
+                            wordWrap = state.settings.wordWrap != "off",
                         )
                     },
                     modifier = Modifier.fillMaxSize(),

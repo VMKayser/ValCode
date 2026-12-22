@@ -125,9 +125,6 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 - **Integración con Android:** «Abrir con» y «Compartir», selector de carpetas, botón Atrás, icono propio y permisos de almacenamiento en Android 9 y 10.
 - **Arquitecturas:** `-Pvalcode.abis=arm64-v8a,armeabi-v7a,x86_64` genera un APK por ABI y uno universal, todos con `valcode-agent` incluido.
 
-### Pendiente conocido
-- `editor.wordWrap` se guarda, pero el editor aún no ajusta las líneas largas.
-
 ---
 
 ## [x] Fase 7 — Terminal Propia en Rust
@@ -165,3 +162,19 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 ### Pendiente conocido
 - Los archivos abiertos desde otra app con «Abrir con» (`content://`) no se vigilan: Android no da una fecha fiable para ellos.
 - Con el mismo archivo cambiado en los dos lados hay que elegir una versión; aún no se pueden comparar.
+
+---
+
+## [x] Fase 9 — Leer y Escribir en Pantallas Angostas
+
+**Objetivo:** Que en un teléfono no haya que desplazarse a los lados para leer una línea, ni perseguir el cursor al escribir.
+
+### Entregables Implementados
+- **Ajuste de línea (`Alt+Z`, `editor.wordWrap`):** las líneas largas se reparten en filas entre palabras y con su sangría. Vale para el cursor, la selección, la búsqueda, los errores, los paréntesis y las marcas del margen.
+- **El cursor siempre a la vista** al escribir con el teclado en pantalla o moverse con las flechas de la barra táctil.
+- **Selección táctil exacta:** arrastrar una gota ya no salta a la línea de abajo.
+- **Tabuladores y caracteres anchos:** la selección, la búsqueda y los subrayados caen en su sitio en líneas que los tienen.
+
+### Pendiente conocido
+- El plegado marca la línea, pero todavía no oculta el bloque.
+- El cursor puede verse algo corrido en líneas con kanji: la fuente los dibuja más angostos que las dos celdas que se les reservan.
