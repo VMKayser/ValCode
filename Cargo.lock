@@ -287,6 +287,7 @@ dependencies = [
 name = "core-buffer"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "ropey",
  "thiserror",
  "unicode-segmentation",

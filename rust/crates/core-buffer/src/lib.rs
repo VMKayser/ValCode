@@ -5,6 +5,7 @@
 //! find/replace, and fast viewport line extraction.
 
 pub mod encoding;
+pub mod find;
 pub mod selection;
 pub mod undo;
 pub mod wrap;
@@ -13,6 +14,7 @@ use encoding::{
     line_content_char_len, line_utf16_to_visual_col, line_visual_col_to_utf16,
     next_grapheme_byte, prev_grapheme_byte, utf16_to_line_byte, BufferError, ByteOffset, Utf16Col,
 };
+use find::{FindQuery, FindState, FindStatus, FindStep};
 use ropey::{Rope, RopeSlice};
 use selection::{next_word_boundary, prev_word_boundary, word_bounds_at, Selection, SelectionSet};
 use std::collections::BTreeSet;
@@ -104,7 +106,7 @@ pub struct Document {
     selections: SelectionSet,
     composing: Option<(usize, usize)>,
     history: UndoHistory,
-    find_matches: Vec<(usize, usize)>,
+    find: FindState,
     folded_lines: BTreeSet<u32>,
     file_path: Option<String>,
     pending_edits: Vec<BufferEdit>,
@@ -125,7 +127,7 @@ impl Document {
             selections: SelectionSet::single(0),
             composing: None,
             history: UndoHistory::default(),
-            find_matches: Vec::new(),
+            find: FindState::default(),
             folded_lines: BTreeSet::new(),
             file_path: None,
             pending_edits: Vec::new(),
@@ -205,7 +207,7 @@ impl Document {
     }
 
     pub fn find_matches(&self) -> &[(usize, usize)] {
-        &self.find_matches
+        self.find.matches()
     }
 
     pub fn folded_lines(&self) -> &BTreeSet<u32> {
@@ -742,6 +744,16 @@ impl Document {
             return self.line_text(line_idx).unwrap_or_default();
         }
         parts.join(self.line_ending.as_str())
+    }
+
+    /// Lo seleccionado, si sirve para buscarlo: corto y de una sola línea.
+    pub fn search_seed(&self) -> Option<String> {
+        const MAX_BYTES: usize = 200;
+        let sel = self.selections.primary();
+        if sel.is_empty() || sel.end() - sel.start() > MAX_BYTES {
+            return None;
+        }
+        Some(self.slice_bytes_to_string(sel.start(), sel.end())).filter(|text| !text.contains(['\n', '\r']))
     }
 
     pub fn select_all(&mut self) {
@@ -1380,81 +1392,66 @@ impl Document {
         self.version += 1;
     }
 
-    /// Finds all matches of `query` in the document, storing byte spans and returning match count.
-    pub fn find_all(&mut self, query: &str, case_sensitive: bool) -> u32 {
-        self.find_matches.clear();
-        if query.is_empty() {
-            self.version += 1;
-            return 0;
-        }
-        let haystack = self.rope.to_string();
-        if case_sensitive {
-            let mut idx = 0usize;
-            while let Some(rel) = haystack[idx..].find(query) {
-                let start = idx + rel;
-                let end = start + query.len();
-                self.find_matches.push((start, end));
-                idx = end.max(start + 1);
-            }
-        } else {
-            let needle_lower = query.to_lowercase();
-            let hay_lower = haystack.to_lowercase();
-            if hay_lower.len() == haystack.len() {
-                let mut idx = 0usize;
-                while let Some(rel) = hay_lower[idx..].find(&needle_lower) {
-                    let start = idx + rel;
-                    let end = start + needle_lower.len();
-                    if haystack.is_char_boundary(start) && haystack.is_char_boundary(end) {
-                        self.find_matches.push((start, end));
-                    }
-                    idx = end.max(start + 1);
-                }
-            }
-        }
-        self.version += 1;
-        self.find_matches.len() as u32
+    /// Busca `query` y deja las coincidencias al día; no repite el trabajo si nada cambió.
+    pub fn find(&mut self, query: &FindQuery) -> FindStatus {
+        let rope = &self.rope;
+        self.find.refresh(query, self.text_revision, || rope.to_string());
+        self.find.status(self.primary_range())
     }
 
-    /// Replaces the next match after the primary cursor (or all matches when `replace_all` is true).
+    /// Selecciona la coincidencia a la que lleva `step`, si hay alguna.
+    pub fn find_step(&mut self, query: &FindQuery, step: FindStep) -> FindStatus {
+        self.find(query);
+        if let Some((start, end)) = self.find.target(step, self.primary_range()) {
+            self.finish_composing_text();
+            self.selections = SelectionSet::single_range(start, end);
+            self.version += 1;
+        }
+        self.find.status(self.primary_range())
+    }
+
+    fn primary_range(&self) -> (usize, usize) {
+        let sel = self.selections.primary();
+        (sel.start(), sel.end())
+    }
+
+    /// Reemplaza todas las coincidencias, o solo la seleccionada y pasa a la siguiente. Si no hay
+    /// ninguna seleccionada, la primera vez solo la muestra.
     pub fn replace_matches(
         &mut self,
-        query: &str,
+        query: &FindQuery,
         replacement: &str,
-        case_sensitive: bool,
         replace_all: bool,
         now_ms: u64,
     ) -> u32 {
-        let count = self.find_all(query, case_sensitive);
-        if count == 0 {
-            return 0;
-        }
-
-        let edits: Vec<TextEdit> = if replace_all {
-            self.find_matches
-                .iter()
-                .map(|&(s, e)| TextEdit {
-                    start_byte: s,
-                    deleted: self.slice_bytes_to_string(s, e),
-                    inserted: replacement.to_owned(),
-                })
-                .collect()
+        let status = self.find(query);
+        let targets = if replace_all {
+            self.find.matches().to_vec()
+        } else if status.current > 0 {
+            vec![self.primary_range()]
         } else {
-            let cur = self.selections.primary().start();
-            let &(s, e) = self
-                .find_matches
-                .iter()
-                .find(|&&(s, _)| s >= cur)
-                .unwrap_or(&self.find_matches[0]);
-            vec![TextEdit {
-                start_byte: s,
-                deleted: self.slice_bytes_to_string(s, e),
-                inserted: replacement.to_owned(),
-            }]
+            Vec::new()
         };
-
+        let edits: Vec<TextEdit> = targets
+            .into_iter()
+            .map(|(start, end)| {
+                let deleted = self.slice_bytes_to_string(start, end);
+                TextEdit {
+                    start_byte: start,
+                    inserted: self.find.replacement_for(&deleted, replacement),
+                    deleted,
+                }
+            })
+            .collect();
         let replaced = edits.len() as u32;
-        self.apply_edits_as_transaction(edits, now_ms, false);
-        self.find_all(query, case_sensitive);
+        if replaced > 0 {
+            self.apply_edits_as_transaction(edits, now_ms, false);
+        }
+        if replace_all {
+            self.find(query);
+        } else {
+            self.find_step(query, FindStep::Nearest);
+        }
         replaced
     }
 
@@ -1761,6 +1758,10 @@ mod tests {
 
     const NO_WRAP: RowMetrics = RowMetrics { tab_size: 4, wrap_cols: 0 };
 
+    fn find_query(text: &str) -> FindQuery {
+        FindQuery { text: text.to_owned(), ..FindQuery::default() }
+    }
+
     #[test]
     fn document_preserves_crlf_and_tracks_utf16_inserts() {
         let mut doc = Document::from_str(1, "fn main() {}\r\n// Español ñ 🦀");
@@ -1831,7 +1832,7 @@ mod tests {
         doc.click_at(1, 6, 4, false, false, 1);
         doc.jump_to_utf16(0, 2);
         doc.select_all();
-        doc.find_all("dos", false);
+        doc.find_step(&find_query("dos"), FindStep::Next);
         assert!(doc.version() > 1, "el dibujo sí debe invalidarse");
         assert!(!doc.is_dirty(), "sin tocar el texto no hay nada que guardar");
 
@@ -1948,8 +1949,8 @@ mod tests {
     #[test]
     fn find_replace_and_ime_window_work() {
         let mut doc = Document::from_str(1, "Foo bar foo baz FOO");
-        assert_eq!(doc.find_all("foo", false), 3);
-        assert_eq!(doc.replace_matches("foo", "qux", false, true, 100), 3);
+        assert_eq!(doc.find(&find_query("foo")).total, 3);
+        assert_eq!(doc.replace_matches(&find_query("foo"), "qux", true, 100), 3);
         assert_eq!(doc.full_text(), "qux bar qux baz qux");
 
         let (before, after) = doc.text_around_primary_cursor(256);

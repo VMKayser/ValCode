@@ -9,7 +9,7 @@ use core_buffer::{
         line_visual_col_to_utf16, utf16_to_line_byte, Utf16Col,
     },
     wrap::{LineRows, RowLayout, RowMetrics},
-    Document, MoveDirection,
+    find, Document, MoveDirection,
 };
 use core_dap::{DapClient, DapSnapshot};
 use core_languages::LanguageRegistry;
@@ -245,6 +245,45 @@ pub struct ViewportQuery {
     /// Celdas por fila con el ajuste de línea; `0` = desactivado, una fila por línea.
     pub wrap_cols: u32,
     pub include_minimap: bool,
+    /// Lo que se está buscando, para resaltarlo; `None` con la búsqueda cerrada.
+    pub find: Option<FindQueryDto>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FindQueryDto {
+    pub text: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+}
+
+impl From<FindQueryDto> for find::FindQuery {
+    fn from(q: FindQueryDto) -> Self {
+        Self { text: q.text, case_sensitive: q.case_sensitive, whole_word: q.whole_word, regex: q.regex }
+    }
+}
+
+/// A qué coincidencia ir: la más cercana (al escribir), la siguiente o la anterior.
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum FindMove {
+    Nearest,
+    Next,
+    Previous,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, uniffi::Record)]
+pub struct FindStatusDto {
+    /// Qué coincidencia está seleccionada, desde 1; 0 = ninguna.
+    pub current: u32,
+    pub total: u32,
+    /// La expresión regular no se entiende.
+    pub invalid: bool,
+}
+
+impl From<find::FindStatus> for FindStatusDto {
+    fn from(s: find::FindStatus) -> Self {
+        Self { current: s.current, total: s.total, invalid: s.invalid }
+    }
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -484,6 +523,7 @@ pub struct ViewportFrame {
     /// Extremos de la selección principal, estén o no a la vista.
     pub primary_selection: Option<SelectionEnds>,
     pub find_matches: Vec<CellRect>,
+    pub find_status: FindStatusDto,
     pub minimap_rows: Vec<MinimapRow>,
     pub diagnostics: Vec<DiagnosticSpanDto>,
     pub debug_active_line: Option<u32>,
@@ -1787,8 +1827,13 @@ impl ValCodeEngine {
         };
 
         let metrics = RowMetrics { tab_size, wrap_cols: query.wrap_cols };
+        let is_finding = query.find.is_some();
+        let mut find_status = FindStatusDto::default();
         if let Some(entry) = guard.docs.get_mut(&query.doc_id) {
             entry.doc.prepare_rows(metrics);
+            if let Some(query) = query.find {
+                find_status = entry.doc.find(&query.into()).into();
+            }
         }
         let entry = guard.docs.get(&query.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: query.doc_id.to_string(),
@@ -2025,18 +2070,7 @@ impl ValCodeEngine {
             }
 
             if !sel.is_empty() {
-                let (s_line, s_b) = entry.doc.byte_to_line_col(sel.start());
-                let (e_line, e_b) = entry.doc.byte_to_line_col(sel.end());
-                for vl in visible.lines.iter().filter(|vl| (s_line..=e_line).contains(&vl.line)) {
-                    let start = if vl.line == s_line { s_b } else { 0 };
-                    let end = if vl.line == e_line { e_b } else { vl.content_len };
-                    if vl.line < e_line && start >= vl.content_len {
-                        // Solo se seleccionó el salto de línea: se ve como una celda.
-                        selection_rects.extend(visible.one_cell_at(vl, vl.content_len));
-                    } else {
-                        visible.push_rects(vl, start..end, &mut selection_rects);
-                    }
-                }
+                visible.push_range(&entry.doc, sel.start()..sel.end(), &mut selection_rects);
             }
         }
         let primary_sel = sels.primary();
@@ -2057,16 +2091,12 @@ impl ValCodeEngine {
             end: selection_end(primary_sel.end(), 1),
         });
 
-        // Find match rects in viewport
         let mut find_match_rects = Vec::new();
-        for &(ms, me) in entry.doc.find_matches() {
-            if me < start_byte || ms > end_byte {
-                continue;
-            }
-            let (ml, sb) = entry.doc.byte_to_line_col(ms);
-            let (el, eb) = entry.doc.byte_to_line_col(me);
-            if let (true, Some(vl)) = (ml == el, visible.line(ml)) {
-                visible.push_rects(vl, sb..eb, &mut find_match_rects);
+        if is_finding {
+            let matches = entry.doc.find_matches();
+            let first = matches.partition_point(|m| m.1 <= start_byte);
+            for &(start, end) in matches[first..].iter().take_while(|m| m.0 < end_byte) {
+                visible.push_range(&entry.doc, start..end, &mut find_match_rects);
             }
         }
 
@@ -2162,6 +2192,7 @@ impl ValCodeEngine {
             selections: selection_rects,
             primary_selection,
             find_matches: find_match_rects,
+            find_status,
             minimap_rows,
             diagnostics: viewport_diags,
             debug_active_line,
@@ -2208,6 +2239,15 @@ impl ValCodeEngine {
         Ok(entry.doc.selected_text())
     }
 
+    /// Lo seleccionado, si sirve para buscarlo; así un bloque enorme no cruza a la JVM.
+    pub fn get_search_seed(&self, doc_id: u64) -> Result<Option<String>, ValCodeError> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+        Ok(entry.doc.search_seed())
+    }
+
     pub fn get_text_around_cursor(
         &self,
         doc_id: u64,
@@ -2224,22 +2264,26 @@ impl ValCodeEngine {
     pub fn find_in_document(
         &self,
         doc_id: u64,
-        query: String,
-        case_sensitive: bool,
-    ) -> Result<u32, ValCodeError> {
+        query: FindQueryDto,
+        go_to: FindMove,
+    ) -> Result<FindStatusDto, ValCodeError> {
+        let step = match go_to {
+            FindMove::Nearest => find::FindStep::Nearest,
+            FindMove::Next => find::FindStep::Next,
+            FindMove::Previous => find::FindStep::Previous,
+        };
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        Ok(entry.doc.find_all(&query, case_sensitive))
+        Ok(entry.doc.find_step(&query.into(), step).into())
     }
 
     pub fn replace_in_document(
         &self,
         doc_id: u64,
-        query: String,
+        query: FindQueryDto,
         replacement: String,
-        case_sensitive: bool,
         replace_all: bool,
         timestamp_ms: u64,
     ) -> Result<u32, ValCodeError> {
@@ -2253,9 +2297,8 @@ impl ValCodeEngine {
             detail: doc_id.to_string(),
         })?;
         let replaced = entry.doc.replace_matches(
-            &query,
+            &query.into(),
             &replacement,
-            case_sensitive,
             replace_all,
             timestamp_ms,
         );
@@ -4472,6 +4515,22 @@ impl<'a> VisibleRows<'a> {
         }
     }
 
+    /// Lo mismo para un tramo del documento, que puede abarcar varias líneas.
+    fn push_range(&self, doc: &Document, bytes: Range<usize>, out: &mut Vec<CellRect>) {
+        let (first_line, first_byte) = doc.byte_to_line_col(bytes.start);
+        let (last_line, last_byte) = doc.byte_to_line_col(bytes.end);
+        for vl in self.lines.iter().filter(|vl| (first_line..=last_line).contains(&vl.line)) {
+            let start = if vl.line == first_line { first_byte } else { 0 };
+            let end = if vl.line == last_line { last_byte } else { vl.content_len };
+            if vl.line < last_line && start >= vl.content_len {
+                // De esta línea solo entra el salto: se ve como una celda.
+                out.extend(self.one_cell_at(vl, vl.content_len));
+            } else {
+                self.push_rects(vl, start..end, out);
+            }
+        }
+    }
+
     fn one_cell_at(&self, vl: &VisibleLine, byte: usize) -> Option<CellRect> {
         let row = vl.rows.row_at_byte(byte);
         let cell = self.layout.cell_at_byte(vl.line, &vl.rows, row, byte);
@@ -4554,6 +4613,20 @@ mod tests {
     }
 
     fn frame_with_wrap(engine: &ValCodeEngine, doc_id: u64, first_row: u32, wrap_cols: u32) -> ViewportFrame {
+        frame_with_find(engine, doc_id, first_row, wrap_cols, None)
+    }
+
+    fn find_query(text: &str) -> FindQueryDto {
+        FindQueryDto { text: text.to_owned(), case_sensitive: false, whole_word: false, regex: false }
+    }
+
+    fn frame_with_find(
+        engine: &ValCodeEngine,
+        doc_id: u64,
+        first_row: u32,
+        wrap_cols: u32,
+        find: Option<&str>,
+    ) -> ViewportFrame {
         engine
             .get_viewport_frame(ViewportQuery {
                 doc_id,
@@ -4563,6 +4636,7 @@ mod tests {
                 max_visual_cols: 80,
                 wrap_cols,
                 include_minimap: true,
+                find: find.map(find_query),
             })
             .unwrap()
     }
@@ -4627,9 +4701,8 @@ mod tests {
                 },
             )
             .unwrap();
-        engine.find_in_document(doc, "s tres c".to_owned(), true).unwrap();
         // Filas: «→uno dos |tres |cuatro», vacía, «fin (a)».
-        let frame = frame_with_wrap(&engine, doc, 0, 12);
+        let frame = frame_with_find(&engine, doc, 0, 12, Some("s tres c"));
         assert_eq!(
             frame.selections,
             [rect(0, 8, 12), rect(1, 4, 9), rect(2, 4, 10), rect(3, 0, 1), rect(4, 0, 3)],
@@ -4652,6 +4725,36 @@ mod tests {
         assert_eq!(engine.row_of_position(doc, 0, 14, 12).unwrap(), 2);
         assert_eq!(engine.row_of_position(doc, 2, 0, 12).unwrap(), 4);
         assert_eq!(engine.row_of_position(doc, 99, 99, 0).unwrap(), 2);
+    }
+
+    #[test]
+    fn frame_highlights_and_counts_what_is_being_searched() {
+        let engine = ValCodeEngine::new().unwrap();
+        let text = "uno\n".repeat(500);
+        let doc = engine.open_scratch("a.txt".to_owned(), text, None).unwrap().doc_id;
+        let rect = |row, start_cell, end_cell| CellRect { row, start_cell, end_cell };
+        let status = |current, total| FindStatusDto { current, total, invalid: false };
+
+        assert_eq!(engine.find_in_document(doc, find_query("NO"), FindMove::Next).unwrap(), status(1, 500));
+        assert_eq!(engine.find_in_document(doc, find_query("NO"), FindMove::Previous).unwrap(), status(500, 500));
+        let frame = frame_with_find(&engine, doc, 480, 0, Some("no"));
+        assert_eq!((frame.primary_line, frame.find_status), (499, status(500, 500)));
+        assert_eq!((frame.find_matches.len(), &frame.find_matches[0]), (20, &rect(480, 1, 3)));
+
+        // Al escribir, la cuenta y el resaltado siguen al texto sin volver a pedir la búsqueda.
+        engine.jump_to_location(doc, 0, 0).unwrap();
+        let insert = EditorAction::InsertText { text: "no ".to_owned(), timestamp_ms: 1 };
+        engine.apply_action(doc, insert).unwrap();
+        let frame = frame_with_find(&engine, doc, 0, 0, Some("no"));
+        assert_eq!((frame.find_status, &frame.find_matches[1]), (status(0, 501), &rect(0, 4, 6)));
+        assert!(frame_with_wrap(&engine, doc, 0, 0).find_matches.is_empty());
+
+        // Una coincidencia de varias líneas se resalta en todas.
+        let query = FindQueryDto { regex: true, ..find_query("^uno\\nuno$") };
+        engine.jump_to_location(doc, 1, 0).unwrap();
+        engine.find_in_document(doc, query.clone(), FindMove::Nearest).unwrap();
+        assert_eq!(frame_with_wrap(&engine, doc, 0, 0).selections, [rect(1, 0, 3), rect(2, 0, 3)]);
+        assert_eq!(engine.replace_in_document(doc, query, "x".to_owned(), true, 2).unwrap(), 249);
     }
 
     #[test]
@@ -4737,6 +4840,7 @@ mod tests {
                 max_visual_cols: 120,
                 wrap_cols: 0,
                 include_minimap: true,
+                find: None,
             })
             .unwrap();
         assert!(!frame.lines[0].spans.is_empty());
@@ -4759,6 +4863,7 @@ mod tests {
                 max_visual_cols: 120,
                 wrap_cols: 0,
                 include_minimap: false,
+                find: None,
             })
             .unwrap();
         assert!(!py_frame.lines[0].spans.is_empty());
@@ -4779,6 +4884,7 @@ mod tests {
                 max_visual_cols: 120,
                 wrap_cols: 0,
                 include_minimap: false,
+                find: None,
             })
             .unwrap();
         assert!(!lua_frame.lines[0].spans.is_empty());
@@ -4804,7 +4910,7 @@ mod tests {
         let meta = engine
             .open_file(dir.path().join("src/main.rs").to_string_lossy().into_owned())
             .unwrap();
-        assert_eq!(engine.find_in_document(meta.doc_id, "fn".to_owned(), true).unwrap(), 2);
+        assert_eq!(engine.find_in_document(meta.doc_id, find_query("fn"), FindMove::Nearest).unwrap().total, 2);
         engine
             .apply_action(
                 meta.doc_id,
@@ -5132,6 +5238,7 @@ mod tests {
                 max_visual_cols: 80,
                 wrap_cols: 0,
                 include_minimap: false,
+                find: None,
             })
             .unwrap();
         assert_eq!(frame.primary_line, 1);
@@ -5195,6 +5302,7 @@ mod tests {
                 max_visual_cols: 80,
                 wrap_cols: 0,
                 include_minimap: false,
+                find: None,
             })
             .unwrap();
         assert!(bp_frame.lines[1].has_breakpoint);
@@ -5266,6 +5374,7 @@ mod tests {
                 max_visual_cols: 80,
                 wrap_cols: 0,
                 include_minimap: false,
+                find: None,
             })
             .unwrap();
         assert!(!sym_frame.sticky_lines.is_empty());

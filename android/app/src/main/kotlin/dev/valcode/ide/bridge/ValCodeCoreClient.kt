@@ -17,6 +17,9 @@ import dev.valcode.ide.rust.DocumentSymbolDto
 import dev.valcode.ide.rust.EditorAction
 import dev.valcode.ide.rust.EditorSettingsDto
 import dev.valcode.ide.rust.EngineInfo
+import dev.valcode.ide.rust.FindMove
+import dev.valcode.ide.rust.FindQueryDto
+import dev.valcode.ide.rust.FindStatusDto
 import dev.valcode.ide.rust.GitFileChangeDto
 import dev.valcode.ide.rust.GitStatusDto
 import dev.valcode.ide.rust.InstalledExtensionDto
@@ -109,6 +112,26 @@ data class CoreViewportQuery(
     val includeMinimap: Boolean,
     /** Celdas por fila con el ajuste de línea; 0 = desactivado, una fila por línea. */
     val wrapCols: Int = 0,
+    /** Lo que se está buscando, para resaltarlo; null con la búsqueda cerrada. */
+    val find: CoreFindQuery? = null,
+)
+
+data class CoreFindQuery(
+    val text: String = "",
+    val caseSensitive: Boolean = false,
+    val wholeWord: Boolean = false,
+    val regex: Boolean = false,
+)
+
+/** A qué coincidencia ir: la más cercana (al escribir), la siguiente o la anterior. */
+enum class CoreFindMove { NEAREST, NEXT, PREVIOUS }
+
+data class CoreFindStatus(
+    /** Qué coincidencia está seleccionada, desde 1; 0 = ninguna. */
+    val current: Int = 0,
+    val total: Int = 0,
+    /** La expresión regular no se entiende. */
+    val invalid: Boolean = false,
 )
 
 data class CoreStyledSpan(
@@ -212,6 +235,7 @@ data class CoreViewportFrame(
     /** Extremos de la selección principal, estén o no a la vista. */
     val primarySelection: CoreSelectionEnds? = null,
     val findMatches: List<CoreCellRect>,
+    val findStatus: CoreFindStatus = CoreFindStatus(),
     val minimapRows: List<CoreMinimapRow>,
     val diagnostics: List<CoreDiagnosticSpan> = emptyList(),
     val debugActiveLine: Int? = null,
@@ -692,14 +716,19 @@ interface ValCodeCoreClient {
     /** Fila de la pantalla donde se ve una posición del texto. */
     fun rowOfPosition(docId: Long, line: Int, colUtf16: Int, wrapCols: Int): Int
     fun getSelectedText(docId: Long): String
+
+    /** Lo seleccionado, si es corto y de una sola línea; null si no sirve para buscarlo. */
+    fun getSearchSeed(docId: Long): String?
     fun getTextAroundCursor(docId: Long, maxUtf16: Int = 256): CoreTextAroundCursor
 
-    fun findInDocument(docId: Long, query: String, caseSensitive: Boolean): Int
+    /** Selecciona una coincidencia de [query]. */
+    fun findInDocument(docId: Long, query: CoreFindQuery, move: CoreFindMove): CoreFindStatus
+
+    /** Todas, o solo la seleccionada; si no hay ninguna, la muestra y devuelve 0. */
     fun replaceInDocument(
         docId: Long,
-        query: String,
+        query: CoreFindQuery,
         replacement: String,
-        caseSensitive: Boolean,
         replaceAll: Boolean,
         timestampMs: Long,
     ): Int
@@ -930,24 +959,24 @@ class NativeValCodeCoreClient(
 
     override fun getSelectedText(docId: Long): String = engine.getSelectedText(docId.toULong())
 
+    override fun getSearchSeed(docId: Long): String? = engine.getSearchSeed(docId.toULong())
+
     override fun getTextAroundCursor(docId: Long, maxUtf16: Int): CoreTextAroundCursor =
         engine.getTextAroundCursor(docId.toULong(), maxUtf16.toUInt()).toCore()
 
-    override fun findInDocument(docId: Long, query: String, caseSensitive: Boolean): Int =
-        engine.findInDocument(docId.toULong(), query, caseSensitive).toInt()
+    override fun findInDocument(docId: Long, query: CoreFindQuery, move: CoreFindMove): CoreFindStatus =
+        engine.findInDocument(docId.toULong(), query.toRust(), move.toRust()).toCore()
 
     override fun replaceInDocument(
         docId: Long,
-        query: String,
+        query: CoreFindQuery,
         replacement: String,
-        caseSensitive: Boolean,
         replaceAll: Boolean,
         timestampMs: Long,
     ): Int = engine.replaceInDocument(
         docId.toULong(),
-        query,
+        query.toRust(),
         replacement,
-        caseSensitive,
         replaceAll,
         timestampMs.toULong(),
     ).toInt()
@@ -1268,6 +1297,26 @@ private fun CoreViewportQuery.toRust(): ViewportQuery = ViewportQuery(
     maxVisualCols = maxVisualCols.coerceAtLeast(1).toUInt(),
     wrapCols = wrapCols.coerceAtLeast(0).toUInt(),
     includeMinimap = includeMinimap,
+    find = find?.toRust(),
+)
+
+private fun CoreFindQuery.toRust(): FindQueryDto = FindQueryDto(
+    text = text,
+    caseSensitive = caseSensitive,
+    wholeWord = wholeWord,
+    regex = regex,
+)
+
+private fun CoreFindMove.toRust(): FindMove = when (this) {
+    CoreFindMove.NEAREST -> FindMove.NEAREST
+    CoreFindMove.NEXT -> FindMove.NEXT
+    CoreFindMove.PREVIOUS -> FindMove.PREVIOUS
+}
+
+private fun FindStatusDto.toCore(): CoreFindStatus = CoreFindStatus(
+    current = current.toInt(),
+    total = total.toInt(),
+    invalid = invalid,
 )
 
 private fun StyledSpan.toCore(): CoreStyledSpan = CoreStyledSpan(
@@ -1420,6 +1469,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     selections = selections.map { it.toCore() },
     primarySelection = primarySelection?.let { CoreSelectionEnds(it.start.toCore(), it.end.toCore()) },
     findMatches = findMatches.map { it.toCore() },
+    findStatus = findStatus.toCore(),
     minimapRows = minimapRows.map { it.toCore() },
     diagnostics = diagnostics.map { it.toCore() },
     debugActiveLine = debugActiveLine?.toInt(),

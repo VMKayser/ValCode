@@ -78,6 +78,22 @@ pub struct ViewportQuery {
     pub max_visual_cols: u32,
     pub wrap_cols: u32,       // Celdas por fila; 0 = sin ajuste de línea
     pub include_minimap: bool,
+    pub find: Option<FindQueryDto>, // Con «Buscar» abierto: qué resaltar y contar en este cuadro
+}
+
+#[derive(uniffi::Record)]
+pub struct FindQueryDto {
+    pub text: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct FindStatusDto {
+    pub current: u32,         // Coincidencia seleccionada, desde 1; 0 = ninguna
+    pub total: u32,
+    pub invalid: bool,        // La expresión regular no se entiende
 }
 
 #[derive(uniffi::Record)]
@@ -153,6 +169,7 @@ pub struct ViewportFrame {
     pub selections: Vec<CellRect>,
     pub primary_selection: Option<SelectionEnds>, // Extremos, para las gotas táctiles
     pub find_matches: Vec<CellRect>,
+    pub find_status: FindStatusDto,
     pub matching_brackets: Vec<CellRect>,
     pub diagnostics: Vec<DiagnosticSpanDto>,
     pub sticky_lines: Vec<StickyLine>,
