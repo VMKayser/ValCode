@@ -17,6 +17,8 @@ import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.security.MessageDigest
@@ -44,7 +46,21 @@ object TermuxBridgeManager {
     const val TERMUX_RUN_COMMAND_SERVICE = "com.termux.app.RunCommandService"
     const val ACTION_RUN_COMMAND = "com.termux.RUN_COMMAND"
     const val PERMISSION_RUN_COMMAND = "com.termux.permission.RUN_COMMAND"
-    const val ASSET_AGENT_PATH = "bin/valcode-agent"
+
+    /** Un agente por ABI en `assets/bin/<abi>/`; se usa el primero que entienda este equipo. */
+    fun agentAssetPath(
+        supportedAbis: List<String> = Build.SUPPORTED_ABIS.toList(),
+        bundledAbis: List<String>,
+    ): String? = supportedAbis.firstOrNull { it in bundledAbis }?.let { "bin/$it/valcode-agent" }
+
+    private fun openBundledAgent(context: Context): InputStream {
+        val bundled = context.assets.list("bin").orEmpty().toList()
+        val path = agentAssetPath(bundledAbis = bundled)
+            ?: throw FileNotFoundException(
+                "Este APK no trae valcode-agent para ${Build.SUPPORTED_ABIS.joinToString()}",
+            )
+        return context.assets.open(path)
+    }
 
     private const val TERMUX_BASH = "/data/data/com.termux/files/usr/bin/bash"
     private const val TERMUX_HOME = "/data/data/com.termux/files/home"
@@ -91,7 +107,7 @@ object TermuxBridgeManager {
         ) == PackageManager.PERMISSION_GRANTED
 
         val hasAsset = runCatching {
-            context.assets.open(ASSET_AGENT_PATH).use { true }
+            openBundledAgent(context).use { true }
         }.getOrDefault(false)
 
         val batteryUnrestricted = runCatching {
@@ -411,7 +427,7 @@ object TermuxBridgeManager {
             // Una vez por proceso basta: al actualizar el APK el proceso se reinicia.
             if (agentStagedThisProcess && outFile.isFile) return outFile
             outFile.parentFile?.mkdirs()
-            context.assets.open(ASSET_AGENT_PATH).use { input ->
+            openBundledAgent(context).use { input ->
                 outFile.outputStream().use { output ->
                     input.copyTo(output)
                 }
@@ -427,7 +443,7 @@ object TermuxBridgeManager {
         cachedAgentSha256?.let { return it }
         return runCatching {
             val digest = MessageDigest.getInstance("SHA-256")
-            context.assets.open(ASSET_AGENT_PATH).use { input ->
+            openBundledAgent(context).use { input ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = input.read(buf)

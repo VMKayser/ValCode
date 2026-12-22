@@ -31,21 +31,32 @@ val cargoBinDir = "${System.getProperty("user.home")}/.cargo/bin"
 val basePath = System.getenv("PATH") ?: ""
 val rustPath = "$cargoBinDir:$basePath"
 val repoRoot = rootProject.file("..")
-val jniLibsDir = project.file("src/main/jniLibs")
+// Una carpeta por variante: con una sola, el núcleo de depuración que necesitan los enlaces
+// de Kotlin pisaba al optimizado y terminaba dentro del APK de release.
+val debugJniLibsDir = project.file("src/debug/jniLibs")
+val releaseJniLibsDir = project.file("src/release/jniLibs")
 val generatedKotlinDir = project.file("src/main/kotlin")
+
+// ABI que se compilan. Por defecto solo ARM64, para no alargar el ciclo de desarrollo:
+//   ./gradlew :app:assembleDebug -Pvalcode.abis=arm64-v8a,armeabi-v7a,x86_64
+val rustTargets = mapOf(
+    "arm64-v8a" to "aarch64-linux-android",
+    "armeabi-v7a" to "armv7-linux-androideabi",
+    "x86_64" to "x86_64-linux-android",
+)
+val valcodeAbis = (providers.gradleProperty("valcode.abis").orNull ?: "arm64-v8a")
+    .split(',').map(String::trim).filter(String::isNotEmpty)
+    .onEach { require(it in rustTargets) { "ABI no soportada: $it (opciones: ${rustTargets.keys})" } }
+require(valcodeAbis.isNotEmpty()) { "valcode.abis está vacío" }
+val ndkTargetArgs = valcodeAbis.flatMap { listOf("-t", it) }
 
 val buildRustDebug by tasks.registering(Exec::class) {
     workingDir = repoRoot
     environment("PATH", rustPath)
     environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
     commandLine(
-        "$cargoBinDir/cargo",
-        "ndk",
-        "-t", "arm64-v8a",
-        "-P", "28",
-        "-o", jniLibsDir.absolutePath,
-        "build",
-        "-p", "uniffi-bridge"
+        listOf("$cargoBinDir/cargo", "ndk") + ndkTargetArgs +
+            listOf("-P", "28", "-o", debugJniLibsDir.absolutePath, "build", "-p", "uniffi-bridge"),
     )
 }
 
@@ -54,14 +65,8 @@ val buildRustRelease by tasks.registering(Exec::class) {
     environment("PATH", rustPath)
     environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
     commandLine(
-        "$cargoBinDir/cargo",
-        "ndk",
-        "-t", "arm64-v8a",
-        "-P", "28",
-        "-o", jniLibsDir.absolutePath,
-        "build",
-        "-p", "uniffi-bridge",
-        "--release"
+        listOf("$cargoBinDir/cargo", "ndk") + ndkTargetArgs +
+            listOf("-P", "28", "-o", releaseJniLibsDir.absolutePath, "build", "-p", "uniffi-bridge", "--release"),
     )
 }
 
@@ -75,16 +80,17 @@ val generateUniFFIBindings by tasks.registering(Exec::class) {
         "-p", "uniffi-bindgen",
         "--",
         "generate",
-        "${jniLibsDir.absolutePath}/arm64-v8a/libvalcode_core.so",
+        // Los enlaces de Kotlin son iguales en todas las ABI: basta leer una biblioteca.
+        "${debugJniLibsDir.absolutePath}/${valcodeAbis.first()}/libvalcode_core.so",
         "--language", "kotlin",
         "--no-format",
         "--out-dir", generatedKotlinDir.absolutePath
     )
 }
 
-val agentAssetOut = rootProject.file("app/src/main/assets/bin/valcode-agent")
+val agentAssetsDir = rootProject.file("app/src/main/assets/bin")
 
-val buildTermuxAgentArm64 by tasks.registering(Exec::class) {
+val buildTermuxAgent by tasks.registering(Exec::class) {
     workingDir = repoRoot
     environment("PATH", rustPath)
     environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
@@ -102,26 +108,30 @@ val buildTermuxAgentArm64 by tasks.registering(Exec::class) {
             exclude("**/target/**")
         },
     )
-    outputs.file(agentAssetOut)
+    inputs.property("abis", valcodeAbis)
+    outputs.dir(agentAssetsDir)
     commandLine(
-        "$cargoBinDir/cargo",
-        "ndk",
-        "-t", "arm64-v8a",
-        "-P", "28",
-        "build",
-        "-p", "termux-agent",
-        "--release"
+        listOf("$cargoBinDir/cargo", "ndk") + ndkTargetArgs +
+            listOf("-P", "28", "build", "-p", "termux-agent", "--release"),
     )
     doLast {
-        val built = File(repoRoot, "target/aarch64-linux-android/release/valcode-agent")
-        require(built.exists()) { "Binario valcode-agent no encontrado en ${built.absolutePath}" }
-        agentAssetOut.parentFile.mkdirs()
-        built.copyTo(agentAssetOut, overwrite = true)
-        agentAssetOut.setExecutable(true, false)
+        // La carpeta es solo de esta tarea: se rehace para no empaquetar agentes de otras ABI.
+        agentAssetsDir.deleteRecursively()
+        valcodeAbis.forEach { abi ->
+            val built = File(repoRoot, "target/${rustTargets.getValue(abi)}/release/valcode-agent")
+            require(built.exists()) { "Binario valcode-agent no encontrado en ${built.absolutePath}" }
+            val asset = File(agentAssetsDir, "$abi/valcode-agent")
+            asset.parentFile.mkdirs()
+            built.copyTo(asset, overwrite = true)
+            asset.setExecutable(true, false)
+        }
     }
 }
 
 tasks.named("preBuild") {
     dependsOn(generateUniFFIBindings)
-    dependsOn(buildTermuxAgentArm64)
+    dependsOn(buildTermuxAgent)
 }
+
+tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach { dependsOn(buildRustDebug) }
+tasks.matching { it.name == "mergeReleaseJniLibFolders" }.configureEach { dependsOn(buildRustRelease) }

@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-release:
-    name: Build Release ARM64 APK & valcode-agent
+    name: Build Release APKs & valcode-agent
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,10 +22,10 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Setup Rust stable + aarch64-linux-android
+      - name: Setup Rust stable + Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
 
       - uses: Swatinem/rust-cache@v2
 
@@ -43,14 +43,14 @@ jobs:
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew --no-daemon \
+          ./gradlew --no-daemon -Pvalcode.abis=arm64-v8a,armeabi-v7a,x86_64 \
             :rust-bridge:buildRustRelease \
-            :rust-bridge:buildTermuxAgentArm64 \
+            :rust-bridge:buildTermuxAgent \
             :rust-bridge:generateUniFFIBindings \
             :app:testDebugUnitTest \
             :app:assembleRelease
 
-      - name: Sign Release APK (if keystore configured) & Compute Checksums
+      - name: Sign Release APKs (if keystore configured) & Compute Checksums
         env:
           KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
@@ -58,22 +58,34 @@ jobs:
           KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           mkdir -p dist
-          cp android/app/src/main/assets/bin/valcode-agent dist/valcode-agent-aarch64
-          UNSIGNED_APK=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
+          AGENTS=android/app/src/main/assets/bin
+          cp "$AGENTS/arm64-v8a/valcode-agent" dist/valcode-agent-aarch64
+          cp "$AGENTS/armeabi-v7a/valcode-agent" dist/valcode-agent-armv7
+          cp "$AGENTS/x86_64/valcode-agent" dist/valcode-agent-x86_64
+
+          SIGN=no
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+            SIGN=yes
             echo "$KEYSTORE_B64" | base64 -d > release.keystore
             APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
-            "$APKSIGNER" sign \
-              --ks release.keystore \
-              --ks-pass env:KEYSTORE_PASS \
-              --ks-key-alias "$KEY_ALIAS" \
-              --key-pass env:KEY_PASS \
-              --out dist/ValCode-arm64-release.apk \
-              "$UNSIGNED_APK"
-            rm -f release.keystore
-          else
-            cp "$UNSIGNED_APK" dist/ValCode-arm64-release-unsigned.apk
           fi
+          for PAIR in arm64-v8a:arm64 armeabi-v7a:armv7 x86_64:x86_64 universal:universal; do
+            APK=$(ls android/app/build/outputs/apk/release/app-"${PAIR%%:*}"-release*.apk)
+            NAME="ValCode-${PAIR##*:}-release"
+            if [ "$SIGN" = yes ]; then
+              "$APKSIGNER" sign \
+                --ks release.keystore \
+                --ks-pass env:KEYSTORE_PASS \
+                --ks-key-alias "$KEY_ALIAS" \
+                --key-pass env:KEY_PASS \
+                --v4-signing-enabled false \
+                --out "dist/$NAME.apk" \
+                "$APK"
+            else
+              cp "$APK" "dist/$NAME-unsigned.apk"
+            fi
+          done
+          rm -f release.keystore
           (cd dist && sha256sum * > SHA256SUMS.txt)
 
       - name: Create GitHub Release
