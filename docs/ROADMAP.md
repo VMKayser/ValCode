@@ -110,3 +110,22 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 
 ### Criterio de Verificación
 - `43/43` tests Rust + `11/11` tests JVM en verde; arranque sin errores en Xiaomi Pad 7 Pro con `~116.8 MB` de memoria total (`119,572 KB PSS`, `25,077 KB Native Heap`, `7,810 KB Dalvik Heap`).
+
+---
+
+## [x] Fase 6 — Android en General: Teléfonos, Sesión Persistente y Más Arquitecturas
+
+**Objetivo:** Que ValCode se use con comodidad en cualquier Android, con o sin teclado físico, y que no se pierda trabajo cuando el sistema cierra la app.
+
+### Entregables Implementados
+- **Disposición adaptable (`WorkbenchLayout`):** cajón lateral, menú **⋯**, editores apilados y barras que ceden su sitio al código cuando falta alto. El teclado en pantalla ya no tapa el editor ni la terminal.
+- **Terminal táctil (`TerminalImeView`):** cada tecla llega a la shell al pulsarla (Tab, `vim`, `[y/n]`), con fila de `ESC`, `TAB`, `CTRL` y flechas.
+- **Sesión persistente (`SessionManager`):** proyecto, pestañas y cambios sin guardar vuelven tras cerrarse el proceso.
+- **Cierre seguro:** aviso al cerrar con cambios sin guardar, **Guardar como** (`Ctrl+Shift+S`) y escritura atómica de archivos locales.
+- **Integración con Android:** «Abrir con» y «Compartir», selector de carpetas, botón Atrás, icono propio y permisos de almacenamiento en Android 9 y 10.
+- **Arquitecturas:** `-Pvalcode.abis=arm64-v8a,armeabi-v7a,x86_64` genera un APK por ABI y uno universal, todos con `valcode-agent` incluido.
+
+### Pendiente conocido
+- «Ir a archivo» (`Ctrl+P`) todavía no busca dentro de los proyectos de Termux.
+- `editor.wordWrap` se guarda, pero el editor aún no ajusta las líneas largas.
+- Un archivo local abierto no se recarga solo si otra app lo modifica.

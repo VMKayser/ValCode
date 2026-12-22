@@ -33,7 +33,7 @@ Estas **12 reglas (`R-01` a `R-12`)** son contratos técnicos no negociables par
 ---
 
 ### `R-05` — Gestión agresiva de recursos y ciclo de vida en HyperOS
-- **Regla:** En `onStop()`, ValCode pausa temporizadores de parpadeo, watchers locales y heartbeats de red. Los servidores LSP y `valcode-agent` tienen temporizadores de apagado automático por inactividad (configurables) y política LRU de servidores simultáneos según la RAM del dispositivo.
+- **Regla:** En `onStop()`, ValCode pausa temporizadores de parpadeo, watchers locales y heartbeats de red. Antes guarda lo pendiente del autoguardado local y la sesión, con un límite de 1 s: es el último aviso antes de que Android pueda cerrar el proceso. Los servidores LSP y `valcode-agent` tienen temporizadores de apagado automático por inactividad (configurables) y política LRU de servidores simultáneos según la RAM del dispositivo.
 - **Justificación:** Maximiza autonomía de batería, evita que HyperOS cierre procesos inesperadamente por consumo en segundo plano y mantiene libre la RAM de la tablet cuando se cambia de aplicación.
 - **Cómo se verifica:** Pruebas de ciclo de vida Android + verificación de procesos activos en Termux tras expirar `idleTimeoutSeconds`.
 

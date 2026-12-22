@@ -1,6 +1,6 @@
 # Arquitectura del Sistema — ValCode
 
-Este documento define la arquitectura técnica de referencia de **ValCode** (`dev.valcode.ide`), diseñada para ofrecer una experiencia fiel a Visual Studio Code con latencia mínima, máximo ahorro energético y ejecución nativa ARM64 en tablets Android.
+Este documento define la arquitectura técnica de referencia de **ValCode** (`dev.valcode.ide`), diseñada para ofrecer una experiencia fiel a Visual Studio Code con latencia mínima, máximo ahorro energético y ejecución nativa en teléfonos y tablets Android.
 
 ---
 
@@ -57,7 +57,7 @@ flowchart TB
 
 ## 2. Hardware de Referencia y Contexto del SO
 
-ValCode se diseña tomando como línea base la **Xiaomi Pad 7 Pro**, manteniendo compatibilidad general con tablets Android modernas (`arm64-v8a`, Android 13–16):
+ValCode se diseña tomando como línea base la **Xiaomi Pad 7 Pro**, manteniendo compatibilidad general con teléfonos y tablets Android (`arm64-v8a`, `armeabi-v7a` y `x86_64`, desde Android 9):
 
 | Componente | Especificación de Referencia | Impacto en la Arquitectura |
 | :--- | :--- | :--- |
@@ -116,8 +116,8 @@ ValCode/
 │           ├── bridge/                # Adaptador Kotlin limpio sobre bindings UniFFI
 │           └── termux/                # TermuxLauncher + Setup Wizard + Reconexión automática
 └── .github/workflows/
-    ├── ci.yml                         # cargo test + gradle unit tests + APK debug ARM64
-    └── release.yml                    # APK ARM64 firmado + binario valcode-agent
+    ├── ci.yml                         # cargo test + gradle unit tests + APK debug ARM64 + revisión de ARMv7 y x86_64
+    └── release.yml                    # APK firmados por ABI + universal + valcode-agent
 ```
 
 ---
@@ -165,8 +165,26 @@ ValCode separa el renderizado del procesamiento de entrada mediante la interfaz 
 - **`InputMode::Desktop` (Prioridad absoluta desde Fase 1):**
   - Diseñado para tablet acoplada a **teclado físico + ratón o trackpad** (Xiaomi Pad 7 Pro Keyboard).
   - Acordes de teclado VS Code (incluyendo secuencias de 2 pasos como `Ctrl+K Ctrl+S`), teclas muertas de teclado físico en español (`á, é, í, ó, ú, ñ`), puntero de ratón dinámico (`PointerIcon`), hover LSP, scroll vertical/horizontal/zoom con rueda, selección por arrastre/doble/triple clic, `Alt+Click` multi-cursor y menú contextual con clic derecho.
-- **`InputMode::Touch` (Opción futura planificada desde la arquitectura):**
+- **`InputMode::Touch` (sin teclado físico; `"auto"`, el valor de fábrica, lo elige solo):**
   - Los puntos de extensión (`TouchSelectionHandles`, `LongPress`, `PinchZoom`, `TouchAccessoryBar`) quedan aislados en `TouchInputStrategy`, conmutable mediante `"valcode.inputMode": "desktop" | "touch" | "auto"`, sin contaminar la ergonomía ni el espacio en pantalla del modo escritorio.
+
+### 6.1 Disposición según el espacio (`WorkbenchLayout`)
+
+La disposición depende del tamaño real de la ventana, ya descontados las barras del sistema y el teclado en pantalla, y no del tipo de equipo. Sirve igual para teléfonos, plegables, tablets y pantalla dividida:
+
+| Espacio disponible | Qué cambia |
+| :--- | :--- |
+| Ancho < 720 dp | La barra lateral pasa a ser un cajón sobre el editor |
+| Ancho < 600 dp | La barra de actividades va dentro del cajón, el menú en **⋯** y los editores divididos se apilan |
+| Alto < 420 dp | Se ocultan la ruta del archivo y la barra de estado |
+| Alto < 260 dp (apaisado con teclado) | Se ocultan también la barra de título y las pestañas |
+
+### 6.2 Sesión y cambios sin guardar (`SessionManager`)
+
+Android cierra procesos en segundo plano sin avisar. Cada 2 s, si algo cambió, y siempre en `onStop()`, se anotan en `noBackupFilesDir/session` el proyecto, las pestañas y una copia de cada documento sin guardar. La copia la escribe Rust, así que el texto no cruza a la JVM (`R-01`).
+
+- Al volver a abrir, todo reaparece como estaba. Lo que vive en Termux se reabre al reconectar el agente.
+- Si otra app cambió el archivo entretanto, la copia vuelve como documento sin ruta, para no pisar esos cambios.
 
 ---
 
