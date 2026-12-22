@@ -41,6 +41,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// lo crea si no. Evita vaciar un archivo de Termux al "crear" otro con el mismo nombre.
 const MUST_NOT_EXIST: Option<u64> = Some(0);
 
+const QUICK_OPEN_MAX_FILES: u32 = 20_000;
+
 /// Distingue los temporales de guardados simultáneos dentro del mismo proceso.
 static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -66,6 +68,9 @@ pub enum ValCodeError {
     DocumentNotFound { detail: String },
     #[error("io error: {detail}")]
     IoError { detail: String },
+    /// El archivo cambió en el disco desde que se abrió: guardar pisaría ese cambio.
+    #[error("file changed on disk: {detail}")]
+    FileChanged { detail: String },
     #[error("vsix error: {detail}")]
     VsixError { detail: String },
     #[error("termux agent error: {detail}")]
@@ -476,11 +481,26 @@ pub struct DocumentMeta {
 }
 
 /// Datos para volver a enlazar una copia de seguridad con su archivo de origen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RefreshOutcome {
+    Unchanged,
+    /// Se cargó la versión del disco.
+    Reloaded,
+    /// El archivo cambió y el documento también: tiene que decidir el usuario.
+    Conflict,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DocumentRefresh {
+    pub meta: DocumentMeta,
+    pub outcome: RefreshOutcome,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DocumentBackupInfo {
     pub text_revision: u64,
     pub is_remote: bool,
-    pub remote_mtime_ns: Option<u64>,
+    pub disk_mtime_ns: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
@@ -748,7 +768,8 @@ struct OpenDocumentEntry {
     ts_doc: Option<TreeSitterDoc>,
     tm_cache: TextMateDocCache,
     is_remote: bool,
-    remote_mtime_ns: Option<u64>,
+    /// Fecha del archivo al leerlo o guardarlo por última vez, para no pisar cambios ajenos.
+    disk_mtime_ns: Option<u64>,
     git_markers: HashMap<u32, u8>,
     lsp_opened: bool,
     lsp_synced_doc_version: u64,
@@ -781,6 +802,14 @@ struct EngineState {
     missing_lsp_commands: HashSet<String>,
     breakpoints: HashMap<String, BTreeSet<u32>>,
     dap_client: Option<Arc<DapClient>>,
+    quick_open: Arc<QuickOpenIndex>,
+}
+
+#[derive(Default)]
+struct QuickOpenIndex {
+    root: String,
+    /// Rutas relativas a `root`, ordenadas.
+    files: Vec<String>,
 }
 
 /// Thread-safe primary Rust engine exposed to Kotlin/Compose.
@@ -830,6 +859,7 @@ impl ValCodeEngine {
                 agent_env: None,
                 agent_last_rtt_ms: 0,
                 lsp_manager: Arc::new(LspManager::new(2)),
+                quick_open: Arc::default(),
                 missing_lsp_commands: HashSet::new(),
                 breakpoints: HashMap::new(),
                 dap_client: None,
@@ -1078,10 +1108,7 @@ impl ValCodeEngine {
         plugin_id: String,
         command_id: String,
     ) -> Result<WasmExecResultDto, ValCodeError> {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        let now_ms = now_unix_ms();
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let (input_text, s_line, s_u16, e_line, e_u16) = {
@@ -1182,6 +1209,8 @@ impl ValCodeEngine {
     }
 
     pub fn open_file(&self, path: String) -> Result<DocumentMeta, ValCodeError> {
+        // Antes de leer: si cambia entretanto, se notará al comparar.
+        let disk_mtime_ns = local_mtime_ns(&path);
         let content = fs::read_to_string(&path).map_err(|e| ValCodeError::IoError {
             detail: format!("failed to read '{path}': {e}"),
         })?;
@@ -1190,7 +1219,7 @@ impl ValCodeEngine {
             .and_then(|s| s.to_str())
             .unwrap_or(&path)
             .to_owned();
-        self.open_internal(title, Some(path), content, None)
+        self.open_internal(title, Some(path), content, None, disk_mtime_ns)
     }
 
     pub fn open_scratch(
@@ -1199,7 +1228,7 @@ impl ValCodeEngine {
         content: String,
         language_hint: Option<String>,
     ) -> Result<DocumentMeta, ValCodeError> {
-        self.open_internal(name, None, content, language_hint)
+        self.open_internal(name, None, content, language_hint, None)
     }
 
     pub fn get_document_meta(&self, doc_id: u64) -> Result<DocumentMeta, ValCodeError> {
@@ -1228,39 +1257,127 @@ impl ValCodeEngine {
                 entry.doc.full_text(),
                 entry.doc.text_revision(),
                 entry.is_remote,
-                entry.remote_mtime_ns,
+                entry.disk_mtime_ns,
                 Arc::clone(&guard.runtime),
                 guard.agent.clone(),
             )
         };
 
-        let new_remote_mtime = if is_remote {
+        let new_mtime = if is_remote {
             let client = agent.ok_or_else(|| ValCodeError::AgentError {
                 detail: "no hay conexión activa con valcode-agent para guardar archivo de Termux".into(),
             })?;
             let mtime = runtime
                 .block_on(client.fs_write_atomic(&path, expected_mtime_ns, text.into_bytes()))
-                .map_err(|e| ValCodeError::AgentError {
-                    detail: format!("error guardando '{path}' en Termux: {e}"),
+                .map_err(|e| match e {
+                    ProtocolError::RpcRemote { code: 409, .. } => file_changed(&path),
+                    e => ValCodeError::AgentError {
+                        detail: format!("error guardando '{path}' en Termux: {e}"),
+                    },
                 })?;
             Some(mtime)
         } else {
+            // Si lo borraron, guardar lo vuelve a crear.
+            let current = local_mtime_ns(&path);
+            if expected_mtime_ns.is_some() && current.is_some() && current != expected_mtime_ns {
+                return Err(file_changed(&path));
+            }
             write_file_safely(Path::new(&path), text.as_bytes()).map_err(|e| ValCodeError::IoError {
                 detail: format!("failed to save '{path}': {e}"),
             })?;
-            None
+            local_mtime_ns(&path)
         };
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        if new_remote_mtime.is_some() {
-            entry.remote_mtime_ns = new_remote_mtime;
-        }
+        entry.disk_mtime_ns = new_mtime;
         // Guardar en Termux tarda: lo que se escribió mientras tanto sigue sin guardar.
         entry.doc.mark_saved_at(saved_revision);
         Ok(meta_from_entry(entry))
+    }
+
+    /// Guarda aunque el archivo haya cambiado en el disco: gana lo que hay en el editor.
+    pub fn overwrite_document(&self, doc_id: u64) -> Result<DocumentMeta, ValCodeError> {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(entry) = guard.docs.get_mut(&doc_id) {
+                entry.disk_mtime_ns = None;
+            }
+        }
+        self.save_document(doc_id)
+    }
+
+    /// Pone al día un documento si su archivo cambió por fuera (la terminal, `git`, otra app).
+    ///
+    /// Con cambios sin guardar no toca nada y devuelve `Conflict`, salvo que `discard_changes` pida
+    /// quedarse con la versión del disco. La recarga se puede deshacer.
+    pub fn refresh_document(
+        &self,
+        doc_id: u64,
+        discard_changes: bool,
+    ) -> Result<DocumentRefresh, ValCodeError> {
+        let not_found = || ValCodeError::DocumentNotFound { detail: doc_id.to_string() };
+        let (path, known_mtime, is_remote, meta) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.docs.get(&doc_id).ok_or_else(not_found)?;
+            let meta = meta_from_entry(entry);
+            (entry.doc.file_path().map(str::to_owned), entry.disk_mtime_ns, entry.is_remote, meta)
+        };
+        let unchanged = |meta| Ok(DocumentRefresh { meta, outcome: RefreshOutcome::Unchanged });
+        let Some(path) = path else { return unchanged(meta) };
+
+        let agent_error = |e: ProtocolError| ValCodeError::AgentError { detail: e.to_string() };
+        let remote = if is_remote { Some(self.require_agent()?) } else { None };
+        let mtime = match &remote {
+            Some((runtime, client)) => match runtime.block_on(client.fs_stat(&path)) {
+                Ok(stat) => Some(stat.mtime_ns),
+                // Borrado: se conserva abierto lo que había.
+                Err(ProtocolError::RpcRemote { .. }) => None,
+                Err(e) => return Err(agent_error(e)),
+            },
+            None => local_mtime_ns(&path),
+        };
+        if mtime.is_none() || (mtime == known_mtime && !discard_changes) {
+            return unchanged(meta);
+        }
+        let (bytes, mtime) = match &remote {
+            Some((runtime, client)) => {
+                let snap = runtime.block_on(client.fs_read_all(&path)).map_err(agent_error)?;
+                (snap.bytes, Some(snap.mtime_ns))
+            }
+            None => {
+                let bytes = fs::read(&path).map_err(|e| ValCodeError::IoError {
+                    detail: format!("failed to read '{path}': {e}"),
+                })?;
+                (bytes, mtime)
+            }
+        };
+        let text = String::from_utf8(bytes).map_err(|_| ValCodeError::IoError {
+            detail: format!("'{path}' ya no es un archivo de texto UTF-8"),
+        })?;
+
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let EngineState { ref ts_registry, ref mut docs, .. } = *guard;
+        let entry = docs.get_mut(&doc_id).ok_or_else(not_found)?;
+        if entry.disk_mtime_ns != known_mtime {
+            // Se guardó mientras se leía: lo leído ya es viejo.
+            return unchanged(meta_from_entry(entry));
+        }
+        let outcome = if entry.doc.full_text() == text {
+            RefreshOutcome::Unchanged
+        } else if entry.doc.is_dirty() && !discard_changes {
+            // Se conserva la fecha antigua: guardar seguirá avisando hasta que alguien decida.
+            return Ok(DocumentRefresh { meta: meta_from_entry(entry), outcome: RefreshOutcome::Conflict });
+        } else {
+            entry.doc.replace_content(&text, now_unix_ms());
+            sync_syntax_incremental(ts_registry, entry);
+            RefreshOutcome::Reloaded
+        };
+        entry.doc.mark_saved();
+        entry.disk_mtime_ns = mtime;
+        Ok(DocumentRefresh { meta: meta_from_entry(entry), outcome })
     }
 
     pub fn save_document_as(&self, doc_id: u64, path: String) -> Result<DocumentMeta, ValCodeError> {
@@ -1278,7 +1395,8 @@ impl ValCodeEngine {
             detail: format!("failed to save '{path}': {e}"),
         })?;
         let saved_revision = guard.docs.get(&doc_id).map_or(0, |e| e.doc.text_revision());
-        rebind_document_path(&mut guard, doc_id, path, saved_revision, None)
+        let disk_mtime_ns = local_mtime_ns(&path);
+        rebind_document_path(&mut guard, doc_id, path, saved_revision, false, disk_mtime_ns)
     }
 
     /// "Guardar como" dentro de Termux: escribe por el agente y el documento pasa a ser remoto.
@@ -1303,7 +1421,7 @@ impl ValCodeEngine {
                 detail: format!("error guardando '{remote_path}' en Termux: {e}"),
             })?;
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        rebind_document_path(&mut guard, doc_id, remote_path, saved_revision, Some(mtime))
+        rebind_document_path(&mut guard, doc_id, remote_path, saved_revision, true, Some(mtime))
     }
 
     /// Vuelca el texto actual (guardado o no) en `target_path` sin tocar el estado del documento.
@@ -1321,7 +1439,7 @@ impl ValCodeEngine {
             let info = DocumentBackupInfo {
                 text_revision: entry.doc.text_revision(),
                 is_remote: entry.is_remote,
-                remote_mtime_ns: entry.remote_mtime_ns,
+                disk_mtime_ns: entry.disk_mtime_ns,
             };
             (entry.doc.full_text(), info)
         };
@@ -1342,18 +1460,17 @@ impl ValCodeEngine {
         backup_path: String,
         language_id: Option<String>,
         is_remote: bool,
-        remote_mtime_ns: Option<u64>,
+        disk_mtime_ns: Option<u64>,
     ) -> Result<DocumentMeta, ValCodeError> {
         let content = fs::read_to_string(&backup_path).map_err(|e| ValCodeError::IoError {
             detail: format!("failed to read backup '{backup_path}': {e}"),
         })?;
-        let meta = self.open_internal(title, path, content, language_id)?;
+        let meta = self.open_internal(title, path, content, language_id, disk_mtime_ns)?;
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let entry = guard.docs.get_mut(&meta.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: meta.doc_id.to_string(),
         })?;
         entry.is_remote = is_remote;
-        entry.remote_mtime_ns = remote_mtime_ns;
         entry.doc.mark_unsaved();
         Ok(meta_from_entry(entry))
     }
@@ -2130,73 +2247,50 @@ impl ValCodeEngine {
         })
     }
 
-    pub fn quick_open_search(
-        &self,
-        workspace_root: String,
-        query: String,
-        max_results: u32,
-    ) -> Result<Vec<QuickOpenMatch>, ValCodeError> {
-        let root = Path::new(&workspace_root);
-        if !root.is_dir() {
-            return Err(ValCodeError::IoError {
-                detail: format!("workspace root not a directory: '{workspace_root}'"),
-            });
-        }
+    /// Lee la lista de archivos del proyecto para «Ir a archivo» y devuelve cuántos hay. Recorrer
+    /// el proyecto es lo lento: se hace una vez al abrir el buscador y no en cada tecla.
+    pub fn quick_open_load(&self, workspace_root: String, use_termux: bool) -> Result<u32, ValCodeError> {
+        let mut files = if use_termux {
+            let (runtime, client) = self.require_agent()?;
+            runtime
+                .block_on(client.fs_list_files(&workspace_root, QUICK_OPEN_MAX_FILES))
+                .map_err(|e| ValCodeError::AgentError { detail: e.to_string() })?
+        } else {
+            list_local_files(&workspace_root)?
+        };
+        files.sort_unstable();
+        let count = files.len() as u32;
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.quick_open = Arc::new(QuickOpenIndex { root: workspace_root, files });
+        Ok(count)
+    }
 
-        let mut files = Vec::new();
-        for dent in WalkBuilder::new(root).hidden(false).max_depth(Some(8)).build() {
-            let Ok(entry) = dent else { continue };
-            if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
-                continue;
-            }
-            let full = entry.path();
-            if full.components().any(|c| c.as_os_str() == ".git") {
-                continue;
-            }
-            let rel = full
-                .strip_prefix(root)
-                .unwrap_or(full)
-                .to_string_lossy()
-                .into_owned();
-            files.push((rel, full.to_string_lossy().into_owned()));
-            if files.len() >= 10_000 {
-                break;
-            }
-        }
-
+    /// Busca en la última lista leída con [`Self::quick_open_load`].
+    pub fn quick_open_search(&self, query: String, max_results: u32) -> Vec<QuickOpenMatch> {
+        let index = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(&guard.quick_open)
+        };
+        let to_match = |rel: &String, score| QuickOpenMatch {
+            relative_path: rel.clone(),
+            full_path: format!("{}/{rel}", index.root.trim_end_matches('/')),
+            score,
+        };
         let cap = max_results.max(1) as usize;
         if query.trim().is_empty() {
-            files.sort_by(|a, b| a.0.cmp(&b.0));
-            return Ok(files
-                .into_iter()
-                .take(cap)
-                .map(|(relative_path, full_path)| QuickOpenMatch {
-                    relative_path,
-                    full_path,
-                    score: 1,
-                })
-                .collect());
+            return index.files.iter().take(cap).map(|rel| to_match(rel, 1)).collect();
         }
 
         let mut matcher = Matcher::new(NucleoConfig::DEFAULT.match_paths());
         let pattern = Pattern::parse(&query, CaseMatching::Smart, Normalization::Smart);
         let mut buf = Vec::new();
-        let mut scored = Vec::new();
-
-        for (rel, full) in files {
-            let haystack = Utf32Str::new(&rel, &mut buf);
-            if let Some(score) = pattern.score(haystack, &mut matcher) {
-                scored.push(QuickOpenMatch {
-                    relative_path: rel,
-                    full_path: full,
-                    score,
-                });
-            }
-        }
-
-        scored.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.relative_path.cmp(&b.relative_path)));
-        scored.truncate(cap);
-        Ok(scored)
+        let mut scored: Vec<(u32, &String)> = index
+            .files
+            .iter()
+            .filter_map(|rel| Some((pattern.score(Utf32Str::new(rel, &mut buf), &mut matcher)?, rel)))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        scored.into_iter().take(cap).map(|(score, rel)| to_match(rel, score)).collect()
     }
 
     pub fn load_settings(
@@ -2245,6 +2339,7 @@ impl ValCodeEngine {
         path: Option<String>,
         content: String,
         language_hint: Option<String>,
+        disk_mtime_ns: Option<u64>,
     ) -> Result<DocumentMeta, ValCodeError> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(ref p) = path {
@@ -2279,7 +2374,7 @@ impl ValCodeEngine {
             ts_doc,
             tm_cache: TextMateDocCache::default(),
             is_remote: false,
-            remote_mtime_ns: None,
+            disk_mtime_ns,
             git_markers: HashMap::new(),
             lsp_opened: false,
             lsp_synced_doc_version: 0,
@@ -2593,11 +2688,10 @@ impl ValCodeEngine {
             .and_then(|s| s.to_str())
             .unwrap_or(&remote_path)
             .to_owned();
-        let meta = self.open_internal(title, Some(remote_path), content, None)?;
+        let meta = self.open_internal(title, Some(remote_path), content, None, Some(snap.mtime_ns))?;
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entry) = guard.docs.get_mut(&meta.doc_id) {
             entry.is_remote = true;
-            entry.remote_mtime_ns = Some(snap.mtime_ns);
         }
         Ok(meta)
     }
@@ -3185,10 +3279,7 @@ impl ValCodeEngine {
                 )
             })
             .collect();
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        let now_ms = now_unix_ms();
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let EngineState {
@@ -3971,6 +4062,42 @@ fn sync_syntax_incremental(ts_registry: &TreeSitterRegistry, entry: &mut OpenDoc
     }
 }
 
+fn list_local_files(root: &str) -> Result<Vec<String>, ValCodeError> {
+    if !Path::new(root).is_dir() {
+        return Err(ValCodeError::IoError {
+            detail: format!("workspace root not a directory: '{root}'"),
+        });
+    }
+    Ok(WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(|e| e.file_name() != ".git")
+        .build()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter_map(|e| Some(e.path().strip_prefix(root).ok()?.to_string_lossy().into_owned()))
+        .take(QUICK_OPEN_MAX_FILES as usize)
+        .collect())
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn local_mtime_ns(path: &str) -> Option<u64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some(since_epoch.as_nanos() as u64)
+}
+
+fn file_changed(path: &str) -> ValCodeError {
+    ValCodeError::FileChanged {
+        detail: format!("'{path}' cambió en el disco"),
+    }
+}
+
 /// Escribe en un archivo temporal del mismo directorio y lo renombra encima del destino: un
 /// cierre a mitad de la escritura deja intacto el archivo anterior en vez de truncado.
 ///
@@ -4013,7 +4140,8 @@ fn rebind_document_path(
     doc_id: u64,
     path: String,
     saved_revision: u64,
-    remote_mtime_ns: Option<u64>,
+    is_remote: bool,
+    disk_mtime_ns: Option<u64>,
 ) -> Result<DocumentMeta, ValCodeError> {
     let text = state
         .docs
@@ -4036,8 +4164,8 @@ fn rebind_document_path(
     entry.language_id = new_lang;
     entry.ts_doc = ts_doc;
     entry.tm_cache = TextMateDocCache::default();
-    entry.is_remote = remote_mtime_ns.is_some();
-    entry.remote_mtime_ns = remote_mtime_ns;
+    entry.is_remote = is_remote;
+    entry.disk_mtime_ns = disk_mtime_ns;
     entry.doc.mark_saved_at(saved_revision);
     Ok(meta_from_entry(entry))
 }
@@ -4353,11 +4481,14 @@ mod tests {
         fs::write(dir.path().join("README.md"), "# Demo\n").unwrap();
 
         let engine = ValCodeEngine::new().unwrap();
-        let matches = engine
-            .quick_open_search(dir.path().to_string_lossy().into_owned(), "mainrs".to_owned(), 10)
-            .unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        assert!(engine.quick_open_search("mainrs".to_owned(), 10).is_empty());
+        assert_eq!(engine.quick_open_load(root.clone(), false).unwrap(), 2);
+        let matches = engine.quick_open_search("mainrs".to_owned(), 10);
         assert_eq!(matches.len(), 1);
-        assert!(matches[0].relative_path.ends_with("main.rs"));
+        assert_eq!(matches[0].relative_path, "src/main.rs");
+        assert_eq!(matches[0].full_path, format!("{root}/src/main.rs"));
+        assert_eq!(engine.quick_open_search(String::new(), 10).len(), 2);
 
         let meta = engine
             .open_file(dir.path().join("src/main.rs").to_string_lossy().into_owned())
@@ -4486,6 +4617,151 @@ mod tests {
         ));
         assert!(!remote.exists());
         assert!(engine.get_document_meta(meta.doc_id).unwrap().is_dirty);
+    }
+
+    fn type_text(engine: &ValCodeEngine, doc_id: u64, text: &str) {
+        engine
+            .apply_action(doc_id, EditorAction::InsertText { text: text.to_owned(), timestamp_ms: 1 })
+            .unwrap();
+    }
+
+    fn document_text(engine: &ValCodeEngine, doc_id: u64) -> String {
+        engine.state.lock().unwrap().docs[&doc_id].doc.full_text()
+    }
+
+    /// Escribe como lo haría otro programa; la pausa asegura una fecha distinta.
+    fn write_outside(path: &Path, text: &str) {
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn saving_never_overwrites_a_file_changed_by_someone_else() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("nota.txt");
+        fs::write(&file, "original\n").unwrap();
+        let engine = ValCodeEngine::new().unwrap();
+        let doc = engine.open_file(file.to_string_lossy().into_owned()).unwrap().doc_id;
+
+        type_text(&engine, doc, "mío ");
+        write_outside(&file, "de otro\n");
+        assert!(matches!(engine.save_document(doc), Err(ValCodeError::FileChanged { .. })));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "de otro\n");
+
+        // Comprobar tampoco decide por el usuario, ni olvida el conflicto.
+        for _ in 0..2 {
+            let refreshed = engine.refresh_document(doc, false).unwrap();
+            assert_eq!(refreshed.outcome, RefreshOutcome::Conflict);
+            assert!(refreshed.meta.is_dirty);
+        }
+        assert_eq!(document_text(&engine, doc), "mío original\n");
+        assert!(engine.save_document(doc).is_err());
+
+        // Quedarse con lo del editor.
+        assert!(!engine.overwrite_document(doc).unwrap().is_dirty);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "mío original\n");
+        type_text(&engine, doc, "y ");
+        engine.save_document(doc).expect("tras decidir, se guarda con normalidad");
+
+        // Quedarse con lo del disco; deshacer recupera lo que se había escrito.
+        type_text(&engine, doc, "sin guardar ");
+        write_outside(&file, "de otro otra vez\n");
+        let refreshed = engine.refresh_document(doc, true).unwrap();
+        assert_eq!(refreshed.outcome, RefreshOutcome::Reloaded);
+        assert!(!refreshed.meta.is_dirty);
+        assert_eq!(document_text(&engine, doc), "de otro otra vez\n");
+        engine.apply_action(doc, EditorAction::Undo).unwrap();
+        assert!(document_text(&engine, doc).contains("sin guardar"));
+    }
+
+    #[test]
+    fn documents_without_changes_follow_their_file() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("main.rs");
+        fs::write(&file, "fn a() {}\nfn b() {}\n").unwrap();
+        let engine = ValCodeEngine::new().unwrap();
+        let doc = engine.open_file(file.to_string_lossy().into_owned()).unwrap().doc_id;
+        let outcome = |discard| engine.refresh_document(doc, discard).unwrap().outcome;
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+
+        write_outside(&file, "// nuevo\nfn a() {}\nfn b() {}\nfn c() {}\n");
+        assert_eq!(outcome(false), RefreshOutcome::Reloaded);
+        assert!(!engine.get_document_meta(doc).unwrap().is_dirty);
+        assert_eq!(engine.list_document_symbols(doc).unwrap().len(), 3, "la sintaxis también se actualiza");
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+
+        // Solo cambia la fecha (`touch`): ni recarga ni conflicto al guardar.
+        type_text(&engine, doc, "x");
+        engine.save_document(doc).unwrap();
+        let text = document_text(&engine, doc);
+        write_outside(&file, &text);
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+        type_text(&engine, doc, "y");
+        engine.save_document(doc).unwrap();
+
+        // Borrado: sigue abierto y guardar lo vuelve a crear.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+        engine.save_document(doc).unwrap();
+        assert!(file.is_file());
+
+        // Contenido que no se puede mostrar: el documento queda como estaba.
+        let text = document_text(&engine, doc);
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(engine.refresh_document(doc, false).is_err());
+        assert_eq!(document_text(&engine, doc), text);
+    }
+
+    #[test]
+    fn termux_files_are_protected_and_listed_through_the_agent() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let file = dir.path().join("src/app.py");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git/config"), "").unwrap();
+        fs::write(dir.path().join(".gitignore"), "build/\n").unwrap();
+        fs::create_dir_all(dir.path().join("build")).unwrap();
+        fs::write(dir.path().join("build/salida.py"), "").unwrap();
+        fs::write(&file, "a = 1\n").unwrap();
+
+        let engine = ValCodeEngine::new().unwrap();
+        let key_hex = engine.termux_generate_session_hex().unwrap();
+        let key = decode_hex(&key_hex).unwrap();
+        let (port_tx, port_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async move {
+                let listener = termux_agent::server::bind_loopback_sync(0).unwrap();
+                port_tx.send(listener.local_addr().unwrap().port()).unwrap();
+                let _ = termux_agent::server::serve_listener(listener, key, None, None).await;
+            });
+        });
+        engine.termux_connect_agent(port_rx.recv().unwrap(), key_hex).unwrap();
+
+        assert_eq!(engine.quick_open_load(root.clone(), true).unwrap(), 2, ".gitignore y src/app.py");
+        let found = engine.quick_open_search("app".to_owned(), 10);
+        assert_eq!(found[0].full_path, file.to_string_lossy());
+
+        let doc = engine.termux_open_file(found[0].full_path.clone()).unwrap().doc_id;
+        let outcome = |discard| engine.refresh_document(doc, discard).unwrap().outcome;
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+        write_outside(&file, "a = 2\n");
+        assert_eq!(outcome(false), RefreshOutcome::Reloaded);
+        assert_eq!(document_text(&engine, doc), "a = 2\n");
+
+        type_text(&engine, doc, "# mío\n");
+        write_outside(&file, "a = 3\n");
+        assert!(matches!(engine.save_document(doc), Err(ValCodeError::FileChanged { .. })));
+        assert_eq!(outcome(false), RefreshOutcome::Conflict);
+        engine.overwrite_document(doc).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), document_text(&engine, doc));
+
+        fs::remove_file(&file).unwrap();
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+        engine.save_document(doc).unwrap();
+        assert!(file.is_file());
     }
 
     #[test]

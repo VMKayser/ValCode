@@ -200,6 +200,7 @@ fun WorkbenchShell(
     onSaveAndClose: (WorkbenchOverlay.ConfirmCloseDialog) -> Unit = {},
     onDiscardAndClose: (WorkbenchOverlay.ConfirmCloseDialog) -> Unit = {},
     onSaveAs: (WorkbenchOverlay.SaveAsDialog, String) -> Unit = { _, _ -> },
+    onResolveConflict: (docId: Long, keepMine: Boolean) -> Unit = { _, _ -> },
 ) {
     val colors = ValCodeTheme.colors
     val density = LocalDensity.current.density
@@ -554,6 +555,7 @@ fun WorkbenchShell(
             onSaveAndClose = onSaveAndClose,
             onDiscardAndClose = onDiscardAndClose,
             onSaveAs = onSaveAs,
+            onResolveConflict = onResolveConflict,
         )
     }
 }

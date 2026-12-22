@@ -10,6 +10,7 @@ import dev.valcode.ide.rust.DapSnapshotDto
 import dev.valcode.ide.rust.DapStackFrameDto
 import dev.valcode.ide.rust.DapVariableDto
 import dev.valcode.ide.rust.DiagnosticSpanDto
+import dev.valcode.ide.rust.RefreshOutcome
 import dev.valcode.ide.rust.DirEntry
 import dev.valcode.ide.rust.DocumentMeta
 import dev.valcode.ide.rust.DocumentSymbolDto
@@ -82,8 +83,12 @@ data class CoreBufferProbe(
 data class CoreDocumentBackup(
     val textRevision: Long,
     val isRemote: Boolean,
-    val remoteMtimeNs: Long?,
+    val diskMtimeNs: Long?,
 )
+
+enum class CoreRefreshOutcome { UNCHANGED, RELOADED, CONFLICT }
+
+data class CoreDocumentRefresh(val meta: CoreDocumentMeta, val outcome: CoreRefreshOutcome)
 
 data class CoreDocumentMeta(
     val docId: Long,
@@ -623,6 +628,16 @@ interface ValCodeCoreClient {
     fun saveDocument(docId: Long): CoreDocumentMeta
     fun saveDocumentAs(docId: Long, path: String): CoreDocumentMeta
 
+    /** Guarda aunque el archivo haya cambiado en el disco. */
+    fun overwriteDocument(docId: Long): CoreDocumentMeta = saveDocument(docId)
+
+    /**
+     * Carga lo que haya cambiado en el disco. Con cambios sin guardar no toca nada y avisa del
+     * conflicto, salvo que [discardChanges] pida quedarse con la versión del disco.
+     */
+    fun refreshDocument(docId: Long, discardChanges: Boolean): CoreDocumentRefresh =
+        CoreDocumentRefresh(getDocumentMeta(docId), CoreRefreshOutcome.UNCHANGED)
+
     /** "Guardar como" dentro de Termux; falla si [remotePath] ya existe. */
     fun termuxSaveDocumentAs(docId: Long, remotePath: String): CoreDocumentMeta =
         throw UnsupportedOperationException("Guardar en Termux no disponible")
@@ -638,7 +653,7 @@ interface ValCodeCoreClient {
         backupPath: String,
         languageId: String?,
         isRemote: Boolean,
-        remoteMtimeNs: Long?,
+        diskMtimeNs: Long?,
     ): CoreDocumentMeta = throw UnsupportedOperationException("Copias de seguridad no disponibles")
 
     /** Marca como guardada una revisión escrita por fuera del núcleo. */
@@ -667,7 +682,10 @@ interface ValCodeCoreClient {
     fun createDir(path: String)
     fun renamePath(from: String, to: String)
     fun deletePath(path: String)
-    fun quickOpenSearch(workspaceRoot: String, query: String, maxResults: Int = 40): List<CoreQuickOpenMatch>
+
+    /** Lee la lista de archivos del proyecto donde busca [quickOpenSearch]; devuelve cuántos hay. */
+    fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean): Int
+    fun quickOpenSearch(query: String, maxResults: Int = 40): List<CoreQuickOpenMatch>
 
     fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings
     fun updateSettings(settings: CoreEditorSettings)
@@ -817,6 +835,21 @@ class NativeValCodeCoreClient(
     override fun saveDocumentAs(docId: Long, path: String): CoreDocumentMeta =
         engine.saveDocumentAs(docId.toULong(), path).toCore()
 
+    override fun overwriteDocument(docId: Long): CoreDocumentMeta =
+        engine.overwriteDocument(docId.toULong()).toCore()
+
+    override fun refreshDocument(docId: Long, discardChanges: Boolean): CoreDocumentRefresh =
+        engine.refreshDocument(docId.toULong(), discardChanges).let {
+            CoreDocumentRefresh(
+                meta = it.meta.toCore(),
+                outcome = when (it.outcome) {
+                    RefreshOutcome.UNCHANGED -> CoreRefreshOutcome.UNCHANGED
+                    RefreshOutcome.RELOADED -> CoreRefreshOutcome.RELOADED
+                    RefreshOutcome.CONFLICT -> CoreRefreshOutcome.CONFLICT
+                },
+            )
+        }
+
     override fun termuxSaveDocumentAs(docId: Long, remotePath: String): CoreDocumentMeta =
         engine.termuxSaveDocumentAs(docId.toULong(), remotePath).toCore()
 
@@ -825,7 +858,7 @@ class NativeValCodeCoreClient(
             CoreDocumentBackup(
                 textRevision = it.textRevision.toLong(),
                 isRemote = it.isRemote,
-                remoteMtimeNs = it.remoteMtimeNs?.toLong(),
+                diskMtimeNs = it.diskMtimeNs?.toLong(),
             )
         }
 
@@ -835,14 +868,14 @@ class NativeValCodeCoreClient(
         backupPath: String,
         languageId: String?,
         isRemote: Boolean,
-        remoteMtimeNs: Long?,
+        diskMtimeNs: Long?,
     ): CoreDocumentMeta = engine.restoreDocument(
         title,
         path,
         backupPath,
         languageId,
         isRemote,
-        remoteMtimeNs?.toULong(),
+        diskMtimeNs?.toULong(),
     ).toCore()
 
     override fun markDocumentSaved(docId: Long, textRevision: Long): CoreDocumentMeta =
@@ -894,12 +927,11 @@ class NativeValCodeCoreClient(
     override fun renamePath(from: String, to: String) = engine.renamePath(from, to)
     override fun deletePath(path: String) = engine.deletePath(path)
 
-    override fun quickOpenSearch(
-        workspaceRoot: String,
-        query: String,
-        maxResults: Int,
-    ): List<CoreQuickOpenMatch> =
-        engine.quickOpenSearch(workspaceRoot, query, maxResults.toUInt()).map { it.toCore() }
+    override fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean): Int =
+        engine.quickOpenLoad(workspaceRoot, useTermux).toInt()
+
+    override fun quickOpenSearch(query: String, maxResults: Int): List<CoreQuickOpenMatch> =
+        engine.quickOpenSearch(query, maxResults.toUInt()).map { it.toCore() }
 
     override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings =
         engine.loadSettings(globalPath, workspaceRoot).toCore()

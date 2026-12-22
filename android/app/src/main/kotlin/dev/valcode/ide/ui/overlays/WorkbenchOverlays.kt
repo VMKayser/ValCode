@@ -7,6 +7,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -101,6 +103,7 @@ fun WorkbenchOverlayHost(
     onSaveAndClose: (WorkbenchOverlay.ConfirmCloseDialog) -> Unit = {},
     onDiscardAndClose: (WorkbenchOverlay.ConfirmCloseDialog) -> Unit = {},
     onSaveAs: (WorkbenchOverlay.SaveAsDialog, name: String) -> Unit = { _, _ -> },
+    onResolveConflict: (docId: Long, keepMine: Boolean) -> Unit = { _, _ -> },
 ) {
     if (overlay is WorkbenchOverlay.None) return
 
@@ -120,6 +123,11 @@ fun WorkbenchOverlayHost(
             is WorkbenchOverlay.QuickOpen -> QuickOpenModal(
                 query = overlay.query,
                 results = overlay.results,
+                emptyText = when {
+                    overlay.isLoading -> "Leyendo los archivos del proyecto…"
+                    overlay.error != null -> "No se pudieron leer los archivos: ${overlay.error}"
+                    else -> "Sin coincidencias en el proyecto"
+                },
                 onQueryChange = onQuickOpenQueryChange,
                 onSelectFile = onOpenFile,
                 onDismiss = onDismiss,
@@ -236,6 +244,13 @@ fun WorkbenchOverlayHost(
                 onDismiss = onDismiss,
             )
 
+            is WorkbenchOverlay.FileConflictDialog -> FileConflictModal(
+                title = overlay.title,
+                onKeepMine = { onResolveConflict(overlay.docId, true) },
+                onUseDisk = { onResolveConflict(overlay.docId, false) },
+                onDismiss = onDismiss,
+            )
+
             is WorkbenchOverlay.SaveAsDialog -> SaveAsModal(
                 parentDir = overlay.parentDir,
                 suggestedName = overlay.suggestedName,
@@ -257,6 +272,7 @@ private fun Modifier.modalWidth(max: Dp): Modifier =
 private fun QuickOpenModal(
     query: String,
     results: List<CoreQuickOpenMatch>,
+    emptyText: String,
     onQueryChange: (String) -> Unit,
     onSelectFile: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -318,7 +334,7 @@ private fun QuickOpenModal(
             }
             if (results.isEmpty()) {
                 Text(
-                    text = "Sin coincidencias en el workspace",
+                    text = emptyText,
                     color = colors.tabInactiveFg,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(10.dp),
@@ -1350,6 +1366,56 @@ private fun ConfirmCloseModal(
                 DialogButton("Cancelar", colors.tabInactiveFg, null, onDismiss)
                 DialogButton("No guardar", colors.errorFg, null, onDiscard)
                 DialogButton("Guardar", colors.buttonFg, colors.buttonBg, onSave, Modifier.focusRequester(saveFocus))
+            }
+        }
+    }
+}
+
+/** Sin foco inicial en ningún botón: un Enter que se estaba escribiendo no debe decidir por nadie. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FileConflictModal(
+    title: String,
+    onKeepMine: () -> Unit,
+    onUseDisk: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .modalWidth(440.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "$title cambió fuera del editor",
+                color = colors.sideBarTitleFg,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Lo modificó otro programa y aquí tienes cambios sin guardar. ¿Qué versión se queda?\n" +
+                    "Si eliges la del disco, con Deshacer recuperas la tuya.",
+                color = colors.editorFg,
+                fontSize = 12.sp,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DialogButton("Decidir después", colors.tabInactiveFg, null, onDismiss)
+                DialogButton("La del disco", colors.buttonFg, colors.buttonBg, onUseDisk)
+                DialogButton("La mía", colors.buttonFg, colors.buttonBg, onKeepMine)
             }
         }
     }

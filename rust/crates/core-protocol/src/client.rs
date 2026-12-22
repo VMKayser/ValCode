@@ -444,6 +444,14 @@ impl AgentClient {
         }
     }
 
+    pub async fn fs_list_files(&self, root: &str, max_files: u32) -> Result<Vec<String>, ProtocolError> {
+        let method = RpcMethod::FsListFiles { root: root.to_string(), max_files };
+        match self.call(method).await? {
+            RpcResult::FileList(files) => Ok(files),
+            _ => Err(ProtocolError::Decode("Respuesta inválida para FsListFiles".into())),
+        }
+    }
+
     pub async fn fs_read_chunk(
         &self,
         path: &str,

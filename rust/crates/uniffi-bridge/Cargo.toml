@@ -28,5 +28,6 @@ tree-sitter.workspace = true
 uniffi.workspace = true
 
 [dev-dependencies]
+termux-agent = { path = "../termux-agent" }
 tempfile = "3"
 zip.workspace = true

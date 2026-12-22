@@ -4,6 +4,7 @@ import dev.valcode.ide.session.SavedSession
 import dev.valcode.ide.session.SessionManager
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.workbench.WorkbenchController
+import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -68,7 +69,7 @@ class SessionManagerTest {
     }
 
     @Test
-    fun `si otra app cambio el archivo la copia vuelve sin ruta y no lo pisa`() {
+    fun `si otra app cambio el archivo se pregunta antes de pisarlo`() {
         val (core, manager, controller) = relaunch("p1")
         val path = file("notas.txt", "v1")
         File(path).setLastModified(1_000_000_000_000)
@@ -81,12 +82,20 @@ class SessionManagerTest {
         File(path).setLastModified(1_000_000_060_000)
 
         val (core2, manager2, controller2) = relaunch()
-        val tab = manager2.restore(controller2, emptyState(controller2), manager2.load()!!).state.activeTab()!!
-
-        assertNull(tab.path)
-        assertTrue(tab.title.contains("recuperado"))
+        val restored = manager2.restore(controller2, emptyState(controller2), manager2.load()!!).state
+        val tab = restored.activeTab()!!
+        assertEquals(path, tab.path)
         assertEquals("mis cambios", core2.docs.getValue(tab.docId).text)
+
+        val asked = controller2.run(restored, KeyCommand.SAVE)
+        assertEquals(WorkbenchOverlay.FileConflictDialog(tab.docId, "notas.txt"), asked.overlay)
+        assertTrue(tab.docId in asked.askedConflicts)
         assertEquals("cambio ajeno", File(path).readText())
+
+        val settled = controller2.conflictSettled(asked, core2.overwriteDocument(tab.docId))
+        assertFalse(settled.activeTab()!!.isDirty)
+        assertTrue(settled.askedConflicts.isEmpty())
+        assertEquals("mis cambios", File(path).readText())
     }
 
     @Test
