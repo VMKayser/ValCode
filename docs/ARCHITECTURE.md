@@ -191,7 +191,13 @@ La disposición depende del tamaño real de la ventana, ya descontados las barra
 Android cierra procesos en segundo plano sin avisar. Cada 2 s, si algo cambió, y siempre en `onStop()`, se anotan en `noBackupFilesDir/session` el proyecto, las pestañas y una copia de cada documento sin guardar. La copia la escribe Rust, así que el texto no cruza a la JVM (`R-01`).
 
 - Al volver a abrir, todo reaparece como estaba. Lo que vive en Termux se reabre al reconectar el agente.
-- Si otra app cambió el archivo entretanto, la copia vuelve como documento sin ruta, para no pisar esos cambios.
+- Si otra app cambió el archivo entretanto, la copia reaparece igual, pero no se guarda sola: se pregunta qué versión se queda.
+
+**Archivos que cambian por fuera** (la terminal, `git`, otra app). Rust guarda la fecha del archivo al leerlo y al guardarlo:
+
+- **Guardar nunca pisa un cambio ajeno.** Si la fecha no coincide, `save_document` falla con `FileChanged` y se elige entre la versión del editor y la del disco. Elegir la del disco se puede deshacer.
+- **Sin cambios propios, el documento se recarga solo** (`refresh_document`), con el cursor junto al mismo texto.
+- **No hay sondeo (`R-04`).** Se comprueba al recuperar el foco de la ventana y 600 ms después de que la terminal deje de escribir tras un comando. Si un programa se redibuja solo (`top`), como mucho cada 5 s. A la vez se ponen al día el explorador y git.
 
 ### 6.3 Terminal
 

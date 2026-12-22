@@ -496,15 +496,17 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     /** Aplica lo que [ValCodeCoreClient.refreshDocument] encontró al mirar los archivos abiertos. */
     fun applyRefreshes(state: WorkbenchUiState, refreshes: List<CoreDocumentRefresh>): WorkbenchUiState =
-        refreshes.fold(state) { cur, (meta, outcome) ->
+        refreshes.fold(state) { cur, (checked, outcome) ->
+            // Pudo cerrarse o editarse desde que se miró: cuenta cómo está ahora.
+            val meta = runCatching { coreClient.getDocumentMeta(checked.docId) }.getOrNull() ?: return@fold cur
             when (outcome) {
                 CoreRefreshOutcome.CONFLICT ->
                     if (meta.docId in cur.askedConflicts) cur else askFileConflict(cur, meta.docId)
                 CoreRefreshOutcome.RELOADED ->
-                    conflictSettled(cur, meta).copy(mutationTick = cur.mutationTick + 1)
+                    conflictSettled(cur, meta.docId).copy(mutationTick = cur.mutationTick + 1)
                 CoreRefreshOutcome.UNCHANGED ->
                     if (cur.allTabs().any { it.docId == meta.docId && it.isDirty != meta.isDirty }) {
-                        conflictSettled(cur, meta)
+                        conflictSettled(cur, meta.docId)
                     } else {
                         cur.copy(askedConflicts = cur.askedConflicts - meta.docId)
                     }
@@ -512,8 +514,9 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         }
 
     /** El documento y su archivo vuelven a coincidir, o ya se decidió cuál queda. */
-    fun conflictSettled(state: WorkbenchUiState, meta: CoreDocumentMeta): WorkbenchUiState =
-        syncMetaAcrossPanes(state, meta).copy(askedConflicts = state.askedConflicts - meta.docId)
+    fun conflictSettled(state: WorkbenchUiState, docId: Long): WorkbenchUiState =
+        syncMetaAcrossPanes(state, coreClient.getDocumentMeta(docId))
+            .copy(askedConflicts = state.askedConflicts - docId)
 
     fun openSaveAs(
         state: WorkbenchUiState,

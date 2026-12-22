@@ -667,7 +667,6 @@ class MainActivity : ComponentActivity() {
         val st = uiState
         // Lo recuperado de la sesión anterior se guarda sin esperar a otra edición.
         scheduleAutoSave()
-        refreshFromDiskAsync()
         ensurePtyReader()
         if (st != null && st.dapSnapshot.state in setOf("initializing", "running", "stopped")) {
             scheduleNextDapPoll(250L)
@@ -698,6 +697,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (hasAllFilesPermission()) openPendingStorageRoot()
+    }
+
+    /**
+     * Al volver de otra app, también en pantalla dividida o tras una pausa tan corta que Android no
+     * llegó a detener la actividad (sin `onStart` de por medio), sus cambios ya deben verse.
+     */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) refreshFromDiskAsync()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -2081,7 +2089,7 @@ class MainActivity : ComponentActivity() {
                 val cur = uiState ?: return@runOnUiThread
                 res.onSuccess { meta ->
                     val message = if (keepMine) "Guardado ${meta.title}" else "Se cargó ${meta.title} del disco"
-                    uiState = controller.setStatusMessage(controller.conflictSettled(cur, meta), message)
+                    uiState = controller.setStatusMessage(controller.conflictSettled(cur, docId), message)
                     activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
                     syncDocLspSoon(docId)
                     // Puede quedar otro archivo en conflicto por el que preguntar.
@@ -2124,7 +2132,8 @@ class MainActivity : ComponentActivity() {
             emptyList()
         } else {
             state.allTabs().filter { tab ->
-                tab.isDirty && tab.path != null && tab.docId !in state.askedConflicts && (!isTermuxPath(tab.path) || state.agentStatus.connected)
+                tab.isDirty && tab.path != null && tab.docId !in state.askedConflicts &&
+                    (!isTermuxPath(tab.path) || state.agentStatus.connected)
             }
         }
 
@@ -2424,8 +2433,10 @@ class MainActivity : ComponentActivity() {
         state: WorkbenchUiState,
         meta: dev.valcode.ide.bridge.CoreDocumentMeta,
     ): WorkbenchUiState {
+        // [meta] viene de otro hilo: si se escribió algo desde entonces, sigue habiendo que guardar.
+        val isDirty = runCatching { coreClient.getDocumentMeta(meta.docId).isDirty }.getOrDefault(meta.isDirty)
         fun updateList(list: List<dev.valcode.ide.ui.workbench.OpenTab>) = list.map { t ->
-            if (t.docId == meta.docId) t.copy(isDirty = meta.isDirty, version = t.version + 1) else t
+            if (t.docId == meta.docId) t.copy(isDirty = isDirty, version = t.version + 1) else t
         }
         return state.copy(
             primaryPane = state.primaryPane.copy(tabs = updateList(state.primaryPane.tabs)),

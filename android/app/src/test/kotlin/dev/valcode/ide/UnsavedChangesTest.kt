@@ -1,5 +1,7 @@
 package dev.valcode.ide
 
+import dev.valcode.ide.bridge.CoreDocumentRefresh
+import dev.valcode.ide.bridge.CoreRefreshOutcome
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
@@ -84,6 +86,36 @@ class UnsavedChangesTest {
         assertEquals(WorkbenchOverlay.None, saved.overlay)
         assertEquals("nuevo", File(tmp.root, "sub/nuevo.txt").readText())
         assertEquals("nuevo.txt" to false, saved.activeTab()!!.let { it.title to it.isDirty })
+    }
+
+    @Test
+    fun `un archivo cambiado por fuera se recarga o pregunta una sola vez`() {
+        fun refresh(state: WorkbenchUiState, outcome: CoreRefreshOutcome) =
+            controller.applyRefreshes(state, listOf(CoreDocumentRefresh(core.getDocumentMeta(state.activeTab()!!.docId), outcome)))
+
+        val clean = open(start(), "a.txt", dirty = false)
+        assertEquals("sin novedades no se redibuja nada", clean, refresh(clean, CoreRefreshOutcome.UNCHANGED))
+        val reloaded = refresh(clean, CoreRefreshOutcome.RELOADED)
+        assertEquals(WorkbenchOverlay.None, reloaded.overlay)
+        assertTrue(reloaded.mutationTick > clean.mutationTick)
+
+        // Se escribe entre la comprobación y su resultado: la pestaña sigue pendiente de guardar.
+        val before = core.getDocumentMeta(clean.activeTab()!!.docId)
+        val typed = controller.syncMetaAcrossPanes(clean, core.type(before.docId, "tecleado"))
+        val late = listOf(CoreDocumentRefresh(before, CoreRefreshOutcome.UNCHANGED))
+        assertTrue(controller.applyRefreshes(typed, late).activeTab()!!.isDirty)
+
+        val dirty = open(clean, "b.txt", dirty = true)
+        val id = dirty.activeTab()!!.docId
+        val asked = refresh(dirty, CoreRefreshOutcome.CONFLICT)
+        assertEquals(WorkbenchOverlay.FileConflictDialog(id, "b.txt"), asked.overlay)
+        val later = controller.setOverlay(asked, WorkbenchOverlay.None)
+        assertEquals("«decidir después» no insiste", later, refresh(later, CoreRefreshOutcome.CONFLICT))
+        assertTrue(refresh(later, CoreRefreshOutcome.UNCHANGED).askedConflicts.isEmpty())
+
+        // Con otro diálogo abierto no lo tapa, pero queda pendiente de preguntar.
+        val busy = refresh(controller.openCommandPalette(dirty), CoreRefreshOutcome.CONFLICT)
+        assertTrue(busy.overlay is WorkbenchOverlay.CommandPalette && busy.askedConflicts.isEmpty())
     }
 
     @Test

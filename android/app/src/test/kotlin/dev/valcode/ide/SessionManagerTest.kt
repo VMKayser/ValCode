@@ -92,7 +92,8 @@ class SessionManagerTest {
         assertTrue(tab.docId in asked.askedConflicts)
         assertEquals("cambio ajeno", File(path).readText())
 
-        val settled = controller2.conflictSettled(asked, core2.overwriteDocument(tab.docId))
+        core2.overwriteDocument(tab.docId)
+        val settled = controller2.conflictSettled(asked, tab.docId)
         assertFalse(settled.activeTab()!!.isDirty)
         assertTrue(settled.askedConflicts.isEmpty())
         assertEquals("mis cambios", File(path).readText())
