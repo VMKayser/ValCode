@@ -353,6 +353,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-pty"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "core-syntax"
 version = "0.1.0"
 dependencies = [
@@ -377,6 +386,13 @@ dependencies = [
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
  "zip",
+]
+
+[[package]]
+name = "core-terminal"
+version = "0.1.0"
+dependencies = [
+ "unicode-width",
 ]
 
 [[package]]
@@ -1186,6 +1202,7 @@ name = "termux-agent"
 version = "0.1.0"
 dependencies = [
  "core-protocol",
+ "core-pty",
  "ignore",
  "libc",
  "serde",
@@ -1577,8 +1594,11 @@ dependencies = [
  "core-lsp",
  "core-plugins",
  "core-protocol",
+ "core-pty",
  "core-syntax",
+ "core-terminal",
  "ignore",
+ "libc",
  "nucleo-matcher",
  "ropey",
  "tempfile",
