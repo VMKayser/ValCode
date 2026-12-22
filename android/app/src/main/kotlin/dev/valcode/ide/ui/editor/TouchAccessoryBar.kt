@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -17,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,6 +42,12 @@ fun TouchAccessoryBar(
     val colors = ValCodeTheme.colors
     val keys = listOf(
         "Tab" to { onKeyCommand(KeyCommand.INDENT) },
+        "←" to { onMoveCursor(CoreMoveDir.LEFT) },
+        "↓" to { onMoveCursor(CoreMoveDir.DOWN) },
+        "↑" to { onMoveCursor(CoreMoveDir.UP) },
+        "→" to { onMoveCursor(CoreMoveDir.RIGHT) },
+        "Deshacer" to { onKeyCommand(KeyCommand.UNDO) },
+        "Rehacer" to { onKeyCommand(KeyCommand.REDO) },
         "{" to { onInsertText("{") },
         "}" to { onInsertText("}") },
         "(" to { onInsertText("(") },
@@ -57,20 +65,14 @@ fun TouchAccessoryBar(
         "\\" to { onInsertText("\\") },
         "|" to { onInsertText("|") },
         "&" to { onInsertText("&") },
-        "←" to { onMoveCursor(CoreMoveDir.LEFT) },
-        "↓" to { onMoveCursor(CoreMoveDir.DOWN) },
-        "↑" to { onMoveCursor(CoreMoveDir.UP) },
-        "→" to { onMoveCursor(CoreMoveDir.RIGHT) },
-        "Undo" to { onKeyCommand(KeyCommand.UNDO) },
-        "Redo" to { onKeyCommand(KeyCommand.REDO) },
         "Esc" to onEscape,
-        "KB" to onToggleKeyboard,
+        "Teclado" to onToggleKeyboard,
     )
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(38.dp)
+            .height(46.dp)
             .background(colors.tabsBg)
             .border(0.5.dp, colors.panelBorder)
             .horizontalScroll(rememberScrollState())
@@ -81,11 +83,13 @@ fun TouchAccessoryBar(
         keys.forEach { (label, action) ->
             Box(
                 modifier = Modifier
+                    .height(38.dp)
+                    .widthIn(min = 40.dp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(colors.inputBg)
                     .border(1.dp, colors.panelBorder, RoundedCornerShape(4.dp))
-                    .clickable(onClick = action)
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .clickable(role = Role.Button, onClick = action)
+                    .padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(

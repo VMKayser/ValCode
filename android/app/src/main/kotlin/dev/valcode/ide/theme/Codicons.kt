@@ -39,6 +39,7 @@ object Codicons {
     const val WARNING = "\uEA6C"
     const val GIT_BRANCH = "\uEC6F"
     const val CHECK = "\uEAB2"
+    const val ELLIPSIS = "\uEA7C"
 }
 
 @Composable

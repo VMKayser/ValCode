@@ -19,7 +19,9 @@ import dev.valcode.ide.bridge.CoreQuickOpenMatch
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.marketplace.MarketplaceExtension
+import dev.valcode.ide.session.isTermuxPath
 import dev.valcode.ide.termux.AnsiTerminalBuffer
 import dev.valcode.ide.termux.TerminalSnapshot
 import dev.valcode.ide.termux.TermuxEnvironmentCheck
@@ -109,6 +111,21 @@ sealed interface WorkbenchOverlay {
     data object AboutValCode : WorkbenchOverlay
     data class RenameEntryDialog(val path: String, val currentName: String, val isDir: Boolean) : WorkbenchOverlay
     data class ConfirmDeleteDialog(val path: String, val name: String, val isDir: Boolean) : WorkbenchOverlay
+
+    /** Cerrar pestañas con cambios sin guardar: guardar, descartar o seguir editando. */
+    data class ConfirmCloseDialog(
+        val paneId: Int,
+        val docIds: List<Long>,
+        val names: List<String>,
+    ) : WorkbenchOverlay
+
+    data class SaveAsDialog(
+        val docId: Long,
+        val parentDir: String,
+        val suggestedName: String,
+        val closeAfterSave: Boolean = false,
+        val error: String? = null,
+    ) : WorkbenchOverlay
 }
 
 data class WorkbenchUiState(
@@ -123,6 +140,10 @@ data class WorkbenchUiState(
     val expandedDirs: Set<String>,
     val activeActivity: ActivitySection = ActivitySection.EXPLORER,
     val isSidebarVisible: Boolean = true,
+    /** En ventanas angostas la barra lateral es un cajón sobre el editor; ver [WorkbenchLayout]. */
+    val sidebarIsDrawer: Boolean = false,
+    /** Si la barra estaba abierta antes de pasar a cajón, para devolverla al ensanchar. */
+    val dockedSidebarVisible: Boolean = true,
     val sidebarWidthDp: Float = 250f,
     val isPanelVisible: Boolean = false,
     val bottomPanelHeightDp: Float = 260f,
@@ -191,14 +212,22 @@ data class WorkbenchUiState(
         if (focusedPaneId == 2 && secondaryPane != null) secondaryPane else primaryPane
 
     fun activeTab(): OpenTab? = focusedPane().activeTab()
+
+    fun allTabs(): List<OpenTab> =
+        (primaryPane.tabs + secondaryPane?.tabs.orEmpty()).distinctBy { it.docId }
 }
 
 class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
-    fun initialState(workspaceRoot: String, globalSettingsPath: String?): WorkbenchUiState {
+    fun initialState(
+        workspaceRoot: String,
+        globalSettingsPath: String?,
+        expandedDirs: Set<String> = emptySet(),
+        openStarterFile: Boolean = true,
+    ): WorkbenchUiState {
         val settings = coreClient.loadSettings(globalSettingsPath, workspaceRoot)
         val themeTokens = ValCodeThemeTokens.fromCoreTheme(coreClient.setTheme(settings.colorTheme))
-        val expanded = setOf(workspaceRoot, "$workspaceRoot/src")
+        val expanded = expandedDirs.ifEmpty { setOf(workspaceRoot, "$workspaceRoot/src") }
         val tree = buildFileTree(workspaceRoot, expanded)
 
         var state = WorkbenchUiState(
@@ -214,15 +243,59 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             globalSettingsPath = globalSettingsPath,
             fileTree = tree,
             expandedDirs = expanded,
-            statusMessage = "Workspace listo (${tree.count { !it.entry.isDir }} archivos)",
+            statusMessage = "Workspace listo (${tree.count { !it.entry.isDir }} archivos)".takeIf { openStarterFile },
         )
 
         val starterFile = tree.firstOrNull { !it.entry.isDir && it.entry.name == "main.rs" }
             ?: tree.firstOrNull { !it.entry.isDir }
-        if (starterFile != null) {
+        if (openStarterFile && starterFile != null) {
             state = openFile(state, starterFile.entry.path)
         }
         return state
+    }
+
+    /**
+     * La ventana cruzó el ancho en el que la barra lateral pasa de fija a cajón (girar el equipo,
+     * abrir un plegable, pantalla dividida). El cajón empieza cerrado para no tapar el editor.
+     */
+    fun applyWindowLayout(state: WorkbenchUiState, sidebarAsDrawer: Boolean): WorkbenchUiState = when {
+        state.sidebarIsDrawer == sidebarAsDrawer -> state
+        sidebarAsDrawer -> state.copy(
+            sidebarIsDrawer = true,
+            dockedSidebarVisible = state.isSidebarVisible,
+            isSidebarVisible = false,
+        )
+        else -> state.copy(sidebarIsDrawer = false, isSidebarVisible = state.dockedSidebarVisible)
+    }
+
+    /** Tras elegir algo en el cajón, se cierra para dejar ver el editor. */
+    private fun WorkbenchUiState.withDrawerClosed(): WorkbenchUiState =
+        if (sidebarIsDrawer && isSidebarVisible) copy(isSidebarVisible = false) else this
+
+    private enum class BackTarget { MENU, OVERLAY, DRAWER, FIND, ZEN, PANEL }
+
+    private fun backTarget(state: WorkbenchUiState): BackTarget? = when {
+        state.activeTopMenu != null -> BackTarget.MENU
+        state.overlay != WorkbenchOverlay.None -> BackTarget.OVERLAY
+        state.sidebarIsDrawer && state.isSidebarVisible && !state.isZenMode -> BackTarget.DRAWER
+        state.focusedPane().findVisible -> BackTarget.FIND
+        state.isZenMode -> BackTarget.ZEN
+        state.sidebarIsDrawer && state.isPanelVisible -> BackTarget.PANEL
+        else -> null
+    }
+
+    /** Si Atrás tiene algo que cerrar; si no, debe salir de la app. */
+    fun canNavigateSystemBack(state: WorkbenchUiState): Boolean = backTarget(state) != null
+
+    /** Botón o gesto Atrás: cierra lo último que se abrió encima del editor. */
+    fun navigateSystemBack(state: WorkbenchUiState): WorkbenchUiState = when (backTarget(state)) {
+        BackTarget.MENU -> setTopMenu(state, null)
+        BackTarget.OVERLAY -> setOverlay(state, WorkbenchOverlay.None)
+        BackTarget.DRAWER -> toggleSidebar(state)
+        BackTarget.FIND -> toggleFind(state, state.focusedPaneId, replace = false)
+        BackTarget.ZEN -> toggleZenMode(state)
+        BackTarget.PANEL -> togglePanel(state)
+        null -> state
     }
 
     fun openWorkspaceRoot(state: WorkbenchUiState, newRoot: String): WorkbenchUiState {
@@ -244,6 +317,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun openTermuxWorkspace(
         state: WorkbenchUiState,
         preloadedTree: List<FileTreeNode>? = null,
+        root: String = state.agentStatus.home,
+        expandedDirs: Set<String> = setOf(root),
     ): WorkbenchUiState {
         if (!state.agentStatus.connected || state.agentStatus.home.isBlank()) {
             return state.copy(
@@ -252,17 +327,15 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 statusMessage = "Conecta valcode-agent para explorar \$HOME en Termux",
             )
         }
-        val home = state.agentStatus.home
-        val expanded = setOf(home)
-        val tree = preloadedTree ?: buildFileTree(home, expanded, useTermux = true)
+        val tree = preloadedTree ?: buildFileTree(root, expandedDirs, useTermux = true)
         return state.copy(
-            workspaceRoot = home,
+            workspaceRoot = root,
             isTermuxWorkspace = true,
-            expandedDirs = expanded,
+            expandedDirs = expandedDirs,
             fileTree = tree,
             activeActivity = ActivitySection.EXPLORER,
             isSidebarVisible = true,
-            statusMessage = "Termux \$HOME abierto ($home)",
+            statusMessage = "Abierto en Termux: $root",
         )
     }
 
@@ -271,23 +344,48 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         val meta = runCatching {
             if (useTermux) coreClient.termuxOpenFile(path) else coreClient.openFile(path)
         }.getOrElse { err ->
-            return state.copy(statusMessage = "Error abriendo archivo: ${err.message}")
+            return state.copy(statusMessage = "Error abriendo archivo: ${err.reason}")
         }
-        val pane = state.focusedPane()
-        val updatedPane = attachMetaToPane(pane, meta)
-        return updatePane(state, updatedPane).copy(
+        return showDocument(state, meta)
+    }
+
+    /** Pone un documento ya abierto en el motor como pestaña activa del editor enfocado. */
+    fun showDocument(state: WorkbenchUiState, meta: CoreDocumentMeta): WorkbenchUiState =
+        updatePane(state, attachMetaToPane(state.focusedPane(), meta)).withDrawerClosed().copy(
             overlay = WorkbenchOverlay.None,
             cursorLine = 1,
             cursorCol = 1,
             statusMessage = null,
         )
-    }
 
     fun selectTab(state: WorkbenchUiState, paneId: Int, docId: Long): WorkbenchUiState {
         val pane = paneById(state, paneId) ?: return state
         if (pane.tabs.none { it.docId == docId }) return state
         return updatePane(state, pane.copy(activeDocId = docId)).copy(focusedPaneId = paneId)
     }
+
+    /** Cierra pestañas, pero pregunta antes si alguna perdería cambios sin guardar. */
+    fun requestCloseTabs(state: WorkbenchUiState, paneId: Int, docIds: List<Long>): WorkbenchUiState {
+        val pane = paneById(state, paneId) ?: return state
+        val otherPane = if (paneId == 1) state.secondaryPane else state.primaryPane
+        val losing = pane.tabs.filter { tab ->
+            tab.docId in docIds && tab.isDirty && otherPane?.tabs?.any { it.docId == tab.docId } != true
+        }
+        if (losing.isEmpty()) return closeTabs(state, paneId, docIds)
+        val clean = docIds - losing.map { it.docId }.toSet()
+        return closeTabs(state, paneId, clean).copy(
+            overlay = WorkbenchOverlay.ConfirmCloseDialog(
+                paneId = paneId,
+                docIds = losing.map { it.docId },
+                names = losing.map { it.title },
+            ),
+        )
+    }
+
+    /** Cierra sin preguntar: lo que no esté guardado se pierde. Ver [requestCloseTabs]. */
+    fun closeTabs(state: WorkbenchUiState, paneId: Int, docIds: List<Long>): WorkbenchUiState =
+        docIds.fold(state) { acc, id -> closeTab(acc, paneId, id) }
+            .copy(overlay = WorkbenchOverlay.None)
 
     fun closeTab(state: WorkbenchUiState, paneId: Int, docId: Long): WorkbenchUiState {
         val pane = paneById(state, paneId) ?: return state
@@ -321,13 +419,18 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     fun toggleSplitEditor(state: WorkbenchUiState): WorkbenchUiState {
         if (state.secondaryPane != null) {
-            val secTabs = state.secondaryPane.tabs
-            secTabs.forEach { t ->
-                if (state.primaryPane.tabs.none { it.docId == t.docId }) {
-                    coreClient.closeDocument(t.docId)
-                }
+            // Juntar los grupos, no cerrar los archivos del segundo: podían tener cambios.
+            val moved = state.secondaryPane.tabs.filter { t ->
+                state.primaryPane.tabs.none { it.docId == t.docId }
             }
-            return state.copy(secondaryPane = null, focusedPaneId = 1)
+            return state.copy(
+                primaryPane = state.primaryPane.copy(
+                    tabs = state.primaryPane.tabs + moved,
+                    activeDocId = state.primaryPane.activeDocId ?: moved.lastOrNull()?.docId,
+                ),
+                secondaryPane = null,
+                focusedPaneId = 1,
+            )
         }
         val currentTab = state.focusedPane().activeTab()
         val second = if (currentTab != null) {
@@ -345,10 +448,63 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     fun saveActiveDocument(state: WorkbenchUiState): WorkbenchUiState {
         val tab = state.activeTab() ?: return state
+        if (tab.path == null) return openSaveAs(state, tab.docId)
         val meta = runCatching { coreClient.saveDocument(tab.docId) }.getOrElse { err ->
-            return state.copy(statusMessage = "No se pudo guardar: ${err.message}")
+            return state.copy(statusMessage = "No se pudo guardar: ${err.reason}")
         }
         return syncMetaAcrossPanes(state, meta).copy(statusMessage = "Guardado ${meta.title}")
+    }
+
+    fun openSaveAs(
+        state: WorkbenchUiState,
+        docId: Long,
+        closeAfterSave: Boolean = false,
+    ): WorkbenchUiState {
+        val tab = state.allTabs().find { it.docId == docId } ?: return state
+        val currentDir = tab.path?.substringBeforeLast('/')
+        return state.copy(
+            activeTopMenu = null,
+            overlay = WorkbenchOverlay.SaveAsDialog(
+                docId = docId,
+                parentDir = currentDir ?: state.workspaceRoot,
+                suggestedName = suggestFileName(tab),
+                closeAfterSave = closeAfterSave,
+            ),
+        )
+    }
+
+    private fun suggestFileName(tab: OpenTab): String {
+        val name = tab.title.removeSuffix(" (recuperado)")
+        return if (name.contains('.')) name else "$name.txt"
+    }
+
+    /** Guarda con otro nombre. Si algo falla, el diálogo sigue abierto y explica por qué. */
+    fun saveAs(state: WorkbenchUiState, dialog: WorkbenchOverlay.SaveAsDialog, rawName: String): WorkbenchUiState {
+        fun retry(error: String) =
+            state.copy(overlay = dialog.copy(suggestedName = rawName, error = error))
+
+        val name = rawName.trim().trim('/')
+        if (name.isEmpty() || name.split('/').any { it.isBlank() || it == ".." }) return retry("Nombre inválido")
+        val target = "${dialog.parentDir.trimEnd('/')}/$name"
+        if (state.allTabs().any { it.path == target }) return retry("'$name' ya está abierto en otra pestaña")
+
+        val remote = isTermuxPath(target) || (state.isTermuxWorkspace && dialog.parentDir == state.workspaceRoot)
+        val meta = runCatching {
+            if (remote) {
+                coreClient.termuxSaveDocumentAs(dialog.docId, target)
+            } else {
+                if (File(target).exists()) return retry("Ya existe '$name'. Elige otro nombre")
+                coreClient.saveDocumentAs(dialog.docId, target)
+            }
+        }.getOrElse { err -> return retry("No se pudo guardar: ${err.reason}") }
+
+        val saved = syncMetaAcrossPanes(state, meta).copy(
+            overlay = WorkbenchOverlay.None,
+            fileTree = buildFileTree(state.workspaceRoot, state.expandedDirs, useTermux = state.isTermuxWorkspace),
+            mutationTick = state.mutationTick + 1,
+            statusMessage = "Guardado ${meta.title}",
+        )
+        return if (dialog.closeAfterSave) closeTabs(saved, saved.focusedPaneId, listOf(meta.docId)) else saved
     }
 
     fun executeKeyCommand(
@@ -363,6 +519,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
         return when (cmd) {
             KeyCommand.SAVE -> saveActiveDocument(state)
+            KeyCommand.SAVE_AS -> if (docId != null) openSaveAs(state, docId) else state
             KeyCommand.SAVE_ALL -> saveAllDocuments(state)
             KeyCommand.NEW_UNTITLED_FILE -> newUntitledFile(state)
             KeyCommand.REOPEN_CLOSED_TAB -> reopenClosedTab(state)
@@ -457,7 +614,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.SPLIT_EDITOR -> toggleSplitEditor(state)
             KeyCommand.TOGGLE_ZEN_MODE -> toggleZenMode(state)
             KeyCommand.TOGGLE_WORD_WRAP -> toggleWordWrap(state)
-            KeyCommand.CLOSE_TAB -> if (docId != null) closeTab(state, pane.paneId, docId) else state
+            KeyCommand.CLOSE_TAB ->
+                if (docId != null) requestCloseTabs(state, pane.paneId, listOf(docId)) else state
             KeyCommand.NEXT_TAB -> {
                 if (pane.tabs.size <= 1 || docId == null) state
                 else {
@@ -477,13 +635,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 isSidebarVisible = true,
                 overlay = WorkbenchOverlay.None,
             )
-            KeyCommand.CLOSE_ALL_TABS -> {
-                var next = state
-                pane.tabs.toList().forEach { t ->
-                    next = closeTab(next, pane.paneId, t.docId)
-                }
-                next
-            }
+            KeyCommand.CLOSE_ALL_TABS -> requestCloseTabs(state, pane.paneId, pane.tabs.map { it.docId })
             KeyCommand.GLOBAL_SEARCH -> state.copy(
                 activeActivity = ActivitySection.SEARCH,
                 isSidebarVisible = true,
@@ -580,7 +732,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 if (isDir) coreClient.createDir(target) else coreClient.createFile(target)
             }
         }.onFailure { err ->
-            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Error: ${err.message}")
+            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Error: ${err.reason}")
         }
         val expanded = state.expandedDirs + parentDir
         val refreshed = state.copy(
@@ -631,7 +783,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     fun importVsix(state: WorkbenchUiState, vsixPath: String, storageDir: String): WorkbenchUiState {
         val summary = runCatching { coreClient.importVsixFile(vsixPath, storageDir) }.getOrElse { err ->
-            return state.copy(statusMessage = "VSIX rechazado: ${err.message}")
+            return state.copy(statusMessage = "VSIX rechazado: ${err.reason}")
         }
         val themes = coreClient.listThemes()
         val iconThemes = runCatching { coreClient.listIconThemes() }.getOrDefault(state.iconThemesList)
@@ -712,7 +864,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         val seq = state.untitledSeq
         val name = "Untitled-$seq"
         val meta = runCatching { coreClient.openScratch(name, "", null) }.getOrElse { err ->
-            return state.copy(statusMessage = "Error creando archivo: ${err.message}")
+            return state.copy(statusMessage = "Error creando archivo: ${err.reason}")
         }
         val updatedPane = attachMetaToPane(state.focusedPane(), meta)
         return updatePane(recordNavigation(state), updatedPane).copy(
@@ -885,7 +1037,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 coreClient.renamePath(oldPath, newPath)
             }
         }.onFailure { err ->
-            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Error renombrando: ${err.message}")
+            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Error renombrando: ${err.reason}")
         }
 
         val updatedExpanded = if (isDir) {
@@ -1161,7 +1313,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         val meta = runCatching { coreClient.setDocumentLanguage(docId, languageId) }.getOrElse { err ->
             return state.copy(
                 overlay = WorkbenchOverlay.None,
-                statusMessage = "Error cambiando lenguaje: ${err.message}",
+                statusMessage = "Error cambiando lenguaje: ${err.reason}",
             )
         }
         return syncMetaAcrossPanes(state, meta).copy(
@@ -1184,7 +1336,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         }
         val docId = opened.activeTab()?.docId ?: return opened
         runCatching { coreClient.jumpToLocation(docId, line0Based, colUtf16) }
-        return opened.copy(
+        return opened.withDrawerClosed().copy(
             cursorLine = line0Based + 1,
             cursorCol = colUtf16 + 1,
             mutationTick = opened.mutationTick + 1,
@@ -1205,7 +1357,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 coreClient.deletePath(path)
             }
         }.onFailure { err ->
-            return state.copy(statusMessage = "Error eliminando: ${err.message}")
+            return state.copy(statusMessage = "Error eliminando: ${err.reason}")
         }
         return state.copy(
             fileTree = buildFileTree(state.workspaceRoot, state.expandedDirs, useTermux = state.isTermuxWorkspace),
@@ -1322,7 +1474,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     fun setIconThemeByName(state: WorkbenchUiState, name: String): WorkbenchUiState {
         val resolved = runCatching { coreClient.setIconTheme(name) }.getOrElse { err ->
-            return state.copy(statusMessage = "Icon theme error: ${err.message}")
+            return state.copy(statusMessage = "Icon theme error: ${err.reason}")
         }
         val updatedSettings = state.settings.copy(iconTheme = resolved)
         coreClient.updateSettings(updatedSettings)
@@ -1362,6 +1514,15 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun updateWasmPlugins(state: WorkbenchUiState, plugins: List<CoreWasmPlugin>): WorkbenchUiState =
         state.copy(wasmPlugins = plugins)
 
+    fun tabFromMeta(meta: CoreDocumentMeta): OpenTab = OpenTab(
+        docId = meta.docId,
+        title = meta.title,
+        path = meta.path,
+        languageId = meta.languageId,
+        isDirty = meta.isDirty,
+        lineEnding = meta.lineEnding,
+    )
+
     private fun mutateDoc(
         state: WorkbenchUiState,
         docId: Long?,
@@ -1374,14 +1535,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     }
 
     private fun attachMetaToPane(pane: EditorPaneState, meta: CoreDocumentMeta): EditorPaneState {
-        val newTab = OpenTab(
-            docId = meta.docId,
-            title = meta.title,
-            path = meta.path,
-            languageId = meta.languageId,
-            isDirty = meta.isDirty,
-            lineEnding = meta.lineEnding,
-        )
+        val newTab = tabFromMeta(meta)
         val updatedTabs = if (pane.tabs.any { it.docId == meta.docId }) {
             pane.tabs.map { if (it.docId == meta.docId) newTab else it }
         } else {
@@ -1390,7 +1544,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         return pane.copy(tabs = updatedTabs, activeDocId = meta.docId)
     }
 
-    private fun syncMetaAcrossPanes(state: WorkbenchUiState, meta: CoreDocumentMeta): WorkbenchUiState {
+    fun syncMetaAcrossPanes(state: WorkbenchUiState, meta: CoreDocumentMeta): WorkbenchUiState {
         fun updateList(list: List<OpenTab>): List<OpenTab> = list.map { t ->
             if (t.docId == meta.docId) {
                 t.copy(

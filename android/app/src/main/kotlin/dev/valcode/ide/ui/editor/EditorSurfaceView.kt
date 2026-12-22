@@ -32,6 +32,9 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
+/** Por debajo de este ancho (un teléfono en vertical) el minimapa le quita sitio al código. */
+private const val MINIMAP_MIN_WIDTH_DP = 480f
+
 /**
  * Hardware-accelerated 144Hz event-driven code editor view (Rules R-01 to R-04, R-07).
  *
@@ -111,7 +114,7 @@ class EditorSurfaceView(
     private var lineHeightPx: Float = 40f
     private var baselineOffsetPx: Float = 28f
     private var gutterWidthPx: Float = 62f * density
-    private val minimapWidthPx: Float get() = if (minimapEnabled && width > 400f * density) 68f * density else 0f
+    private val minimapWidthPx: Float get() = if (minimapEnabled && width > MINIMAP_MIN_WIDTH_DP * density) 68f * density else 0f
 
     private var cursorVisible: Boolean = true
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -130,6 +133,8 @@ class EditorSurfaceView(
     init {
         isFocusable = true
         isFocusableInTouchMode = true
+        // El cursor ya indica el foco; el velo gris del sistema aclararía todo el fondo.
+        defaultFocusHighlightEnabled = false
         applyFontMetrics()
     }
 
@@ -265,6 +270,15 @@ class EditorSurfaceView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         frameDirty = true
+        val id = docId ?: return
+        val frame = cachedFrame ?: return
+        val cursorY = frame.primaryLine * lineHeightPx
+        val cursorWasVisible = cursorY >= scrollYpx && cursorY < scrollYpx + oldh
+        // Al abrirse el teclado en pantalla el editor se encoge: que no tape la línea que se escribe.
+        if (h in 1 until oldh && isFocused && cursorWasVisible) {
+            ensureCursorVisibleAfterAction(id)
+            invalidate()
+        }
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
