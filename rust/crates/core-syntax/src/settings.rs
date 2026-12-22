@@ -44,7 +44,7 @@ impl Default for EditorSettings {
             sticky_scroll_enabled: true,
             bracket_pair_colorization: true,
             auto_save: "afterDelay".to_owned(),
-            input_mode: "desktop".to_owned(),
+            input_mode: "auto".to_owned(),
         }
     }
 }

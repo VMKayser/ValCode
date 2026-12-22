@@ -82,13 +82,19 @@ pub fn detect_line_ending(text: &str) -> LineEnding {
     }
 }
 
+/// Revisión que ningún documento alcanza (empiezan en 1).
+const NEVER_SAVED: u64 = 0;
+
 /// An in-memory text document with multi-cursor selections, composing state, and undo history.
 #[derive(Debug, Clone)]
 pub struct Document {
     id: u64,
     rope: Rope,
+    /// Cambia con cualquier cosa visible (texto, cursores, plegado, búsqueda): invalida el dibujo.
     version: u64,
-    saved_version: u64,
+    /// Cambia solo con el texto: decide si hay algo sin guardar.
+    text_revision: u64,
+    saved_revision: u64,
     line_ending: LineEnding,
     selections: SelectionSet,
     composing: Option<(usize, usize)>,
@@ -106,7 +112,8 @@ impl Document {
             id,
             rope: Rope::from_str(text),
             version: 1,
-            saved_version: 1,
+            text_revision: 1,
+            saved_revision: 1,
             line_ending: detect_line_ending(text),
             selections: SelectionSet::single(0),
             composing: None,
@@ -126,12 +133,27 @@ impl Document {
         self.version
     }
 
+    /// Hay texto sin guardar. Mover el cursor o seleccionar no cuenta como cambio.
     pub fn is_dirty(&self) -> bool {
-        self.version != self.saved_version
+        self.text_revision != self.saved_revision
+    }
+
+    pub fn text_revision(&self) -> u64 {
+        self.text_revision
     }
 
     pub fn mark_saved(&mut self) {
-        self.saved_version = self.version;
+        self.saved_revision = self.text_revision;
+    }
+
+    /// Marca como guardada una revisión concreta: si el texto cambió después, sigue modificado.
+    pub fn mark_saved_at(&mut self, text_revision: u64) {
+        self.saved_revision = text_revision;
+    }
+
+    /// El contenido no coincide con ningún archivo (p. ej. recuperado de una copia de seguridad).
+    pub fn mark_unsaved(&mut self) {
+        self.saved_revision = NEVER_SAVED;
     }
 
     pub fn line_ending(&self) -> LineEnding {
@@ -1479,12 +1501,8 @@ impl Document {
             return None;
         }
         let head = self.selections.primary().head.0.min(len);
-        let byte_at = |idx: usize| -> Option<u8> {
-            if idx >= len {
-                return None;
-            }
-            self.rope.byte_slice(idx..idx + 1).bytes().next()
-        };
+        // `byte_slice` entra en pánico si el corte cae dentro de un carácter ("ñ", emojis).
+        let byte_at = |idx: usize| self.rope.get_byte(idx);
         let is_bracket = |b: u8| matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}');
         let origin = if byte_at(head).map(is_bracket).unwrap_or(false) {
             head
@@ -1550,6 +1568,9 @@ impl Document {
         let old_end_point = byte_to_point(&self.rope, e);
         let start_char = self.rope.byte_to_char(s);
         let end_char = self.rope.byte_to_char(e);
+        if start_char < end_char || !inserted.is_empty() {
+            self.text_revision += 1;
+        }
         if start_char < end_char {
             self.rope.remove(start_char..end_char);
         }
@@ -1672,6 +1693,42 @@ mod tests {
 
         doc.mark_saved();
         assert!(!doc.is_dirty());
+    }
+
+    #[test]
+    fn moving_the_cursor_or_searching_does_not_mark_the_document_as_modified() {
+        let mut doc = Document::from_str(1, "uno dos\ntres (cuatro)\n");
+        doc.move_cursors(MoveDirection::Down, false, false);
+        doc.click_at(1, 6, 4, false, false, 1);
+        doc.jump_to_utf16(0, 2);
+        doc.select_all();
+        doc.find_all("dos", false);
+        assert!(doc.version() > 1, "el dibujo sí debe invalidarse");
+        assert!(!doc.is_dirty(), "sin tocar el texto no hay nada que guardar");
+
+        doc.jump_to_utf16(0, 0);
+        doc.insert_text("x", 10);
+        assert!(doc.is_dirty());
+        doc.mark_saved();
+        doc.move_cursors(MoveDirection::Right, false, false);
+        assert!(!doc.is_dirty());
+        assert!(doc.undo());
+        assert!(doc.is_dirty(), "deshacer después de guardar también es un cambio");
+    }
+
+    #[test]
+    fn edits_made_while_saving_stay_unsaved() {
+        let mut doc = Document::from_str(1, "a");
+        doc.insert_text("b", 1);
+        let being_written = doc.text_revision();
+        doc.insert_text("c", 2);
+        doc.mark_saved_at(being_written);
+        assert!(doc.is_dirty());
+
+        doc.mark_saved();
+        assert!(!doc.is_dirty());
+        doc.mark_unsaved();
+        assert!(doc.is_dirty());
     }
 
     #[test]
@@ -1855,5 +1912,19 @@ mod tests {
         assert_eq!(pair.1, (0, 15)); // matching ')' at col 15
         assert!(br_doc.jump_to_matching_bracket());
         assert_eq!(br_doc.primary_cursor_position(4).1, 15);
+    }
+
+    #[test]
+    fn bracket_matching_survives_multibyte_characters() {
+        let text = "f(\"ñandú 🦀\") // á\n(ñ)\n🦀";
+        let mut doc = Document::from_str(9, text);
+        for (line, content) in text.lines().enumerate() {
+            for col in 0..=content.chars().count() as u32 + 1 {
+                doc.click_at(line as u32, col, 4, false, false, 1);
+                let _ = doc.find_matching_bracket();
+            }
+        }
+        doc.click_at(1, 0, 4, false, false, 1);
+        assert_eq!(doc.find_matching_bracket(), Some(((1, 0), (1, 2))));
     }
 }

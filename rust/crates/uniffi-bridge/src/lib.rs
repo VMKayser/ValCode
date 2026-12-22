@@ -17,7 +17,7 @@ use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
     decode_hex, generate_session_token, AgentClient, GrepSearchReq, OneshotOutput, OneshotSpec,
     OutputSignal,
-    ProcessSpawnSpec, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
+    ProcessSpawnSpec, ProtocolError, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
 use core_syntax::{
     import_vsix_file, scan_installed_extensions, uninstall_extension_dir, ByteStyleSpan,
@@ -31,9 +31,18 @@ use nucleo_matcher::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// `mtime` esperado que ningún archivo real tiene: el agente responde 409 si el destino existe y
+/// lo crea si no. Evita vaciar un archivo de Termux al "crear" otro con el mismo nombre.
+const MUST_NOT_EXIST: Option<u64> = Some(0);
+
+/// Distingue los temporales de guardados simultáneos dentro del mismo proceso.
+static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 mod git;
 use git::{parse_git_status_porcelain_v2, parse_unified_diff_markers};
@@ -460,6 +469,14 @@ pub struct DocumentMeta {
     pub is_dirty: bool,
     pub total_lines: u32,
     pub line_ending: String,
+}
+
+/// Datos para volver a enlazar una copia de seguridad con su archivo de origen.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DocumentBackupInfo {
+    pub text_revision: u64,
+    pub is_remote: bool,
+    pub remote_mtime_ns: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
@@ -1115,7 +1132,7 @@ impl ValCodeEngine {
     }
 
     pub fn save_document(&self, doc_id: u64) -> Result<DocumentMeta, ValCodeError> {
-        let (path, text, is_remote, expected_mtime_ns, runtime, agent) = {
+        let (path, text, saved_revision, is_remote, expected_mtime_ns, runtime, agent) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
                 detail: doc_id.to_string(),
@@ -1130,6 +1147,7 @@ impl ValCodeEngine {
             (
                 path,
                 entry.doc.full_text(),
+                entry.doc.text_revision(),
                 entry.is_remote,
                 entry.remote_mtime_ns,
                 Arc::clone(&guard.runtime),
@@ -1148,7 +1166,7 @@ impl ValCodeEngine {
                 })?;
             Some(mtime)
         } else {
-            fs::write(&path, text.as_bytes()).map_err(|e| ValCodeError::IoError {
+            write_file_safely(Path::new(&path), text.as_bytes()).map_err(|e| ValCodeError::IoError {
                 detail: format!("failed to save '{path}': {e}"),
             })?;
             None
@@ -1161,7 +1179,8 @@ impl ValCodeEngine {
         if new_remote_mtime.is_some() {
             entry.remote_mtime_ns = new_remote_mtime;
         }
-        entry.doc.mark_saved();
+        // Guardar en Termux tarda: lo que se escribió mientras tanto sigue sin guardar.
+        entry.doc.mark_saved_at(saved_revision);
         Ok(meta_from_entry(entry))
     }
 
@@ -1176,27 +1195,102 @@ impl ValCodeEngine {
         if let Some(parent) = Path::new(&path).parent() {
             let _ = fs::create_dir_all(parent);
         }
-        fs::write(&path, text.as_bytes()).map_err(|e| ValCodeError::IoError {
+        write_file_safely(Path::new(&path), text.as_bytes()).map_err(|e| ValCodeError::IoError {
             detail: format!("failed to save '{path}': {e}"),
         })?;
-        let new_lang = {
-            let first = text.lines().next();
-            guard.languages.detect(&path, first).to_owned()
+        let saved_revision = guard.docs.get(&doc_id).map_or(0, |e| e.doc.text_revision());
+        rebind_document_path(&mut guard, doc_id, path, saved_revision, None)
+    }
+
+    /// "Guardar como" dentro de Termux: escribe por el agente y el documento pasa a ser remoto.
+    /// Falla si ya existe algo en `remote_path`, para no pisar un archivo sin preguntar.
+    pub fn termux_save_document_as(
+        &self,
+        doc_id: u64,
+        remote_path: String,
+    ) -> Result<DocumentMeta, ValCodeError> {
+        let (runtime, client) = self.require_agent()?;
+        let (text, saved_revision) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+                detail: doc_id.to_string(),
+            })?;
+            (entry.doc.full_text(), entry.doc.text_revision())
         };
-        let ts_doc = guard.ts_registry.parse_document(&new_lang, &text);
+        self.termux_create_file(remote_path.clone())?;
+        let mtime = runtime
+            .block_on(client.fs_write_atomic(&remote_path, None, text.into_bytes()))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: format!("error guardando '{remote_path}' en Termux: {e}"),
+            })?;
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        rebind_document_path(&mut guard, doc_id, remote_path, saved_revision, Some(mtime))
+    }
+
+    /// Vuelca el texto actual (guardado o no) en `target_path` sin tocar el estado del documento.
+    /// Lo usa la copia de seguridad de cambios sin guardar; el texto no cruza a la JVM.
+    pub fn backup_document(
+        &self,
+        doc_id: u64,
+        target_path: String,
+    ) -> Result<DocumentBackupInfo, ValCodeError> {
+        let (text, info) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+                detail: doc_id.to_string(),
+            })?;
+            let info = DocumentBackupInfo {
+                text_revision: entry.doc.text_revision(),
+                is_remote: entry.is_remote,
+                remote_mtime_ns: entry.remote_mtime_ns,
+            };
+            (entry.doc.full_text(), info)
+        };
+        write_file_safely(Path::new(&target_path), text.as_bytes()).map_err(|e| {
+            ValCodeError::IoError {
+                detail: format!("failed to back up document to '{target_path}': {e}"),
+            }
+        })?;
+        Ok(info)
+    }
+
+    /// Reabre un documento con los cambios sin guardar de `backup_path`. Queda marcado como
+    /// modificado, y si era de Termux conserva su `mtime` para detectar conflictos al guardar.
+    pub fn restore_document(
+        &self,
+        title: String,
+        path: Option<String>,
+        backup_path: String,
+        language_id: Option<String>,
+        is_remote: bool,
+        remote_mtime_ns: Option<u64>,
+    ) -> Result<DocumentMeta, ValCodeError> {
+        let content = fs::read_to_string(&backup_path).map_err(|e| ValCodeError::IoError {
+            detail: format!("failed to read backup '{backup_path}': {e}"),
+        })?;
+        let meta = self.open_internal(title, path, content, language_id)?;
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = guard.docs.get_mut(&meta.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: meta.doc_id.to_string(),
+        })?;
+        entry.is_remote = is_remote;
+        entry.remote_mtime_ns = remote_mtime_ns;
+        entry.doc.mark_unsaved();
+        Ok(meta_from_entry(entry))
+    }
+
+    /// Marca como guardada la revisión `text_revision`, escrita por fuera del núcleo (por ejemplo a
+    /// través de un `ContentResolver` de Android).
+    pub fn mark_document_saved(
+        &self,
+        doc_id: u64,
+        text_revision: u64,
+    ) -> Result<DocumentMeta, ValCodeError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        entry.doc.set_file_path(Some(path.clone()));
-        entry.title = Path::new(&path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&path)
-            .to_owned();
-        entry.language_id = new_lang;
-        entry.ts_doc = ts_doc;
-        entry.tm_cache = TextMateDocCache::default();
-        entry.doc.mark_saved();
+        entry.doc.mark_saved_at(text_revision);
         Ok(meta_from_entry(entry))
     }
 
@@ -2455,9 +2549,14 @@ impl ValCodeEngine {
     pub fn termux_create_file(&self, remote_path: String) -> Result<(), ValCodeError> {
         let (runtime, client) = self.require_agent()?;
         runtime
-            .block_on(client.fs_write_atomic(&remote_path, None, Vec::new()))
+            .block_on(client.fs_write_atomic(&remote_path, MUST_NOT_EXIST, Vec::new()))
             .map_err(|e| ValCodeError::AgentError {
-                detail: e.to_string(),
+                detail: match e {
+                    ProtocolError::RpcRemote { code: 409, .. } => {
+                        format!("ya existe '{remote_path}'")
+                    }
+                    other => other.to_string(),
+                },
             })?;
         Ok(())
     }
@@ -3726,6 +3825,77 @@ fn sync_syntax_incremental(ts_registry: &TreeSitterRegistry, entry: &mut OpenDoc
     }
 }
 
+/// Escribe en un archivo temporal del mismo directorio y lo renombra encima del destino: un
+/// cierre a mitad de la escritura deja intacto el archivo anterior en vez de truncado.
+///
+/// Si el directorio no admite archivos nuevos pero el destino sí es escribible, escribe directo.
+fn write_file_safely(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // Renombrar encima de un enlace simbólico lo reemplazaría: se escribe en el archivo real.
+    let real = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
+        return fs::write(&real, bytes);
+    };
+    let seq = SAVE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".{}.valcode.tmp.{}.{seq}",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+        Ok(file) => file,
+        Err(_) => return fs::write(&real, bytes),
+    };
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            if let Ok(meta) = fs::metadata(&real) {
+                // En /sdcard (FUSE) los permisos son fijos y esto falla: no es un problema.
+                let _ = fs::set_permissions(&tmp, meta.permissions());
+            }
+            fs::rename(&tmp, &real)
+        });
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Enlaza un documento abierto con la ruta donde se acaba de guardar y recalcula su lenguaje.
+fn rebind_document_path(
+    state: &mut EngineState,
+    doc_id: u64,
+    path: String,
+    saved_revision: u64,
+    remote_mtime_ns: Option<u64>,
+) -> Result<DocumentMeta, ValCodeError> {
+    let text = state
+        .docs
+        .get(&doc_id)
+        .map(|e| e.doc.full_text())
+        .ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+    let new_lang = state.languages.detect(&path, text.lines().next()).to_owned();
+    let ts_doc = state.ts_registry.parse_document(&new_lang, &text);
+    let entry = state.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+        detail: doc_id.to_string(),
+    })?;
+    entry.title = Path::new(&path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&path)
+        .to_owned();
+    entry.doc.set_file_path(Some(path));
+    entry.language_id = new_lang;
+    entry.ts_doc = ts_doc;
+    entry.tm_cache = TextMateDocCache::default();
+    entry.is_remote = remote_mtime_ns.is_some();
+    entry.remote_mtime_ns = remote_mtime_ns;
+    entry.doc.mark_saved_at(saved_revision);
+    Ok(meta_from_entry(entry))
+}
+
 fn meta_from_entry(entry: &OpenDocumentEntry) -> DocumentMeta {
     DocumentMeta {
         doc_id: entry.doc.id(),
@@ -3990,6 +4160,121 @@ mod tests {
         assert_eq!(summary.imported_themes, vec!["Nord Mini"]);
         let tokens = engine.set_theme("Nord Mini".to_owned()).unwrap();
         assert_eq!(tokens.editor_bg, 0xFF2E_3440);
+    }
+
+    #[test]
+    fn saving_replaces_the_file_atomically_and_leaves_no_temporaries() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("script.sh");
+        fs::write(&file, "echo uno\n").unwrap();
+        let link = dir.path().join("enlace.sh");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+        }
+
+        let engine = ValCodeEngine::new().unwrap();
+        let meta = engine.open_file(link.to_string_lossy().into_owned()).unwrap();
+        engine
+            .apply_action(
+                meta.doc_id,
+                EditorAction::InsertText { text: "# ñ\n".to_owned(), timestamp_ms: 1 },
+            )
+            .unwrap();
+        assert!(!engine.save_document(meta.doc_id).unwrap().is_dirty);
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), "# ñ\necho uno\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "conserva los permisos de ejecución");
+            assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn unsaved_changes_survive_a_restart_through_backups() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notas.py");
+        fs::write(&file, "x = 1\n").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let backup = dir.path().join("copia.bak").to_string_lossy().into_owned();
+
+        let engine = ValCodeEngine::new().unwrap();
+        let meta = engine.open_file(path.clone()).unwrap();
+        engine
+            .apply_action(
+                meta.doc_id,
+                EditorAction::InsertText { text: "y = 2\n".to_owned(), timestamp_ms: 1 },
+            )
+            .unwrap();
+        let info = engine.backup_document(meta.doc_id, backup.clone()).unwrap();
+        assert!(!info.is_remote);
+        assert!(engine.get_document_meta(meta.doc_id).unwrap().is_dirty);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "x = 1\n");
+
+        // Otro proceso: motor nuevo, mismo disco.
+        let engine = ValCodeEngine::new().unwrap();
+        let restored = engine
+            .restore_document("notas.py".to_owned(), Some(path), backup, None, false, None)
+            .unwrap();
+        assert!(restored.is_dirty);
+        assert_eq!(restored.language_id, "python");
+        assert!(!engine.save_document(restored.doc_id).unwrap().is_dirty);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "y = 2\nx = 1\n");
+    }
+
+    #[test]
+    fn restored_termux_documents_never_fall_back_to_local_writes() {
+        let dir = tempdir().unwrap();
+        let backup = dir.path().join("copia.bak");
+        fs::write(&backup, "contenido sin guardar").unwrap();
+        let remote = dir.path().join("remoto.txt");
+
+        let engine = ValCodeEngine::new().unwrap();
+        let meta = engine
+            .restore_document(
+                "remoto.txt".to_owned(),
+                Some(remote.to_string_lossy().into_owned()),
+                backup.to_string_lossy().into_owned(),
+                None,
+                true,
+                Some(7),
+            )
+            .unwrap();
+        assert!(matches!(
+            engine.save_document(meta.doc_id),
+            Err(ValCodeError::AgentError { .. })
+        ));
+        assert!(!remote.exists());
+        assert!(engine.get_document_meta(meta.doc_id).unwrap().is_dirty);
+    }
+
+    #[test]
+    fn save_as_names_untitled_documents_and_detects_their_language() {
+        let dir = tempdir().unwrap();
+        let engine = ValCodeEngine::new().unwrap();
+        let meta = engine
+            .open_scratch("Untitled-1".to_owned(), String::new(), None)
+            .unwrap();
+        engine
+            .apply_action(
+                meta.doc_id,
+                EditorAction::InsertText { text: "print(1)\n".to_owned(), timestamp_ms: 1 },
+            )
+            .unwrap();
+        assert!(engine.save_document(meta.doc_id).is_err());
+
+        let target = dir.path().join("nuevo/app.py").to_string_lossy().into_owned();
+        let saved = engine.save_document_as(meta.doc_id, target.clone()).unwrap();
+        assert_eq!(saved.title, "app.py");
+        assert_eq!(saved.language_id, "python");
+        assert!(!saved.is_dirty);
+        assert_eq!(fs::read_to_string(target).unwrap(), "print(1)\n");
     }
 
     #[test]
