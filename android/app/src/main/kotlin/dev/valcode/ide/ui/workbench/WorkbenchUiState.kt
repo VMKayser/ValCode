@@ -22,9 +22,8 @@ import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.marketplace.MarketplaceExtension
 import dev.valcode.ide.session.isTermuxPath
-import dev.valcode.ide.termux.AnsiTerminalBuffer
-import dev.valcode.ide.termux.TerminalSnapshot
 import dev.valcode.ide.termux.TermuxEnvironmentCheck
+import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.theme.ValCodeThemeTokens
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
@@ -87,6 +86,8 @@ data class TerminalTabState(
     val channelId: Int,
     val label: String,
     val exitCode: Int? = null,
+    /** Shell de Android dentro de la app; si no, vive en Termux. */
+    val isLocal: Boolean = false,
 )
 
 data class NavigationPoint(
@@ -164,7 +165,9 @@ data class WorkbenchUiState(
     val ptyChannelId: Int? = null,
     val ptyExitCode: Int? = null,
     val terminalTabs: List<TerminalTabState> = emptyList(),
-    val terminalSnapshot: TerminalSnapshot = AnsiTerminalBuffer().snapshot(),
+    /** Se muestran los pasos para conectar Termux en lugar de la terminal. */
+    val showTermuxSetup: Boolean = false,
+    val terminalSnapshot: TerminalSnapshot = TerminalSnapshot.EMPTY,
     val searchQuery: String = "",
     val searchCaseSensitive: Boolean = false,
     val isSearching: Boolean = false,
@@ -212,6 +215,13 @@ data class WorkbenchUiState(
         if (focusedPaneId == 2 && secondaryPane != null) secondaryPane else primaryPane
 
     fun activeTab(): OpenTab? = focusedPane().activeTab()
+
+    /** La terminal a la vista, si vive en Termux. */
+    fun activeTermuxTab(): TerminalTabState? =
+        terminalTabs.find { it.channelId == ptyChannelId && !it.isLocal && it.exitCode == null }
+
+    fun isLocalTerminalActive(): Boolean =
+        terminalTabs.any { it.channelId == ptyChannelId && it.isLocal && it.exitCode == null }
 
     fun allTabs(): List<OpenTab> =
         (primaryPane.tabs + secondaryPane?.tabs.orEmpty()).distinctBy { it.docId }
@@ -1157,29 +1167,31 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         termuxSetupCommand = setupCommand,
         statusMessage = statusMessage,
         termuxErrorMessage = errorMessage,
+        showTermuxSetup = errorMessage != null,
     )
+
+    fun setTermuxSetupVisible(state: WorkbenchUiState, visible: Boolean): WorkbenchUiState =
+        state.copy(showTermuxSetup = visible)
 
     fun onAgentConnected(
         state: WorkbenchUiState,
         status: CoreAgentStatus,
         ptyChannelId: Int?,
     ): WorkbenchUiState {
-        val tabs = if (ptyChannelId != null) {
-            listOf(TerminalTabState(channelId = ptyChannelId, label = "bash #1"))
-        } else {
-            emptyList()
-        }
+        val local = state.terminalTabs.filter { it.isLocal }
+        val tabs = if (ptyChannelId != null) local + nextTab(local, ptyChannelId, isLocal = false) else local
         return state.copy(
             agentStatus = status,
             isConnectingAgent = false,
             termuxSetupCommand = null,
             termuxErrorMessage = null,
-            ptyChannelId = ptyChannelId,
+            showTermuxSetup = false,
+            ptyChannelId = ptyChannelId ?: local.lastOrNull()?.channelId,
             ptyExitCode = null,
             terminalTabs = tabs,
             isPanelVisible = true,
             activePanelTab = BottomPanelTab.TERMINAL,
-            statusMessage = "Termux ARM64 conectado (PID ${status.pid}, ${status.lastRttMs} ms)",
+            statusMessage = "Termux conectado (PID ${status.pid}, ${status.lastRttMs} ms)",
         )
     }
 
@@ -1213,19 +1225,25 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         status: CoreAgentStatus,
         newChannelId: Int,
     ): WorkbenchUiState {
-        val previous = state.terminalTabs.map { if (it.exitCode == null) it.copy(exitCode = -1) else it }
-        val tab = TerminalTabState(channelId = newChannelId, label = "bash #${previous.size + 1}")
-        return state.copy(
+        val previous = state.terminalTabs.map {
+            if (it.exitCode == null && !it.isLocal) it.copy(exitCode = -1) else it
+        }
+        val relaunched = state.copy(
             agentStatus = status,
             isConnectingAgent = false,
             termuxSetupCommand = null,
             termuxErrorMessage = null,
-            terminalTabs = previous + tab,
+            showTermuxSetup = false,
+            terminalTabs = previous + nextTab(previous, newChannelId, isLocal = false),
+            statusMessage = "Termux se reinició: se abrió una sesión nueva (PID ${status.pid})",
+        )
+        // Nadie pidió reconectar: a quien escribe en una terminal de la app no se le cambia de sitio.
+        if (state.isLocalTerminalActive()) return relaunched
+        return relaunched.copy(
             ptyChannelId = newChannelId,
             ptyExitCode = null,
             isPanelVisible = true,
             activePanelTab = BottomPanelTab.TERMINAL,
-            statusMessage = "Termux se reinició: se abrió una sesión nueva (PID ${status.pid})",
         )
     }
 
@@ -1233,17 +1251,23 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         state: WorkbenchUiState,
         reason: String? = null,
         errorReason: String? = null,
-    ): WorkbenchUiState = state.copy(
-        agentStatus = CoreAgentStatus.DISCONNECTED,
-        isConnectingAgent = false,
-        ptyChannelId = null,
-        ptyExitCode = null,
-        terminalTabs = emptyList(),
-        lspServers = emptyList(),
-        diagnostics = emptyList(),
-        statusMessage = reason ?: "Desconectado de valcode-agent",
-        termuxErrorMessage = errorReason,
-    )
+    ): WorkbenchUiState {
+        // Las terminales de la propia app no dependen de Termux y siguen abiertas.
+        val local = state.terminalTabs.filter { it.isLocal }
+        val active = local.find { it.channelId == state.ptyChannelId } ?: local.lastOrNull()
+        return state.copy(
+            agentStatus = CoreAgentStatus.DISCONNECTED,
+            isConnectingAgent = false,
+            ptyChannelId = active?.channelId,
+            ptyExitCode = active?.exitCode,
+            terminalTabs = local,
+            lspServers = emptyList(),
+            diagnostics = emptyList(),
+            statusMessage = reason ?: "Desconectado de valcode-agent",
+            termuxErrorMessage = errorReason,
+            showTermuxSetup = errorReason != null && !state.isLocalTerminalActive(),
+        )
+    }
 
     fun setPtySession(
         state: WorkbenchUiState,
@@ -1254,11 +1278,19 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         ptyExitCode = exitCode,
     )
 
-    fun addTerminalTab(state: WorkbenchUiState, channelId: Int): WorkbenchUiState {
-        val num = state.terminalTabs.size + 1
-        val tab = TerminalTabState(channelId = channelId, label = "bash #$num")
+    private fun nextTab(tabs: List<TerminalTabState>, channelId: Int, isLocal: Boolean): TerminalTabState {
+        val shell = if (isLocal) "sh" else "bash"
+        // El número más alto en uso, no la cantidad: al cerrar pestañas no se repiten nombres.
+        val last = tabs.filter { it.isLocal == isLocal }
+            .maxOfOrNull { it.label.substringAfterLast('#').toIntOrNull() ?: 0 } ?: 0
+        return TerminalTabState(channelId = channelId, label = "$shell #${last + 1}", isLocal = isLocal)
+    }
+
+    fun addTerminalTab(state: WorkbenchUiState, channelId: Int, isLocal: Boolean = false): WorkbenchUiState {
+        val tab = nextTab(state.terminalTabs, channelId, isLocal)
         return state.copy(
             terminalTabs = state.terminalTabs + tab,
+            showTermuxSetup = false,
             ptyChannelId = channelId,
             ptyExitCode = null,
             isPanelVisible = true,

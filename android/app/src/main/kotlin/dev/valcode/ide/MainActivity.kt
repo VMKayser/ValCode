@@ -18,6 +18,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
 import android.view.KeyEvent
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -45,9 +46,7 @@ import dev.valcode.ide.session.PendingTermuxSession
 import dev.valcode.ide.session.SessionManager
 import dev.valcode.ide.session.isTermuxPath
 import dev.valcode.ide.termux.AgentLaunchOutcome
-import dev.valcode.ide.termux.AnsiTerminalBuffer
 import dev.valcode.ide.termux.TermuxBridgeManager
-import dev.valcode.ide.termux.TerminalSnapshot
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.editor.EditorSurfaceView
 import dev.valcode.ide.ui.editor.KeyCommand
@@ -56,6 +55,8 @@ import dev.valcode.ide.ui.editor.KeyStroke
 import dev.valcode.ide.ui.editor.KeybindingEngine
 import dev.valcode.ide.ui.editor.buildMoveCursorAction
 import dev.valcode.ide.ui.icons.SvgIconCache
+import dev.valcode.ide.ui.terminal.TerminalMirror
+import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
 import dev.valcode.ide.ui.workbench.ExtensionsSubTab
@@ -69,6 +70,7 @@ import dev.valcode.ide.workspace.SampleWorkspaceSeeder
 import dev.valcode.ide.workspace.documentRealPath
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -82,7 +84,10 @@ class MainActivity : ComponentActivity() {
     private companion object {
         private const val TAG = "ValCode"
         private const val TERMINAL_FRAME_MS = 16L
+        private const val TERMINAL_FLOOD_FRAME_MS = 100L
+        private const val TERMINAL_FLOOD_LINES = 100
         private const val AGENT_HEARTBEAT_MS = 15_000L
+        private const val LOCAL_WAIT_MS = 600_000L
         private val AGENT_RESUME_BACKOFF_MS = longArrayOf(0L, 250L, 750L, 1_500L)
         private const val SESSION_SAVE_INTERVAL_MS = 2_000L
 
@@ -120,9 +125,9 @@ class MainActivity : ComponentActivity() {
     /** Documentos abiertos desde otra app: no tienen ruta, se guardan por su `content://`. */
     private val externalDocs = ConcurrentHashMap<Long, Uri>()
 
-    /** Se accede desde UI, lector de PTY y ejecutores: tiene que ser concurrente. */
-    private val terminalBuffers = ConcurrentHashMap<Int, AnsiTerminalBuffer>()
-    private val emptyTerminalBuffer = AnsiTerminalBuffer()
+    /** Se accede desde UI y lector de PTY: tiene que ser concurrente. */
+    private val terminalMirrors = ConcurrentHashMap<Int, TerminalMirror>()
+    private val localShellOpening = AtomicBoolean(false)
 
     private val ptyReaderLock = Any()
 
@@ -306,6 +311,11 @@ class MainActivity : ComponentActivity() {
                         persistSessionAsync()
                     }
             }
+            // La terminal abre sola: no hace falta instalar ni configurar nada.
+            val needsShell = state.isPanelVisible && state.activePanelTab == BottomPanelTab.TERMINAL &&
+                state.terminalTabs.isEmpty() && !state.isConnectingAgent && !state.showTermuxSetup
+            LaunchedEffect(needsShell) { if (needsShell) openLocalTerminalTab() }
+
             // Al cerrarse un diálogo se sigue escribiendo en el editor, no en el botón que quede primero.
             val overlayOpen = state.overlay != WorkbenchOverlay.None || state.activeTopMenu != null
             LaunchedEffect(overlayOpen) {
@@ -459,18 +469,19 @@ class MainActivity : ComponentActivity() {
                     onOpenBatterySettings = { TermuxBridgeManager.openBatteryOptimizationSettings(this) },
                     onProbeTermuxTools = { probeTermuxToolsAsync() },
                     onSelectTerminalTab = { cid -> selectTerminalTab(cid) },
-                    onNewTerminalTab = { spawnNewTerminalTabAsync() },
+                    onNewTerminalTab = { openTerminalTab() },
+                    onNewLocalTerminalTab = { openLocalTerminalTab() },
+                    onShowTermuxSetup = { visible -> showTermuxSetup(visible) },
                     onCloseTerminalTab = { cid -> closeTerminalTabAsync(cid) },
                     onClearTerminal = {
-                        val cid = uiState?.ptyChannelId
-                        if (cid != null) {
-                            val buf = bufferForChannel(cid)
-                            buf.clear()
-                            uiState?.let { st -> uiState = controller.updateTerminalSnapshot(st, buf.snapshot()) }
+                        uiState?.let { st ->
+                            st.ptyChannelId?.let { cid -> runCatching { coreClient.terminalClear(cid) } }
+                            uiState = withActiveTerminal(st)
                         }
                     },
                     onSendPtyBytes = { bytes -> sendPtyBytesAsync(bytes) },
-                    onSendPtyInterrupt = { sendPtyInterruptAsync() },
+                    // La tecla de verdad, no una señal a la shell: así interrumpe al programa en curso.
+                    onSendPtyInterrupt = { sendPtyBytesAsync(byteArrayOf(0x03)) },
                     onResizePty = { cols, rows -> resizePtyAsync(cols, rows) },
                     onTerminalFocusChanged = { focused -> isTerminalFocused = focused },
                     onSearchQueryChange = { q ->
@@ -640,9 +651,7 @@ class MainActivity : ComponentActivity() {
         val st = uiState
         // Lo recuperado de la sesión anterior se guarda sin esperar a otra edición.
         scheduleAutoSave()
-        if (st != null && st.agentStatus.connected && st.terminalTabs.any { it.exitCode == null }) {
-            ensurePtyReader()
-        }
+        ensurePtyReader()
         if (st != null && st.dapSnapshot.state in setOf("initializing", "running", "stopped")) {
             scheduleNextDapPoll(250L)
         }
@@ -699,6 +708,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         stopPtyReader()
+        uiState?.terminalTabs?.filter { it.isLocal }?.forEach { runCatching { coreClient.ptyClose(it.channelId) } }
         cancelDapPoll()
         lspSyncDebounceTask?.cancel(false)
         autoSaveDebounceTask?.cancel(false)
@@ -824,13 +834,7 @@ class MainActivity : ComponentActivity() {
                 is FreshAgentResult.Connected -> runOnUiThread {
                     val st = uiState ?: return@runOnUiThread
                     Log.i(TAG, "Termux connected port=${result.status.port} pid=${result.status.pid} rtt=${result.status.lastRttMs}ms ch=${result.pty.channelId}")
-                    val buf = bufferForChannel(result.pty.channelId)
-                    buf.clear()
-                    buf.resize(cols, rows)
-                    uiState = controller.updateTerminalSnapshot(
-                        controller.onAgentConnected(st, result.status, result.pty.channelId),
-                        buf.snapshot(),
-                    )
+                    uiState = withActiveTerminal(controller.onAgentConnected(st, result.status, result.pty.channelId))
                     afterAgentConnected(st)
                 }
                 is FreshAgentResult.Problem -> runOnUiThread {
@@ -939,18 +943,14 @@ class MainActivity : ComponentActivity() {
 
     private fun disconnectTermuxAsync() {
         Log.i(TAG, "disconnectTermuxAsync invoked by user")
-        stopPtyReader()
-        terminalBuffers.clear()
+        // Primero el estado: así nadie toma este cierre por una caída e intenta reconectar.
+        uiState?.let { st ->
+            uiState = withActiveTerminal(
+                controller.onAgentDisconnected(st, reason = "Agente Termux apagado", errorReason = null),
+            )
+        }
         agentLifecycleExecutor.execute {
             runCatching { coreClient.termuxDisconnectAgent(shutdownRemote = true) }
-            runOnUiThread {
-                uiState?.let { st ->
-                    uiState = controller.updateTerminalSnapshot(
-                        controller.onAgentDisconnected(st, reason = "Agente Termux apagado", errorReason = null),
-                        emptyTerminalBuffer.snapshot(),
-                    )
-                }
-            }
         }
     }
 
@@ -966,7 +966,6 @@ class MainActivity : ComponentActivity() {
     private fun recoverAgentConnectionAsync(reason: String) {
         if (!agentRecoveryInFlight.compareAndSet(false, true)) return
         Log.w(TAG, "Recuperando conexión con valcode-agent: $reason")
-        stopPtyReader()
         runOnUiThread {
             uiState?.let { st ->
                 if (st.agentStatus.connected) {
@@ -981,64 +980,64 @@ class MainActivity : ComponentActivity() {
         }
         agentLifecycleExecutor.execute {
             try {
+                // El usuario desconectó mientras esto esperaba su turno.
+                if (uiState?.agentStatus?.connected != true) return@execute
                 val resumed = resumeSameAgentWithBackoff()
                 if (resumed != null) {
                     for (channelId in resumed.channelsWithGap) {
-                        bufferForChannel(channelId).feedText(
-                            "\r\n\u001b[33m[ValCode] Parte de la salida se perdió mientras no había conexión.\u001b[0m\r\n",
-                        )
+                        runCatching {
+                            coreClient.terminalPrint(
+                                channelId,
+                                "\r\n\u001b[33m[ValCode] Parte de la salida se perdió mientras no había conexión.\u001b[0m\r\n",
+                            )
+                        }
                     }
                     runOnUiThread {
                         val cur = uiState ?: return@runOnUiThread
-                        var next = controller.onAgentResumed(cur, resumed.status, resumed.lostChannels)
-                        next.ptyChannelId?.let { cid ->
-                            next = controller.updateTerminalSnapshot(next, bufferForChannel(cid).snapshot())
-                        }
-                        uiState = next
-                        ensurePtyReader()
+                        val next = controller.onAgentResumed(cur, resumed.status, resumed.lostChannels)
+                        uiState = withActiveTerminal(next)
                         next.activeTab()?.docId?.let { syncDocLspSoon(it) }
                     }
                     return@execute
                 }
 
                 val before = uiState
-                val hadTabs = before?.terminalTabs?.isNotEmpty() == true
+                val hadTabs = before?.terminalTabs?.any { !it.isLocal } == true
                 val cwd = if (before?.isTermuxWorkspace == true) before.workspaceRoot else null
                 val cols = lastPtyCols
                 val rows = lastPtyRows
                 when (val fresh = launchFreshAgent(cwd, cols, rows)) {
                     is FreshAgentResult.Connected -> {
-                        val buf = bufferForChannel(fresh.pty.channelId)
-                        buf.clear()
-                        buf.resize(cols, rows)
                         if (hadTabs) {
-                            buf.feedText("\u001b[33m[ValCode] Termux había cerrado la sesión anterior; esta es una shell nueva.\u001b[0m\r\n")
+                            coreClient.terminalPrint(
+                                fresh.pty.channelId,
+                                "\u001b[33m[ValCode] Termux había cerrado la sesión anterior; esta es una shell nueva.\u001b[0m\r\n",
+                            )
                         }
                         runOnUiThread {
                             val cur = uiState ?: return@runOnUiThread
-                            uiState = controller.updateTerminalSnapshot(
+                            uiState = withActiveTerminal(
                                 controller.onAgentRelaunched(cur, fresh.status, fresh.pty.channelId),
-                                buf.snapshot(),
                             )
                             afterAgentConnected(cur)
                         }
                     }
                     is FreshAgentResult.Problem -> {
                         runCatching { coreClient.termuxDisconnectAgent(shutdownRemote = false) }
-                        terminalBuffers.clear()
                         runOnUiThread {
                             val cur = uiState ?: return@runOnUiThread
                             val msg = "Se perdió la conexión con Termux y no se pudo reabrir: ${fresh.message}"
-                            uiState = controller.updateTerminalSnapshot(
+                            uiState = withActiveTerminal(
                                 controller.onAgentDisconnected(cur, reason = msg, errorReason = msg)
                                     .copy(termuxSetupCommand = fresh.setupCommand ?: cur.termuxSetupCommand),
-                                emptyTerminalBuffer.snapshot(),
                             )
                         }
                     }
                 }
             } finally {
                 agentRecoveryInFlight.set(false)
+                // Después de soltar la marca: con ella puesta, el lector no mira las pestañas de Termux.
+                runOnUiThread { ensurePtyReader() }
             }
         }
     }
@@ -1057,53 +1056,79 @@ class MainActivity : ComponentActivity() {
         return null
     }
 
-    private fun spawnNewTerminalTabAsync() {
+    private fun openTerminalTab() {
+        if (uiState?.agentStatus?.connected == true) openTermuxTerminalTab() else openLocalTerminalTab()
+    }
+
+    private fun openTermuxTerminalTab() {
+        val cwd = uiState?.agentStatus?.home?.ifBlank { null }
+        openTerminalTabOn(termuxRpcExecutor, isLocal = false) { cols, rows -> coreClient.ptySpawnShell(cwd, cols, rows) }
+    }
+
+    /** Shell de Android como proceso de la propia app: funciona sin Termux. */
+    private fun openLocalTerminalTab() {
         val st = uiState ?: return
-        if (!st.agentStatus.connected) return
-        val cwd = st.agentStatus.home.ifBlank { null }
-        val cols = lastPtyCols
-        val rows = lastPtyRows
-        termuxRpcExecutor.execute {
-            runCatching { coreClient.ptySpawnShell(cwd, cols, rows) }
-                .onSuccess { session ->
-                    val buf = bufferForChannel(session.channelId)
-                    buf.clear()
-                    buf.resize(cols, rows)
-                    runOnUiThread {
-                        uiState?.let { cur ->
-                            uiState = controller.updateTerminalSnapshot(
-                                controller.addTerminalTab(cur, session.channelId),
-                                buf.snapshot(),
-                            )
-                        }
-                        ensurePtyReader()
-                    }
-                }
-                .onFailure { err ->
-                    runOnUiThread {
-                        uiState?.let { cur ->
-                            uiState = controller.setStatusMessage(cur, "Error creando shell: ${err.reason}")
-                        }
-                    }
-                }
+        if (!localShellOpening.compareAndSet(false, true)) return
+        val cwd = st.workspaceRoot.takeUnless { st.isTermuxWorkspace }
+        openTerminalTabOn(localFilesExecutor, isLocal = true) { cols, rows ->
+            coreClient.terminalOpenLocal(File(filesDir, "home").path, cacheDir.path, cwd, cols, rows)
         }
     }
 
+    private fun openTerminalTabOn(executor: Executor, isLocal: Boolean, open: (cols: Int, rows: Int) -> CorePtySession) {
+        val cols = lastPtyCols
+        val rows = lastPtyRows
+        executor.execute {
+            val result = runCatching { open(cols, rows) }
+            if (isLocal) localShellOpening.set(false)
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                result.onSuccess { session ->
+                    // El panel pudo cambiar de tamaño mientras se abría.
+                    if (cols != lastPtyCols || rows != lastPtyRows) resizeTerminals(listOf(session.channelId to isLocal))
+                    uiState = withActiveTerminal(controller.addTerminalTab(cur, session.channelId, isLocal))
+                    ensurePtyReader()
+                }.onFailure { err ->
+                    uiState = controller.setStatusMessage(cur, "No se pudo abrir la terminal: ${err.reason}")
+                }
+            }
+        }
+    }
+
+    private fun showTermuxSetup(visible: Boolean) {
+        val st = uiState ?: return
+        // El teclado de la terminal taparía los pasos.
+        if (visible) {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        }
+        val ready = st.termuxEnv.termuxInstalled && st.termuxEnv.hasRunCommandPermission
+        // Con todo listo se conecta sin preguntar; si algo falla, aparecen los pasos con el motivo.
+        if (visible && ready) connectTermuxAsync() else uiState = controller.setTermuxSetupVisible(st, visible)
+    }
+
+    /** Pone en pantalla el contenido de la terminal activa de [state]. */
+    private fun withActiveTerminal(state: WorkbenchUiState): WorkbenchUiState {
+        val open = state.terminalTabs.map { it.channelId }.toSet()
+        terminalMirrors.keys.retainAll(open)
+        val snapshot = state.ptyChannelId?.let { mirrorFor(it).refresh(coreClient, it) } ?: TerminalSnapshot.EMPTY
+        return controller.updateTerminalSnapshot(state, snapshot)
+    }
+
+    private fun mirrorFor(channelId: Int): TerminalMirror =
+        terminalMirrors.computeIfAbsent(channelId) { TerminalMirror() }
+
     private fun selectTerminalTab(channelId: Int) {
         val st = uiState ?: return
-        val snap = bufferForChannel(channelId).snapshot()
-        uiState = controller.selectTerminalTab(st, channelId, snap)
+        uiState = controller.selectTerminalTab(st, channelId, mirrorFor(channelId).refresh(coreClient, channelId))
     }
 
     private fun closeTerminalTabAsync(channelId: Int) {
         val st = uiState ?: return
-        terminalBuffers.remove(channelId)
-        val next = controller.removeTerminalTab(st, channelId)
-        val nextSnap = next.ptyChannelId?.let { bufferForChannel(it).snapshot() } ?: emptyTerminalBuffer.snapshot()
-        uiState = controller.updateTerminalSnapshot(next, nextSnap)
-        termuxRpcExecutor.execute {
-            runCatching { coreClient.ptyClose(channelId) }
-        }
+        val isLocal = st.terminalTabs.any { it.channelId == channelId && it.isLocal }
+        uiState = withActiveTerminal(controller.removeTerminalTab(st, channelId))
+        val executor = if (isLocal) localFilesExecutor else termuxRpcExecutor
+        executor.execute { runCatching { coreClient.ptyClose(channelId) } }
     }
 
     private fun probeTermuxToolsAsync() {
@@ -1123,22 +1148,9 @@ class MainActivity : ComponentActivity() {
                     } else {
                         "Termux Tools (${found.size}): " + found.take(8).joinToString(", ") { it.name }
                     }
-                    val activeCid = uiState?.ptyChannelId
-                    val snap = activeCid?.let { cid ->
-                        val buf = bufferForChannel(cid)
-                        buf.feedText("\r\n\u001b[36m[ValCode Tool Probe]\u001b[0m $summary\r\n")
-                        buf.snapshot()
-                    }
                     runOnUiThread {
                         uiState?.let { cur ->
-                            var updated = controller.updateDetectedTools(
-                                controller.setStatusMessage(cur, summary),
-                                map,
-                            )
-                            if (snap != null) {
-                                updated = controller.updateTerminalSnapshot(updated, snap)
-                            }
-                            uiState = updated
+                            uiState = controller.updateDetectedTools(controller.setStatusMessage(cur, summary), map)
                         }
                     }
                 }
@@ -1220,26 +1232,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendPtyBytesAsync(bytes: ByteArray) {
-        val cid = uiState?.ptyChannelId ?: return
+        val st = uiState ?: return
+        val tab = st.terminalTabs.find { it.channelId == st.ptyChannelId } ?: return
+        if (tab.isLocal) {
+            // No espera a nadie: ni a Termux ni a que el programa lea.
+            runCatching { coreClient.ptyWrite(tab.channelId, bytes) }.onFailure { showStatus(it.reason) }
+            return
+        }
         ptyInputExecutor.execute {
-            runCatching { coreClient.ptyWrite(cid, bytes) }
+            runCatching { coreClient.ptyWrite(tab.channelId, bytes) }
                 .onFailure { err ->
-                    Log.w(TAG, "ptyWrite(cid=$cid) failed: ${err.reason}")
+                    Log.w(TAG, "ptyWrite(cid=${tab.channelId}) failed: ${err.reason}")
                     if (!runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)) {
                         recoverAgentConnectionAsync("Conexión con valcode-agent perdida al escribir en la terminal")
-                    }
-                }
-        }
-    }
-
-    private fun sendPtyInterruptAsync() {
-        val cid = uiState?.ptyChannelId ?: return
-        ptyInputExecutor.execute {
-            runCatching { coreClient.ptySignal(cid, 2) } // SIGINT
-                .onFailure { err ->
-                    Log.w(TAG, "ptySignal(SIGINT, cid=$cid) failed: ${err.reason}")
-                    if (!runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)) {
-                        recoverAgentConnectionAsync("Conexión con valcode-agent perdida al enviar Ctrl+C")
                     }
                 }
         }
@@ -1249,23 +1254,25 @@ class MainActivity : ComponentActivity() {
         if (cols == lastPtyCols && rows == lastPtyRows) return
         lastPtyCols = cols
         lastPtyRows = rows
-        terminalBuffers.values.forEach { it.resize(cols, rows) }
-        val activeCid = uiState?.ptyChannelId
-        if (activeCid != null) {
-            val snap = bufferForChannel(activeCid).snapshot()
-            uiState?.let { cur ->
-                if (cur.ptyChannelId == activeCid) {
-                    uiState = controller.updateTerminalSnapshot(cur, snap)
-                }
-            }
-        }
-        val tabs = uiState?.terminalTabs.orEmpty()
-        if (tabs.isEmpty()) return
+        resizeTerminals(uiState?.terminalTabs.orEmpty().filter { it.exitCode == null }.map { it.channelId to it.isLocal })
+    }
+
+    /** Ajusta terminales (canal, es local) al tamaño del panel; el lector trae la pantalla resultante. */
+    private fun resizeTerminals(terminals: List<Pair<Int, Boolean>>) {
+        val cols = lastPtyCols
+        val rows = lastPtyRows
+        val (local, remote) = terminals.partition { it.second }
+        local.forEach { (cid, _) -> runCatching { coreClient.ptyResize(cid, cols, rows) } }
+        if (remote.isEmpty()) return
         ptyInputExecutor.execute {
-            tabs.filter { it.exitCode == null }.forEach { tab ->
-                runCatching { coreClient.ptyResize(tab.channelId, cols, rows) }
-            }
+            remote.forEach { (cid, _) -> runCatching { coreClient.ptyResize(cid, cols, rows) } }
         }
+    }
+
+    /** Terminales de las que se puede leer ahora: las de Termux, solo si hay conexión. */
+    private fun readableTabs(st: WorkbenchUiState): List<TerminalTabState> {
+        val termuxReady = st.agentStatus.connected && !agentRecoveryInFlight.get()
+        return st.terminalTabs.filter { it.exitCode == null && (it.isLocal || termuxReady) }
     }
 
     /**
@@ -1276,7 +1283,7 @@ class MainActivity : ComponentActivity() {
     private fun ensurePtyReader() {
         if (!isActivityStarted) return
         val st = uiState ?: return
-        if (!st.agentStatus.connected || st.terminalTabs.none { it.exitCode == null }) return
+        if (readableTabs(st).isEmpty()) return
         synchronized(ptyReaderLock) {
             ptyReaderRunning = true
             ptyReaderKicks++
@@ -1298,7 +1305,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun ptyReaderLoop() {
-        var lastUiPushMs = 0L
         var lastAliveMs = SystemClock.elapsedRealtime()
         while (true) {
             val kicksSeen = synchronized(ptyReaderLock) {
@@ -1309,8 +1315,8 @@ class MainActivity : ComponentActivity() {
                 ptyReaderKicks
             }
             val st = uiState
-            val liveTabs = st?.terminalTabs?.filter { it.exitCode == null }.orEmpty()
-            if (st == null || !st.agentStatus.connected || liveTabs.isEmpty()) {
+            val liveTabs = st?.let(::readableTabs).orEmpty()
+            if (st == null || liveTabs.isEmpty()) {
                 // Solo se termina si nadie pidió mirar de nuevo mientras tanto: si se abrió una
                 // pestaña justo ahora, `uiState` ya la tiene y hay que volver a leerlo.
                 val exit = synchronized(ptyReaderLock) {
@@ -1329,36 +1335,33 @@ class MainActivity : ComponentActivity() {
             val generation = runCatching { coreClient.ptyOutputGeneration() }.getOrDefault(0L)
             val update = drainPtyOutputs(liveTabs, st.ptyChannelId)
             val now = SystemClock.elapsedRealtime()
+            val hasTermux = liveTabs.any { !it.isLocal }
             if (update != null) {
-                lastAliveMs = now
+                // Recibir salida de Termux ya prueba que su agente responde.
+                if (liveTabs.any { it.channelId == update.activeChannelId && !it.isLocal }) lastAliveMs = now
                 postTerminalUiUpdate(update)
-                // Como mucho ~60 actualizaciones de UI por segundo: el resto se agrupa.
-                val sinceLast = now - lastUiPushMs
-                lastUiPushMs = now
-                if (sinceLast < TERMINAL_FRAME_MS) Thread.sleep(TERMINAL_FRAME_MS - sinceLast)
+                // Lo que llegue durante la pausa se agrupa en la actualización siguiente.
+                Thread.sleep(if (update.isFlood) TERMINAL_FLOOD_FRAME_MS else TERMINAL_FRAME_MS)
             }
 
-            if (!runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)) {
-                synchronized(ptyReaderLock) {
-                    ptyReaderRunning = false
-                    if (ptyReaderThread === Thread.currentThread()) ptyReaderThread = null
+            if (hasTermux) {
+                // Si falla se recupera aparte; el lector sigue con las terminales de la propia app.
+                if (!runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)) {
+                    recoverAgentConnectionAsync("Se cerró la conexión con valcode-agent")
+                    continue
                 }
-                recoverAgentConnectionAsync("Se cerró la conexión con valcode-agent")
-                return
-            }
-            if (now - lastAliveMs >= AGENT_HEARTBEAT_MS) {
-                lastAliveMs = now
-                // Un agente congelado mantiene el socket abierto pero no contesta.
-                if (runCatching { coreClient.termuxPingAgentTimeout(3_000) }.isFailure) {
-                    synchronized(ptyReaderLock) {
-                        ptyReaderRunning = false
-                        if (ptyReaderThread === Thread.currentThread()) ptyReaderThread = null
+                if (now - lastAliveMs >= AGENT_HEARTBEAT_MS) {
+                    lastAliveMs = now
+                    // Un agente congelado mantiene el socket abierto pero no contesta.
+                    if (runCatching { coreClient.termuxPingAgentTimeout(3_000) }.isFailure) {
+                        recoverAgentConnectionAsync("valcode-agent no responde (¿Termux congelado?)")
+                        continue
                     }
-                    recoverAgentConnectionAsync("valcode-agent no responde (¿Termux congelado?)")
-                    return
                 }
             }
-            runCatching { coreClient.ptyWaitOutput(generation, AGENT_HEARTBEAT_MS.toInt()) }
+            // Sin Termux no hay latido que comprobar: solo despierta la salida.
+            val timeoutMs = if (hasTermux) AGENT_HEARTBEAT_MS else LOCAL_WAIT_MS
+            runCatching { coreClient.ptyWaitOutput(generation, timeoutMs.toInt()) }
         }
     }
 
@@ -1366,11 +1369,14 @@ class MainActivity : ComponentActivity() {
         val activeChannelId: Int?,
         val activeSnapshot: TerminalSnapshot?,
         val exited: List<Pair<Int, Int>>,
+        /** Pasaron más líneas de las que se pueden leer (un `cat` enorme, una compilación). */
+        val isFlood: Boolean,
     ) {
         fun mergedWith(newer: TerminalUiUpdate): TerminalUiUpdate = TerminalUiUpdate(
             activeChannelId = if (newer.activeSnapshot != null) newer.activeChannelId else activeChannelId,
             activeSnapshot = newer.activeSnapshot ?: activeSnapshot,
             exited = exited + newer.exited,
+            isFlood = newer.isFlood,
         )
     }
 
@@ -1378,18 +1384,20 @@ class MainActivity : ComponentActivity() {
         var activeDirty = false
         val exited = ArrayList<Pair<Int, Int>>()
         for (tab in tabs) {
-            val chunk = runCatching { coreClient.ptyPollOutput(tab.channelId) }.getOrNull() ?: continue
-            if (chunk.bytes.isNotEmpty()) {
-                bufferForChannel(tab.channelId).feedBytes(chunk.bytes)
-                if (tab.channelId == activeCid) activeDirty = true
+            val status = runCatching { coreClient.terminalPoll(tab.channelId) }.getOrNull() ?: continue
+            if (tab.channelId == activeCid && status.revision != mirrorFor(tab.channelId).snapshot.revision) {
+                activeDirty = true
             }
-            if (chunk.closed) {
-                exited.add(tab.channelId to (chunk.exitCode ?: -1))
+            if (status.closed) {
+                exited.add(tab.channelId to (status.exitCode ?: -1))
             }
         }
         if (!activeDirty && exited.isEmpty()) return null
-        val snapshot = if (activeDirty && activeCid != null) bufferForChannel(activeCid).snapshot() else null
-        return TerminalUiUpdate(activeCid, snapshot, exited)
+        if (!activeDirty || activeCid == null) return TerminalUiUpdate(activeCid, null, exited, isFlood = false)
+        val mirror = mirrorFor(activeCid)
+        val before = mirror.snapshot.cursorIndex
+        val snapshot = mirror.refresh(coreClient, activeCid)
+        return TerminalUiUpdate(activeCid, snapshot, exited, snapshot.cursorIndex - before > TERMINAL_FLOOD_LINES)
     }
 
     /** Agrupa actualizaciones: como mucho un `runOnUiThread` pendiente a la vez. */
@@ -1418,17 +1426,6 @@ class MainActivity : ComponentActivity() {
         uiState = next
     }
 
-    private fun bufferForChannel(channelId: Int): AnsiTerminalBuffer =
-        terminalBuffers.computeIfAbsent(channelId) {
-            AnsiTerminalBuffer(lastPtyCols, lastPtyRows).apply {
-                // Respuestas a consultas del programa (posición del cursor, tipo de terminal):
-                // sin ellas, fzf, vim o algunos prompts se quedan esperando.
-                onResponse = { reply ->
-                    ptyInputExecutor.execute { runCatching { coreClient.ptyWrite(channelId, reply) } }
-                }
-            }
-        }
-
     private fun selectDocumentLanguageAsync(langId: String) {
         val st = uiState ?: return
         val updated = controller.setActiveDocumentLanguage(st, langId)
@@ -1450,11 +1447,13 @@ class MainActivity : ComponentActivity() {
         }
         val opened = controller.selectPanelTab(st, BottomPanelTab.TERMINAL)
         uiState = opened
-        val cid = opened.ptyChannelId
-        if (cid != null) {
+        // Los paquetes se instalan en Termux: la shell integrada no tiene `pkg`.
+        val tab = opened.activeTermuxTab() ?: opened.terminalTabs.lastOrNull { !it.isLocal && it.exitCode == null }
+        if (tab != null) {
+            selectTerminalTab(tab.channelId)
             sendPtyBytesAsync("$installCmd\r".toByteArray(Charsets.UTF_8))
         } else {
-            spawnNewTerminalTabAsync()
+            openTermuxTerminalTab()
         }
     }
 
@@ -1723,7 +1722,7 @@ class MainActivity : ComponentActivity() {
                 val opened = controller.selectPanelTab(current, BottomPanelTab.TERMINAL)
                 uiState = opened
                 if (opened.agentStatus.connected) {
-                    spawnNewTerminalTabAsync()
+                    openTerminalTab()
                 } else {
                     connectTermuxAsync()
                 }

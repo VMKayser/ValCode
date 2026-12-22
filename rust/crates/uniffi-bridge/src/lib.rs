@@ -45,7 +45,9 @@ const MUST_NOT_EXIST: Option<u64> = Some(0);
 static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 mod git;
+mod terminals;
 use git::{parse_git_status_porcelain_v2, parse_unified_diff_markers};
+use terminals::{LocalShellSpec, TerminalHub, TerminalSession};
 
 uniffi::setup_scaffolding!();
 
@@ -56,6 +58,8 @@ pub enum ValCodeError {
     LanguageRegistry { detail: String },
     #[error("theme error: {detail}")]
     ThemeError { detail: String },
+    #[error("terminal error: {detail}")]
+    TerminalError { detail: String },
     #[error("buffer error: {detail}")]
     BufferError { detail: String },
     #[error("document not found: {detail}")]
@@ -609,17 +613,88 @@ pub struct PtySessionDto {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct PtyOutputChunkDto {
-    pub bytes: Vec<u8>,
+pub struct TerminalStatusDto {
+    /// Cambia con cada modificación de la pantalla.
+    pub revision: u64,
+    /// `true` solo si la shell terminó de verdad (no por perder la conexión con Termux).
     pub closed: bool,
     pub exit_code: Option<i32>,
+}
+
+/// Tramo de una línea de terminal con el mismo estilo (`style`: ver `core_terminal::style`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TerminalSpanDto {
+    pub text: String,
+    pub fg_argb: u32,
+    pub bg_argb: u32,
+    pub style: u8,
+    pub columns: u32,
+    pub is_cluster: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TerminalLineDto {
+    pub index: u64,
+    pub spans: Vec<TerminalSpanDto>,
+}
+
+/// Cambios de una terminal desde la revisión que ya tenía la interfaz.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TerminalFrameDto {
+    pub revision: u64,
+    pub reset: bool,
+    pub first_index: u64,
+    pub line_count: u32,
+    pub lines: Vec<TerminalLineDto>,
+    pub cursor_index: u64,
+    pub cursor_col: u32,
+    pub cursor_visible: bool,
+    pub alternate_screen: bool,
+    pub application_cursor_keys: bool,
+    pub bracketed_paste: bool,
+    pub title: String,
+    pub cols: u32,
+    pub rows: u32,
+}
+
+impl From<core_terminal::Frame> for TerminalFrameDto {
+    fn from(frame: core_terminal::Frame) -> Self {
+        let span = |s: core_terminal::Span| TerminalSpanDto {
+            text: s.text,
+            fg_argb: s.fg,
+            bg_argb: s.bg,
+            style: s.style,
+            columns: s.columns as u32,
+            is_cluster: s.is_cluster,
+        };
+        TerminalFrameDto {
+            revision: frame.revision,
+            reset: frame.reset,
+            first_index: frame.first_index,
+            line_count: frame.line_count as u32,
+            lines: frame
+                .lines
+                .into_iter()
+                .map(|l| TerminalLineDto { index: l.index, spans: l.spans.into_iter().map(span).collect() })
+                .collect(),
+            cursor_index: frame.cursor_index,
+            cursor_col: frame.cursor_col as u32,
+            cursor_visible: frame.cursor_visible,
+            alternate_screen: frame.alternate_screen,
+            application_cursor_keys: frame.application_cursor_keys,
+            bracketed_paste: frame.bracketed_paste,
+            title: frame.title,
+            cols: frame.cols as u32,
+            rows: frame.rows as u32,
+        }
+    }
 }
 
 /// Resultado de reanudar una sesión con el mismo `valcode-agent` tras perder la conexión.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct AgentReconnectDto {
     pub status: AgentStatusDto,
-    /// PTYs reenganchados; su salida pendiente llega por `pty_poll_output` como siempre.
+    /// PTYs reenganchados; su salida pendiente llega por `terminal_poll` como siempre.
     pub resumed_channels: Vec<u32>,
     /// PTYs reenganchados con salida perdida (salió del búfer circular del agente).
     pub channels_with_gap: Vec<u32>,
@@ -691,6 +766,8 @@ struct EngineState {
     tm_engine: TextMateEngine,
     plugins: PluginRegistry,
     docs: HashMap<u64, OpenDocumentEntry>,
+    /// Antes que `runtime`: al soltarse termina las shells locales que el runtime espera.
+    terminals: Arc<TerminalHub>,
     runtime: Arc<tokio::runtime::Runtime>,
     agent: Option<Arc<AgentClient>>,
     agent_port: u16,
@@ -730,6 +807,7 @@ impl ValCodeEngine {
             .map_err(|e| ValCodeError::AgentError {
                 detail: format!("failed to build tokio runtime: {e}"),
             })?;
+        let pty_output_signal = OutputSignal::new();
         Ok(Arc::new(Self {
             state: Mutex::new(EngineState {
                 next_doc_id: 1,
@@ -743,11 +821,12 @@ impl ValCodeEngine {
                 tm_engine: TextMateEngine::new(),
                 plugins: PluginRegistry::new_with_builtins(),
                 docs: HashMap::new(),
+                terminals: Arc::new(TerminalHub::new(Arc::clone(&pty_output_signal))),
                 runtime: Arc::new(runtime),
                 agent: None,
                 agent_port: 0,
                 agent_session_key: None,
-                pty_output_signal: OutputSignal::new(),
+                pty_output_signal,
                 agent_env: None,
                 agent_last_rtt_ms: 0,
                 lsp_manager: Arc::new(LspManager::new(2)),
@@ -2375,6 +2454,7 @@ impl ValCodeEngine {
             guard.agent_port = 0;
             guard.agent_session_key = None;
             guard.agent_env = None;
+            guard.terminals.forget_remote();
             guard.agent_last_rtt_ms = 0;
             guard.missing_lsp_commands.clear();
             for doc in guard.docs.values_mut() {
@@ -3161,27 +3241,47 @@ impl ValCodeEngine {
         runtime.block_on(lsp_mgr.shutdown_all());
     }
 
+    /// Abre la shell de Android dentro de la app, sin Termux.
+    pub fn terminal_open_local(
+        &self,
+        home: String,
+        tmp_dir: String,
+        cwd: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<PtySessionDto, ValCodeError> {
+        let (runtime, terminals) = self.terminal_context();
+        let spec = LocalShellSpec {
+            home: &home,
+            tmp_dir: &tmp_dir,
+            cwd: cwd.as_deref(),
+            cols: cols.max(10),
+            rows: rows.max(4),
+        };
+        let (channel_id, pid, cwd) = terminals.open_local(&runtime, &spec).map_err(|e| {
+            ValCodeError::TerminalError { detail: e.to_string() }
+        })?;
+        Ok(PtySessionDto { channel_id, pid, cwd })
+    }
+
+    /// Abre una shell en Termux a través de `valcode-agent`.
     pub fn pty_spawn_shell(
         &self,
         cwd: Option<String>,
         cols: u16,
         rows: u16,
     ) -> Result<PtySessionDto, ValCodeError> {
-        let (runtime, client, default_home) = {
+        let (runtime, client) = self.require_agent()?;
+        let (terminals, default_home) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let client = guard.agent.as_ref().filter(|c| c.is_connected()).cloned().ok_or_else(|| {
-                ValCodeError::AgentError {
-                    detail: "Termux agent no conectado".into(),
-                }
-            })?;
             let home = guard
                 .agent_env
                 .as_ref()
                 .map(|e| e.home.clone())
                 .unwrap_or_else(|| "/data/data/com.termux/files/home".into());
-            (Arc::clone(&guard.runtime), client, home)
+            (Arc::clone(&guard.terminals), home)
         };
-
+        let (cols, rows) = (cols.max(10), rows.max(4));
         let effective_cwd = cwd.unwrap_or(default_home);
         let spawned = runtime
             .block_on(client.spawn_buffered_pty(PtySpawnSpec {
@@ -3189,12 +3289,13 @@ impl ValCodeEngine {
                 args: Vec::new(),
                 cwd: effective_cwd.clone(),
                 env: Default::default(),
-                cols: cols.max(10),
-                rows: rows.max(4),
+                cols,
+                rows,
             }))
             .map_err(|e| ValCodeError::AgentError {
                 detail: e.to_string(),
             })?;
+        terminals.add_remote(spawned.channel_id, cols, rows);
 
         Ok(PtySessionDto {
             channel_id: spawned.channel_id,
@@ -3204,6 +3305,10 @@ impl ValCodeEngine {
     }
 
     pub fn pty_write(&self, channel_id: u32, data: Vec<u8>) -> Result<(), ValCodeError> {
+        let session = self.terminal(channel_id)?;
+        if session.is_local() {
+            return session.write(data).map_err(|e| ValCodeError::TerminalError { detail: e.into() });
+        }
         let (runtime, client) = self.require_agent()?;
         runtime
             .block_on(client.write_stream(channel_id, data))
@@ -3213,44 +3318,71 @@ impl ValCodeEngine {
     }
 
     pub fn pty_resize(&self, channel_id: u32, cols: u16, rows: u16) -> Result<(), ValCodeError> {
-        let (runtime, client) = self.require_agent()?;
-        runtime
-            .block_on(client.resize_pty(channel_id, cols.max(10), rows.max(4)))
-            .map_err(|e| ValCodeError::AgentError {
-                detail: e.to_string(),
-            })
-    }
-
-    pub fn pty_signal(&self, channel_id: u32, signal: i32) -> Result<(), ValCodeError> {
-        let (runtime, client) = self.require_agent()?;
-        runtime
-            .block_on(client.signal_pty(channel_id, signal))
-            .map_err(|e| ValCodeError::AgentError {
-                detail: e.to_string(),
-            })
-    }
-
-    pub fn pty_poll_output(&self, channel_id: u32) -> PtyOutputChunkDto {
-        let client = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.agent.clone()
-        };
-        match client {
-            Some(c) => {
-                let poll = c.poll_pty_output(channel_id);
-                PtyOutputChunkDto {
-                    bytes: poll.bytes,
-                    closed: poll.closed,
-                    exit_code: poll.exit_code,
-                }
-            }
-            // Sin conexión no se sabe si el PTY terminó: no se marca cerrado (puede reanudarse).
-            None => PtyOutputChunkDto {
-                bytes: Vec::new(),
-                closed: false,
-                exit_code: None,
-            },
+        let session = self.terminal(channel_id)?;
+        let (cols, rows) = (cols.max(10), rows.max(4));
+        let resized = session.resize(cols, rows);
+        self.pty_wake_waiters();
+        if session.is_local() {
+            return resized.map_err(|e| ValCodeError::TerminalError { detail: e.to_string() });
         }
+        let (runtime, client) = self.require_agent()?;
+        runtime
+            .block_on(client.resize_pty(channel_id, cols, rows))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })
+    }
+
+    /// Procesa la salida pendiente de una terminal y dice si cambió o terminó.
+    pub fn terminal_poll(&self, channel_id: u32) -> TerminalStatusDto {
+        let Ok(session) = self.terminal(channel_id) else {
+            return TerminalStatusDto { revision: 0, closed: true, exit_code: None };
+        };
+        let mut closed = session.exit_code().is_some();
+        let mut exit_code = session.exit_code();
+        if !session.is_local() {
+            // Sin conexión no se sabe si la shell terminó: no se marca cerrada (puede reanudarse).
+            let agent = {
+                let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                guard.agent.clone().map(|c| (Arc::clone(&guard.runtime), c))
+            };
+            if let Some((runtime, client)) = agent {
+                let poll = client.poll_pty_output(channel_id);
+                let reply = session.feed(&poll.bytes);
+                if !reply.is_empty() {
+                    runtime.spawn(async move { client.write_stream(channel_id, reply).await });
+                }
+                closed = poll.closed;
+                exit_code = poll.exit_code;
+            }
+        }
+        let revision = session.screen().revision();
+        TerminalStatusDto { revision, closed, exit_code }
+    }
+
+    /// Lo que cambió en la pantalla desde `seen_revision` (0 para recibirla entera).
+    pub fn terminal_frame(
+        &self,
+        channel_id: u32,
+        seen_revision: u64,
+    ) -> Result<TerminalFrameDto, ValCodeError> {
+        let session = self.terminal(channel_id)?;
+        let frame = session.screen().frame(seen_revision);
+        Ok(frame.into())
+    }
+
+    /// Escribe un aviso de ValCode en la pantalla, sin pasar por la shell.
+    pub fn terminal_print(&self, channel_id: u32, text: String) -> Result<(), ValCodeError> {
+        self.terminal(channel_id)?.feed(text.as_bytes());
+        self.pty_wake_waiters();
+        Ok(())
+    }
+
+    /// Borra la pantalla y el historial de una terminal.
+    pub fn terminal_clear(&self, channel_id: u32) -> Result<(), ValCodeError> {
+        self.terminal(channel_id)?.screen().clear();
+        self.pty_wake_waiters();
+        Ok(())
     }
 
     /// Generación actual de la señal de salida (para pasarla a `pty_wait_output`).
@@ -3283,11 +3415,13 @@ impl ValCodeEngine {
     }
 
     pub fn pty_close(&self, channel_id: u32) {
-        let client_pair = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.agent.clone().map(|c| (Arc::clone(&guard.runtime), c))
-        };
-        if let Some((runtime, client)) = client_pair {
+        let is_local = self.terminal(channel_id).is_ok_and(|s| s.is_local());
+        let (runtime, terminals) = self.terminal_context();
+        terminals.close(&runtime, channel_id);
+        if is_local {
+            return;
+        }
+        if let Ok((runtime, client)) = self.require_agent() {
             let _ = runtime.block_on(client.close_stream(channel_id));
         }
     }
@@ -3513,6 +3647,18 @@ impl ValCodeEngine {
 }
 
 impl ValCodeEngine {
+    fn terminal_context(&self) -> (Arc<tokio::runtime::Runtime>, Arc<TerminalHub>) {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (Arc::clone(&guard.runtime), Arc::clone(&guard.terminals))
+    }
+
+    fn terminal(&self, channel_id: u32) -> Result<Arc<TerminalSession>, ValCodeError> {
+        let (_, terminals) = self.terminal_context();
+        terminals.get(channel_id).ok_or_else(|| ValCodeError::TerminalError {
+            detail: "esa terminal ya se cerró".into(),
+        })
+    }
+
     fn require_agent(&self) -> Result<(Arc<tokio::runtime::Runtime>, Arc<AgentClient>), ValCodeError> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let client = guard
@@ -4045,6 +4191,94 @@ mod tests {
         assert!(probe.utf8_bytes > probe.utf16_units);
         assert_eq!(probe.first_line_graphemes, 10);
         assert_eq!(probe.line_ending, "LF");
+    }
+
+    struct LocalTerminal {
+        engine: Arc<ValCodeEngine>,
+        channel: u32,
+        _home: tempfile::TempDir,
+    }
+
+    impl LocalTerminal {
+        fn open(cwd: Option<&str>) -> Self {
+            let home = tempdir().unwrap();
+            let path = home.path().to_str().unwrap().to_owned();
+            let engine = ValCodeEngine::new().unwrap();
+            let opened = engine
+                .terminal_open_local(path.clone(), path, cwd.map(str::to_owned), 80, 24)
+                .expect("abre la shell del sistema");
+            LocalTerminal { engine, channel: opened.channel_id, _home: home }
+        }
+
+        fn type_line(&self, text: &str) {
+            self.engine.pty_write(self.channel, format!("{text}\r").into_bytes()).unwrap();
+        }
+
+        fn text(&self) -> String {
+            let frame = self.engine.terminal_frame(self.channel, 0).unwrap();
+            let line = |l: &TerminalLineDto| l.spans.iter().map(|s| s.text.as_str()).collect::<String>();
+            frame.lines.iter().map(line).collect::<Vec<_>>().join("\n")
+        }
+
+        fn wait_until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+            let limit = std::time::Instant::now() + Duration::from_secs(10);
+            while !done(self) {
+                assert!(std::time::Instant::now() < limit, "no llegó: {what}\n{}", self.text());
+                let seen = self.engine.pty_output_generation();
+                self.engine.pty_wait_output(seen, 50);
+            }
+        }
+    }
+
+    #[test]
+    fn local_shell_runs_commands_without_termux() {
+        let project = tempdir().unwrap();
+        let term = LocalTerminal::open(project.path().to_str());
+        term.type_line("echo \"suma: $((40 + 2)) ñ🦀\"; pwd; echo $HOME");
+        let cwd = project.path().to_str().unwrap().to_owned();
+        let home = term._home.path().to_str().unwrap().to_owned();
+        term.wait_until("salida", |t| {
+            let text = t.text();
+            text.contains("suma: 42 ñ🦀") && text.contains(&cwd) && text.contains(&home)
+        });
+        assert!(term._home.path().join(".mkshrc").is_file());
+
+        term.type_line("exit 3");
+        term.wait_until("cierre", |t| t.engine.terminal_poll(t.channel).closed);
+        assert_eq!(term.engine.terminal_poll(term.channel).exit_code, Some(3));
+        assert!(term.text().contains("suma: 42"), "lo escrito sigue a la vista");
+    }
+
+    #[test]
+    fn local_shell_interrupts_the_running_program_and_resizes() {
+        let term = LocalTerminal::open(Some("/carpeta/que/no/existe"));
+        term.type_line("sleep 60; echo termino=$?");
+        std::thread::sleep(Duration::from_millis(300));
+        term.engine.pty_write(term.channel, vec![0x03]).unwrap();
+        term.engine.pty_resize(term.channel, 101, 33).unwrap();
+        term.type_line("stty size");
+        term.wait_until("tamaño nuevo", |t| t.text().contains("33 101"));
+        assert!(!term.engine.terminal_poll(term.channel).closed);
+    }
+
+    #[test]
+    fn closing_a_local_terminal_ends_its_programs() {
+        let term = LocalTerminal::open(None);
+        term.type_line("echo pid=$$; sleep 77");
+        let pid = std::cell::Cell::new(0i32);
+        term.wait_until("pid", |t| {
+            let text = t.text();
+            let found = text.lines().find_map(|l| l.split_once("pid=")?.1.trim().parse().ok());
+            found.map(|p| pid.set(p)).is_some()
+        });
+        term.engine.pty_close(term.channel);
+        let limit = std::time::Instant::now() + Duration::from_secs(8);
+        while unsafe { libc::kill(pid.get(), 0) } == 0 {
+            assert!(std::time::Instant::now() < limit, "la shell sigue viva");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(term.engine.terminal_frame(term.channel, 0).is_err());
+        assert!(term.engine.terminal_poll(term.channel).closed);
     }
 
     #[test]

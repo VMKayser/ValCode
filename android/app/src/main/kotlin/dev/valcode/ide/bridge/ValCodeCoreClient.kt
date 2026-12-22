@@ -29,8 +29,9 @@ import dev.valcode.ide.rust.LspServerStatusDto
 import dev.valcode.ide.rust.MatchingBracketDto
 import dev.valcode.ide.rust.MinimapRow
 import dev.valcode.ide.rust.MoveDir
-import dev.valcode.ide.rust.PtyOutputChunkDto
 import dev.valcode.ide.rust.PtySessionDto
+import dev.valcode.ide.rust.TerminalFrameDto
+import dev.valcode.ide.rust.TerminalLineDto
 import dev.valcode.ide.rust.QuickOpenMatch
 import dev.valcode.ide.rust.RenderedLine
 import dev.valcode.ide.rust.SelectionRect
@@ -469,10 +470,56 @@ data class CorePtySession(
     val cwd: String,
 )
 
-data class CorePtyOutputChunk(
-    val bytes: ByteArray,
+data class CoreTerminalStatus(
+    /** Cambia con cada modificación de la pantalla. */
+    val revision: Long,
     val closed: Boolean,
     val exitCode: Int?,
+)
+
+/** Tramo de una línea de terminal con el mismo estilo. */
+data class CoreTerminalSpan(
+    val text: String,
+    val fgArgb: Int,
+    val bgArgb: Int,
+    private val style: Int = 0,
+    /** Columnas que ocupa en pantalla. */
+    val columns: Int = text.length,
+    /**
+     * `true` si es una sola celda especial (emoji, ideograma, letra con marcas combinantes): se
+     * dibuja entera y ocupa justo [columns]. Si no, cada `Char` de [text] es una columna.
+     */
+    val isCluster: Boolean = false,
+) {
+    // Mismos bits que `core_terminal::style`.
+    val bold: Boolean get() = style and 1 != 0
+    val dim: Boolean get() = style and 2 != 0
+    val italic: Boolean get() = style and 4 != 0
+    val underline: Boolean get() = style and 8 != 0
+    val strikethrough: Boolean get() = style and 16 != 0
+}
+
+data class CoreTerminalLine(
+    /** Posición desde que se abrió la terminal: no cambia al desplazarse la pantalla. */
+    val index: Long,
+    val spans: List<CoreTerminalSpan>,
+)
+
+/** Cambios de una terminal desde la revisión que ya se tenía. */
+data class CoreTerminalFrame(
+    val revision: Long,
+    /** Nada de lo anterior sirve: [lines] trae todo el contenido. */
+    val reset: Boolean,
+    val firstIndex: Long,
+    /** Líneas que hay que mostrar desde [firstIndex]; las desconocidas están vacías. */
+    val lineCount: Int,
+    val lines: List<CoreTerminalLine>,
+    val cursorIndex: Long,
+    val cursorCol: Int,
+    val cursorVisible: Boolean = true,
+    val alternateScreen: Boolean = false,
+    val applicationCursorKeys: Boolean = false,
+    val bracketedPaste: Boolean = false,
 )
 
 data class CoreTermuxToolCheck(
@@ -643,12 +690,26 @@ interface ValCodeCoreClient {
     fun termuxOpenFile(remotePath: String): CoreDocumentMeta
     fun termuxWhichTools(binaries: List<String>): List<CoreTermuxToolCheck>
 
+    /** Abre la shell de Android dentro de la app, sin Termux. */
+    fun terminalOpenLocal(home: String, tmpDir: String, cwd: String?, cols: Int, rows: Int): CorePtySession
+
+    /** Abre una shell en Termux. */
     fun ptySpawnShell(cwd: String? = null, cols: Int = 100, rows: Int = 28): CorePtySession
     fun ptyWrite(channelId: Int, data: ByteArray)
     fun ptyResize(channelId: Int, cols: Int, rows: Int)
-    fun ptySignal(channelId: Int, signal: Int)
-    fun ptyPollOutput(channelId: Int): CorePtyOutputChunk
     fun ptyClose(channelId: Int)
+
+    /** Procesa la salida pendiente y dice si la terminal cambió o terminó. */
+    fun terminalPoll(channelId: Int): CoreTerminalStatus
+
+    /** Lo que cambió en la pantalla desde [seenRevision] (0 para recibirla entera). */
+    fun terminalFrame(channelId: Int, seenRevision: Long): CoreTerminalFrame
+
+    /** Escribe un aviso de ValCode en la pantalla, sin pasar por la shell. */
+    fun terminalPrint(channelId: Int, text: String)
+
+    /** Borra la pantalla y el historial. */
+    fun terminalClear(channelId: Int)
 
     /** Generación de la señal de salida de PTY; ver [ptyWaitOutput]. */
     fun ptyOutputGeneration(): Long = 0L
@@ -882,6 +943,9 @@ class NativeValCodeCoreClient(
     override fun termuxWhichTools(binaries: List<String>): List<CoreTermuxToolCheck> =
         engine.termuxWhichTools(binaries).map { it.toCore() }
 
+    override fun terminalOpenLocal(home: String, tmpDir: String, cwd: String?, cols: Int, rows: Int): CorePtySession =
+        engine.terminalOpenLocal(home, tmpDir, cwd, cols.toUShort(), rows.toUShort()).toCore()
+
     override fun ptySpawnShell(cwd: String?, cols: Int, rows: Int): CorePtySession =
         engine.ptySpawnShell(cwd, cols.toUShort(), rows.toUShort()).toCore()
 
@@ -891,14 +955,20 @@ class NativeValCodeCoreClient(
     override fun ptyResize(channelId: Int, cols: Int, rows: Int) =
         engine.ptyResize(channelId.toUInt(), cols.toUShort(), rows.toUShort())
 
-    override fun ptySignal(channelId: Int, signal: Int) =
-        engine.ptySignal(channelId.toUInt(), signal)
-
-    override fun ptyPollOutput(channelId: Int): CorePtyOutputChunk =
-        engine.ptyPollOutput(channelId.toUInt()).toCore()
-
     override fun ptyClose(channelId: Int) =
         engine.ptyClose(channelId.toUInt())
+
+    override fun terminalPoll(channelId: Int): CoreTerminalStatus =
+        engine.terminalPoll(channelId.toUInt()).let { CoreTerminalStatus(it.revision.toLong(), it.closed, it.exitCode) }
+
+    override fun terminalFrame(channelId: Int, seenRevision: Long): CoreTerminalFrame =
+        engine.terminalFrame(channelId.toUInt(), seenRevision.toULong()).toCore()
+
+    override fun terminalPrint(channelId: Int, text: String) =
+        engine.terminalPrint(channelId.toUInt(), text)
+
+    override fun terminalClear(channelId: Int) =
+        engine.terminalClear(channelId.toUInt())
 
     override fun ptyOutputGeneration(): Long = engine.ptyOutputGeneration().toLong()
 
@@ -1054,10 +1124,32 @@ private fun PtySessionDto.toCore(): CorePtySession = CorePtySession(
     cwd = cwd,
 )
 
-private fun PtyOutputChunkDto.toCore(): CorePtyOutputChunk = CorePtyOutputChunk(
-    bytes = bytes,
-    closed = closed,
-    exitCode = exitCode,
+private fun TerminalFrameDto.toCore(): CoreTerminalFrame = CoreTerminalFrame(
+    revision = revision.toLong(),
+    reset = reset,
+    firstIndex = firstIndex.toLong(),
+    lineCount = lineCount.toInt(),
+    lines = lines.map { it.toCore() },
+    cursorIndex = cursorIndex.toLong(),
+    cursorCol = cursorCol.toInt(),
+    cursorVisible = cursorVisible,
+    alternateScreen = alternateScreen,
+    applicationCursorKeys = applicationCursorKeys,
+    bracketedPaste = bracketedPaste,
+)
+
+private fun TerminalLineDto.toCore(): CoreTerminalLine = CoreTerminalLine(
+    index = index.toLong(),
+    spans = spans.map { span ->
+        CoreTerminalSpan(
+            text = span.text,
+            fgArgb = span.fgArgb.toInt(),
+            bgArgb = span.bgArgb.toInt(),
+            style = span.style.toInt(),
+            columns = span.columns.toInt(),
+            isCluster = span.isCluster,
+        )
+    },
 )
 
 private fun TermuxToolCheckDto.toCore(): CoreTermuxToolCheck = CoreTermuxToolCheck(
