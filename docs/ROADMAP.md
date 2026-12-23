@@ -129,3 +129,25 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 - «Ir a archivo» (`Ctrl+P`) todavía no busca dentro de los proyectos de Termux.
 - `editor.wordWrap` se guarda, pero el editor aún no ajusta las líneas largas.
 - Un archivo local abierto no se recarga solo si otra app lo modifica.
+
+---
+
+## [x] Fase 7 — Terminal Propia en Rust
+
+**Objetivo:** Tener una terminal que abra al instante, sin instalar ni configurar nada, y mantener Termux para quien necesite paquetes.
+
+### Entregables Implementados
+- **Terminal integrada (`sh #n`):** la shell de Android corre como proceso de la app. El panel la abre solo; Termux pasa a ser opcional, con el botón **Usar Termux**.
+- **Emulador en Rust (`core-terminal`):** sustituye al de Kotlin, también para las pestañas de Termux. A la JVM solo cruzan las líneas que cambian.
+- **PTY compartido (`core-pty`):** el mismo código abre shells en la app y en `valcode-agent`.
+- **Convivencia:** conectar, perder o apagar Termux no cierra las terminales de la app ni les quita el foco.
+- **Teclado físico:** al tocar la terminal se puede escribir directamente en ella, no solo en el campo inferior.
+
+### Criterio de Verificación
+- Emulador Android 15 x86_64 con APK de release, volcando 8 MB de texto con colores en una pestaña de Termux (4 repeticiones): la app usa ~335 ms de CPU, frente a ~1.760 ms de la versión anterior, y termina con 95 MB de PSS frente a 133 MB. Parte de la mejora viene de refrescar menos durante el volcado.
+- La salida línea a línea cuesta lo mismo que antes: ahí domina el dibujo, no el emulador.
+- Falta medirlo en un dispositivo físico.
+
+### Pendiente conocido
+- La terminal integrada solo tiene los comandos de Android: ni `git`, ni Python, ni gestor de paquetes. Incluir `git` en el APK es el siguiente candidato.
+- Si Android cierra la app, las terminales abiertas se pierden: la sesión recupera el proyecto y los archivos, no las shells.

@@ -15,8 +15,11 @@ core-languages = { path = "../core-languages" }
 core-lsp = { path = "../core-lsp" }
 core-plugins = { path = "../core-plugins" }
 core-protocol = { path = "../core-protocol" }
+core-pty = { path = "../core-pty" }
 core-syntax = { path = "../core-syntax" }
+core-terminal = { path = "../core-terminal" }
 ignore.workspace = true
+libc.workspace = true
 nucleo-matcher.workspace = true
 ropey.workspace = true
 thiserror.workspace = true

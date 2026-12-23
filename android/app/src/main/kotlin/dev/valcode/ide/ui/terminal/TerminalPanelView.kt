@@ -74,10 +74,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.valcode.ide.bridge.CoreAgentStatus
-import dev.valcode.ide.termux.AnsiTerminalBuffer
-import dev.valcode.ide.termux.TerminalLineSnapshot
-import dev.valcode.ide.termux.TerminalSnapshot
-import dev.valcode.ide.termux.TerminalSpan
+import dev.valcode.ide.bridge.CoreTerminalLine
+import dev.valcode.ide.bridge.CoreTerminalSpan
 import dev.valcode.ide.termux.TermuxEnvironmentCheck
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
@@ -91,7 +89,6 @@ fun TerminalPanelView(
     agentStatus: CoreAgentStatus,
     termuxEnv: TermuxEnvironmentCheck,
     ptyChannelId: Int?,
-    ptyExitCode: Int?,
     terminalTabs: List<TerminalTabState>,
     snapshot: TerminalSnapshot,
     isConnecting: Boolean,
@@ -106,6 +103,9 @@ fun TerminalPanelView(
     onProbeTools: () -> Unit,
     onSelectTerminalTab: (Int) -> Unit,
     onNewTerminalTab: () -> Unit,
+    onNewLocalTerminalTab: () -> Unit,
+    showTermuxSetup: Boolean,
+    onShowTermuxSetup: (Boolean) -> Unit,
     onCloseTerminalTab: (Int) -> Unit,
     onClearBuffer: () -> Unit,
     onSendPtyBytes: (ByteArray) -> Unit,
@@ -119,10 +119,11 @@ fun TerminalPanelView(
 ) {
     CompositionLocalProvider(LocalTouchChips provides touch) {
         TerminalPanelContent(
-            agentStatus, termuxEnv, ptyChannelId, ptyExitCode, terminalTabs, snapshot, isConnecting,
+            agentStatus, termuxEnv, ptyChannelId, terminalTabs, snapshot, isConnecting,
             setupCommand, errorMessage, onConnectTermux, onDisconnectTermux, onRequestPermission,
             onCopySetupCommand, onOpenTermuxApp, onOpenBatterySettings, onProbeTools,
-            onSelectTerminalTab, onNewTerminalTab, onCloseTerminalTab, onClearBuffer,
+            onSelectTerminalTab, onNewTerminalTab, onNewLocalTerminalTab, showTermuxSetup, onShowTermuxSetup,
+            onCloseTerminalTab, onClearBuffer,
             onSendPtyBytes, onSendInterrupt, onResizePty, onTerminalFocusChanged, onCopyOutput,
             onPasteClipboard, touch, modifier,
         )
@@ -137,7 +138,6 @@ private fun TerminalPanelContent(
     agentStatus: CoreAgentStatus,
     termuxEnv: TermuxEnvironmentCheck,
     ptyChannelId: Int?,
-    ptyExitCode: Int?,
     terminalTabs: List<TerminalTabState>,
     snapshot: TerminalSnapshot,
     isConnecting: Boolean,
@@ -152,6 +152,9 @@ private fun TerminalPanelContent(
     onProbeTools: () -> Unit,
     onSelectTerminalTab: (Int) -> Unit,
     onNewTerminalTab: () -> Unit,
+    onNewLocalTerminalTab: () -> Unit,
+    showTermuxSetup: Boolean,
+    onShowTermuxSetup: (Boolean) -> Unit,
     onCloseTerminalTab: (Int) -> Unit,
     onClearBuffer: () -> Unit,
     onSendPtyBytes: (ByteArray) -> Unit,
@@ -165,7 +168,7 @@ private fun TerminalPanelContent(
 ) {
     val colors = ValCodeTheme.colors
 
-    if (!agentStatus.connected) {
+    if (showTermuxSetup && !agentStatus.connected) {
         TermuxSetupWizardCard(
             termuxEnv = termuxEnv,
             isConnecting = isConnecting,
@@ -176,6 +179,7 @@ private fun TerminalPanelContent(
             onCopySetupCommand = onCopySetupCommand,
             onOpenTermuxApp = onOpenTermuxApp,
             onOpenBatterySettings = onOpenBatterySettings,
+            onBack = { onShowTermuxSetup(false) },
             modifier = modifier,
         )
         return
@@ -247,16 +251,14 @@ private fun TerminalPanelContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             CodiconGlyph(Codicons.TERMINAL, tint = colors.statusBarRemoteBg, size = 13.sp)
-            Text(
-                text = if (isConnecting) {
-                    "Reconectando con Termux…"
-                } else {
-                    "PID ${agentStatus.pid} · ${agentStatus.lastRttMs}ms"
-                },
-                color = if (isConnecting) colors.statusBarRemoteBg else colors.sideBarFg,
-                fontSize = 10.sp,
-                maxLines = 1,
-            )
+            if (isConnecting || agentStatus.connected) {
+                Text(
+                    text = if (isConnecting) "Conectando con Termux…" else "Termux · ${agentStatus.lastRttMs} ms",
+                    color = if (isConnecting) colors.statusBarRemoteBg else colors.sideBarFg,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                )
+            }
             Row(
                 // Con el dedo se desplaza la barra entera: en un teléfono no caben las dos partes.
                 modifier = if (touch) {
@@ -304,19 +306,18 @@ private fun TerminalPanelContent(
                     }
                 }
                 TerminalChipButton("+", colors.tabActiveBorderTop, colors.panelBorder, onNewTerminalTab)
-                if (ptyExitCode != null || ptyChannelId == null) {
-                    TerminalChipButton(
-                        label = if (ptyExitCode != null) "Shell ($ptyExitCode) · Nueva" else "Nueva shell",
-                        fg = colors.buttonFg,
-                        bg = colors.buttonBg,
-                        onClick = onNewTerminalTab,
-                    )
+                if (agentStatus.connected) {
+                    TerminalChipButton("+ sh", colors.sideBarFg, colors.panelBorder, onNewLocalTerminalTab)
                 }
             }
             TerminalChipButton("Ctrl+C", colors.sideBarFg, colors.panelBorder, onSendInterrupt)
-            TerminalChipButton("Tools", colors.sideBarFg, colors.panelBorder, onProbeTools)
-            TerminalChipButton("Clear", colors.sideBarFg, colors.panelBorder, onClearBuffer)
-            TerminalChipButton("Desconectar", colors.sideBarFg, colors.panelBorder, onDisconnectTermux)
+            TerminalChipButton("Limpiar", colors.sideBarFg, colors.panelBorder, onClearBuffer)
+            if (agentStatus.connected) {
+                TerminalChipButton("Tools", colors.sideBarFg, colors.panelBorder, onProbeTools)
+                TerminalChipButton("Desconectar", colors.sideBarFg, colors.panelBorder, onDisconnectTermux)
+            } else if (!isConnecting) {
+                TerminalChipButton("Usar Termux", colors.sideBarFg, colors.panelBorder) { onShowTermuxSetup(true) }
+            }
         }
 
         // Viewport VT100/ANSI enfocado para teclado físico.
@@ -332,6 +333,28 @@ private fun TerminalPanelContent(
                 .onFocusChanged { focusState ->
                     viewportFocused = focusState.hasFocus
                     onTerminalFocusChanged(viewportFocused || inputFocused)
+                }
+                // Antes de `focusable`: más adentro no recibe las teclas del nodo con foco.
+                .onPreviewKeyEvent { keyEvent ->
+                    // En modo táctil las teclas las atiende TerminalImeView.
+                    if (keyEvent.type != KeyEventType.KeyDown || inputFocused) return@onPreviewKeyEvent false
+                    when (
+                        val action = mapTerminalKeyEvent(
+                            event = keyEvent,
+                            onCopy = { onCopyOutput?.invoke(snapshotPlainText(snapshot)) },
+                            onPaste = { onPasteClipboard?.invoke() },
+                            applicationCursorKeys = snapshot.applicationCursorKeys,
+                            bracketedPaste = snapshot.bracketedPaste,
+                        )
+                    ) {
+                        TerminalKeyAction.Pass -> false
+                        TerminalKeyAction.Consumed -> true
+                        is TerminalKeyAction.SendBytes -> {
+                            stickToBottom = true
+                            onSendPtyBytes(action.bytes)
+                            true
+                        }
+                    }
                 }
                 .focusable(enabled = !touch)
                 .clickable(
@@ -351,26 +374,6 @@ private fun TerminalPanelContent(
                     val newCols = ((size.width - horizPad) / cellW).coerceIn(20, 300)
                     val newRows = ((size.height - vertPad) / lineH).coerceIn(4, 120)
                     onResizePty(newCols, newRows)
-                }
-                .onPreviewKeyEvent { keyEvent ->
-                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (
-                        val action = mapTerminalKeyEvent(
-                            event = keyEvent,
-                            onCopy = { onCopyOutput?.invoke(snapshotPlainText(snapshot)) },
-                            onPaste = { onPasteClipboard?.invoke() },
-                            applicationCursorKeys = snapshot.applicationCursorKeys,
-                            bracketedPaste = snapshot.bracketedPaste,
-                        )
-                    ) {
-                        TerminalKeyAction.Pass -> false
-                        TerminalKeyAction.Consumed -> true
-                        is TerminalKeyAction.SendBytes -> {
-                            stickToBottom = true
-                            onSendPtyBytes(action.bytes)
-                            true
-                        }
-                    }
                 }
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
@@ -424,8 +427,8 @@ private fun TerminalPanelContent(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(snapshot.lines, key = { it.rowIndex }) { line ->
-                    val showCursor = snapshot.cursorVisible && line.rowIndex == snapshot.cursorRow
+                items(snapshot.lines, key = { it.index }) { line ->
+                    val showCursor = snapshot.cursorVisible && line.index == snapshot.cursorIndex
                     val annotated = remember(
                         line,
                         showCursor,
@@ -623,6 +626,7 @@ private fun TermuxSetupWizardCard(
     onCopySetupCommand: () -> Unit,
     onOpenTermuxApp: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = ValCodeTheme.colors
@@ -637,12 +641,20 @@ private fun TermuxSetupWizardCard(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CodiconGlyph(Codicons.REMOTE, tint = colors.statusBarRemoteBg, size = 16.sp)
             Text(
-                text = "Conectar la terminal con Termux",
+                text = "Usar también Termux",
                 color = colors.editorFg,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
             )
+            TerminalChipButton("Volver a la terminal", colors.sideBarFg, colors.panelBorder, onBack)
         }
+        Text(
+            text = "La terminal integrada trae los comandos de Android. Termux añade git, Python, Node, " +
+                "compiladores y servidores de lenguaje.",
+            color = colors.sideBarFg,
+            fontSize = 12.sp,
+        )
 
         if (!errorMessage.isNullOrBlank()) {
             Box(
@@ -763,7 +775,7 @@ private fun snapshotPlainText(snapshot: TerminalSnapshot): String {
 }
 
 private fun buildTerminalLineAnnotatedString(
-    line: TerminalLineSnapshot,
+    line: CoreTerminalLine,
     cursorCol: Int,
     showCursorOnLine: Boolean,
     colors: ValCodeThemeTokens,
@@ -775,21 +787,21 @@ private fun buildTerminalLineAnnotatedString(
 
     fun resolveFg(argb: Int, dim: Boolean): Color {
         val base = when (argb) {
-            AnsiTerminalBuffer.DEFAULT_FG -> defaultFg
-            AnsiTerminalBuffer.DEFAULT_BG -> colors.panelBg
+            TerminalColors.DEFAULT_FG -> defaultFg
+            TerminalColors.DEFAULT_BG -> colors.panelBg
             else -> Color(argb)
         }
         return if (dim) base.copy(alpha = 0.65f) else base
     }
 
     fun resolveBg(argb: Int): Color = when (argb) {
-        AnsiTerminalBuffer.DEFAULT_BG -> Color.Unspecified
-        AnsiTerminalBuffer.DEFAULT_FG -> defaultFg
+        TerminalColors.DEFAULT_BG -> Color.Unspecified
+        TerminalColors.DEFAULT_FG -> defaultFg
         else -> Color(argb)
     }
 
     fun appendStyledSegment(
-        span: TerminalSpan,
+        span: CoreTerminalSpan,
         text: String,
         isCursorCell: Boolean,
         letterSpacing: TextUnit = TextUnit.Unspecified,

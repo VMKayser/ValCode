@@ -11,7 +11,7 @@ flowchart TB
     subgraph AndroidApp["App Android (Kotlin + Jetpack Compose, targetSdk 35)"]
         Workbench["Workbench UI (TitleBar, ActivityBar, Sidebar, Tabs, Split View, Panel, StatusBar)"]
         Surface["EditorSurfaceView (Canvas 144Hz, InputConnection, EditorInputStrategy)"]
-        TerminalUI["Integrated Terminal Panel (Emulador VT100/ANSI Multi-Tab)"]
+        TerminalUI["Panel Terminal multi-pestaña (solo dibuja)"]
         Adapter["Kotlin RustBridge Adapter (ViewModels, StateFlows, ValCodeThemeTokens)"]
         Launcher["TermuxLauncher (Intent com.termux.RUN_COMMAND + Setup Wizard)"]
     end
@@ -24,6 +24,8 @@ flowchart TB
         LSP["core-lsp (Cliente LSP + DAP async en Tokio)"]
         Search["core-search (grep-searcher, ignore, nucleo fuzzy)"]
         Git["core-git (gitoxide / gix)"]
+        Term["core-terminal (Emulador VT100/ANSI, historial)"]
+        LocalPTY["core-pty (Shell de Android, sin Termux)"]
         RPCClient["core-protocol (Multiplexor TCP 127.0.0.1 + Auth Token 256-bit)"]
     end
 
@@ -44,6 +46,9 @@ flowchart TB
     FFI --> LSP
     FFI --> Search
     FFI --> Git
+    FFI --> Term
+    Term --> LocalPTY
+    Term --> RPCClient
     LSP --> RPCClient
     Workbench --> Launcher
     Launcher -. "Arranque inicial en background" .-> Agent
@@ -98,6 +103,8 @@ ValCode/
 │       ├── core-search/               # grep-searcher + ignore + nucleo fuzzy matcher
 │       ├── core-git/                  # Diff en gutter + status/stage/commit con gix
 │       ├── core-lsp/                  # Cliente LSP + Semantic Tokens + DAP async (Tokio)
+│       ├── core-terminal/             # Emulador VT100/ANSI: celdas, historial y cambios por línea
+│       ├── core-pty/                  # openpty + fork/exec, compartido por la app y valcode-agent
 │       ├── core-protocol/             # Framing binario multiplexado + Token Auth 256-bit
 │       ├── uniffi-bridge/             # cdylib exportando ViewportFrame y API por lotes a Kotlin
 │       └── termux-agent/              # Binario ejecutable nativo ARM64 (valcode-agent)
@@ -133,11 +140,11 @@ Debido a que la prioridad es el **máximo rendimiento** y la **distribución ope
 | **Rendimiento de CPU puro** | ~90% del nativo | **100% nativo ARM64** |
 | **I/O, Git, `cargo`, `npm`, `pip` y LSP** | **2x a 10x más lento** (penalización severa en `stat`/`openat` sobre miles de archivos) | **100% nativo** sobre UFS 4.0 |
 | **Tamaño del APK** | 50–250+ MB | **~18–28 MB** |
-| **Uso sin Termux** | N/A | **Degradación elegante:** edición, Tree-sitter, TextMate, temas `.vsix` y búsqueda local funcionan 100% offline sin Termux |
+| **Uso sin Termux** | N/A | **Degradación elegante:** edición, Tree-sitter, TextMate, temas `.vsix` y búsqueda local y una terminal con los comandos de Android funcionan 100% offline sin Termux |
 
 Toda la interacción con el entorno de ejecución pasa por el trait `RuntimeBackend` en Rust:
 - **`TermuxAgentBackend`** (principal): puente autenticado hacia `valcode-agent`.
-- **`LocalAndroidBackend`** (siempre disponible): edición, resaltado, búsqueda y git en almacenamiento local sin terminal externa.
+- **`LocalAndroidBackend`** (siempre disponible): edición, resaltado, búsqueda y git en almacenamiento local, más la terminal integrada (§6.3).
 - **Extensible a futuro:** `SshRemoteBackend` (programar conectado a un servidor/PC remoto) o `StandaloneTargetSdk28Backend` (sabiendo que Android 15/16 permite instalar `targetSdk >= 24`) sin cambiar una sola línea de UI o del editor.
 
 ---
@@ -186,6 +193,21 @@ Android cierra procesos en segundo plano sin avisar. Cada 2 s, si algo cambió, 
 - Al volver a abrir, todo reaparece como estaba. Lo que vive en Termux se reabre al reconectar el agente.
 - Si otra app cambió el archivo entretanto, la copia vuelve como documento sin ruta, para no pisar esos cambios.
 
+### 6.3 Terminal
+
+Hay dos clases de pestaña y comparten emulador, teclado y panel:
+
+| Pestaña | Dónde corre la shell | Qué trae |
+| :--- | :--- | :--- |
+| `sh #n` | Proceso hijo de la propia app (`core-pty`) | `/system/bin/sh` y los comandos de Android (toybox). Abre sin instalar nada |
+| `bash #n` | Termux, a través de `valcode-agent` | Paquetes: `git`, Python, Node, compiladores, servidores LSP |
+
+- **El emulador vive en Rust (`core-terminal`).** Kotlin guarda un espejo (`TerminalMirror`) y pide con `terminal_frame(canal, revisión)` solo las líneas que cambiaron. Nada consulta en bucle: el lector duerme hasta que `OutputSignal` avisa (`R-04`).
+- **La salida de `sh` no pasa por la JVM.** Una tarea de Tokio la lee y la procesa; la interfaz recoge el resultado una vez por fotograma, o diez veces por segundo si pasan más líneas de las que se pueden leer.
+- **Las `sh` no dependen de Termux.** Conectar, perder o apagar el agente no las cierra ni les quita el foco.
+- **Fin de una `sh`:** al cerrar la pestaña recibe `SIGHUP` y, si a los 2 s sigue viva, `SIGKILL`. Si Android cierra la app, se van con ella.
+- **`$HOME` propio:** `files/home`, con un `.mkshrc` que se crea la primera vez y que el usuario puede editar.
+
 ---
 
 ## 7. Almacenamiento en Android y Cumplimiento `W^X`
@@ -196,6 +218,7 @@ Android cierra procesos en segundo plano sin avisar. Cada 2 s, si algo cambió, 
      - Nivel 1 (`Tree-sitter`): enlazado estáticamente dentro de `libvalcode_core.so`.
      - Nivel 2 (`syntect` + `regex-fancy`): archivos de datos `.tmLanguage.json` / `.sublime-syntax` en Rust puro.
      - Nivel 3 (LSP/compiladores): ejecutados nativamente dentro del contexto permitido de Termux vía `valcode-agent`.
+     - La terminal integrada ejecuta `/system/bin/sh`, que ya viene en Android. Un programa copiado en `files/home` no se puede ejecutar; un script sí, con `sh script.sh`.
 2. **Acceso Rápido al Sistema de Archivos (Evitando cuellos de SAF):**
    - **Proyectos en Termux (`$HOME`):** Leídos, buscados y observados directamente por `valcode-agent` sobre POSIX nativo (velocidad UFS 4.0 real, sin copias ni SAF).
    - **Proyectos en almacenamiento compartido (`/sdcard/...`):** Al distribuirse en GitHub / F-Droid, ValCode solicita `MANAGE_EXTERNAL_STORAGE` para acceso POSIX directo desde Rust, manteniendo SAF como respaldo opcional si el usuario prefiere no otorgar dicho permiso.

@@ -19,9 +19,10 @@ import dev.valcode.ide.bridge.CoreLspDiagnostic
 import dev.valcode.ide.bridge.CoreLspHover
 import dev.valcode.ide.bridge.CoreLspLocation
 import dev.valcode.ide.bridge.CoreLspServerStatus
-import dev.valcode.ide.bridge.CorePtyOutputChunk
 import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
+import dev.valcode.ide.bridge.CoreTerminalFrame
+import dev.valcode.ide.bridge.CoreTerminalStatus
 import dev.valcode.ide.bridge.CoreTermuxToolCheck
 import dev.valcode.ide.bridge.CoreTextAroundCursor
 import dev.valcode.ide.bridge.CoreTheme
@@ -35,15 +36,16 @@ import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.CoreWorkspaceSearchHit
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.marketplace.MarketplaceExtension
-import dev.valcode.ide.termux.AnsiTerminalBuffer
 import dev.valcode.ide.theme.ValCodeThemeTokens
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
+import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
 import dev.valcode.ide.ui.workbench.ExtensionsSubTab
 import dev.valcode.ide.ui.workbench.TopMenuCategory
 import dev.valcode.ide.ui.workbench.WorkbenchController
+import dev.valcode.ide.ui.workbench.WorkbenchUiState
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -256,10 +258,16 @@ class WorkbenchStateTest {
 
         override fun ptyWrite(channelId: Int, data: ByteArray) {}
         override fun ptyResize(channelId: Int, cols: Int, rows: Int) {}
-        override fun ptySignal(channelId: Int, signal: Int) {}
-        override fun ptyPollOutput(channelId: Int): CorePtyOutputChunk =
-            CorePtyOutputChunk(ByteArray(0), closed = false, exitCode = null)
         override fun ptyClose(channelId: Int) {}
+
+        override fun terminalOpenLocal(home: String, tmpDir: String, cwd: String?, cols: Int, rows: Int): CorePtySession =
+            CorePtySession(0x70000000, 4321, cwd ?: home)
+
+        override fun terminalPoll(channelId: Int) = CoreTerminalStatus(revision = 0, closed = false, exitCode = null)
+        override fun terminalFrame(channelId: Int, seenRevision: Long): CoreTerminalFrame =
+            throw UnsupportedOperationException()
+        override fun terminalPrint(channelId: Int, text: String) {}
+        override fun terminalClear(channelId: Int) {}
 
         override fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta {
             val cur = docs[docId]!!
@@ -471,7 +479,7 @@ class WorkbenchStateTest {
         assertEquals(2, addedTab.terminalTabs.size)
         assertEquals(2, addedTab.ptyChannelId)
 
-        val selectedFirst = controller.selectTerminalTab(addedTab, 1, AnsiTerminalBuffer().snapshot())
+        val selectedFirst = controller.selectTerminalTab(addedTab, 1, TerminalSnapshot.EMPTY)
         assertEquals(1, selectedFirst.ptyChannelId)
 
         val exited = controller.markTerminalTabExited(selectedFirst, 1, 0)
@@ -721,5 +729,72 @@ class WorkbenchStateTest {
         assertEquals(123456, relaunched.ptyChannelId)
         assertTrue(relaunched.agentStatus.connected)
         assertFalse(relaunched.isConnectingAgent)
+    }
+
+    @Test
+    fun built_in_terminals_survive_every_termux_connection_change() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val status = fake.termuxConnectAgent(49100, "a".repeat(64))
+        fun labels(st: WorkbenchUiState) = st.terminalTabs.map { it.label to it.exitCode }
+
+        var st = controller.addTerminalTab(controller.initialState("/ws", null), 100, isLocal = true)
+        assertFalse(st.agentStatus.connected)
+        assertEquals(100, st.ptyChannelId)
+
+        st = controller.onAgentConnected(st, status, ptyChannelId = 1)
+        assertEquals(listOf("sh #1" to null, "bash #1" to null), labels(st))
+        assertEquals(1, st.ptyChannelId)
+
+        st = controller.onAgentRelaunched(st, status, newChannelId = 2)
+        assertEquals(listOf("sh #1" to null, "bash #1" to -1, "bash #2" to null), labels(st))
+
+        st = controller.onAgentDisconnected(st, reason = "Apagado", errorReason = null)
+        assertEquals(listOf("sh #1" to null), labels(st))
+        assertEquals(100, st.ptyChannelId)
+        assertNull(st.ptyExitCode)
+        assertFalse(st.showTermuxSetup)
+    }
+
+    @Test
+    fun losing_termux_does_not_move_someone_typing_in_a_built_in_terminal() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val status = fake.termuxConnectAgent(49100, "a".repeat(64))
+        var st = controller.addTerminalTab(controller.initialState("/ws", null), 100, isLocal = true)
+        st = controller.onAgentConnected(st, status, ptyChannelId = 1)
+        st = controller.selectTerminalTab(st, 100, TerminalSnapshot.EMPTY)
+
+        assertEquals(100, controller.onAgentRelaunched(st, status, newChannelId = 2).ptyChannelId)
+
+        val lost = controller.onAgentDisconnected(st, reason = "Termux cerrado", errorReason = "Termux cerrado")
+        assertEquals(100, lost.ptyChannelId)
+        assertFalse("los pasos de Termux no tapan la terminal en uso", lost.showTermuxSetup)
+        assertEquals("Termux cerrado", lost.statusMessage)
+    }
+
+    @Test
+    fun terminal_names_are_not_reused_while_a_later_one_is_open() {
+        val controller = WorkbenchController(FakeCoreClient())
+        var st = controller.addTerminalTab(controller.initialState("/ws", null), 100, isLocal = true)
+        st = controller.addTerminalTab(st, 101, isLocal = true)
+        st = controller.addTerminalTab(controller.removeTerminalTab(st, 100), 102, isLocal = true)
+        assertEquals(listOf("sh #2", "sh #3"), st.terminalTabs.map { it.label })
+    }
+
+    @Test
+    fun termux_steps_appear_when_the_connection_fails_and_leave_once_it_works() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val s0 = controller.addTerminalTab(controller.initialState("/ws", null), 100, isLocal = true)
+        assertFalse(s0.showTermuxSetup)
+
+        val failed = controller.setConnectingAgent(s0, connecting = false, statusMessage = null, errorMessage = "Sin permiso")
+        assertTrue(failed.showTermuxSetup)
+        assertEquals(1, failed.terminalTabs.size)
+        assertFalse(controller.setTermuxSetupVisible(failed, visible = false).showTermuxSetup)
+
+        val connected = controller.onAgentConnected(failed, fake.termuxConnectAgent(1, "a".repeat(64)), ptyChannelId = 1)
+        assertFalse(connected.showTermuxSetup)
     }
 }
