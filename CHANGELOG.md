@@ -13,10 +13,21 @@
 - **Corrección rápida** (`Ctrl+.`): una bombilla avisa de que el error de la línea tiene arreglo, como añadir un `import` que falta.
 - **Parámetros de la función** mientras se escribe la llamada.
 - **Dar formato al guardar,** con el ajuste `editor.formatOnSave`.
+- **Vista previa de Markdown** (`Ctrl+Mayús+V`, o `Ctrl+K V` para verla al lado): se actualiza mientras escribes y sigue al texto al desplazarlo. Con las imágenes del proyecto, y los enlaces llevan a los títulos y a otros archivos.
+- **Ajustes por lenguaje,** como `"[python]": { "editor.tabSize": 4 }`. Go, Makefile, Markdown y YAML traen los de VS Code.
+- **Ocultar archivos** del explorador y de las búsquedas con `files.exclude` y `search.exclude`, también desde la configuración.
+- **Los proyectos de Termux tienen su propio `.vscode/settings.json`,** que se lee y se edita como los demás.
+- Al volver a ValCode, cada pestaña sigue con su cursor, su desplazamiento y su ajuste de línea.
+- El código de la ficha de las extensiones y de la ayuda de las sugerencias tiene sus colores.
+
+### Cambia
+
+- `Alt+Z` ajusta las líneas solo del archivo que se ve, como en VS Code. Para todos, el ajuste es `editor.wordWrap`.
 
 ### Arreglado
 
 - Descartar cambios pide siempre confirmación, y avisa si va a borrar un archivo nuevo.
+- Si `settings.json` cambia desde otro programa, ValCode lo aplica sin reabrir el proyecto.
 - Instalar un servidor de lenguaje sin una terminal de Termux abierta ya ejecuta la orden; antes solo abría la terminal.
 
 ## 0.5.0 — 2026-12-23

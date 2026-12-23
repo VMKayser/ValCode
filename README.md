@@ -30,7 +30,8 @@ Todas las versiones van firmadas con el mismo certificado, cuya huella SHA-256 e
 | Depuración | Puntos de interrupción, variables, pila de llamadas y consola mediante DAP |
 | Git | Preparar, confirmar, subir, bajar y clonar, con ramas, marcas en el margen y comparación de versiones lado a lado |
 | Extensiones | Temas, iconos, gramáticas y snippets de Open VSX o de un `.vsix`, sin ejecutar su JavaScript. Plugins WebAssembly aislados |
-| Configuración | Pestaña con buscador que respeta tu `settings.json`, comentarios incluidos |
+| Markdown | Vista previa al lado del texto, que se actualiza mientras se escribe |
+| Configuración | Pestaña con buscador que respeta tu `settings.json`, comentarios incluidos. Ajustes por proyecto y por lenguaje |
 
 La edición, las sugerencias, los snippets y la terminal de Android funcionan sin conexión y sin instalar nada más. El LSP, la depuración y los compiladores necesitan Termux y las herramientas de cada lenguaje.
 
@@ -43,7 +44,7 @@ rust/crates/
   core-buffer          Texto, cursores, historial y conversión entre UTF-8 y UTF-16
   core-syntax          Tree-sitter, TextMate, temas, ajustes y carga de paquetes .vsix
   core-languages       Definición de lenguajes
-  core-markdown        README de las extensiones
+  core-markdown        Vista previa de Markdown y README de las extensiones
   core-terminal        Emulador de terminal
   core-pty             Procesos y terminales del sistema
   core-lsp, core-dap   Clientes de LSP y de depuración
