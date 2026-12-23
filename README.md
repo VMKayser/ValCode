@@ -15,6 +15,8 @@ Versión 0.4.0, en desarrollo. Las fases 0 a 10 de la [hoja de ruta](docs/ROADMA
 
 Descarga el APK desde [la última versión](https://github.com/VMKayser/ValCode/releases/latest). Casi todos los teléfonos y tablets usan `ValCode-arm64-release.apk`; si no sabes cuál es el tuyo, `ValCode-universal-release.apk` vale para todos. Requiere Android 9 o posterior.
 
+Todas las versiones van firmadas con el mismo certificado, cuya huella SHA-256 es `FD:5F:74:29:3E:30:E9:EA:A0:8A:70:79:5F:E3:B6:C0:9A:D7:92:4E:2C:B4:5C:2F:38:EA:50:D2:6D:D3:45:AF`.
+
 ## Qué hace
 
 | Área | Qué hay |
