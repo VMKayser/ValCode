@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -362,24 +363,25 @@ private fun ChangeRow(change: CoreGitFileChange, isStaged: Boolean, touch: Boole
     ) {
         FileIcon(name)
         Spacer(Modifier.width(6.dp))
-        Text(
-            text = name,
-            color = mark.color(colors),
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textDecoration = if (isDeleted) TextDecoration.LineThrough else null,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = change.relPath.substringBeforeLast('/', ""),
-            color = colors.tabInactiveFg,
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(0.6f),
-        )
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = name,
+                color = mark.color(colors),
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textDecoration = if (isDeleted) TextDecoration.LineThrough else null,
+            )
+            // Lo que sobre: lo que se busca es el nombre.
+            Text(
+                text = change.relPath.substringBeforeLast('/', ""),
+                color = colors.tabInactiveFg,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 6.dp),
+            )
+        }
         // Con el ratón salen al pasar por la fila; con el dedo no hay otra forma de verlos.
         if (isHovered || touch) {
             if (isHovered && !isDeleted) {
@@ -390,7 +392,7 @@ private fun ChangeRow(change: CoreGitFileChange, isStaged: Boolean, touch: Boole
             }
             IconAction(if (isStaged) Codicons.REMOVE else Codicons.ADD, toggleLabel, buttonSize, onClick = toggle)
         }
-        Text(mark.letter, color = mark.color(colors), fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 6.dp))
+        Text(mark.letter, color = mark.color(colors), fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, modifier = Modifier.padding(start = 4.dp).width(14.dp))
         menuAt?.let { at ->
             val entries = listOfNotNull(
                 TopMenuEntry.Action("Abrir cambios") { git.open(change, isStaged) }.takeUnless { change.isNew },

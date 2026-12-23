@@ -424,17 +424,26 @@ impl ValCodeEngine {
         let new_name = name(&change.rel_path);
         let old_path = change.original_path.as_deref().unwrap_or(&change.rel_path);
         let old_name = name(old_path);
-        let is_conflict = change.status_code == "U";
         let (left, right) = if is_staged {
             (
                 Version { title: format!("{old_name} (último commit)"), text: self.git_blob(root, &format!("HEAD:{old_path}"))? },
                 Version { title: format!("{new_name} (preparado)"), text: self.git_blob(root, &format!(":0:{}", change.rel_path))? },
             )
         } else {
-            let (stage, label) = if is_conflict { (2, "tu versión") } else { (0, "antes") };
-            let now = if change.status_code == "D" { String::new() } else { self.current_text(&change.full_path)? };
+            // `change` es de cuando se abrió: desde entonces pudo aparecer un conflicto, volver el archivo…
+            let (label, before) = match self.git_object(root, &format!(":0:{old_path}"))? {
+                Some(before) => ("antes", before),
+                None => match self.git_object(root, &format!(":2:{old_path}"))? {
+                    Some(mine) => ("tu versión", mine),
+                    None => ("antes", String::new()),
+                },
+            };
+            let now = match self.current_text(&change.full_path) {
+                Err(_) if change.status_code == "D" => String::new(),
+                now => now?,
+            };
             (
-                Version { title: format!("{old_name} ({label})"), text: self.git_blob(root, &format!(":{stage}:{old_path}"))? },
+                Version { title: format!("{old_name} ({label})"), text: before },
                 Version { title: format!("{new_name} (ahora)"), text: now },
             )
         };
@@ -447,14 +456,18 @@ impl ValCodeEngine {
 
     /// Lo que Git guarda en `object`; vacío si no lo tiene, como en un archivo nuevo.
     fn git_blob(&self, root: &str, object: &str) -> Result<String, ValCodeError> {
+        self.git_object(root, object).map(Option::unwrap_or_default)
+    }
+
+    fn git_object(&self, root: &str, object: &str) -> Result<Option<String>, ValCodeError> {
         let out = self.run_git(root, &["cat-file", "blob", object], 20_000)?;
         if out.exit_code != 0 {
-            return Ok(String::new());
+            return Ok(None);
         }
         if out.stdout.len() >= MAX_BLOB_BYTES {
             return Err(compare_error("El archivo es demasiado grande para compararlo"));
         }
-        String::from_utf8(out.stdout).map_err(|_| compare_error("No es un archivo de texto: no se puede comparar"))
+        String::from_utf8(out.stdout).map(Some).map_err(|_| compare_error("No es un archivo de texto: no se puede comparar"))
     }
 
     /// Lo que se ve de un archivo: si está abierto, con lo que aún no se guardó.

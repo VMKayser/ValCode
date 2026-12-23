@@ -152,15 +152,15 @@ class SourceControlTest {
         val pages = state.focusedPane().tabs.map { it.page }
         assertEquals(
             listOf(
-                EditorPage.Comparison("a.rs", CoreCompareSource.Unstaged(edited)),
-                EditorPage.Comparison("a.rs", CoreCompareSource.Staged(edited)),
+                EditorPage.Comparison("a.rs", CoreCompareSource.Unstaged(edited), "/ws"),
+                EditorPage.Comparison("a.rs", CoreCompareSource.Staged(edited), "/ws"),
             ),
             pages,
         )
         control.openChanges("/ws/otro.rs")
         assertEquals(2, state.focusedPane().tabs.size)
 
-        val disk = controller.openPage(state, EditorPage.Comparison("n.txt", CoreCompareSource.Disk(7)))
+        val disk = controller.openPage(state, EditorPage.Comparison("n.txt", CoreCompareSource.Disk(7), "/ws"))
         assertEquals(2, controller.closeComparisonsWithDisk(disk, 7).focusedPane().tabs.size)
     }
 

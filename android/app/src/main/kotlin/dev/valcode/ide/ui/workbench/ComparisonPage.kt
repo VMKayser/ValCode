@@ -84,7 +84,7 @@ internal fun ComparisonPage(
     val context = LocalContext.current
     val rows = remember(page) { ComparisonRows(core, worker, ContextCompat.getMainExecutor(context)) }
     DisposableEffect(rows) { onDispose { rows.close() } }
-    LaunchedEffect(rows, state.gitRevision) { rows.load(state.workspaceRoot, page.source) }
+    LaunchedEffect(rows, state.gitRevision) { rows.load(page.root, page.source) }
 
     var prefersSplit by rememberSaveable { mutableStateOf(true) }
     val list = rememberLazyListState()

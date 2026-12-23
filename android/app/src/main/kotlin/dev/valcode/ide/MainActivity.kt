@@ -546,7 +546,7 @@ class MainActivity : ComponentActivity() {
                     sourceControl = sourceControlActions,
                     comparisons = comparisonActions,
                     onCompareWithDisk = { docId, title ->
-                        uiState = uiState?.let { controller.openPage(it, EditorPage.Comparison(title, CoreCompareSource.Disk(docId))) }
+                        uiState = uiState?.let { controller.openPage(it, EditorPage.Comparison(title, CoreCompareSource.Disk(docId), it.workspaceRoot)) }
                     },
                     onOpenLanguagePicker = {
                         uiState?.let { uiState = controller.setOverlay(it, WorkbenchOverlay.LanguagePicker("")) }

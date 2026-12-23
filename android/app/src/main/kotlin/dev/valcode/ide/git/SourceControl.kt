@@ -265,9 +265,10 @@ class SourceControl(
     /** Lo que hace VS Code al elegir un cambio: comparar o, si el archivo es nuevo, abrirlo. */
     fun open(change: CoreGitFileChange, isStaged: Boolean) {
         val state = host.state ?: return
-        if (change.isNew) return host.openFile(change.fullPath)
+        // Un conflicto se resuelve editando el archivo.
+        if (change.isNew || change.isConflict) return host.openFile(change.fullPath)
         val source = if (isStaged) CoreCompareSource.Staged(change) else CoreCompareSource.Unstaged(change)
-        host.state = controller.openPage(state, EditorPage.Comparison(change.relPath.substringAfterLast('/'), source))
+        host.state = controller.openPage(state, EditorPage.Comparison(change.relPath.substringAfterLast('/'), source, state.workspaceRoot))
     }
 
     /** Lo mismo con un archivo cualquiera del proyecto, si Git le ve cambios. */

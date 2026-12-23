@@ -84,8 +84,8 @@ sealed interface EditorPage {
         override val title = "Extensión: $name"
     }
 
-    /** Dos versiones de un archivo, una al lado de la otra. */
-    data class Comparison(val name: String, val source: CoreCompareSource) : EditorPage {
+    /** Dos versiones de un archivo, una al lado de la otra. Al abrir otro proyecto, [root] sigue siendo el suyo. */
+    data class Comparison(val name: String, val source: CoreCompareSource, val root: String) : EditorPage {
         private val key = when (source) {
             is CoreCompareSource.Staged -> "staged:${source.change.fullPath}"
             is CoreCompareSource.Unstaged -> "unstaged:${source.change.fullPath}"
@@ -1083,7 +1083,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     /** Ya se eligió qué versión de un documento se queda: no hay nada que comparar. */
     fun closeComparisonsWithDisk(state: WorkbenchUiState, docId: Long): WorkbenchUiState {
-        val tabId = EditorPage.Comparison("", CoreCompareSource.Disk(docId)).tabId
+        val tabId = EditorPage.Comparison("", CoreCompareSource.Disk(docId), root = "").tabId
         return listOfNotNull(state.primaryPane, state.secondaryPane)
             .filter { pane -> pane.tabs.any { it.docId == tabId } }
             .fold(state) { acc, pane -> closeTab(acc, pane.paneId, tabId) }

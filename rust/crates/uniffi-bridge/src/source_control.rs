@@ -265,7 +265,9 @@ impl ValCodeEngine {
         let done = |message: &str| GitOutcomeDto::done(message);
         Ok(match action {
             GitActionDto::Init => {
-                quick(&["init"])?;
+                // Como VS Code: «main», salvo que la persona haya elegido otro nombre.
+                let has_choice = self.run_git(root, &["config", "init.defaultBranch"], QUICK_MS).is_ok_and(|out| out.exit_code == 0);
+                quick(if has_choice { &["init"] } else { &["init", "-b", "main"] })?;
                 done("Repositorio creado")
             }
             GitActionDto::TrustFolder => {
@@ -587,7 +589,13 @@ mod tests {
         run(&engine, &other, GitActionDto::Push);
         commit(&engine, &mine, "a.txt", "uno de Ana\n");
         assert_eq!(run(&engine, &mine, GitActionDto::Sync).kind, GitOutcomeKindDto::Conflicts);
-        assert_eq!(engine.git_status(mine).unstaged[0].status_code, "U");
+        let conflict = engine.git_status(mine.clone()).unstaged[0].clone();
+        assert_eq!(conflict.status_code, "U");
+        // Una comparación abierta desde antes del conflicto recuerda el archivo como modificado.
+        let remembered = GitFileChangeDto { status_code: "M".into(), ..conflict };
+        let compared = engine.open_comparison(mine, crate::compare::CompareSourceDto::Unstaged { change: remembered }).unwrap();
+        assert_eq!(compared.left_title, "a.txt (tu versión)");
+        assert_eq!(compared.removed, 0);
     }
 
     #[test]
