@@ -44,6 +44,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1841,45 +1842,49 @@ private fun EditorPaneColumn(
                             onKeyCommand(it)
                         })
                     } else {
-                        AndroidView(
-                            factory = { ctx ->
-                                EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory).also { view ->
-                                    onRegisterSurface(view)
-                                }
-                            },
-                            update = { view ->
-                                view.onKeyCommandListener = { cmd ->
-                                    onFocusPane()
-                                    onKeyCommand(cmd)
-                                }
-                                view.onChordHintListener = onChordHint
-                                view.onViewportStateListener = onViewportUpdated
-                                view.onContextMenuRequested = { x, y ->
-                                    onFocusPane()
-                                    onContextMenu(x, y)
-                                }
-                                view.onFontZoomDelta = onAdjustFontSize
-                                view.onBreakpointToggleListener = { line0 ->
-                                    val targetKey = activeTab.path ?: activeTab.title
-                                    onToggleBreakpoint(targetKey, line0)
-                                }
-                                view.bindState(
-                                    newDocId = activeTab.docId,
-                                    newDocVersion = activeTab.version + state.mutationTick,
-                                    theme = state.theme,
-                                    fontSize = state.settings.fontSize,
-                                    tabSize = state.settings.tabSize,
-                                    minimap = state.settings.minimapEnabled,
-                                    inputMode = state.effectiveInputMode,
-                                    stickyScroll = state.settings.stickyScrollEnabled,
-                                    wordWrap = state.settings.wordWrap != "off",
-                                    keyboardSuggestions = state.settings.keyboardSuggestions,
-                                    find = pane.find.takeIf { pane.findVisible },
-                                )
-                            },
-                            // Sin alto (la terminal ocupa todo) seguiría pintando encima de lo que tenga al lado.
-                            modifier = Modifier.fillMaxSize().clipToBounds(),
-                        )
+                        // Mide todo al crearse: otra densidad (un monitor, un plegable) pide otra superficie.
+                        val density = LocalDensity.current
+                        key(density.density, density.fontScale) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory).also { view ->
+                                        onRegisterSurface(view)
+                                    }
+                                },
+                                update = { view ->
+                                    view.onKeyCommandListener = { cmd ->
+                                        onFocusPane()
+                                        onKeyCommand(cmd)
+                                    }
+                                    view.onChordHintListener = onChordHint
+                                    view.onViewportStateListener = onViewportUpdated
+                                    view.onContextMenuRequested = { x, y ->
+                                        onFocusPane()
+                                        onContextMenu(x, y)
+                                    }
+                                    view.onFontZoomDelta = onAdjustFontSize
+                                    view.onBreakpointToggleListener = { line0 ->
+                                        val targetKey = activeTab.path ?: activeTab.title
+                                        onToggleBreakpoint(targetKey, line0)
+                                    }
+                                    view.bindState(
+                                        newDocId = activeTab.docId,
+                                        newDocVersion = activeTab.version + state.mutationTick,
+                                        theme = state.theme,
+                                        fontSize = state.settings.fontSize,
+                                        tabSize = state.settings.tabSize,
+                                        minimap = state.settings.minimapEnabled,
+                                        inputMode = state.effectiveInputMode,
+                                        stickyScroll = state.settings.stickyScrollEnabled,
+                                        wordWrap = state.settings.wordWrap != "off",
+                                        keyboardSuggestions = state.settings.keyboardSuggestions,
+                                        find = pane.find.takeIf { pane.findVisible },
+                                    )
+                                },
+                                // Sin alto (la terminal ocupa todo) seguiría pintando encima de lo que tenga al lado.
+                                modifier = Modifier.fillMaxSize().clipToBounds(),
+                            )
+                        }
                     }
 
                     if (pane.findVisible && !findDocked) {
@@ -1891,7 +1896,6 @@ private fun EditorPaneColumn(
     }
 }
 
-/** Editor vacío: con teclado bastan los atajos; con el dedo hacen falta botones. */
 /** Cierra la pestaña. Con cambios sin guardar es un punto, y al pasar por encima vuelve a ser una ✕. */
 @Composable
 private fun TabCloseButton(
@@ -1954,6 +1958,7 @@ private fun Breadcrumbs(path: String, languageId: String, symbol: String?, onOpe
     }
 }
 
+/** Editor vacío: con teclado bastan los atajos; con el dedo hacen falta botones. */
 @Composable
 private fun EmptyEditorHints(touch: Boolean, onKeyCommand: (KeyCommand) -> Unit) {
     val colors = ValCodeTheme.colors
