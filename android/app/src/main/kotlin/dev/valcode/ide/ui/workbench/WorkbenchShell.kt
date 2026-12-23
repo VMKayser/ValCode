@@ -70,6 +70,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -94,6 +95,7 @@ import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.CoreSettingValue
+import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
@@ -109,7 +111,9 @@ import dev.valcode.ide.ui.editor.TouchAccessoryBar
 import dev.valcode.ide.ui.icons.FileIcon
 import dev.valcode.ide.ui.icons.FileNameAndFolder
 import dev.valcode.ide.ui.overlays.WorkbenchOverlayHost
+import dev.valcode.ide.ui.terminal.TerminalActions
 import dev.valcode.ide.ui.terminal.TerminalPanelView
+import dev.valcode.ide.ui.terminal.TerminalToolbar
 import java.util.concurrent.Executor
 import kotlinx.coroutines.delay
 
@@ -154,21 +158,22 @@ fun WorkbenchShell(
     onAdjustFontSize: (Int) -> Unit,
     onChangeSetting: (key: String, value: CoreSettingValue?, inWorkspace: Boolean) -> Unit,
     onOpenSettingsFile: (inWorkspace: Boolean) -> Unit,
-    onConnectTermux: () -> Unit,
-    onDisconnectTermux: () -> Unit,
+    /** El `settings.json` mal escrito del que hay que avisar. */
+    settingsNotice: CoreSettingsProblem?,
+    onOpenSettingsProblem: (CoreSettingsProblem) -> Unit,
+    onCloseSettingsNotice: () -> Unit,
+    onSettingsFound: () -> Unit,
+    onNewSnippetFile: (inWorkspace: Boolean) -> Unit,
+    onCreateSnippetFile: (languageId: String, name: String, inWorkspace: Boolean) -> Unit,
+    terminal: TerminalActions,
     onRequestTermuxPermission: () -> Unit,
     onCopyTermuxSetup: () -> Unit,
     onOpenTermuxApp: () -> Unit,
     onOpenBatterySettings: () -> Unit,
-    onProbeTermuxTools: () -> Unit,
     onSelectTerminalTab: (Int) -> Unit,
-    onNewTerminalTab: () -> Unit,
-    onNewLocalTerminalTab: () -> Unit,
     onShowTermuxSetup: (Boolean) -> Unit,
     onCloseTerminalTab: (Int) -> Unit,
-    onClearTerminal: () -> Unit,
     onSendPtyBytes: (ByteArray) -> Unit,
-    onSendPtyInterrupt: () -> Unit,
     onResizePty: (Int, Int) -> Unit,
     onTerminalFocusChanged: (Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -380,6 +385,7 @@ fun WorkbenchShell(
                                 onToggleBreakpoint = onToggleBreakpoint,
                                 onChangeSetting = onChangeSetting,
                                 onOpenSettingsFile = onOpenSettingsFile,
+                                onSettingsFound = onSettingsFound,
                                 extensions = extensions,
                             ) },
                             secondary = state.secondaryPane?.let { secPane -> { paneModifier ->
@@ -413,6 +419,7 @@ fun WorkbenchShell(
                                     onToggleBreakpoint = onToggleBreakpoint,
                                     onChangeSetting = onChangeSetting,
                                     onOpenSettingsFile = onOpenSettingsFile,
+                                    onSettingsFound = onSettingsFound,
                                     extensions = extensions,
                                 )
                             } },
@@ -453,21 +460,15 @@ fun WorkbenchShell(
                                 onSelectTab = onSelectPanelTab,
                                 onClose = onTogglePanel,
                                 onToggleMaximize = onToggleMaximizeBottomPanel,
-                                onConnectTermux = onConnectTermux,
-                                onDisconnectTermux = onDisconnectTermux,
+                                terminal = terminal,
                                 onRequestTermuxPermission = onRequestTermuxPermission,
                                 onCopyTermuxSetup = onCopyTermuxSetup,
                                 onOpenTermuxApp = onOpenTermuxApp,
                                 onOpenBatterySettings = onOpenBatterySettings,
-                                onProbeTermuxTools = onProbeTermuxTools,
                                 onSelectTerminalTab = onSelectTerminalTab,
-                                onNewTerminalTab = onNewTerminalTab,
-                                onNewLocalTerminalTab = onNewLocalTerminalTab,
                                 onShowTermuxSetup = onShowTermuxSetup,
                                 onCloseTerminalTab = onCloseTerminalTab,
-                                onClearTerminal = onClearTerminal,
                                 onSendPtyBytes = onSendPtyBytes,
-                                onSendPtyInterrupt = onSendPtyInterrupt,
                                 onResizePty = onResizePty,
                                 onTerminalFocusChanged = onTerminalFocusChanged,
                                 onCopyTerminalText = onCopyTerminalText,
@@ -487,11 +488,14 @@ fun WorkbenchShell(
                         sideBar = sideBar,
                     )
                 }
-                StatusToast(
-                    message = state.statusMessage,
-                    enabled = layout.compactChrome || !layout.showStatusBar,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    if (settingsNotice != null) SettingsNotice(settingsNotice, touch, onOpenSettingsProblem, onCloseSettingsNotice)
+                    StatusToast(
+                        message = state.statusMessage,
+                        enabled = layout.compactChrome || !layout.showStatusBar,
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
+                }
             }
 
             // La terminal tiene sus propias teclas; esta barra escribe en el editor.
@@ -542,10 +546,10 @@ fun WorkbenchShell(
                 onToggleAutoSave = onToggleAutoSave,
                 onToggleMinimap = onToggleMinimap,
                 onToggleStickyScroll = onToggleStickyScroll,
-                onConnectTermux = onConnectTermux,
-                onDisconnectTermux = onDisconnectTermux,
-                onProbeTermuxTools = onProbeTermuxTools,
-                onClearTerminal = onClearTerminal,
+                onConnectTermux = terminal.connectTermux,
+                onDisconnectTermux = terminal.disconnectTermux,
+                onProbeTermuxTools = terminal.probeTools,
+                onClearTerminal = terminal.clear,
             )
         }
 
@@ -577,6 +581,8 @@ fun WorkbenchShell(
             indentSize = state.activeTab()?.tabSize ?: state.settings.tabSize,
             onChangeIndentation = onChangeIndentation,
             onPickIndentSize = onPickIndentSize,
+            onNewSnippetFile = onNewSnippetFile,
+            onCreateSnippetFile = onCreateSnippetFile,
             onRefreshGit = onRefreshGit,
             onCycleInputMode = onCycleInputMode,
             onRunWasmPlugin = onRunWasmPlugin,
@@ -645,6 +651,37 @@ private fun StatusToast(message: String?, enabled: Boolean, modifier: Modifier) 
             .semantics { liveRegion = LiveRegionMode.Polite }
             .padding(horizontal = 14.dp, vertical = 10.dp),
     )
+}
+
+/** Un `settings.json` que no se entiende del todo: qué dice y dónde. Se queda hasta arreglarlo o cerrarlo. */
+@Composable
+private fun SettingsNotice(problem: CoreSettingsProblem, touch: Boolean, onOpen: (CoreSettingsProblem) -> Unit, onClose: () -> Unit) {
+    val colors = ValCodeTheme.colors
+    val file = if (problem.inWorkspace) "La configuración del proyecto" else "Tu configuración"
+    Column(
+        modifier = Modifier
+            .padding(12.dp)
+            .widthIn(max = 440.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(colors.quickInputBg)
+            .border(1.dp, colors.widgetBorder, RoundedCornerShape(6.dp))
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Row(Modifier.padding(start = 12.dp, top = if (touch) 2.dp else 6.dp, end = 2.dp)) {
+            CodiconGlyph(Codicons.WARNING, colors.warningFg, size = 16.sp, modifier = Modifier.padding(top = if (touch) 10.dp else 3.dp))
+            Text(
+                "$file (settings.json) tiene un error en la línea ${problem.line}: ${problem.message} Se aplica solo lo que se entiende.",
+                color = colors.editorFg,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.weight(1f).padding(start = 10.dp, top = if (touch) 9.dp else 2.dp),
+            )
+            IconAction(Codicons.CLOSE, "Cerrar aviso", if (touch) 38.dp else 24.dp, colors.editorFg, onClose)
+        }
+        Box(Modifier.align(Alignment.End).padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 10.dp)) {
+            SmallButton("Abrir settings.json", touch) { onOpen(problem) }
+        }
+    }
 }
 
 /** Barra lateral por encima del editor; tocar fuera la cierra. */
@@ -989,7 +1026,7 @@ private fun SideBar(
         }
 
         when (state.activeActivity) {
-            ActivitySection.EXPLORER -> ExplorerView(state, touch, explorer)
+            ActivitySection.EXPLORER -> ExplorerPanes(coreClient, state, touch, explorer)
 
             ActivitySection.LANGUAGES -> ExtensionsView(state, touch, extensions, onFocusTaken)
 
@@ -1074,6 +1111,7 @@ private fun EditorPaneColumn(
     onToggleBreakpoint: (path: String, line0Based: Int) -> Unit,
     onChangeSetting: (key: String, value: CoreSettingValue?, inWorkspace: Boolean) -> Unit,
     onOpenSettingsFile: (inWorkspace: Boolean) -> Unit,
+    onSettingsFound: () -> Unit,
     extensions: ExtensionActions,
 ) {
     val colors = ValCodeTheme.colors
@@ -1194,6 +1232,11 @@ private fun EditorPaneColumn(
             }
             Column(Modifier.fillMaxSize()) {
                 if (pane.findVisible && findDocked) findWidget(Modifier.fillMaxWidth())
+                // El teclado era para el editor, que ya no está; una página lo pide si lo necesita.
+                if (activeTab == null && isFocused && touch) {
+                    val keyboard = LocalSoftwareKeyboardController.current
+                    LaunchedEffect(Unit) { keyboard?.hide() }
+                }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     if (page == EditorPage.Settings) {
                         SettingsPage(
@@ -1202,6 +1245,8 @@ private fun EditorPaneColumn(
                             hasWorkspaceFile = !state.isTermuxWorkspace,
                             takeFocus = isFocused && state.pendingFocus == FocusTarget.FIND,
                             onFocusTaken = onFocusTaken,
+                            wanted = state.wantedSettings.takeIf { isFocused },
+                            onWantedShown = onSettingsFound,
                             onChange = onChangeSetting,
                             onOpenJson = onOpenSettingsFile,
                         )
@@ -1587,21 +1632,15 @@ private fun BottomPanel(
     onSelectTab: (BottomPanelTab) -> Unit,
     onClose: () -> Unit,
     onToggleMaximize: () -> Unit,
-    onConnectTermux: () -> Unit,
-    onDisconnectTermux: () -> Unit,
+    terminal: TerminalActions,
     onRequestTermuxPermission: () -> Unit,
     onCopyTermuxSetup: () -> Unit,
     onOpenTermuxApp: () -> Unit,
     onOpenBatterySettings: () -> Unit,
-    onProbeTermuxTools: () -> Unit,
     onSelectTerminalTab: (Int) -> Unit,
-    onNewTerminalTab: () -> Unit,
-    onNewLocalTerminalTab: () -> Unit,
     onShowTermuxSetup: (Boolean) -> Unit,
     onCloseTerminalTab: (Int) -> Unit,
-    onClearTerminal: () -> Unit,
     onSendPtyBytes: (ByteArray) -> Unit,
-    onSendPtyInterrupt: () -> Unit,
     onResizePty: (Int, Int) -> Unit,
     onTerminalFocusChanged: (Boolean) -> Unit,
     onCopyTerminalText: (String) -> Unit,
@@ -1613,6 +1652,9 @@ private fun BottomPanel(
     val colors = ValCodeTheme.colors
     val touch = state.effectiveInputMode == InputMode.TOUCH
     val headerHeight = if (touch) 40.dp else 32.dp
+    val toolbar = @Composable {
+        TerminalToolbar(state.agentStatus.connected, state.isConnectingAgent, state.ptyChannelId != null, touch, terminal)
+    }
     val panelHeight = when {
         layout.panelSpace == PanelSpace.HEADER_ONLY -> headerHeight
         layout.panelSpace == PanelSpace.ALL || state.isBottomPanelMaximized -> layout.maxPanelHeightDp.dp
@@ -1665,6 +1707,7 @@ private fun BottomPanel(
                     }
                 }
             }
+            if (state.activePanelTab == BottomPanelTab.TERMINAL && !layout.compactChrome) toolbar()
             val iconSize = if (touch) 38.dp else 24.dp
             Box(
                 modifier = Modifier
@@ -1701,6 +1744,7 @@ private fun BottomPanel(
             BottomPanelTab.TERMINAL -> {
                 TerminalPanelView(
                     showToolbar = layout.showPanelToolbars,
+                    toolbar = toolbar.takeIf { layout.compactChrome },
                     takeFocus = state.pendingFocus == FocusTarget.TERMINAL,
                     onFocusTaken = onFocusTaken,
                     agentStatus = state.agentStatus,
@@ -1712,22 +1756,16 @@ private fun BottomPanel(
                     setupCommand = state.termuxSetupCommand,
                     errorMessage = state.termuxErrorMessage,
                     touch = touch,
-                    onConnectTermux = onConnectTermux,
-                    onDisconnectTermux = onDisconnectTermux,
+                    onConnectTermux = terminal.connectTermux,
                     onRequestPermission = onRequestTermuxPermission,
                     onCopySetupCommand = onCopyTermuxSetup,
                     onOpenTermuxApp = onOpenTermuxApp,
                     onOpenBatterySettings = onOpenBatterySettings,
-                    onProbeTools = onProbeTermuxTools,
                     onSelectTerminalTab = onSelectTerminalTab,
-                    onNewTerminalTab = onNewTerminalTab,
-                    onNewLocalTerminalTab = onNewLocalTerminalTab,
                     showTermuxSetup = state.showTermuxSetup,
                     onShowTermuxSetup = onShowTermuxSetup,
                     onCloseTerminalTab = onCloseTerminalTab,
-                    onClearBuffer = onClearTerminal,
                     onSendPtyBytes = onSendPtyBytes,
-                    onSendInterrupt = onSendPtyInterrupt,
                     onResizePty = onResizePty,
                     onTerminalFocusChanged = onTerminalFocusChanged,
                     onCopyOutput = onCopyTerminalText,

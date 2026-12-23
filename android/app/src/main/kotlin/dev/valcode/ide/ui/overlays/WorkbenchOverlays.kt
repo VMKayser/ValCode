@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreLanguage
+import dev.valcode.ide.bridge.CoreSnippetFile
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
@@ -105,6 +106,9 @@ fun WorkbenchOverlayHost(
     indentSize: Int,
     onChangeIndentation: (CoreEditorAction) -> Unit,
     onPickIndentSize: (insertSpaces: Boolean) -> Unit,
+    /** Pide el nombre de un archivo de fragmentos nuevo. */
+    onNewSnippetFile: (inWorkspace: Boolean) -> Unit,
+    onCreateSnippetFile: (languageId: String, name: String, inWorkspace: Boolean) -> Unit,
     onRefreshGit: () -> Unit,
     onCycleInputMode: () -> Unit = {},
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit = { _, _ -> },
@@ -148,6 +152,8 @@ fun WorkbenchOverlayHost(
                             if (overlay.insertSpaces == null) "Seleccionar acción" else "Seleccionar tamaño de tabulación para el archivo actual"
                         is WorkbenchOverlay.ThemePicker -> "Seleccionar tema de color (flechas arriba/abajo para ver la vista previa)"
                         is WorkbenchOverlay.IconThemePicker -> "Seleccionar tema de icono de archivo"
+                        is WorkbenchOverlay.SnippetFilePicker -> "Seleccionar archivo de fragmentos de código o crear fragmentos"
+                        is WorkbenchOverlay.SnippetFileName -> "Escribir el nombre del archivo de fragmentos de código"
                         else -> "Buscar archivos por nombre (escribe > para comandos, @ para símbolos o : para ir a una línea)"
                     },
                     current = when (overlay) {
@@ -200,8 +206,8 @@ fun WorkbenchOverlayHost(
                                     key = "$index",
                                     label = symbol.name,
                                     matches = wordMatches(symbol.name, overlay.query) ?: return@mapIndexedNotNull null,
-                                    detail = ":${symbol.line + 1}",
-                                    icon = { SymbolIcon(symbol.kind) },
+                                    detail = symbol.detail,
+                                    icon = { SymbolIcon(symbol.icon) },
                                     onPick = picking { onGoToSymbolJump(symbol.line, symbol.colUtf16) },
                                 )
                             }
@@ -244,10 +250,25 @@ fun WorkbenchOverlayHost(
                                 onPick = { onSelectIconTheme(id) },
                             )
                         }
+                        is WorkbenchOverlay.SnippetFilePicker -> remember(overlay) {
+                            snippetFileItems(overlay, onNewSnippetFile) { file ->
+                                if (file.path.isEmpty()) onCreateSnippetFile(file.languageId, "", false) else onOpenFile(file.path)
+                            }
+                        }
+                        is WorkbenchOverlay.SnippetFileName -> listOfNotNull(
+                            overlay.name.trim().ifEmpty { null }?.let { name ->
+                                QuickPickItem(
+                                    key = "crear",
+                                    label = "Crear «${name.removeSuffix(".code-snippets")}.code-snippets»",
+                                    onPick = { onCreateSnippetFile("", name, overlay.inWorkspace) },
+                                )
+                            },
+                        )
                     },
                     emptyText = when {
                         overlay is WorkbenchOverlay.GoToSymbol && overlay.symbols.isEmpty() ->
                             "Este archivo no tiene símbolos que mostrar"
+                        overlay is WorkbenchOverlay.SnippetFileName -> "Escribe un nombre y pulsa Intro"
                         overlay !is WorkbenchOverlay.QuickOpen -> "No hay resultados coincidentes"
                         overlay.isLoading -> "Leyendo los archivos del proyecto…"
                         overlay.error != null -> "No se pudieron leer los archivos: ${overlay.error}"
@@ -399,6 +420,7 @@ private fun paletteCommands(
         PaletteActionItem(KeyCommand.OPEN_ICON_THEME_PICKER, "icon_themes", "Preferencias: Tema de icono de archivo", ""),
         PaletteActionItem(KeyCommand.OPEN_SETTINGS, "settings", "Preferencias: Abrir configuración (interfaz de usuario)", "Ctrl+,"),
         PaletteActionItem(KeyCommand.OPEN_SETTINGS_JSON, "settings_json", "Preferencias: Abrir configuración del usuario (JSON)", ""),
+        PaletteActionItem(KeyCommand.CONFIGURE_SNIPPETS, "snippets", "Fragmentos de código: Configurar fragmentos de código", ""),
         PaletteActionItem(null, "vsix", "Extensiones: Importar tema, iconos o gramática .vsix", "", onImportVsixRequested),
         PaletteActionItem(KeyCommand.ZOOM_IN, "zoom_in", "Ver: Aumentar tamaño de fuente", "Ctrl++"),
         PaletteActionItem(KeyCommand.ZOOM_OUT, "zoom_out", "Ver: Reducir tamaño de fuente", "Ctrl+-"),
@@ -1029,4 +1051,29 @@ private fun indentationItems(
         item("Convertir sangría en espacios", "convertir archivo") { convert(toSpaces = true) },
         item("Convertir sangría en tabulaciones", "convertir archivo") { convert(toSpaces = false) },
     )
+}
+
+/** Los archivos de fragmentos que hay, los que se pueden crear y un lenguaje por fila. */
+private fun snippetFileItems(
+    overlay: WorkbenchOverlay.SnippetFilePicker,
+    onNewFile: (inWorkspace: Boolean) -> Unit,
+    onPick: (CoreSnippetFile) -> Unit,
+): List<QuickPickItem> {
+    fun item(key: String, label: String, detail: String, group: String, pick: () -> Unit): QuickPickItem? {
+        val matches = wordMatches(label, overlay.query)
+            ?: if (overlay.query.isNotBlank() && detail.contains(overlay.query, ignoreCase = true)) emptyList() else return null
+        return QuickPickItem(key = key, label = label, matches = matches, detail = detail, group = group, onPick = pick)
+    }
+    fun row(file: CoreSnippetFile, group: String) =
+        item(file.path + file.languageId, file.label, "(${file.detail})", group) { onPick(file) }
+    val (existing, missing) = overlay.files.partition { it.path.isNotEmpty() }
+    val new = listOf(
+        item("nuevo-global", "Nuevo archivo de fragmentos de código globales...", "", "nuevos fragmentos") { onNewFile(false) },
+        if (overlay.hasProject) {
+            item("nuevo-proyecto", "Nuevo archivo de fragmentos de código para este proyecto...", "", "nuevos fragmentos") { onNewFile(true) }
+        } else {
+            null
+        },
+    )
+    return existing.mapNotNull { row(it, "fragmentos existentes") } + new.filterNotNull() + missing.mapNotNull { row(it, "nuevos fragmentos") }
 }

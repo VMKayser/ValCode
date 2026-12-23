@@ -3,6 +3,7 @@ package dev.valcode.ide
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.CoreSuggestion
+import dev.valcode.ide.bridge.CoreSuggestionOutcome
 import dev.valcode.ide.bridge.CoreSuggestions
 import dev.valcode.ide.ui.editor.SuggestAnchor
 import dev.valcode.ide.ui.editor.SuggestController
@@ -49,7 +50,7 @@ class SuggestControllerTest {
     @Test
     fun enterWritesALineWhenItDoesNotAccept() {
         core.suggestions = suggestions("uno")
-        core.acceptsSuggestions = false
+        core.suggestionOutcome = CoreSuggestionOutcome.REJECTED
         type("u")
         assertFalse(controller.takes(CoreEditorAction.TypeText("\n", 1)))
         assertFalse(controller.isOpen)
@@ -92,5 +93,28 @@ class SuggestControllerTest {
         assertNotNull(controller.details)
         controller.follow(SuggestAnchor(0f, 900f, 20f), editorHeight = 600)
         assertFalse(controller.isOpen)
+    }
+
+    @Test
+    fun theServerIsAskedForTheRestOfASuggestion() {
+        val pending = CoreSuggestions(listOf("uno", "dos", "tres").map { CoreSuggestion(it, "symbol-class", needsServer = true) }, wordCells = 1)
+        core.suggestions = pending
+        type("u")
+        controller.toggleDetails()
+        assertEquals("detalle 0", controller.details?.detail)
+        move(CoreMoveDir.DOWN)
+        move(CoreMoveDir.DOWN)
+        while (waiting.isNotEmpty()) waiting.removeFirst().run()
+        assertEquals("del servidor 2", controller.details?.detail)
+        assertEquals(listOf("resolve 2"), core.suggestLog.filter { it.startsWith("resolve") })
+
+        var redrawn = 0
+        controller.onAccepted = { redrawn++ }
+        core.suggestionOutcome = CoreSuggestionOutcome.NEEDS_SERVER
+        assertTrue(controller.accept(0))
+        assertEquals(1, redrawn)
+        waiting.removeFirst().run()
+        assertEquals(2, redrawn)
+        assertEquals("finish", core.suggestLog.last())
     }
 }

@@ -80,6 +80,7 @@ class ExplorerTest {
                 staged = listOf(change("src/nuevo.rs", "A")),
                 unstaged = listOf(change("src/ui/a.kt", "M"), change("src/nuevo.rs", "M")),
                 untracked = listOf(change("build/", "??")),
+                ignored = listOf("$root/docs/salida/", "$root/registro.log"),
             ),
         )
         assertEquals(GitMark.MODIFIED, git.ofFile("/ws/src/ui/a.kt"))
@@ -88,6 +89,8 @@ class ExplorerTest {
         assertEquals("Git no lista lo de dentro", GitMark.UNTRACKED, git.ofFile("/ws/build/x/y.o"))
         assertEquals(GitMark.UNTRACKED, git.ofDir("/ws/build"))
         assertNull(git.ofFile("/ws/README.md"))
-        assertNull(git.ofDir("/ws/docs"))
+        assertEquals(GitMark.IGNORED, git.ofFile("/ws/registro.log"))
+        assertEquals("ni lo de dentro de una carpeta ignorada", GitMark.IGNORED, git.ofFile("/ws/docs/salida/a.html"))
+        assertNull("lo ignorado no señala su carpeta", git.ofDir("/ws/docs"))
     }
 }

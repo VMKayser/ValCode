@@ -8,12 +8,16 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsString};
+use std::io::Read;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use tokio::io::unix::AsyncFd;
+
+/// Lo que el núcleo mira de la primera línea de un guion.
+const MAX_SHEBANG_BYTES: u64 = 256;
 
 static PTSNAME_LOCK: StdMutex<()> = StdMutex::new(());
 
@@ -67,6 +71,25 @@ pub fn resolve_executable(cmd: &str, path_env: Option<&str>) -> std::io::Result<
         std::io::ErrorKind::NotFound,
         format!("No se encontró '{cmd}' en PATH"),
     ))
+}
+
+/// Con qué lanzar un guion cuya primera línea nombra un intérprete que aquí no existe, y lo que va antes
+/// de sus argumentos. Android no tiene `/usr/bin/env`, que es el que usan los programas de npm: se busca
+/// en `PATH` otro con el mismo nombre, como hace Termux.
+pub fn missing_interpreter(cmd: &str, path_env: Option<&str>) -> Option<(PathBuf, Vec<String>)> {
+    let script = resolve_executable(cmd, path_env).ok()?;
+    let mut start = Vec::new();
+    std::fs::File::open(&script).ok()?.take(MAX_SHEBANG_BYTES).read_to_end(&mut start).ok()?;
+    let line = start.strip_prefix(b"#!")?.split(|byte| *byte == b'\n').next()?;
+    let line = std::str::from_utf8(line).ok()?.trim();
+    let (interpreter, argument) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    if Path::new(interpreter).exists() {
+        return None;
+    }
+    let name = Path::new(interpreter).file_name()?.to_str()?;
+    let found = resolve_executable(name, path_env).ok()?;
+    let argument = Some(argument.trim()).filter(|argument| !argument.is_empty()).map(str::to_owned);
+    Some((found, argument.into_iter().chain([script.to_string_lossy().into_owned()]).collect()))
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -209,15 +232,18 @@ pub fn spawn_pty(
 
     let requested_cmd = cmd.unwrap_or(&default_shell);
     let path_override = env.get("PATH").map(String::as_str);
-    let resolved_prog = resolve_executable(requested_cmd, path_override)?;
+    let (resolved_prog, leading_args) = match missing_interpreter(requested_cmd, path_override) {
+        Some(launch) => launch,
+        None => (resolve_executable(requested_cmd, path_override)?, Vec::new()),
+    };
 
     let c_prog = CString::new(resolved_prog.to_string_lossy().as_bytes()).map_err(|_| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "Ruta de ejecutable inválida")
     })?;
 
-    let mut c_args = Vec::with_capacity(args.len() + 1);
+    let mut c_args = Vec::with_capacity(leading_args.len() + args.len() + 1);
     c_args.push(c_prog.clone());
-    for arg in args {
+    for arg in leading_args.iter().chain(args) {
         c_args.push(CString::new(arg.as_str()).map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "Argumento nulo inválido")
         })?);
@@ -409,4 +435,37 @@ pub async fn wait_pty_exit(pid: u32) -> i32 {
     })
     .await
     .unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn scripts_whose_interpreter_is_elsewhere_still_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, text).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let path_env = format!("{}:/usr/bin:/bin", dir.path().display());
+        let missing = |cmd: &str| missing_interpreter(cmd, Some(&path_env));
+
+        let env = script("env", "#!/bin/sh\n");
+        let server = script("servidor", "#! /no/existe/env node --quiet\r\nhola");
+        assert_eq!(missing("servidor"), Some((env.into(), vec!["node --quiet".into(), server])));
+        let plain = script("sin-argumento", "#!/no/existe/sh\n");
+        assert_eq!(missing(&plain).unwrap().1, [plain.clone()]);
+
+        script("normal", "#!/bin/sh\n");
+        script("binario", "\u{7f}ELF");
+        script("sin-remedio", "#!/no/existe/tampoco-aqui\n");
+        for cmd in ["normal", "binario", "sin-remedio", "no-instalado"] {
+            assert_eq!(missing(cmd), None, "{cmd}");
+        }
+    }
 }

@@ -1,8 +1,10 @@
 //! Los dos `settings.json` que cuentan: el del usuario y el del proyecto.
 
+use crate::settings_page::SettingsProblemDto;
 use crate::{write_file_safely, ValCodeError};
 use core_syntax::jsonc;
 use core_syntax::settings::{EditorSettings, SettingsLayer};
+use core_syntax::settings_check::check_settings;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,25 +13,42 @@ use std::path::{Path, PathBuf};
 struct SettingsFile {
     path: Option<PathBuf>,
     layer: SettingsLayer,
+    problem: Option<Problem>,
+}
+
+/// El primer error de un archivo mal escrito.
+#[derive(Clone)]
+struct Problem {
+    /// Desde 1.
+    line: u32,
+    col_utf16: u32,
+    message: String,
 }
 
 impl SettingsFile {
     fn at(path: Option<PathBuf>) -> Self {
-        let mut file = Self { path, layer: SettingsLayer::new() };
+        let mut file = Self { path, ..Self::default() };
         file.reload();
         file
     }
 
-    /// Si está a medio escribir y no se entiende, sigue valiendo lo último que se entendió.
+    /// De un archivo mal escrito vale lo que se entiende, sobre lo último que valía.
     fn reload(&mut self) {
         let Some(path) = &self.path else { return };
         match fs::read_to_string(path) {
             Ok(text) => {
-                if let Ok(layer) = jsonc::parse_object(&text) {
-                    self.layer = layer;
+                let found = check_settings(&text, &[]);
+                self.problem = found.first_error().map(|error| Problem::at(&text, error.range.start, &error.message));
+                if self.problem.is_none() {
+                    self.layer = found.to_map();
+                } else {
+                    self.layer.extend(found.to_map().into_iter().filter(|(_, value)| !value.is_null()));
                 }
             }
-            Err(_) => self.layer.clear(),
+            Err(_) => {
+                self.layer.clear();
+                self.problem = None;
+            }
         }
     }
 
@@ -40,8 +59,11 @@ impl SettingsFile {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
                 Err(e) => return Err(cannot_write(path, &e.to_string())),
             };
-            let after = jsonc::set_property(&before, key, value.as_ref())
-                .map_err(|e| cannot_write(path, &format!("corrige antes el archivo ({e})")))?;
+            if let Some(error) = check_settings(&before, &[]).first_error() {
+                let Problem { line, message, .. } = Problem::at(&before, error.range.start, &error.message);
+                return Err(cannot_write(path, &format!("corrige antes la línea {line}. {message}")));
+            }
+            let after = jsonc::set_property(&before, key, value.as_ref()).map_err(|e| cannot_write(path, &e))?;
             if after != before && !(value.is_none() && before.is_empty()) {
                 if let Some(parent) = path.parent() {
                     fs::create_dir_all(parent).map_err(|e| cannot_write(path, &e.to_string()))?;
@@ -55,6 +77,18 @@ impl SettingsFile {
             None => self.layer.remove(key),
         };
         Ok(())
+    }
+}
+
+impl Problem {
+    fn at(text: &str, byte: usize, message: &str) -> Self {
+        let before = &text[..byte];
+        let start = before.rfind('\n').map_or(0, |at| at + 1);
+        Self {
+            line: before.matches('\n').count() as u32 + 1,
+            col_utf16: before[start..].encode_utf16().count() as u32,
+            message: message.to_owned(),
+        }
     }
 }
 
@@ -79,6 +113,22 @@ impl SettingsFiles {
         EditorSettings::from_layers(&[&self.user.layer, &self.workspace.layer])
     }
 
+    pub(crate) fn layers(&self) -> [&SettingsLayer; 2] {
+        [&self.user.layer, &self.workspace.layer]
+    }
+
+    pub(crate) fn is_settings_file(&self, path: &str) -> bool {
+        [&self.user, &self.workspace].iter().any(|file| file.path.as_deref() == Some(Path::new(path)))
+    }
+
+    pub(crate) fn problem(&self) -> Option<SettingsProblemDto> {
+        [(&self.user, false), (&self.workspace, true)].into_iter().find_map(|(file, in_workspace)| {
+            let Problem { line, col_utf16, message } = file.problem.clone()?;
+            let path = file.path.as_ref()?.to_string_lossy().into_owned();
+            Some(SettingsProblemDto { path, in_workspace, line, col_utf16, message })
+        })
+    }
+
     pub(crate) fn user_value(&self, key: &str) -> Option<&Value> {
         self.user.layer.get(key)
     }
@@ -87,9 +137,10 @@ impl SettingsFiles {
         self.workspace.layer.get(key)
     }
 
-    /// Escribe en el archivo elegido. Lo que ya valdría sin escribirlo se quita, como hace VS Code.
-    pub(crate) fn set(&mut self, key: &str, value: Option<Value>, in_workspace: bool) -> Result<(), ValCodeError> {
-        let mut below = EditorSettings::default().to_layer().remove(key);
+    /// Escribe en el archivo elegido. Lo que ya valdría sin escribirlo se quita, como hace VS Code;
+    /// `default` es lo que vale de fábrica.
+    pub(crate) fn set(&mut self, key: &str, value: Option<Value>, in_workspace: bool, default: Option<Value>) -> Result<(), ValCodeError> {
+        let mut below = default;
         if in_workspace {
             below = self.user.layer.get(key).cloned().or(below);
         }
@@ -99,9 +150,10 @@ impl SettingsFiles {
 
     /// Lleva la configuración a `wanted`, cambiando cada clave en el archivo que la decide.
     pub(crate) fn update_to(&mut self, wanted: &EditorSettings) -> Result<(), ValCodeError> {
+        let mut defaults = EditorSettings::default().to_layer();
         for (key, value) in wanted.changes_from(&self.merged()) {
             let in_workspace = self.workspace.layer.contains_key(&key);
-            self.set(&key, Some(value), in_workspace)?;
+            self.set(&key, Some(value), in_workspace, defaults.remove(&key))?;
         }
         Ok(())
     }
@@ -136,10 +188,10 @@ mod tests {
         );
 
         // Volver al valor de fábrica no deja rastro.
-        files.set("editor.minimap.enabled", Some(json!(true)), false).unwrap();
+        files.set("editor.minimap.enabled", Some(json!(true)), false, Some(json!(true))).unwrap();
         assert_eq!(fs::read_to_string(&user).unwrap(), written);
         // En el proyecto sí hace falta decirlo si el usuario tiene otra cosa.
-        files.set("editor.fontSize", Some(json!(14)), true).unwrap();
+        files.set("editor.fontSize", Some(json!(14)), true, Some(json!(14))).unwrap();
         assert_eq!(files.merged().font_size, 14);
     }
 
@@ -148,12 +200,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let user = dir.path().join("settings.json");
         let mut files = SettingsFiles::open(Some(user.clone()), None);
-        files.set("editor.fontSize", None, false).unwrap();
+        files.set("editor.fontSize", None, false, None).unwrap();
         assert!(!user.exists(), "quitar lo que no hay no crea el archivo");
-        files.set("editor.fontSize", Some(json!(20)), false).unwrap();
+        files.set("editor.fontSize", Some(json!(20)), false, None).unwrap();
         fs::write(&user, "{ \"editor.fontSize\": ").unwrap();
-        assert!(files.set("editor.tabSize", Some(json!(2)), false).is_err());
+        let refused = files.set("editor.tabSize", Some(json!(2)), false, None).unwrap_err().to_string();
+        assert!(refused.contains("corrige antes la línea 1. Se esperaba un valor."), "{refused}");
         assert_eq!(fs::read_to_string(&user).unwrap(), "{ \"editor.fontSize\": ");
         assert_eq!(files.merged().font_size, 20);
+    }
+
+    #[test]
+    fn what_can_be_read_of_a_broken_file_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("settings.json");
+        fs::write(&user, "{\n    \"editor.fontSize\": 20\n    \"editor.tabSize\": 2,\n}\n").unwrap();
+        let files = SettingsFiles::open(Some(user.clone()), None);
+        assert_eq!((files.merged().font_size, files.merged().tab_size), (20, 2));
+        let problem = files.problem().unwrap();
+        assert_eq!((problem.line, problem.col_utf16, problem.message.as_str(), problem.in_workspace), (3, 4, "Se esperaba una coma.", false));
+        fs::write(&user, "{ \"editor.fontSize\": \"x\" }").unwrap();
+        assert_eq!(SettingsFiles::open(Some(user), None).problem(), None, "un valor que no sirve no es un archivo roto");
     }
 }

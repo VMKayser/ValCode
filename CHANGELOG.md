@@ -1,5 +1,31 @@
 # Registro de cambios
 
+## Sin publicar
+
+- **Esquema:** las funciones, clases y demás del archivo abierto, bajo el árbol de archivos.
+- **Ajustes de cada extensión** en la configuración, y desde el engranaje de la extensión.
+- **Tus propios snippets,** por lenguaje, para todos o para un proyecto: «Configurar fragmentos de código» en el menú Archivo.
+- **`import` automático** al aceptar una sugerencia, también con los servidores que lo mandan aparte.
+- **Aviso cuando `settings.json` está mal escrito,** con la línea del error. Los errores de cualquier JSON se ven también sin servidor de lenguaje.
+- **Terminal con iconos,** como la de VS Code.
+- **«Abrir como proyecto»** en el menú de cada carpeta del explorador.
+- **Más extensiones:** las que traen miles de archivos, como Python o Pyright, y las de hasta 100 MB ya se instalan.
+- La llave que cierra un bloque ya no sale en rojo por un error de más arriba.
+- Los errores de un archivo desaparecen al cerrarlo, y los servidores de lenguaje se enteran.
+- El teclado en pantalla se esconde al pasar del editor a la configuración.
+- Si Android corta la conexión con Termux sin avisar, el agente se da cuenta: ya no quedan agentes ni servidores de lenguaje olvidados.
+- **Volver a ValCode desde otra app:** si Android congela Termux justo después, la terminal responde en unos segundos; antes podía tardar más de un minuto. La salida de ese rato no se pierde, y el explorador ya no dice «carpeta vacía» mientras tanto.
+- Si la última carpeta abierta en Termux ya no existe, ValCode lo dice y se queda en el proyecto que hay.
+- **Programas de npm en Termux:** ya arrancan desde la terminal y como servidores de lenguaje. Antes fallaban con «/usr/bin/env: bad interpreter», y con ellos Python, TypeScript, HTML, CSS, JSON y YAML.
+- Instalar un servidor de lenguaje instala también Node si falta, y el servidor arranca al terminar sin tener que reconectar. TypeScript se queda en la versión 6, la última que su servidor entiende.
+- **Git:** bien los archivos con ñ, tildes o corchetes en el nombre, los proyectos que son una carpeta de un repositorio y los conflictos. Lo ignorado sale en gris en el explorador.
+- El explorador enseña los archivos que empiezan por punto, como `.gitignore` o `.env`.
+- Atrás manda ValCode al fondo en todas las versiones de Android: en algunas lo cerraba, y con él la terminal.
+- La lista de sugerencias ya no se cierra cuando aparece el teclado en pantalla.
+- Al tocar una pestaña se escribe en ella, aunque antes se estuviera en la terminal.
+- Al esconder el teclado, el texto vuelve a donde estaba en vez de dejar la primera línea medio tapada.
+- Con un proyecto de Termux abierto, `settings.json` ya se abre y se guarda bien.
+
 ## 0.4.0 — 2026-12-23
 
 Primera versión publicada de ValCode, un editor de código abierto para Android que se parece a VS Code y funciona en teléfonos y tablets.

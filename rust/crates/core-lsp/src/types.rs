@@ -1,5 +1,6 @@
 //! Tipos compartidos y utilidades URI para `core-lsp`.
 
+use serde_json::Value;
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,8 @@ pub struct LspCompletionItem {
     pub edit_cols_utf16: Option<(u32, u32)>,
     /// Lo que cambia en otra parte, como un `import`.
     pub additional_edits: Vec<LspTextEdit>,
+    /// Tal como la mandó el servidor, si todavía puede contar más de ella: su documentación o su `import`.
+    pub unresolved: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,6 +47,21 @@ pub struct LspCompletionList {
     pub items: Vec<LspCompletionItem>,
     /// Con otra letra hay que volver a preguntar.
     pub is_incomplete: bool,
+}
+
+/// Un elemento del esquema. Van en el orden del texto, con cada uno detrás del que lo contiene.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspSymbol {
+    pub name: String,
+    pub detail: String,
+    /// `SymbolKind` del protocolo, de 1 a 26.
+    pub kind: u8,
+    pub depth: u32,
+    pub start_line: u32,
+    pub end_line: u32,
+    pub name_line: u32,
+    pub name_col_utf16: u32,
+    pub is_deprecated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

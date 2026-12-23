@@ -10,6 +10,7 @@ enum class GitMark(val letter: String) {
     ADDED("A"),
     RENAMED("R"),
     UNTRACKED("U"),
+    IGNORED(""),
 }
 
 /** Marcas de Git de cada archivo, y de las carpetas que tienen dentro algo marcado. */
@@ -23,6 +24,10 @@ class GitDecorations(status: CoreGitStatus) {
         }
         for (change in status.untracked) {
             mark(change.fullPath.trimEnd('/'), GitMark.UNTRACKED)
+        }
+        // Lo ignorado sale en gris, sin señalar las carpetas de más arriba.
+        for (path in status.ignored) {
+            files[path.trimEnd('/')] = GitMark.IGNORED
         }
     }
 

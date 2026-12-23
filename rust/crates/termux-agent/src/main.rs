@@ -126,6 +126,29 @@ fn redirect_stdio_to_devnull() {
     }
 }
 
+/// Carga en los programas que se lancen la biblioteca con la que Termux hace que funcionen los guiones que
+/// empiezan por `#!/usr/bin/env`. Lo hace su `login`, pero al agente no lo arranca una sesión de Termux.
+fn preload_termux_exec() {
+    const LIBRARIES: [&str; 2] = ["libtermux-exec-ld-preload.so", "libtermux-exec.so"];
+    if std::env::var_os("LD_PRELOAD").is_some() {
+        return;
+    }
+    let Some(prefix) = std::env::var_os("PREFIX").map(std::path::PathBuf::from) else { return };
+    let Some(library) = LIBRARIES.iter().map(|name| prefix.join("lib").join(name)).find(|path| path.is_file()) else { return };
+    // Como `login`: en algún dispositivo nada arranca con ella puesta.
+    let works = std::process::Command::new(prefix.join("bin/sh"))
+        .args(["-c", "env true"])
+        .env("LD_PRELOAD", &library)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if works {
+        std::env::set_var("LD_PRELOAD", &library);
+    }
+}
+
 fn run_server(
     port: u16,
     idle_secs: u64,
@@ -248,6 +271,9 @@ fn main() {
             std::process::exit(2);
         }
     };
+
+    // Aún no hay más hilos: el entorno se puede cambiar.
+    preload_termux_exec();
 
     if args.daemon {
         let mut pipe_fds = [0 as libc::c_int; 2];

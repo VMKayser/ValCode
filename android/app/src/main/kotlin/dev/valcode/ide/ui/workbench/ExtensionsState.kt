@@ -79,6 +79,8 @@ class ExtensionActions(
     val reload: (id: String) -> Unit,
     val install: (ExtensionItem) -> Unit,
     val uninstall: (CoreInstalledExtension) -> Unit,
+    /** Los ajustes que declara, en la pestaña de configuración. */
+    val openSettings: (id: String) -> Unit,
     val importVsix: () -> Unit,
     val pickTheme: (CoreInstalledExtension) -> Unit,
     val pickIconTheme: (CoreInstalledExtension) -> Unit,

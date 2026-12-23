@@ -278,6 +278,7 @@ private fun buildMenuEntries(
             cmd("Cerrar todas las pestañas", "Ctrl+K Ctrl+W", KeyCommand.CLOSE_ALL_TABS, enabled = state.focusedPane().tabs.isNotEmpty()),
             TopMenuEntry.Divider,
             cmd("Configuración", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
+            cmd("Configurar fragmentos de código", "", KeyCommand.CONFIGURE_SNIPPETS),
         )
 
         TopMenuCategory.EDIT -> listOf(

@@ -38,7 +38,7 @@ data class MarketplaceExtension(
  */
 object OpenVsxClient {
     private const val BASE_URL = "https://open-vsx.org/api"
-    private const val MAX_VSIX_BYTES = 25 * 1024 * 1024
+    private const val MAX_VSIX_BYTES = 100 * 1024 * 1024
     private const val MAX_TEXT_BYTES = 4 * 1024 * 1024
     private const val USER_AGENT = "ValCode/0.1.0 (Android)"
 
@@ -157,7 +157,7 @@ object OpenVsxClient {
                 }
                 val declaredLen = conn.contentLengthLong
                 if (declaredLen > MAX_VSIX_BYTES) {
-                    throw IOException("El paquete .vsix supera el límite máximo de 25 MiB")
+                    throw IOException("pesa más de 100 MB")
                 }
 
                 destFile.parentFile?.mkdirs()
@@ -170,7 +170,7 @@ object OpenVsxClient {
                             if (n < 0) break
                             total += n
                             if (total > MAX_VSIX_BYTES) {
-                                throw IOException("La descarga excedió el límite de seguridad de 25 MiB")
+                                throw IOException("pesa más de 100 MB")
                             }
                             output.write(buf, 0, n)
                         }

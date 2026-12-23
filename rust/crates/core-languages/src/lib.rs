@@ -118,6 +118,11 @@ pub fn canonical_id(vscode_id: &str) -> &str {
     VSCODE_IDS.iter().find(|(id, _)| *id == vscode_id).map_or(vscode_id, |(_, id)| id)
 }
 
+/// Lo contrario: como se lo dicen los servidores de lenguaje.
+pub fn vscode_id(id: &str) -> &str {
+    VSCODE_IDS.iter().find(|(_, known)| *known == id && id != "json").map_or(id, |(vscode, _)| vscode)
+}
+
 impl LanguageRegistry {
     /// Parses the embedded `assets/languages/languages.toml` catalog.
     pub fn builtin() -> Result<Self, LanguageError> {

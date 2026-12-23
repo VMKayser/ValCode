@@ -9,11 +9,14 @@ use core_buffer::selection::is_word_char;
 use core_buffer::Document;
 use core_languages::canonical_id;
 use core_languages::configuration::TokenKind;
-use core_lsp::{LspCompletionItem, LspTextEdit};
+use core_lsp::{LspClient, LspCompletionItem, LspTextEdit};
 use core_syntax::CodeSnippet;
 use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
+use ropey::Rope;
+use serde_json::Value;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 const MAX_SHOWN: usize = 100;
 /// Lo que se mira de cada archivo para sacar sus palabras.
@@ -59,6 +62,18 @@ pub struct SuggestionDto {
     pub is_deprecated: bool,
     /// Tiene algo que contar en [`ValCodeEngine::suggestion_details`].
     pub has_details: bool,
+    /// El servidor puede contar más, con [`ValCodeEngine::resolve_suggestion`].
+    pub needs_server: bool,
+}
+
+/// Qué pasó al aceptar una sugerencia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SuggestionOutcome {
+    /// No se escribió: con `Intro` depende de `editor.acceptSuggestionOnEnter`.
+    Rejected,
+    Written,
+    /// Escrita, pero falta saber si trae un `import`: lo pone [`ValCodeEngine::finish_suggestion`].
+    NeedsServer,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -97,6 +112,20 @@ struct Suggestion {
     is_preselected: bool,
     is_deprecated: bool,
     elsewhere: Vec<LspTextEdit>,
+    /// Lo que hay que mandarle al servidor para que cuente el resto.
+    unresolved: Option<Arc<Value>>,
+}
+
+/// Una sugerencia ya escrita de la que falta saber qué más cambia.
+pub(crate) struct AcceptedSuggestion {
+    item: Arc<Value>,
+    client: Arc<LspClient>,
+    /// Lo que había delante de la palabra: si ya no es igual, lo que diga el servidor no encaja.
+    before: Rope,
+    line: u32,
+    col_utf16: u32,
+    /// Cómo quedó el documento al escribirla.
+    revision: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -110,7 +139,6 @@ enum Server {
 }
 
 /// La lista abierta de un documento.
-#[derive(Debug)]
 pub(crate) struct Suggestions {
     line: usize,
     /// Columna donde empieza la palabra, en bytes.
@@ -119,6 +147,8 @@ pub(crate) struct Suggestions {
     /// Las que se ven, por orden.
     shown: Vec<usize>,
     server: Server,
+    /// Quien contestó.
+    client: Option<Arc<LspClient>>,
     /// Se pidió, o viene tras un punto: sigue abierta aunque aún no haya nada escrito.
     allows_empty: bool,
 }
@@ -167,6 +197,7 @@ impl Suggestion {
             is_preselected: false,
             is_deprecated: false,
             elsewhere: Vec::new(),
+            unresolved: None,
         }
     }
 
@@ -208,6 +239,7 @@ impl Suggestion {
             after: end - col,
             is_preselected: item.is_preselected,
             is_deprecated: item.is_deprecated,
+            unresolved: item.unresolved.filter(|_| item.additional_edits.is_empty()).map(Arc::new),
             elsewhere: item.additional_edits,
             ..Self::plain(Source::Server, icon_of_kind(item.kind), item.label, start)
         }
@@ -293,7 +325,8 @@ impl Suggestions {
                 detail: if item.source == Source::Server { item.detail.lines().next().unwrap_or_default().to_owned() } else { String::new() },
                 matches_utf16: utf16_columns(&item.label, &found),
                 is_deprecated: item.is_deprecated,
-                has_details: !item.detail.is_empty() || !item.documentation.is_empty(),
+                has_details: !item.detail.is_empty() || !item.documentation.is_empty() || item.unresolved.is_some(),
+                needs_server: item.unresolved.is_some(),
             }
         });
         Some(SuggestionsDto {
@@ -317,6 +350,24 @@ fn utf16_columns(text: &str, chars: &[u32]) -> Vec<u32> {
         column += c.len_utf16() as u32;
     }
     found
+}
+
+fn edits_of(edits: &[LspTextEdit]) -> Vec<(u32, u32, u32, u32, String)> {
+    let edits = edits.iter().map(|edit| (edit.start_line, edit.start_col_utf16, edit.end_line, edit.end_col_utf16, edit.new_text.clone()));
+    edits.collect()
+}
+
+/// Escribe lo que faltaba de una sugerencia si todo cae delante de la palabra, que estaba en `word`, y
+/// ahí nadie ha tocado nada desde entonces.
+fn write_late_edits(entry: &mut OpenDocumentEntry, before: &Rope, word: (u32, u32), edits: &[LspTextEdit]) -> bool {
+    let rope = entry.doc.rope();
+    let length = before.len_chars();
+    let is_same = rope.len_chars() >= length && rope.slice(..length) == before.slice(..);
+    if edits.is_empty() || !is_same || edits.iter().any(|edit| (edit.end_line, edit.end_col_utf16) > word) {
+        return false;
+    }
+    entry.doc.apply_edits_elsewhere(&edits_of(edits), crate::now_unix_ms());
+    true
 }
 
 impl EngineState {
@@ -360,7 +411,7 @@ impl EngineState {
             }
         }
         let allows_empty = is_invoked || trigger.is_some();
-        let mut suggestions = Suggestions { line, start, items, shown: Vec::new(), server, allows_empty };
+        let mut suggestions = Suggestions { line, start, items, shown: Vec::new(), server, client: None, allows_empty };
         let entry = self.docs.get_mut(&doc_id)?;
         let shown = suggestions.refresh(&entry.doc);
         entry.suggestions = shown.is_some().then_some(suggestions);
@@ -458,7 +509,7 @@ impl ValCodeEngine {
                 if items.is_empty() {
                     return None;
                 }
-                let mut suggestions = Suggestions { line, start, items, shown: Vec::new(), server: Server::Unneeded, allows_empty: true };
+                let mut suggestions = Suggestions { line, start, items, shown: Vec::new(), server: Server::Unneeded, client: None, allows_empty: true };
                 let shown = suggestions.refresh(&entry.doc);
                 entry.suggestions = Some(suggestions);
                 shown
@@ -491,7 +542,7 @@ impl ValCodeEngine {
         let col_utf16 = text[..col].encode_utf16().count() as u32;
         let answer = self.language_server(doc_id, None).and_then(|DocumentServer { path, client, runtime, .. }| {
             let answer = runtime.block_on(client.completion(&path, line as u32, col_utf16, trigger.as_deref()));
-            answer.map_err(|e| ValCodeError::AgentError { detail: e.to_string() })
+            answer.map(|answer| (answer, Some(client))).map_err(|e| ValCodeError::AgentError { detail: e.to_string() })
         });
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -500,7 +551,8 @@ impl ValCodeEngine {
         // Mientras contestaba se pudo cerrar la lista, o abrir otra.
         let is_same = |open: &Suggestions| open.line == line && open.start == start && matches!(open.server, Server::Asked { .. });
         let mut open = entry.suggestions.take_if(|open| is_same(open))?;
-        let answer = answer.unwrap_or_default();
+        let (answer, client) = answer.unwrap_or_default();
+        open.client = client;
         open.server = Server::Answered { is_partial: answer.is_incomplete };
         open.items.retain(|item| item.source == Source::Snippet);
         let has_none = answer.items.is_empty();
@@ -515,29 +567,37 @@ impl ValCodeEngine {
         shown.or_else(|| Some(SuggestionsDto { items: Vec::new(), selected: 0, word_cells: 0, needs_server: false }))
     }
 
-    /// Escribe la que está en ese puesto de la lista y la cierra. `false` si no la escribe: con `Intro`
-    /// depende de `editor.acceptSuggestionOnEnter`.
-    pub fn accept_suggestion(&self, doc_id: u64, index: u32, by_enter: bool, timestamp_ms: u64) -> bool {
+    /// Escribe la que está en ese puesto de la lista y la cierra.
+    pub fn accept_suggestion(&self, doc_id: u64, index: u32, by_enter: bool, timestamp_ms: u64) -> SuggestionOutcome {
+        use SuggestionOutcome::{NeedsServer, Rejected, Written};
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let state = &mut *guard;
-        let Some(entry) = state.docs.get_mut(&doc_id) else { return false };
-        let Some(open) = entry.suggestions.take() else { return false };
-        let Some(item) = open.shown.get(index as usize).and_then(|i| open.items.get(*i)) else { return false };
-        let elsewhere: Vec<_> = item
-            .elsewhere
-            .iter()
-            .map(|edit| (edit.start_line, edit.start_col_utf16, edit.end_line, edit.end_col_utf16, edit.new_text.clone()))
-            .collect();
+        let Some(entry) = state.docs.get_mut(&doc_id) else { return Rejected };
+        let Some(open) = entry.suggestions.take() else { return Rejected };
+        let Some(item) = open.shown.get(index as usize).and_then(|i| open.items.get(*i)) else { return Rejected };
         entry.doc.finish_composing_text();
-        let (_, col, text) = caret(&entry.doc);
+        let (line, col, text) = caret(&entry.doc);
         let before = col.saturating_sub(item.start);
         let changes_nothing = !item.is_snippet && text[..col].ends_with(item.insert.as_str());
         match state.settings.accept_suggestion_on_enter.as_str() {
-            "off" if by_enter => return false,
-            "smart" if by_enter && changes_nothing => return false,
+            "off" if by_enter => return Rejected,
+            "smart" if by_enter && changes_nothing => return Rejected,
             _ => {}
         }
-        entry.doc.apply_edits_elsewhere(&elsewhere, timestamp_ms);
+        entry.accepted = item.unresolved.clone().zip(open.client).map(|(unresolved, client)| {
+            let rope = entry.doc.rope();
+            let word = rope.byte_to_char(rope.line_to_byte(line) + item.start.min(col));
+            AcceptedSuggestion {
+                item: unresolved,
+                client,
+                before: rope.slice(..word).into(),
+                line: line as u32,
+                col_utf16: text[..item.start.min(col)].encode_utf16().count() as u32,
+                revision: 0,
+            }
+        });
+        let outcome = if entry.accepted.is_some() { NeedsServer } else { Written };
+        entry.doc.apply_edits_elsewhere(&edits_of(&item.elsewhere), timestamp_ms);
         if item.source == Source::Choice {
             entry.doc.insert_text(&item.insert, timestamp_ms);
         } else if item.is_snippet || item.insert.contains('\n') {
@@ -548,10 +608,64 @@ impl ValCodeEngine {
         }
         let EngineState { ts_registry, docs, .. } = state;
         if let Some(entry) = docs.get_mut(&doc_id) {
+            if !item.elsewhere.is_empty() {
+                entry.doc.join_last_edit();
+            }
             entry.doc.update_snippets();
             sync_syntax_incremental(ts_registry, entry);
+            if let Some(accepted) = &mut entry.accepted {
+                accepted.revision = entry.doc.text_revision();
+            }
         }
-        true
+        outcome
+    }
+
+    /// Pregunta al servidor qué más cambia la que se acaba de aceptar, como un `import`, y lo pone.
+    /// Devuelve si cambió algo.
+    pub fn finish_suggestion(&self, doc_id: u64) -> bool {
+        let (accepted, runtime) = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let accepted = guard.docs.get_mut(&doc_id).and_then(|entry| entry.accepted.take());
+            let Some(accepted) = accepted else { return false };
+            (accepted, Arc::clone(&guard.runtime))
+        };
+        let answer = runtime.block_on(accepted.client.resolve_completion(accepted.item.as_ref().clone()));
+        let edits = answer.map(|item| item.additional_edits).unwrap_or_default();
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let EngineState { ts_registry, docs, .. } = &mut *guard;
+        let Some(entry) = docs.get_mut(&doc_id) else { return false };
+        let has_typed = entry.doc.text_revision() != accepted.revision;
+        let is_done = write_late_edits(entry, &accepted.before, (accepted.line, accepted.col_utf16), &edits);
+        if is_done {
+            // Si ya se escribió algo más, se deshace aparte.
+            if !has_typed {
+                entry.doc.join_last_edit();
+            }
+            sync_syntax_incremental(ts_registry, entry);
+        }
+        is_done
+    }
+
+    /// Los detalles de la que está en ese puesto, preguntando al servidor lo que no contó.
+    pub fn resolve_suggestion(&self, doc_id: u64, index: u32) -> Option<SuggestionDetailsDto> {
+        let (item, client, runtime) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let open = guard.docs.get(&doc_id)?.suggestions.as_ref()?;
+            let item = open.items.get(*open.shown.get(index as usize)?)?;
+            (item.unresolved.clone()?, open.client.clone()?, Arc::clone(&guard.runtime))
+        };
+        let answer = runtime.block_on(client.resolve_completion(item.as_ref().clone())).ok()?;
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let open = guard.docs.get_mut(&doc_id)?.suggestions.as_mut()?;
+            // Mientras contestaba pudo cambiar el orden, o la lista entera.
+            let known = open.items.iter_mut().find(|known| known.unresolved.as_ref().is_some_and(|other| Arc::ptr_eq(other, &item)))?;
+            known.detail = answer.detail.unwrap_or_else(|| std::mem::take(&mut known.detail));
+            known.documentation = answer.documentation.unwrap_or_else(|| std::mem::take(&mut known.documentation));
+            known.elsewhere = answer.additional_edits;
+            known.unresolved = None;
+        }
+        self.suggestion_details(doc_id, index)
     }
 
     pub fn close_suggestions(&self, doc_id: u64) {
@@ -618,6 +732,10 @@ mod tests {
             self.engine.apply_action(self.doc, action).unwrap();
         }
 
+        fn accepts(&self, index: u32) -> bool {
+            self.engine.accept_suggestion(self.doc, index, false, 1) != SuggestionOutcome::Rejected
+        }
+
         fn text(&self) -> String {
             self.engine.state.lock().unwrap().docs[&self.doc].doc.full_text()
         }
@@ -629,7 +747,7 @@ mod tests {
             let start = word_start(&text, col);
             let items = items.into_iter().map(|item| Suggestion::server(item, &text, col, start)).collect();
             let server = Server::Answered { is_partial: false };
-            let mut open = Suggestions { line, start, items, shown: Vec::new(), server, allows_empty: true };
+            let mut open = Suggestions { line, start, items, shown: Vec::new(), server, client: None, allows_empty: true };
             let shown = open.refresh(&entry.doc);
             entry.suggestions = Some(open);
             labels(shown)
@@ -648,7 +766,7 @@ mod tests {
         assert!(play.types("o").is_empty());
         play.does(EditorAction::Backspace { timestamp_ms: 1 });
         assert_eq!(play.asks(SuggestTrigger::Invoked), ["conteo"]);
-        assert!(play.engine.accept_suggestion(play.doc, 0, false, 1));
+        assert!(play.accepts(0));
         assert!(play.text().ends_with("\nconteo"));
         // Ni dentro de un comentario, ni en mitad de un número, ni con lo que ya está completo.
         assert!(play.types("\n-- con").is_empty());
@@ -662,7 +780,7 @@ mod tests {
         assert_eq!(play.asks(SuggestTrigger::Moved).len(), 3);
         play.does(EditorAction::Cancel);
         play.engine.close_suggestions(play.doc);
-        assert!(!play.engine.accept_suggestion(play.doc, 0, false, 1));
+        assert_eq!(play.engine.accept_suggestion(play.doc, 0, false, 1), SuggestionOutcome::Rejected);
     }
 
     #[test]
@@ -672,7 +790,7 @@ mod tests {
         assert_eq!(shown[0], "foreach =>");
         let details = play.engine.suggestion_details(play.doc, 0).unwrap();
         assert!(details.detail.contains("=>") && !details.documentation.is_empty());
-        assert!(play.engine.accept_suggestion(play.doc, 0, true, 1));
+        assert!(play.accepts(0));
         assert_eq!(play.text(), "array.forEach(element => {\n    \n});");
         play.types("lista");
         play.does(EditorAction::Indent { timestamp_ms: 1 });
@@ -682,7 +800,7 @@ mod tests {
         assert_eq!(play.text(), "lista.forEach(e => {\n    x\n});");
         // Lo que no son letras también cuenta como principio del nombre.
         play.types("\n#reg");
-        assert!(play.engine.accept_suggestion(play.doc, 0, false, 1));
+        assert!(play.accepts(0));
         assert!(play.text().contains("x\n    //#region "), "{}", play.text());
     }
 
@@ -699,21 +817,55 @@ mod tests {
             item("sprint", "sprint"),
         ]);
         assert_eq!(shown, ["principal", "private", "print(…)"]);
-        assert!(play.engine.accept_suggestion(play.doc, 2, false, 1));
+        assert!(play.accepts(2));
         assert_eq!(play.text(), "use p;\nfn main() {}\nx.print(a)");
         play.types("b");
         play.does(EditorAction::Indent { timestamp_ms: 1 });
         play.types(";\nx.pri");
         play.server_says(vec![LspCompletionItem { edit_cols_utf16: Some((0, 5)), filter_text: Some("x.principal".into()), ..item("principal", "y::principal") }]);
-        assert!(play.engine.accept_suggestion(play.doc, 0, false, 1));
+        assert!(play.accepts(0));
         assert_eq!(play.text(), "use p;\nfn main() {}\nx.print(b);\ny::principal");
+    }
+
+    #[test]
+    fn an_import_that_comes_late_is_put_in_its_place() {
+        let play = Play::open("a.ts", "// 🦀\nlet a = Fo");
+        let late = |edit: (u32, u32), before: &Rope| {
+            let edit = LspTextEdit { start_line: edit.0, start_col_utf16: edit.1, end_line: edit.0, end_col_utf16: edit.1, new_text: "import Foo;\n".into() };
+            let mut guard = play.engine.state.lock().unwrap();
+            write_late_edits(guard.docs.get_mut(&play.doc).unwrap(), before, (1, 8), &[edit])
+        };
+        let before = Rope::from_str("// 🦀\nlet a = ");
+        play.server_says(vec![LspCompletionItem { label: "Foo".into(), insert_text: "Foo".into(), ..Default::default() }]);
+        assert!(play.accepts(0));
+        play.types(";");
+        // Detrás de la palabra ya no se sabe dónde cae.
+        assert!(!late((1, 9), &before));
+        assert!(late((0, 0), &before));
+        play.types("\n");
+        assert_eq!(play.text(), "import Foo;\n// 🦀\nlet a = Foo;\n");
+        // Lo de delante ya no es lo que el servidor conocía.
+        assert!(!late((0, 0), &before));
+    }
+
+    #[test]
+    fn a_suggestion_and_its_import_are_undone_together() {
+        let play = Play::open("a.ts", "let a = Fo");
+        let edit = LspTextEdit { start_line: 0, start_col_utf16: 0, end_line: 0, end_col_utf16: 0, new_text: "import Foo;\n".into() };
+        play.server_says(vec![LspCompletionItem { label: "Foo".into(), insert_text: "Foo".into(), additional_edits: vec![edit], ..Default::default() }]);
+        assert!(play.accepts(0));
+        assert_eq!(play.text(), "import Foo;\nlet a = Foo");
+        play.does(EditorAction::Undo);
+        assert_eq!(play.text(), "let a = Fo");
+        play.does(EditorAction::Redo);
+        assert_eq!(play.text(), "import Foo;\nlet a = Foo");
     }
 
     #[test]
     fn a_snippet_uses_the_indentation_of_its_file() {
         let play = Play::open("a.ts", "if (a) {\n  b();\n}\n");
         play.types("foreach");
-        assert!(play.engine.accept_suggestion(play.doc, 0, true, 1));
+        assert!(play.accepts(0));
         assert!(play.text().ends_with("array.forEach(element => {\n  \n});"), "{}", play.text());
         let size = |play: &Play| play.engine.get_document_meta(play.doc).map(|meta| (meta.tab_size, meta.insert_spaces)).unwrap();
         assert_eq!(size(&play), (2, true));
@@ -729,7 +881,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let play = Play::open("a.ts", "if (a) {\n  b();\n}\n");
         play.engine.load_settings(Some(dir.path().join("settings.json").to_string_lossy().into_owned()), None);
-        let detect = |on| play.engine.change_setting("editor.detectIndentation".to_owned(), Some(crate::SettingValueDto::Toggle { on }), false).unwrap();
+        let detect = |on| play.engine.change_setting("editor.detectIndentation".to_owned(), Some(crate::settings_page::SettingValueDto::Toggle { on }), false).unwrap();
         let size = || play.engine.get_document_meta(play.doc).unwrap().tab_size;
         detect(false);
         assert_eq!(size(), 4);

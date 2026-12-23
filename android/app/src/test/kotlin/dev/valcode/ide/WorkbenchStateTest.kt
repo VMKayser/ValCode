@@ -7,7 +7,9 @@ import dev.valcode.ide.bridge.CoreDapBreakpoint
 import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
-import dev.valcode.ide.bridge.CoreDocumentSymbol
+import dev.valcode.ide.bridge.CoreOutline
+import dev.valcode.ide.bridge.CoreOutlineItem
+import dev.valcode.ide.bridge.CoreSuggestionOutcome
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
@@ -28,6 +30,8 @@ import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
 import dev.valcode.ide.bridge.CoreSetting
 import dev.valcode.ide.bridge.CoreSettingValue
+import dev.valcode.ide.bridge.CoreSettingsProblem
+import dev.valcode.ide.bridge.CoreSnippetFile
 import dev.valcode.ide.bridge.CoreSuggestTrigger
 import dev.valcode.ide.bridge.CoreSuggestionDetails
 import dev.valcode.ide.bridge.CoreSuggestions
@@ -113,6 +117,7 @@ class WorkbenchStateTest {
                 inputBg = chrome, inputFg = fg, inputBorder = border, focusBorder = accent,
                 errorFg = 0xFFF85149u, warningFg = 0xFFCCA700u,
                 gitAddedFg = 0xFF81B88Bu, gitModifiedFg = 0xFFE2C08Du, gitDeletedFg = 0xFFC74E39u, gitUntrackedFg = 0xFF73C991u,
+                gitIgnoredFg = 0xFF8C8C8Cu,
                 quickInputBg = chrome, listHighlightFg = accent, textLinkFg = accent, widgetBorder = border,
                 snippetStopBg = border, symbolFunctionFg = accent, symbolClassFg = accent, symbolTypeFg = accent,
                 buttonBg = accent, buttonFg = 0xFFFFFFFFu,
@@ -199,10 +204,11 @@ class WorkbenchStateTest {
             return "line_cut\n"
         }
 
-        override fun listDocumentSymbols(docId: Long): List<CoreDocumentSymbol> = listOf(
-            CoreDocumentSymbol("Engine", "struct", 0, 11, 5),
-            CoreDocumentSymbol("run", "fn", 2, 7, 4),
-        )
+        override fun outlineFromServer(docId: Long): List<CoreOutlineItem>? = null
+        override fun documentOutline(docId: Long) = CoreOutline(listOf(
+            CoreOutlineItem("Engine", icon = "symbol-structure", depth = 0, startLine = 0, endLine = 5, line = 0, colUtf16 = 11),
+            CoreOutlineItem("run", icon = "symbol-method", depth = 1, startLine = 2, endLine = 4, line = 2, colUtf16 = 7),
+        ))
 
         override fun getViewportFrame(query: CoreViewportQuery) = CoreViewportFrame(
             docVersion = 1L, totalLines = 10, totalRows = 10, maxLineCols = 80,
@@ -234,6 +240,7 @@ class WorkbenchStateTest {
         override fun listDirectory(path: String, showHidden: Boolean): List<CoreDirEntry> {
             return if (path == "/ws") {
                 listOf(
+                    CoreDirEntry(".git", "/ws/.git", true, 0, ""),
                     CoreDirEntry("main.rs", "/ws/main.rs", false, 100, "rust"),
                     CoreDirEntry("app.py", "/ws/app.py", false, 80, "python"),
                 )
@@ -256,6 +263,11 @@ class WorkbenchStateTest {
         }
         var settingsWritable = true
         override fun listSettings(): List<CoreSetting> = emptyList()
+        var problem: CoreSettingsProblem? = null
+        override fun settingsProblem(): CoreSettingsProblem? = problem
+        override fun listSnippetFiles(): List<CoreSnippetFile> = emptyList()
+        override fun createSnippetFile(languageId: String, name: String, inWorkspace: Boolean): String = "/snippets/$name.code-snippets"
+        override fun checkDocument(docId: Long): Boolean = false
         override fun changeSetting(key: String, value: CoreSettingValue?, inWorkspace: Boolean): CoreEditorSettings =
             updateSettings(settings.copy(tabSize = (value as CoreSettingValue.Number).value.toInt()))
 
@@ -355,13 +367,13 @@ class WorkbenchStateTest {
         override fun gitCommit(workspaceRoot: String, message: String) = "[develop abc1234] $message"
         override fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String) = 0
         override fun lspSyncDocument(docId: Long, workspaceRoot: String) = true
-        override fun lspCloseDocument(docId: Long) {}
+        override fun lspCloseDocuments() {}
         override fun lspGetDiagnostics(): List<CoreLspDiagnostic> = emptyList()
         /** Lo que contesta [suggest] y, cuando se pregunta, el servidor. */
         var suggestions: CoreSuggestions? = null
         var serverSuggestions: CoreSuggestions? = null
         val suggestLog = mutableListOf<String>()
-        var acceptsSuggestions = true
+        var suggestionOutcome = CoreSuggestionOutcome.WRITTEN
 
         override fun suggest(docId: Long, trigger: CoreSuggestTrigger): CoreSuggestions? {
             if (trigger == CoreSuggestTrigger.SnippetStop) return null
@@ -369,9 +381,17 @@ class WorkbenchStateTest {
             return suggestions
         }
         override fun suggestFromServer(docId: Long): CoreSuggestions? = serverSuggestions
-        override fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): Boolean {
+        override fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): CoreSuggestionOutcome {
             suggestLog += "accept $index"
-            return acceptsSuggestions
+            return suggestionOutcome
+        }
+        override fun finishSuggestion(docId: Long): Boolean {
+            suggestLog += "finish"
+            return true
+        }
+        override fun resolveSuggestion(docId: Long, index: Int): CoreSuggestionDetails? {
+            suggestLog += "resolve $index"
+            return CoreSuggestionDetails("del servidor $index", emptyList())
         }
         override fun closeSuggestions(docId: Long) { suggestLog += "close" }
         override fun suggestionDetails(docId: Long, index: Int) = CoreSuggestionDetails("detalle $index", emptyList())
@@ -780,6 +800,31 @@ class WorkbenchStateTest {
         val sFailed = controller.toggleMinimap(sPage)
         assertEquals("sin guardar no cambia, y lo dice", sPage.settings, sFailed.settings)
         assertTrue(sFailed.statusMessage!!.contains("corrige"))
+        assertEquals("@ext:a.b ", controller.openSettings(sSym, "@ext:a.b ").wantedSettings)
+
+        // Un `settings.json` mal escrito avisa hasta que se cierra, se abre o cambia el error.
+        fake.settingsWritable = true
+        fun problemAt(line: Int) = CoreSettingsProblem("/settings.json", false, line, 0, "Se esperaba una coma.")
+        fake.problem = problemAt(3)
+        val sBroken = controller.reloadSettings(sSym)
+        assertEquals(3, controller.settingsNotice(sBroken)?.line)
+        assertEquals("también al arrancar", 3, controller.settingsNotice(controller.initialState("/ws", "/settings.json"))?.line)
+        val sDismissed = sBroken.copy(isSettingsNoticeClosed = true)
+        assertNull(controller.settingsNotice(controller.reloadSettings(sDismissed)))
+        fake.settingsWritable = false
+        assertEquals("no se pudo guardar por eso", 3, controller.settingsNotice(controller.toggleMinimap(sDismissed))?.line)
+        fake.settingsWritable = true
+        assertNull("ya se está arreglando", controller.settingsNotice(controller.openFile(sBroken, "/settings.json")))
+        fake.problem = problemAt(5)
+        assertEquals(5, controller.settingsNotice(controller.reloadSettings(sDismissed))?.line)
+        fake.problem = null
+        assertNull(controller.settingsNotice(controller.reloadSettings(sBroken)))
+
+        // Con un proyecto de Termux, los archivos de la app siguen siendo locales.
+        val sTermux = sSym.copy(isTermuxWorkspace = true, workspaceRoot = "/data/data/com.termux/files/home/app")
+        assertTrue(controller.isInTermux(sTermux, "/data/data/com.termux/files/home/app/main.rs"))
+        assertTrue(controller.isInTermux(sSym, "/data/data/com.termux/files/usr/include/stdio.h"))
+        assertFalse(controller.isInTermux(sTermux, "/data/user/0/dev.valcode.ide/files/settings.json"))
         fake.settingsWritable = true
 
         assertEquals("al cerrar vuelve el elegido", sThemes, controller.previewTheme(sSeen, null))

@@ -610,6 +610,7 @@ impl Document {
                     after: SelectionSet::single(clean_end),
                     timestamp_ms: 0,
                     coalescable: false,
+                    joins_previous: false,
                 };
                 self.history.push(tx);
             }
@@ -880,9 +881,19 @@ impl Document {
     /// Reverts the last transaction if available.
     pub fn undo(&mut self) -> bool {
         self.finish_composing_text();
-        let Some(tx) = self.history.pop_undo() else {
-            return false;
-        };
+        let mut is_done = false;
+        while let Some(tx) = self.history.pop_undo() {
+            let goes_on = tx.joins_previous;
+            self.revert(tx);
+            is_done = true;
+            if !goes_on {
+                break;
+            }
+        }
+        is_done
+    }
+
+    fn revert(&mut self, tx: Transaction) {
         let mut post_edits = Vec::with_capacity(tx.edits.len());
         let mut running_delta: isize = 0;
         for e in &tx.edits {
@@ -895,21 +906,29 @@ impl Document {
         }
         self.selections = tx.before;
         self.version += 1;
-        true
     }
 
     /// Re-applies the last undone transaction if available.
     pub fn redo(&mut self) -> bool {
         self.finish_composing_text();
-        let Some(tx) = self.history.pop_redo() else {
-            return false;
-        };
-        for e in tx.edits.iter().rev() {
-            self.replace_rope_bytes(e.start_byte, e.start_byte + e.deleted.len(), &e.inserted);
+        let mut is_done = false;
+        while let Some(tx) = self.history.pop_redo() {
+            for e in tx.edits.iter().rev() {
+                self.replace_rope_bytes(e.start_byte, e.start_byte + e.deleted.len(), &e.inserted);
+            }
+            self.selections = tx.after;
+            self.version += 1;
+            is_done = true;
+            if !self.history.redo_joins() {
+                break;
+            }
         }
-        self.selections = tx.after;
-        self.version += 1;
-        true
+        is_done
+    }
+
+    /// Une la última edición a la anterior: se deshacen y se rehacen a la vez.
+    pub fn join_last_edit(&mut self) {
+        self.history.join_last();
     }
 
     /// Returns selected text across cursors joined by the document's line ending.
@@ -1114,6 +1133,7 @@ impl Document {
             after,
             timestamp_ms: now_ms,
             coalescable: false,
+            joins_previous: false,
         });
         self.version += 1;
     }
@@ -1849,6 +1869,7 @@ impl Document {
             after,
             timestamp_ms,
             coalescable,
+            joins_previous: false,
         });
         self.version += 1;
     }
