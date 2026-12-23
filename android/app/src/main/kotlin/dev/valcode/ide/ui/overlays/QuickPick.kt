@@ -96,7 +96,8 @@ internal fun QuickPick(
     var field by remember { mutableStateOf(TextFieldValue(input, TextRange(input.length))) }
     // Cambió desde fuera: un atajo abrió otro cuadro sin cerrar este.
     if (field.text != input) field = TextFieldValue(input, TextRange(input.length))
-    var selected by remember(input) {
+    // Un cuadro puede dar paso a otro sin que cambie lo escrito: se nota en el texto de ayuda.
+    var selected by remember(input, placeholder) {
         mutableIntStateOf(if (input.isEmpty()) items.indexOfFirst { it.key == current }.coerceAtLeast(0) else 0)
     }
     val highlighted = items.getOrNull(selected)?.key
@@ -104,7 +105,7 @@ internal fun QuickPick(
     val list = rememberLazyListState()
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    LaunchedEffect(input) { list.scrollToItem((selected - 3).coerceAtLeast(0)) }
+    LaunchedEffect(input, placeholder) { list.scrollToItem((selected - 3).coerceAtLeast(0)) }
     LaunchedEffect(selected) {
         val visible = list.layoutInfo.visibleItemsInfo
         val first = visible.firstOrNull()?.index ?: return@LaunchedEffect

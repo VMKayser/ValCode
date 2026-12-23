@@ -20,6 +20,7 @@ use core_protocol::{
     OneshotSpec, OutputSignal,
     ProcessSpawnSpec, ProtocolError, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
+use core_buffer::indentation::Indentation;
 use core_buffer::typing::{AutoClosing, Typing};
 use core_languages::configuration::TokenKind;
 use core_syntax::{
@@ -586,6 +587,8 @@ pub struct DocumentMeta {
     pub is_dirty: bool,
     pub total_lines: u32,
     pub line_ending: String,
+    pub tab_size: u32,
+    pub insert_spaces: bool,
 }
 
 /// Datos para volver a enlazar una copia de seguridad con su archivo de origen.
@@ -650,6 +653,11 @@ pub enum EditorAction {
     ToggleBlockComment { timestamp_ms: u64 },
     /// `Esc`: deja los huecos de un snippet, los demás cursores o la selección, por ese orden.
     Cancel,
+    /// Con qué se sangra este archivo a partir de ahora.
+    SetIndentation { tab_size: u32, insert_spaces: bool },
+    DetectIndentation,
+    /// Rehace la sangría que ya hay.
+    ConvertIndentation { insert_spaces: bool, timestamp_ms: u64 },
     MoveLines { delta: i32, timestamp_ms: u64 },
     Indent { timestamp_ms: u64 },
     Outdent { timestamp_ms: u64 },
@@ -974,6 +982,9 @@ struct OpenDocumentEntry {
     lsp_triggers: Vec<String>,
     /// La lista que se está enseñando.
     suggestions: Option<suggest::Suggestions>,
+    indentation: Indentation,
+    /// La eligió la persona: no cambia con los ajustes.
+    is_indentation_chosen: bool,
     /// Sus palabras y la revisión de la que salen.
     words: (u64, Vec<String>),
 }
@@ -1693,19 +1704,12 @@ impl ValCodeEngine {
 
     pub fn apply_action(&self, doc_id: u64, action: EditorAction) -> Result<u64, ValCodeError> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let tab_size = guard.settings.tab_size as u8;
-        let insert_spaces = guard.settings.insert_spaces;
-
-        let comment_prefix = {
-            let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-                detail: doc_id.to_string(),
-            })?;
-            guard
-                .languages
-                .by_id(&entry.language_id)
-                .map(|l| l.comment_line.clone())
-                .unwrap_or_else(|| "//".to_owned())
-        };
+        let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+        let Indentation { tab_size, insert_spaces } = entry.indentation;
+        let language = guard.languages.by_id(&entry.language_id);
+        let comment_prefix = language.map_or_else(|| "//".to_owned(), |language| language.comment_line.clone());
 
         // Con un snippet a medias, `Tab` va de hueco en hueco.
         let doc = guard.docs.get_mut(&doc_id).map(|entry| &mut entry.doc);
@@ -1876,6 +1880,20 @@ impl ValCodeEngine {
                     entry.doc.add_cursor_vertical(delta, tab_size.into());
                 }
                 EditorAction::Cancel => entry.doc.cancel(),
+                EditorAction::SetIndentation { tab_size, insert_spaces } => {
+                    entry.indentation = Indentation { tab_size: tab_size.clamp(1, 255) as u8, insert_spaces };
+                    entry.is_indentation_chosen = true;
+                }
+                EditorAction::DetectIndentation => {
+                    entry.indentation = Indentation::detect(entry.doc.rope(), entry.indentation);
+                    entry.is_indentation_chosen = true;
+                }
+                EditorAction::ConvertIndentation { insert_spaces, timestamp_ms } => {
+                    entry.indentation.insert_spaces = insert_spaces;
+                    entry.is_indentation_chosen = true;
+                    entry.doc.convert_indentation(entry.indentation, timestamp_ms);
+                    text_mutated = true;
+                }
                 EditorAction::JumpToMatchingBracket => {
                     let _ = entry.doc.jump_to_matching_bracket();
                 }
@@ -1967,7 +1985,7 @@ impl ValCodeEngine {
     pub fn get_viewport_frame(&self, query: ViewportQuery) -> Result<ViewportFrame, ValCodeError> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let theme = guard.active_theme.clone();
-        let tab_size = guard.settings.tab_size.max(1);
+        let tab_size = guard.docs.get(&query.doc_id).map_or(4, |entry| entry.indentation.tab_size.into());
         let bracket_colors_enabled = guard.settings.bracket_pair_colorization;
         let sticky_scroll_enabled = guard.settings.sticky_scroll_enabled;
 
@@ -2745,6 +2763,7 @@ impl ValCodeEngine {
         let mut doc = Document::from_str(doc_id, &content);
         doc.set_file_path(path);
         let ts_doc = guard.ts_registry.parse_document(&language_id, &content);
+        let indentation = indentation_of(&doc, &guard.settings);
 
         let entry = OpenDocumentEntry {
             doc,
@@ -2760,6 +2779,8 @@ impl ValCodeEngine {
             lsp_triggers: Vec::new(),
             suggestions: None,
             words: (0, Vec::new()),
+            indentation,
+            is_indentation_chosen: false,
         };
         let meta = meta_from_entry(&entry);
         guard.docs.insert(doc_id, entry);
@@ -3615,8 +3636,10 @@ impl ValCodeEngine {
     pub fn lsp_format_document(&self, doc_id: u64) -> Result<u32, ValCodeError> {
         let (path, srv, runtime, tab_size, insert_spaces) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let tab = guard.settings.tab_size;
-            let spaces = guard.settings.insert_spaces;
+            let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+                detail: doc_id.to_string(),
+            })?;
+            let (tab, spaces) = (entry.indentation.tab_size.into(), entry.indentation.insert_spaces);
             drop(guard);
             let (p, s, rt) = self.require_lsp_for_doc(doc_id)?;
             (p, s, rt, tab, spaces)
@@ -4131,10 +4154,10 @@ impl ValCodeEngine {
         read: impl FnOnce(&Document, RowLayout<'_>, u32) -> T,
     ) -> Result<T, ValCodeError> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let tab_size = guard.settings.tab_size.max(1);
         let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
+        let tab_size = entry.indentation.tab_size.into();
         let metrics = RowMetrics { tab_size, wrap_cols };
         entry.doc.prepare_rows(metrics);
         Ok(read(&entry.doc, entry.doc.rows(metrics), tab_size))
@@ -4399,6 +4422,12 @@ fn truncate_utf8_char_safe(s: &str, max_bytes: usize) -> String {
     s[..end].to_string()
 }
 
+/// La sangría de un archivo: la que ya use, si se pide detectarla, o la de los ajustes.
+fn indentation_of(doc: &Document, settings: &EditorSettings) -> Indentation {
+    let wanted = Indentation { tab_size: settings.tab_size.clamp(1, 255) as u8, insert_spaces: settings.insert_spaces };
+    if settings.detect_indentation { Indentation::detect(doc.rope(), wanted) } else { wanted }
+}
+
 /// Pone en uso lo que digan los `settings.json`.
 fn apply_settings(state: &mut EngineState) -> EditorSettingsDto {
     let merged = state.settings_files.merged();
@@ -4408,6 +4437,9 @@ fn apply_settings(state: &mut EngineState) -> EditorSettingsDto {
     let _ = state.icon_themes.set_active(&merged.icon_theme);
     state.icon_themes.ensure_active_valid();
     state.settings = merged;
+    for entry in state.docs.values_mut().filter(|entry| !entry.is_indentation_chosen) {
+        entry.indentation = indentation_of(&entry.doc, &state.settings);
+    }
     EditorSettingsDto::from(&state.settings)
 }
 
@@ -4657,6 +4689,8 @@ fn meta_from_entry(entry: &OpenDocumentEntry) -> DocumentMeta {
         is_dirty: entry.doc.is_dirty(),
         total_lines: entry.doc.line_count() as u32,
         line_ending: entry.doc.line_ending().label().to_owned(),
+        tab_size: entry.indentation.tab_size.into(),
+        insert_spaces: entry.indentation.insert_spaces,
     }
 }
 

@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import dev.valcode.ide.bridge.CoreDapAction
+import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
@@ -181,6 +182,8 @@ fun WorkbenchShell(
     onGitDiscardFile: (String) -> Unit,
     onGitCommit: () -> Unit,
     onOpenLanguagePicker: () -> Unit,
+    onChangeIndentation: (CoreEditorAction) -> Unit,
+    onPickIndentSize: (insertSpaces: Boolean) -> Unit,
     onSelectLanguage: (String) -> Unit,
     onInstallLanguageTool: (String) -> Unit,
     onToggleBreakpoint: (path: String, line0Based: Int) -> Unit,
@@ -515,6 +518,7 @@ fun WorkbenchShell(
                     onOpenSourceControl = { onSelectActivity(ActivitySection.SOURCE_CONTROL) },
                     onOpenRunDebug = { onSelectActivity(ActivitySection.RUN_DEBUG) },
                     onOpenLanguagePicker = onOpenLanguagePicker,
+                    onOpenIndentation = { onKeyCommand(KeyCommand.CHANGE_INDENTATION) },
                     onCycleInputMode = onCycleInputMode,
                     onOpenGoToLine = onOpenGoToLine,
                 )
@@ -571,6 +575,9 @@ fun WorkbenchShell(
             onToggleAutoSave = onToggleAutoSave,
             onDeleteEntry = onDeleteEntry,
             onSelectLanguage = onSelectLanguage,
+            indentSize = state.activeTab()?.tabSize ?: state.settings.tabSize,
+            onChangeIndentation = onChangeIndentation,
+            onPickIndentSize = onPickIndentSize,
             onRefreshGit = onRefreshGit,
             onCycleInputMode = onCycleInputMode,
             onRunWasmPlugin = onRunWasmPlugin,
@@ -1239,7 +1246,7 @@ private fun EditorPaneColumn(
                                         newDocVersion = activeTab.version + state.mutationTick,
                                         theme = state.theme,
                                         fontSize = state.settings.fontSize,
-                                        tabSize = state.settings.tabSize,
+                                        tabSize = activeTab.tabSize,
                                         minimap = state.settings.minimapEnabled,
                                         inputMode = state.effectiveInputMode,
                                         stickyScroll = state.settings.stickyScrollEnabled,
@@ -2467,6 +2474,7 @@ private fun StatusBar(
     onOpenSourceControl: () -> Unit,
     onOpenRunDebug: () -> Unit,
     onOpenLanguagePicker: () -> Unit,
+    onOpenIndentation: () -> Unit,
     onCycleInputMode: () -> Unit,
     onOpenGoToLine: () -> Unit,
 ) {
@@ -2540,7 +2548,10 @@ private fun StatusBar(
         if (tab != null) {
             StatusItem("Lín. ${state.cursorLine}, col. ${state.cursorCol}", onClick = onOpenGoToLine)
             if (!compact) {
-                StatusItem("Espacios: ${state.settings.tabSize}")
+                StatusItem(
+                    if (tab.insertSpaces) "Espacios: ${tab.tabSize}" else "Tamaño de tabulación: ${tab.tabSize}",
+                    onClick = onOpenIndentation,
+                )
                 StatusItem("UTF-8")
                 StatusItem(tab.lineEnding)
             }

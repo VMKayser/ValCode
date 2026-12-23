@@ -550,6 +550,13 @@ class MainActivity : ComponentActivity() {
                         uiState?.let { uiState = controller.setOverlay(it, WorkbenchOverlay.LanguagePicker("")) }
                     },
                     onSelectLanguage = { langId -> selectDocumentLanguageAsync(langId) },
+                    onChangeIndentation = { action ->
+                        uiState = uiState?.let { controller.changeIndentation(it, action) }
+                        activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+                    },
+                    onPickIndentSize = { spaces ->
+                        uiState = uiState?.let { controller.setOverlay(it, WorkbenchOverlay.IndentationPicker(insertSpaces = spaces)) }
+                    },
                     onInstallLanguageTool = { cmd -> installLanguageToolInTerminal(cmd) },
                     onToggleBreakpoint = { path, line0 -> toggleBreakpointAsync(path, line0) },
                     onStartDebug = { startDebugSessionAsync() },

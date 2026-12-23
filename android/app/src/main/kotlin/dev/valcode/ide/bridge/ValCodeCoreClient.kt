@@ -108,6 +108,8 @@ data class CoreDocumentMeta(
     val isDirty: Boolean,
     val totalLines: Int,
     val lineEnding: String,
+    val tabSize: Int = 4,
+    val insertSpaces: Boolean = true,
 )
 
 data class CoreViewportQuery(
@@ -490,6 +492,13 @@ sealed interface CoreEditorAction {
 
     /** `Esc`: deja los huecos de un snippet, los demás cursores o la selección, por ese orden. */
     data object Cancel : CoreEditorAction
+
+    /** Con qué se sangra este archivo a partir de ahora. */
+    data class SetIndentation(val tabSize: Int, val insertSpaces: Boolean) : CoreEditorAction
+    data object DetectIndentation : CoreEditorAction
+
+    /** Rehace la sangría que ya hay. */
+    data class ConvertIndentation(val insertSpaces: Boolean, val timestampMs: Long) : CoreEditorAction
     data class MoveLines(val delta: Int, val timestampMs: Long) : CoreEditorAction
     data class Indent(val timestampMs: Long) : CoreEditorAction
     data class Outdent(val timestampMs: Long) : CoreEditorAction
@@ -1526,6 +1535,8 @@ private fun DocumentMeta.toCore(): CoreDocumentMeta = CoreDocumentMeta(
     isDirty = isDirty,
     totalLines = totalLines.toInt(),
     lineEnding = lineEnding,
+    tabSize = tabSize.toInt(),
+    insertSpaces = insertSpaces,
 )
 
 private fun CoreViewportQuery.toRust(): ViewportQuery = ViewportQuery(
@@ -1761,6 +1772,9 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
     is CoreEditorAction.ToggleComment -> EditorAction.ToggleComment(timestampMs.toULong())
     is CoreEditorAction.ToggleBlockComment -> EditorAction.ToggleBlockComment(timestampMs.toULong())
     CoreEditorAction.Cancel -> EditorAction.Cancel
+    is CoreEditorAction.SetIndentation -> EditorAction.SetIndentation(tabSize.toUInt(), insertSpaces)
+    CoreEditorAction.DetectIndentation -> EditorAction.DetectIndentation
+    is CoreEditorAction.ConvertIndentation -> EditorAction.ConvertIndentation(insertSpaces, timestampMs.toULong())
     is CoreEditorAction.MoveLines -> EditorAction.MoveLines(delta, timestampMs.toULong())
     is CoreEditorAction.Indent -> EditorAction.Indent(timestampMs.toULong())
     is CoreEditorAction.Outdent -> EditorAction.Outdent(timestampMs.toULong())

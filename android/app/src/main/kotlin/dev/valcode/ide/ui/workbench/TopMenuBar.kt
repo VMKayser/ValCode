@@ -346,6 +346,7 @@ private fun buildMenuEntries(
             cmd("Tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
             cmd("Tema de icono de archivo", "", KeyCommand.OPEN_ICON_THEME_PICKER),
             cmd("Cambiar modo de lenguaje", "Ctrl+K M", KeyCommand.CHANGE_LANGUAGE_MODE, enabled = hasDoc),
+            cmd("Cambiar la sangría del archivo", "", KeyCommand.CHANGE_INDENTATION, enabled = hasDoc),
         )
 
         TopMenuCategory.GO -> listOf(

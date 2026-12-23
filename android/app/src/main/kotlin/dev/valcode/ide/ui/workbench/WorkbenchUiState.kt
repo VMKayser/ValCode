@@ -57,6 +57,8 @@ data class OpenTab(
     val languageId: String,
     val isDirty: Boolean,
     val lineEnding: String,
+    val tabSize: Int = 4,
+    val insertSpaces: Boolean = true,
     val version: Long = 1L,
     /** Lo que muestra si no es un documento; su [docId] es negativo y el motor no lo conoce. */
     val page: EditorPage? = null,
@@ -141,6 +143,10 @@ sealed interface WorkbenchOverlay {
     }
     data class GoToSymbol(val query: String = "", val symbols: List<CoreDocumentSymbol> = emptyList()) : QuickInput {
         override val input get() = "@$query"
+    }
+    /** Con [insertSpaces] ya elegido falta el tamaño. */
+    data class IndentationPicker(val query: String = "", val insertSpaces: Boolean? = null) : QuickInput {
+        override val input get() = query
     }
     data class LanguagePicker(val query: String) : QuickInput {
         override val input get() = query
@@ -745,6 +751,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 searchQuery = searchSeed(docId) ?: state.searchQuery,
                 pendingFocus = FocusTarget.WORKSPACE_SEARCH,
             )
+            KeyCommand.CHANGE_INDENTATION -> state.copy(overlay = WorkbenchOverlay.IndentationPicker())
             KeyCommand.CHANGE_LANGUAGE_MODE -> state.copy(
                 overlay = WorkbenchOverlay.LanguagePicker(""),
             )
@@ -899,6 +906,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         val current = state.overlay as? WorkbenchOverlay.QuickInput ?: return state
         when (current) {
             is WorkbenchOverlay.LanguagePicker -> return state.copy(overlay = current.copy(query = input))
+            is WorkbenchOverlay.IndentationPicker -> return state.copy(overlay = current.copy(query = input))
             is WorkbenchOverlay.ThemePicker -> return state.copy(overlay = current.copy(query = input))
             is WorkbenchOverlay.IconThemePicker -> return state.copy(overlay = current.copy(query = input))
             else -> Unit
@@ -939,8 +947,17 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun reloadSettings(state: WorkbenchUiState): WorkbenchUiState =
         applySettings(state, coreClient.loadSettings(state.globalSettingsPath, state.workspaceRoot.takeUnless { state.isTermuxWorkspace }))
 
-    private fun applySettings(state: WorkbenchUiState, settings: CoreEditorSettings): WorkbenchUiState =
-        previewTheme(state.copy(settings = settings, mutationTick = state.mutationTick + 1), null)
+    private fun applySettings(state: WorkbenchUiState, settings: CoreEditorSettings): WorkbenchUiState {
+        // La sangría de cada archivo puede depender de los ajustes.
+        val metas = state.allTabs().filter { it.page == null }.map { it.docId }.distinct()
+            .mapNotNull { runCatching { coreClient.getDocumentMeta(it) }.getOrNull() }
+        val synced = metas.fold(state, ::syncMetaAcrossPanes)
+        return previewTheme(synced.copy(settings = settings, mutationTick = state.mutationTick + 1), null)
+    }
+
+    /** Cambia la sangría del archivo activo. */
+    fun changeIndentation(state: WorkbenchUiState, action: CoreEditorAction): WorkbenchUiState =
+        mutateDoc(state, state.activeTab()?.docId, action).copy(overlay = WorkbenchOverlay.None)
 
     fun isSettingsFile(state: WorkbenchUiState, path: String?): Boolean =
         path != null && (path == state.globalSettingsPath || (!state.isTermuxWorkspace && path == workspaceSettingsPath(state)))
@@ -1689,6 +1706,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         languageId = meta.languageId,
         isDirty = meta.isDirty,
         lineEnding = meta.lineEnding,
+        tabSize = meta.tabSize,
+        insertSpaces = meta.insertSpaces,
     )
 
     private fun mutateDoc(
@@ -1721,6 +1740,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                     languageId = meta.languageId,
                     isDirty = meta.isDirty,
                     lineEnding = meta.lineEnding,
+                    tabSize = meta.tabSize,
+                    insertSpaces = meta.insertSpaces,
                     version = t.version + 1,
                 )
             } else t

@@ -6,6 +6,7 @@
 
 pub mod encoding;
 pub mod find;
+pub mod indentation;
 pub mod selection;
 pub mod snippet;
 pub mod typing;
@@ -418,19 +419,31 @@ impl Document {
         if edits.is_empty() {
             return;
         }
-        let mut changes: Vec<(usize, usize, usize)> = Vec::with_capacity(edits.len());
-        for (start_line, start_col, end_line, end_col, text) in edits {
+        let edits = edits.iter().map(|(start_line, start_col, end_line, end_col, text)| {
             let start = self.line_col_utf16_to_byte(*start_line as usize, *start_col);
             let end = self.line_col_utf16_to_byte(*end_line as usize, *end_col).max(start);
-            changes.push((start, end, text.len()));
+            TextEdit { start_byte: start, deleted: self.slice_bytes_to_string(start, end), inserted: text.clone() }
+        });
+        self.edit_around_cursors(edits.collect(), now_ms);
+    }
+
+    /// Aplica `edits` y deja cada cursor junto al texto que tenía al lado.
+    fn edit_around_cursors(&mut self, edits: Vec<TextEdit>, now_ms: u64) {
+        if edits.is_empty() {
+            return;
         }
         let moved = |at: usize| {
-            let before = changes.iter().filter(|(_, end, _)| *end <= at);
-            before.fold(at, |at, (start, end, inserted)| at + inserted - (end - start))
+            let before = edits.iter().filter(|edit| edit.start_byte < at || (edit.deleted.is_empty() && edit.start_byte == at));
+            before.fold(at, |now, edit| {
+                // Si está dentro de lo que cambia, avanza lo mismo, sin salirse.
+                let passed = (at - edit.start_byte).min(edit.deleted.len());
+                let kept = if passed == edit.deleted.len() { edit.inserted.len() } else { passed.min(edit.inserted.len()) };
+                now + kept - passed
+            })
         };
         let ranges = self.selections.ranges.iter().map(|sel| Selection::new(moved(sel.anchor.0), moved(sel.head.0))).collect();
         let selected = SelectionSet { ranges, primary_index: self.selections.primary_index };
-        self.apply_line_col_edits(edits, now_ms);
+        self.apply_edits_as_transaction(edits, now_ms, false);
         self.history.amend_selection(&selected);
         self.selections = selected;
     }

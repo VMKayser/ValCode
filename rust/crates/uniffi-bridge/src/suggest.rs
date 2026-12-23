@@ -412,8 +412,8 @@ impl EngineState {
         let place = SnippetPlace {
             overwrite_before: before,
             overwrite_after: after,
-            tab_size: self.settings.tab_size as u8,
-            insert_spaces: self.settings.insert_spaces,
+            tab_size: entry.indentation.tab_size,
+            insert_spaces: entry.indentation.insert_spaces,
             variable: &|name| variables.value(name),
         };
         entry.doc.insert_snippet(&Snippet::parse(body), &place, now_ms);
@@ -707,6 +707,38 @@ mod tests {
         play.server_says(vec![LspCompletionItem { edit_cols_utf16: Some((0, 5)), filter_text: Some("x.principal".into()), ..item("principal", "y::principal") }]);
         assert!(play.engine.accept_suggestion(play.doc, 0, false, 1));
         assert_eq!(play.text(), "use p;\nfn main() {}\nx.print(b);\ny::principal");
+    }
+
+    #[test]
+    fn a_snippet_uses_the_indentation_of_its_file() {
+        let play = Play::open("a.ts", "if (a) {\n  b();\n}\n");
+        play.types("foreach");
+        assert!(play.engine.accept_suggestion(play.doc, 0, true, 1));
+        assert!(play.text().ends_with("array.forEach(element => {\n  \n});"), "{}", play.text());
+        let size = |play: &Play| play.engine.get_document_meta(play.doc).map(|meta| (meta.tab_size, meta.insert_spaces)).unwrap();
+        assert_eq!(size(&play), (2, true));
+        play.does(EditorAction::ConvertIndentation { insert_spaces: false, timestamp_ms: 2 });
+        assert!(play.text().starts_with("if (a) {\n\tb();"));
+        assert_eq!(size(&play), (2, false));
+        play.does(EditorAction::SetIndentation { tab_size: 8, insert_spaces: true });
+        assert_eq!(size(&play), (8, true));
+    }
+
+    #[test]
+    fn settings_decide_when_indentation_is_not_detected() {
+        let dir = tempfile::tempdir().unwrap();
+        let play = Play::open("a.ts", "if (a) {\n  b();\n}\n");
+        play.engine.load_settings(Some(dir.path().join("settings.json").to_string_lossy().into_owned()), None);
+        let detect = |on| play.engine.change_setting("editor.detectIndentation".to_owned(), Some(crate::SettingValueDto::Toggle { on }), false).unwrap();
+        let size = || play.engine.get_document_meta(play.doc).unwrap().tab_size;
+        detect(false);
+        assert_eq!(size(), 4);
+        detect(true);
+        assert_eq!(size(), 2);
+        // Lo que se eligió para el archivo manda sobre los ajustes.
+        play.does(EditorAction::SetIndentation { tab_size: 3, insert_spaces: true });
+        detect(false);
+        assert_eq!(size(), 3);
     }
 
     #[test]

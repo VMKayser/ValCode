@@ -21,6 +21,8 @@ pub struct EditorSettings {
     pub tab_size: u32,
     #[serde(rename = "editor.insertSpaces")]
     pub insert_spaces: bool,
+    #[serde(rename = "editor.detectIndentation")]
+    pub detect_indentation: bool,
     #[serde(rename = "editor.wordWrap")]
     pub word_wrap: String,
     #[serde(rename = "editor.minimap.enabled")]
@@ -68,6 +70,7 @@ impl Default for EditorSettings {
             font_size: 14,
             tab_size: 4,
             insert_spaces: true,
+            detect_indentation: true,
             word_wrap: "off".to_owned(),
             minimap_enabled: true,
             sticky_scroll_enabled: true,
@@ -119,6 +122,7 @@ impl EditorSettings {
             number("editor.fontSize", FONT_SIZE, &mut merged.font_size);
             number("editor.tabSize", TAB_SIZE, &mut merged.tab_size);
             toggle("editor.insertSpaces", &mut merged.insert_spaces);
+            toggle("editor.detectIndentation", &mut merged.detect_indentation);
             text("editor.wordWrap", &mut merged.word_wrap);
             toggle("editor.minimap.enabled", &mut merged.minimap_enabled);
             toggle("editor.stickyScroll.enabled", &mut merged.sticky_scroll_enabled);
@@ -207,6 +211,8 @@ pub const SETTINGS: &[SettingDef] = &[
     def(TEXT_EDITOR, "editor.tabSize", SettingKind::Number { min: TAB_SIZE.0, max: TAB_SIZE.1 },
         "El número de espacios a los que equivale una tabulación."),
     def(TEXT_EDITOR, "editor.insertSpaces", SettingKind::Toggle, "Insertar espacios al presionar «TAB»."),
+    def(TEXT_EDITOR, "editor.detectIndentation", SettingKind::Toggle,
+        "Controla si el tamaño y los espacios de la sangría se detectan al abrir un archivo, a partir de su contenido."),
     def(TEXT_EDITOR, "editor.wordWrap", SettingKind::Choice(&[
         ("off", "Las líneas no se ajustarán nunca."),
         ("on", "Las líneas se ajustarán al ancho de la ventanilla."),

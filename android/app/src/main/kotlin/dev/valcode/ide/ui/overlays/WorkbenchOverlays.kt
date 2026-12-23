@@ -1,5 +1,6 @@
 package dev.valcode.ide.ui.overlays
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,16 +51,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreLanguage
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.editor.KeyCommand
+import dev.valcode.ide.ui.editor.KeybindingCatalog
 import dev.valcode.ide.ui.icons.FileIcon
 import dev.valcode.ide.ui.icons.SymbolIcon
 import dev.valcode.ide.ui.icons.iconThemeLabel
-import dev.valcode.ide.ui.editor.KeyCommand
-import dev.valcode.ide.ui.editor.KeybindingCatalog
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import kotlin.math.roundToInt
 
@@ -98,6 +100,10 @@ fun WorkbenchOverlayHost(
     onToggleAutoSave: () -> Unit = {},
     onDeleteEntry: (path: String, isDir: Boolean) -> Unit = { _, _ -> },
     onSelectLanguage: (String) -> Unit,
+    /** Columnas de la sangría del archivo activo. */
+    indentSize: Int,
+    onChangeIndentation: (CoreEditorAction) -> Unit,
+    onPickIndentSize: (insertSpaces: Boolean) -> Unit,
     onRefreshGit: () -> Unit,
     onCycleInputMode: () -> Unit = {},
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit = { _, _ -> },
@@ -137,6 +143,8 @@ fun WorkbenchOverlayHost(
                     input = overlay.input,
                     placeholder = when (overlay) {
                         is WorkbenchOverlay.LanguagePicker -> "Seleccionar modo de lenguaje"
+                        is WorkbenchOverlay.IndentationPicker ->
+                            if (overlay.insertSpaces == null) "Seleccionar acción" else "Seleccionar tamaño de tabulación para el archivo actual"
                         is WorkbenchOverlay.ThemePicker -> "Seleccionar tema de color (flechas arriba/abajo para ver la vista previa)"
                         is WorkbenchOverlay.IconThemePicker -> "Seleccionar tema de icono de archivo"
                         else -> "Buscar archivos por nombre (escribe > para comandos, @ para símbolos o : para ir a una línea)"
@@ -144,6 +152,7 @@ fun WorkbenchOverlayHost(
                     current = when (overlay) {
                         is WorkbenchOverlay.ThemePicker -> colorTheme
                         is WorkbenchOverlay.IconThemePicker -> iconTheme
+                        is WorkbenchOverlay.IndentationPicker -> indentSize.toString()
                         else -> null
                     },
                     onHighlight = if (overlay is WorkbenchOverlay.ThemePicker) onPreviewTheme else null,
@@ -200,6 +209,7 @@ fun WorkbenchOverlayHost(
                             onDismiss()
                             onGoToLine(line, col)
                         })
+                        is WorkbenchOverlay.IndentationPicker -> indentationItems(overlay, onChangeIndentation, onPickIndentSize)
                         is WorkbenchOverlay.LanguagePicker -> remember(overlay, languages) {
                             (listOf("plaintext" to "Texto sin formato") + languages.map { it.id to it.name })
                                 .mapNotNull { (id, name) ->
@@ -357,6 +367,7 @@ private fun paletteCommands(
         PaletteActionItem(KeyCommand.DEBUG_STOP, "dap_stop", "Depurar: Detener sesión DAP", "Shift+F5"),
         PaletteActionItem(null, "input_mode", "Preferencias: Alternar Modo Desktop / Táctil / Auto", "", onCycleInputMode),
         PaletteActionItem(KeyCommand.OPEN_KEYBINDINGS, "keybindings", "Preferencias: Abrir métodos abreviados de teclado", "Ctrl+K Ctrl+S"),
+        PaletteActionItem(KeyCommand.CHANGE_INDENTATION, "indentation", "Cambiar la sangría del archivo", ""),
         PaletteActionItem(KeyCommand.CHANGE_LANGUAGE_MODE, "lang_mode", "Cambiar modo de lenguaje", "Ctrl+K M"),
         PaletteActionItem(KeyCommand.GLOBAL_SEARCH, "global_search", "Buscar en todo el proyecto (Search in Files)", "Ctrl+Shift+F"),
         PaletteActionItem(KeyCommand.TRIGGER_COMPLETION, "lsp_completion", "Desencadenar sugerencia", "Ctrl+Space"),
@@ -982,4 +993,26 @@ private fun DialogButton(
     ) {
         Text(label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
+}
+
+private fun indentationItems(
+    overlay: WorkbenchOverlay.IndentationPicker,
+    onChange: (CoreEditorAction) -> Unit,
+    onPickSize: (insertSpaces: Boolean) -> Unit,
+): List<QuickPickItem> {
+    fun item(label: String, group: String = "", onPick: () -> Unit) =
+        wordMatches(label, overlay.query)?.let { QuickPickItem(key = label, label = label, matches = it, group = group, onPick = onPick) }
+
+    val insertSpaces = overlay.insertSpaces
+    if (insertSpaces != null) {
+        return (1..8).mapNotNull { item(it.toString()) { onChange(CoreEditorAction.SetIndentation(it, insertSpaces)) } }
+    }
+    fun convert(toSpaces: Boolean) = onChange(CoreEditorAction.ConvertIndentation(toSpaces, SystemClock.uptimeMillis()))
+    return listOfNotNull(
+        item("Aplicar sangría con espacios", "cambiar vista") { onPickSize(true) },
+        item("Aplicar sangría con tabulaciones", "cambiar vista") { onPickSize(false) },
+        item("Detectar sangría del contenido", "cambiar vista") { onChange(CoreEditorAction.DetectIndentation) },
+        item("Convertir sangría en espacios", "convertir archivo") { convert(toSpaces = true) },
+        item("Convertir sangría en tabulaciones", "convertir archivo") { convert(toSpaces = false) },
+    )
 }
