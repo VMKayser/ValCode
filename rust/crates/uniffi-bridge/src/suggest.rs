@@ -154,13 +154,13 @@ pub(crate) struct Suggestions {
 }
 
 /// La línea del cursor principal y su columna en bytes.
-fn caret(doc: &Document) -> (usize, usize, String) {
+pub(crate) fn caret(doc: &Document) -> (usize, usize, String) {
     let (line, col) = doc.byte_to_line_col(doc.selections().primary().head.0);
     let text = doc.line_text(line).unwrap_or_default();
     (line, col.min(text.len()), text)
 }
 
-fn word_start(text: &str, col: usize) -> usize {
+pub(crate) fn word_start(text: &str, col: usize) -> usize {
     text[..col].char_indices().rev().take_while(|(_, c)| is_word_char(*c)).last().map_or(col, |(at, _)| at)
 }
 
@@ -352,7 +352,7 @@ fn utf16_columns(text: &str, chars: &[u32]) -> Vec<u32> {
     found
 }
 
-fn edits_of(edits: &[LspTextEdit]) -> Vec<(u32, u32, u32, u32, String)> {
+pub(crate) fn edits_of(edits: &[LspTextEdit]) -> Vec<(u32, u32, u32, u32, String)> {
     let edits = edits.iter().map(|edit| (edit.start_line, edit.start_col_utf16, edit.end_line, edit.end_col_utf16, edit.new_text.clone()));
     edits.collect()
 }

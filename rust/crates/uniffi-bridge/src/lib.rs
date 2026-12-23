@@ -13,7 +13,7 @@ use core_buffer::{
 };
 use core_dap::{DapClient, DapSnapshot};
 use core_languages::{canonical_id, vscode_id, LanguageDefinition, LanguageRegistry, LanguageTier};
-use core_lsp::{LspManager, LspTextEdit};
+use core_lsp::LspManager;
 use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
     decode_hex, generate_session_token, rename_without_replacing, AgentClient, GrepSearchReq, OutputSignal,
@@ -55,6 +55,7 @@ const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(6);
 /// Distingue los temporales de guardados simultáneos dentro del mismo proceso.
 static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+mod code_help;
 mod compare;
 mod extension_page;
 mod git;
@@ -934,6 +935,8 @@ struct OpenDocumentEntry {
     lsp_opened: bool,
     /// Lo que, al escribirlo, pide sugerencias al servidor.
     lsp_triggers: Vec<String>,
+    /// Lo que, al escribirlo, le pide los parámetros de la llamada.
+    signature_triggers: Vec<String>,
     /// La lista que se está enseñando.
     suggestions: Option<suggest::Suggestions>,
     /// La que se acaba de aceptar sin saber aún qué más cambiaba.
@@ -979,6 +982,7 @@ struct EngineState {
     agent_last_rtt_ms: u64,
     lsp_manager: Arc<LspManager>,
     missing_lsp_commands: HashSet<String>,
+    offered_actions: Option<code_help::OfferedActions>,
     /// Archivos ya cerrados de los que falta avisar a su servidor de lenguaje.
     left_servers: Vec<String>,
     /// El proyecto abierto y la carpeta desde la que arrancan sus servidores de lenguaje.
@@ -1090,6 +1094,7 @@ impl ValCodeEngine {
                 lsp_manager: Arc::new(LspManager::new(2)),
                 quick_open: Arc::default(),
                 missing_lsp_commands: HashSet::new(),
+                offered_actions: None,
                 left_servers: Vec::new(),
                 server_root: None,
                 breakpoints: HashMap::new(),
@@ -2681,6 +2686,7 @@ impl ValCodeEngine {
             git_markers: HashMap::new(),
             lsp_opened: false,
             lsp_triggers: Vec::new(),
+            signature_triggers: Vec::new(),
             suggestions: None,
             accepted: None,
             outline: None,
@@ -3325,51 +3331,6 @@ impl ValCodeEngine {
         }))
     }
 
-    pub fn lsp_format_document(&self, doc_id: u64) -> Result<u32, ValCodeError> {
-        let DocumentServer { path, client: srv, runtime, .. } = self.language_server(doc_id, None)?;
-        let Indentation { tab_size, insert_spaces } = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.docs.get(&doc_id).map(|entry| entry.indentation).ok_or_else(|| ValCodeError::DocumentNotFound {
-                detail: doc_id.to_string(),
-            })?
-        };
-        let edits: Vec<LspTextEdit> = runtime
-            .block_on(srv.format_document(&path, tab_size.into(), insert_spaces))
-            .map_err(|e| ValCodeError::AgentError {
-                detail: e.to_string(),
-            })?;
-        if edits.is_empty() {
-            return Ok(0);
-        }
-        let applied_count = edits.len() as u32;
-        let tuple_edits: Vec<(u32, u32, u32, u32, String)> = edits
-            .into_iter()
-            .map(|e| {
-                (
-                    e.start_line,
-                    e.start_col_utf16,
-                    e.end_line,
-                    e.end_col_utf16,
-                    e.new_text,
-                )
-            })
-            .collect();
-        let now_ms = now_unix_ms();
-
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let EngineState {
-            ref ts_registry,
-            ref mut docs,
-            ..
-        } = *guard;
-        let entry = docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-            detail: doc_id.to_string(),
-        })?;
-        entry.doc.apply_edits_elsewhere(&tuple_edits, now_ms);
-        sync_syntax_incremental(ts_registry, entry);
-        Ok(applied_count)
-    }
-
     pub fn lsp_active_servers(&self) -> Vec<LspServerStatusDto> {
         let (runtime, lsp_mgr) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -3953,6 +3914,7 @@ impl ValCodeEngine {
         })?;
         entry.lsp_opened = true;
         entry.lsp_triggers = client.completion_triggers();
+        entry.signature_triggers = client.signature_triggers();
         let (revision, rope) = (entry.doc.text_revision(), entry.doc.rope().clone());
         drop(guard);
         let known_as = if language.id == "json" && allows_comments(&path) { "jsonc" } else { vscode_id(&language.id) };
@@ -4183,6 +4145,10 @@ fn list_local_files(root: &str) -> Result<Vec<String>, ValCodeError> {
         .filter_map(|e| Some(e.path().strip_prefix(root).ok()?.to_string_lossy().into_owned()))
         .take(QUICK_OPEN_MAX_FILES as usize)
         .collect())
+}
+
+fn agent_error(detail: String) -> ValCodeError {
+    ValCodeError::AgentError { detail }
 }
 
 fn now_unix_ms() -> u64 {

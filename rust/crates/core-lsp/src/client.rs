@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
+use crate::reading::ProjectReading;
 use crate::transport::{encode_lsp_message, LspFramingBuffer};
 use crate::types::{
     file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,
@@ -85,6 +86,13 @@ impl ServerSettings {
     }
 }
 
+/// Los cambios que pide el servidor mientras cumple una orden. Fuera de eso se le dice que no.
+#[derive(Default)]
+pub(crate) struct AskedEdits {
+    pub(crate) is_expected: AtomicBool,
+    pub(crate) list: StdMutex<Vec<Value>>,
+}
+
 pub struct LspClient {
     channel: Arc<Box<dyn ByteDuplexChannel>>,
     outbound_tx: mpsc::Sender<Vec<u8>>,
@@ -97,6 +105,8 @@ pub struct LspClient {
     open_docs: StdMutex<HashMap<String, u64>>,
     /// Lo que dijo al arrancar que sabe hacer.
     capabilities: OnceLock<Value>,
+    pub(crate) asked_edits: Arc<AskedEdits>,
+    pub(crate) reading: Arc<ProjectReading>,
     reader_task: tokio::task::JoinHandle<()>,
     writer_task: tokio::task::JoinHandle<()>,
 }
@@ -141,11 +151,19 @@ impl LspClient {
         let reader_diags = Arc::clone(&diagnostics);
         let reader_paths = Arc::clone(&owned_paths);
         let reader_settings = Arc::clone(&settings);
+        let asked_edits = Arc::<AskedEdits>::default();
+        let reader_edits = Arc::clone(&asked_edits);
+        let reading = Arc::<ProjectReading>::default();
+        let reader_reading = Arc::clone(&reading);
         let reader_task = tokio::spawn(async move {
             let mut framer = LspFramingBuffer::default();
             while let Some(chunk) = reader_ch.recv().await {
                 framer.push_bytes(&chunk);
                 while let Ok(Some(msg)) = framer.next_message() {
+                    if msg["method"] == "$/progress" {
+                        reader_reading.on_progress(&msg["params"]);
+                        continue;
+                    }
                     handle_inbound_message(
                         &msg,
                         &reader_tx,
@@ -153,6 +171,7 @@ impl LspClient {
                         &reader_diags,
                         &reader_paths,
                         &reader_settings,
+                        &reader_edits,
                     )
                     .await;
                 }
@@ -175,6 +194,8 @@ impl LspClient {
             owned_paths,
             open_docs: StdMutex::default(),
             capabilities: OnceLock::new(),
+            asked_edits,
+            reading,
             reader_task,
             writer_task,
         });
@@ -240,8 +261,12 @@ impl LspClient {
             "capabilities": {
                 "workspace": {
                     "configuration": true,
+                    "applyEdit": true,
+                    "workspaceEdit": { "documentChanges": true, "resourceOperations": [] },
+                    "executeCommand": {},
                     "didChangeConfiguration": { "dynamicRegistration": false }
                 },
+                "window": { "workDoneProgress": true },
                 "general": {
                     "positionEncodings": ["utf-16"]
                 },
@@ -274,7 +299,26 @@ impl LspClient {
                         "tagSupport": { "valueSet": [1] }
                     },
                     "formatting": {},
-                    "publishDiagnostics": { "relatedInformation": false }
+                    "references": {},
+                    "rename": { "prepareSupport": true },
+                    "codeAction": {
+                        "isPreferredSupport": true,
+                        "disabledSupport": true,
+                        "dataSupport": true,
+                        "resolveSupport": { "properties": ["edit"] },
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"] }
+                        }
+                    },
+                    "signatureHelp": {
+                        "contextSupport": false,
+                        "signatureInformation": {
+                            "documentationFormat": ["markdown", "plaintext"],
+                            "parameterInformation": { "labelOffsetSupport": true },
+                            "activeParameterSupport": true
+                        }
+                    },
+                    "publishDiagnostics": { "relatedInformation": false, "codeDescriptionSupport": false, "dataSupport": true }
                 }
             }
         });
@@ -290,6 +334,13 @@ impl LspClient {
     /// Algunos servidores leen los ajustes de aquí; otros los vuelven a pedir.
     pub async fn settings_changed(&self, all: Value) -> Result<(), LspError> {
         self.send_notification("workspace/didChangeConfiguration", json!({ "settings": all })).await
+    }
+
+    /// Avisa de archivos que cambiaron en el disco sin estar abiertos.
+    pub async fn files_changed(&self, paths: &[String]) -> Result<(), LspError> {
+        const CHANGED: u8 = 2;
+        let changes: Vec<Value> = paths.iter().map(|path| json!({ "uri": path_to_file_uri(path), "type": CHANGED })).collect();
+        self.send_notification("workspace/didChangeWatchedFiles", json!({ "changes": changes })).await
     }
 
     async fn did_open(
@@ -360,12 +411,12 @@ impl LspClient {
         triggers.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
     }
 
-    fn capability(&self, pointer: &str) -> Option<&Value> {
+    pub(crate) fn capability(&self, pointer: &str) -> Option<&Value> {
         self.capabilities.get()?.pointer(pointer)
     }
 
     /// Un proveedor puede venir como `true` o como sus opciones.
-    fn provides(&self, pointer: &str) -> bool {
+    pub(crate) fn provides(&self, pointer: &str) -> bool {
         self.capability(pointer).is_some_and(|found| found.is_object() || found.as_bool() == Some(true))
     }
 
@@ -496,7 +547,7 @@ impl LspClient {
             .map_err(|_| LspError::ChannelClosed)
     }
 
-    async fn send_request(&self, method: &str, params: Value) -> Result<Value, LspError> {
+    pub(crate) async fn send_request(&self, method: &str, params: Value) -> Result<Value, LspError> {
         self.send_request_with_timeout(method, params, REQUEST_TIMEOUT)
             .await
     }
@@ -552,6 +603,7 @@ async fn handle_inbound_message(
     diagnostics: &Diagnostics,
     owned_paths: &StdMutex<Vec<String>>,
     settings: &StdMutex<ServerSettings>,
+    asked_edits: &AskedEdits,
 ) {
     let has_id = !msg.get("id").map(Value::is_null).unwrap_or(true);
     let method = msg.get("method").and_then(Value::as_str);
@@ -564,6 +616,13 @@ async fn handle_inbound_message(
                 let items = msg.pointer("/params/items").and_then(Value::as_array);
                 let settings = settings.lock().unwrap_or_else(|p| p.into_inner());
                 items.into_iter().flatten().map(|item| settings.section(item.get("section").and_then(Value::as_str))).collect()
+            }
+            Some("workspace/applyEdit") => {
+                let is_expected = asked_edits.is_expected.load(Ordering::Acquire);
+                if let Some(edit) = msg.pointer("/params/edit").filter(|_| is_expected) {
+                    asked_edits.list.lock().unwrap_or_else(|p| p.into_inner()).push(edit.clone());
+                }
+                json!({ "applied": is_expected })
             }
             _ => Value::Null,
         };
@@ -640,6 +699,7 @@ fn parse_diagnostics_list(path: &str, raw: Option<&Value>) -> Vec<LspDiagnostic>
                 severity,
                 message,
                 source,
+                raw: item.clone(),
             })
         })
         .collect()
@@ -775,7 +835,7 @@ fn parse_hover_result(val: &Value) -> Option<LspHoverInfo> {
     })
 }
 
-fn extract_markup_string(val: Option<&Value>) -> Option<String> {
+pub(crate) fn extract_markup_string(val: Option<&Value>) -> Option<String> {
     let v = val?;
     if let Some(s) = v.as_str() {
         return Some(s.to_string());
@@ -818,7 +878,7 @@ fn parse_definition_result(val: &Value) -> Option<LspLocation> {
     })
 }
 
-fn parse_text_edit(item: &Value) -> Option<LspTextEdit> {
+pub(crate) fn parse_text_edit(item: &Value) -> Option<LspTextEdit> {
     let at = |path: &str| item.pointer(path).and_then(Value::as_u64).map(|n| n as u32);
     Some(LspTextEdit {
         start_line: at("/range/start/line")?,
