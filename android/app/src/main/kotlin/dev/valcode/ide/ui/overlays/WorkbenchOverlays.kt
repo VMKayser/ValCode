@@ -59,6 +59,7 @@ import dev.valcode.ide.bridge.CoreGitAction
 import dev.valcode.ide.bridge.CoreLanguage
 import dev.valcode.ide.bridge.CoreSnippetFile
 import dev.valcode.ide.bridge.CoreWasmPlugin
+import dev.valcode.ide.code.CodeHelp
 import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
@@ -113,6 +114,7 @@ fun WorkbenchOverlayHost(
     onNewSnippetFile: (inWorkspace: Boolean) -> Unit,
     onCreateSnippetFile: (languageId: String, name: String, inWorkspace: Boolean) -> Unit,
     git: SourceControl,
+    codeHelp: CodeHelp,
     /** El archivo a la vista, para comparar sus cambios. */
     activePath: String?,
     onCycleInputMode: () -> Unit = {},
@@ -162,6 +164,9 @@ fun WorkbenchOverlayHost(
                         is WorkbenchOverlay.SnippetFileName -> "Escribir el nombre del archivo de fragmentos de código"
                         is WorkbenchOverlay.BranchPicker -> "Elegir una rama o escribir el nombre de una nueva"
                         is WorkbenchOverlay.GitInput -> overlay.question.placeholder()
+                        is WorkbenchOverlay.References -> "Ir a uno de los ${overlay.places.size} sitios donde se usa"
+                        is WorkbenchOverlay.RenameSymbol -> "Nombre nuevo de «${overlay.oldName}»"
+                        is WorkbenchOverlay.CodeActions -> "Elegir una corrección o un cambio"
                         else -> "Buscar archivos por nombre (escribe > para comandos, @ para símbolos o : para ir a una línea)"
                     },
                     current = when (overlay) {
@@ -266,6 +271,9 @@ fun WorkbenchOverlayHost(
                         }
                         is WorkbenchOverlay.BranchPicker -> remember(overlay) { branchItems(overlay, System.currentTimeMillis(), git) }
                         is WorkbenchOverlay.GitInput -> gitInputItems(overlay, git)
+                        is WorkbenchOverlay.References -> remember(overlay) { referenceItems(overlay, codeHelp) }
+                        is WorkbenchOverlay.RenameSymbol -> renameItems(overlay, codeHelp)
+                        is WorkbenchOverlay.CodeActions -> remember(overlay) { codeActionItems(overlay, codeHelp) }
                         is WorkbenchOverlay.SnippetFileName -> listOfNotNull(
                             overlay.name.trim().ifEmpty { null }?.let { name ->
                                 QuickPickItem(
@@ -281,12 +289,14 @@ fun WorkbenchOverlayHost(
                             "Este archivo no tiene símbolos que mostrar"
                         overlay is WorkbenchOverlay.SnippetFileName -> "Escribe un nombre y pulsa Intro"
                         overlay is WorkbenchOverlay.GitInput -> overlay.question.emptyText()
+                        overlay is WorkbenchOverlay.RenameSymbol -> "Escribe el nombre nuevo y pulsa Intro"
                         overlay !is WorkbenchOverlay.QuickOpen -> "No hay resultados coincidentes"
                         overlay.isLoading -> "Leyendo los archivos del proyecto…"
                         overlay.error != null -> "No se pudieron leer los archivos: ${overlay.error}"
                         else -> "No hay archivos coincidentes"
                     },
                     touch = touch,
+                    startsSelected = overlay is WorkbenchOverlay.RenameSymbol,
                     onInputChange = onQuickInputChange,
                 )
             }
@@ -415,6 +425,10 @@ private fun paletteCommands(
         PaletteActionItem(KeyCommand.GLOBAL_SEARCH, "global_search", "Buscar en todo el proyecto (Search in Files)", "Ctrl+Shift+F"),
         PaletteActionItem(KeyCommand.TRIGGER_COMPLETION, "lsp_completion", "Desencadenar sugerencia", "Ctrl+Space"),
         PaletteActionItem(KeyCommand.GOTO_DEFINITION, "lsp_def", "LSP: Ir a definición (Go to Definition)", "F12"),
+        PaletteActionItem(KeyCommand.FIND_REFERENCES, "lsp_refs", "Ir a referencias", "Shift+F12"),
+        PaletteActionItem(KeyCommand.RENAME_SYMBOL, "lsp_rename", "Cambiar el nombre del símbolo", "F2"),
+        PaletteActionItem(KeyCommand.QUICK_FIX, "lsp_fix", "Corrección rápida", "Ctrl+."),
+        PaletteActionItem(KeyCommand.TRIGGER_PARAMETER_HINTS, "lsp_params", "Mostrar los parámetros de la llamada", "Ctrl+Shift+Space"),
         PaletteActionItem(KeyCommand.SHOW_HOVER, "lsp_hover", "LSP: Mostrar documentación Hover", "Ctrl+K Ctrl+I"),
         PaletteActionItem(KeyCommand.FORMAT_DOCUMENT, "lsp_fmt", "LSP: Formatear documento", "Alt+Shift+F"),
         PaletteActionItem(KeyCommand.NEXT_PROBLEM, "next_prob", "Problemas: Siguiente error o advertencia", "F8"),
@@ -534,7 +548,10 @@ private fun EditorContextMenuPopup(
     val colors = ValCodeTheme.colors
     val items = listOf(
         Triple("Ir a definición", "F12", KeyCommand.GOTO_DEFINITION),
+        Triple("Ir a referencias", "Shift+F12", KeyCommand.FIND_REFERENCES),
         Triple("Ir a símbolo", "Ctrl+Shift+O", KeyCommand.GOTO_SYMBOL),
+        Triple("Cambiar el nombre", "F2", KeyCommand.RENAME_SYMBOL),
+        Triple("Corrección rápida", "Ctrl+.", KeyCommand.QUICK_FIX),
         Triple("Formatear documento", "Alt+Shift+F", KeyCommand.FORMAT_DOCUMENT),
         Triple("Copiar", "Ctrl+C", KeyCommand.COPY),
         Triple("Cortar", "Ctrl+X", KeyCommand.CUT),

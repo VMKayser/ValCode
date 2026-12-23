@@ -76,6 +76,9 @@ class EditorScrollMemory {
     }
 }
 
+/** Lo que descansa el cursor antes de preguntar si su línea tiene arreglo. */
+private const val FIX_DELAY_MS = 500L
+
 /**
  * Hardware-accelerated 144Hz event-driven code editor view (Rules R-01 to R-04, R-07).
  *
@@ -91,6 +94,7 @@ class EditorSurfaceView(
     private val paneId: Int,
     private val scrollMemory: EditorScrollMemory,
     val suggest: SuggestController,
+    val help: CodeHelpController,
 ) : View(context), EditorSurfaceHost {
 
     var onKeyCommandListener: ((KeyCommand) -> Unit)? = null
@@ -115,9 +119,11 @@ class EditorSurfaceView(
             // El teclado cree que aún compone la palabra que se acaba de completar.
             if (keyboardSuggestions) imm?.restartInput(this)
         }
+        help.onChanged = ::invalidateFrameFromExternalMutation
     }
 
     private val restartKeyboard = Runnable { imm?.restartInput(this) }
+    private val lookForFix = Runnable { docId?.let(help::lookForFix) }
     private var docId: Long? = null
     private var docVersion: Long = -1L
     private var minimapEnabled: Boolean = true
@@ -248,6 +254,8 @@ class EditorSurfaceView(
         if (docChanged) {
             saveScrollPosition()
             suggest.close()
+            help.close()
+            help.forgetFix()
         }
         docId = newDocId
         docVersion = newDocVersion
@@ -395,6 +403,7 @@ class EditorSurfaceView(
             resetCursorBlink()
         } else {
             suggest.close()
+            help.close()
             pauseTimers()
             invalidate()
         }
@@ -402,6 +411,9 @@ class EditorSurfaceView(
 
     override fun onDetachedFromWindow() {
         suggest.close()
+        help.close()
+        help.forgetFix()
+        removeCallbacks(lookForFix)
         pauseTimers()
         removeCallbacks(restartKeyboard)
         saveScrollPosition()
@@ -627,9 +639,10 @@ class EditorSurfaceView(
 
     /** Aplica [action], salvo que sea para la lista de sugerencias, y pone esta al día. */
     private fun applyOrSuggest(id: Long, action: CoreEditorAction) {
-        if (suggest.takes(action)) return
+        if (suggest.takes(action) || help.takes(action)) return
         docVersion = coreClient.applyAction(id, action)
         suggest.afterAction(id, action)
+        help.afterAction(id, action)
     }
 
     /** Atiende las órdenes que, con la lista de sugerencias o un snippet a medias, significan otra cosa. */
@@ -645,6 +658,7 @@ class EditorSurfaceView(
             } else {
                 suggest.accept(suggest.selected)
             }
+            KeyCommand.TRIGGER_PARAMETER_HINTS -> help.invoke(id)
             KeyCommand.OUTDENT -> dispatchCoreAction(CoreEditorAction.Outdent(SystemClock.uptimeMillis()))
             else -> {
                 suggest.close()
@@ -807,6 +821,10 @@ class EditorSurfaceView(
             lastReportedVersion = frame.docVersion
             lastReportedLine = frame.primaryLine
             lastReportedCol = frame.primaryVisualCol
+            // Buscar arreglos cuesta una consulta al servidor: se espera a que el cursor descanse.
+            help.forgetFix()
+            removeCallbacks(lookForFix)
+            postDelayed(lookForFix, FIX_DELAY_MS)
             onViewportStateListener?.invoke(
                 id,
                 frame.docVersion,
@@ -844,6 +862,7 @@ class EditorSurfaceView(
             // Aquí y no en refreshFrame: antes de recolocar el texto, la línea puede quedar fuera un instante
             // (al abrirse el teclado, por ejemplo) y la lista se cerraría.
             isSuggestAnchorStale = false
+            if (help.isOpen || help.hasFix) help.follow(SuggestAnchor(cellX(frame.primaryCell), rowTop(frame.primaryRow), lineHeightPx), height)
             if (suggest.isOpen) {
                 suggest.follow(SuggestAnchor(cellX(frame.primaryCell - suggest.wordCells), rowTop(frame.primaryRow), lineHeightPx), height)
             }

@@ -26,6 +26,8 @@ object Codicons {
     const val REMOTE = "\uEB3A"
     const val SPLIT_HORIZONTAL = "\uEB56"
     const val CHEVRON_RIGHT = "\uEAB6"
+    const val CHEVRON_LEFT = "\uEAB5"
+    const val LIGHTBULB = "\uEA61"
     const val CHEVRON_DOWN = "\uEAB4"
     const val CLOSE = "\uEA76"
     const val BELL = "\uEAA2"
