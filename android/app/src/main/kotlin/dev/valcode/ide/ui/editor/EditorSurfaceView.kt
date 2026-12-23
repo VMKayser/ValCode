@@ -7,8 +7,8 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.PowerManager
-import android.text.InputType
 import android.util.TypedValue
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
@@ -40,6 +40,9 @@ import kotlin.math.min
 
 /** Por debajo de este ancho (un teléfono en vertical) el minimapa le quita sitio al código. */
 private const val MINIMAP_MIN_WIDTH_DP = 480f
+
+/** Ancho en celdas de la zona que responde al tocar el «⋯» de un bloque plegado. */
+private const val FOLD_MARKER_CELLS = 4
 
 /** Sitio que se deja libre arriba al mostrar una coincidencia: ahí está el cuadro de búsqueda. */
 private const val FIND_WIDGET_CLEARANCE_DP = 96f
@@ -87,6 +90,7 @@ class EditorSurfaceView(
     private val coreClient: ValCodeCoreClient,
     private val paneId: Int,
     private val scrollMemory: EditorScrollMemory,
+    val suggest: SuggestController,
 ) : View(context), EditorSurfaceHost {
 
     var onKeyCommandListener: ((KeyCommand) -> Unit)? = null
@@ -105,11 +109,22 @@ class EditorSurfaceView(
     private val scroller = OverScroller(context)
     private val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
 
+    init {
+        suggest.onAccepted = {
+            revealCursor()
+            // El teclado cree que aún compone la palabra que se acaba de completar.
+            if (keyboardSuggestions) imm?.restartInput(this)
+        }
+    }
+
     private var docId: Long? = null
     private var docVersion: Long = -1L
     private var minimapEnabled: Boolean = true
     private var stickyScrollEnabled: Boolean = true
     private var wordWrap: Boolean = false
+
+    /** Con ratón, las flechas de plegar solo se ven al pasar por el margen, como en VS Code. */
+    private var isGutterHovered: Boolean = false
     private var keyboardSuggestions: Boolean = false
     private var tabSize: Int = 4
     private var fontSizeSp: Int = 14
@@ -222,7 +237,10 @@ class EditorSurfaceView(
             this.tabSize != tabSize ||
             currentInputMode != inputMode
 
-        if (docChanged) saveScrollPosition()
+        if (docChanged) {
+            saveScrollPosition()
+            suggest.close()
+        }
         docId = newDocId
         docVersion = newDocVersion
         themeTokens = theme
@@ -350,12 +368,14 @@ class EditorSurfaceView(
         if (gainFocus && hasWindowFocus()) {
             resetCursorBlink()
         } else {
+            suggest.close()
             pauseTimers()
             invalidate()
         }
     }
 
     override fun onDetachedFromWindow() {
+        suggest.close()
         pauseTimers()
         saveScrollPosition()
         super.onDetachedFromWindow()
@@ -383,6 +403,7 @@ class EditorSurfaceView(
             targetView = this,
             coreClient = coreClient,
             docIdProvider = { docId },
+            apply = { id, action -> applyOrSuggest(id, action) },
             onAfterMutation = { typed ->
                 if (typed) revealCursor() else invalidateFrameFromExternalMutation()
             },
@@ -390,6 +411,12 @@ class EditorSurfaceView(
     }
 
     override fun onCheckIsTextEditor(): Boolean = true
+
+    /** El teclado en pantalla se queda con `Ctrl+Espacio` si no se atiende antes que él. */
+    override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode != KeyEvent.KEYCODE_SPACE || !event.isCtrlPressed) return super.onKeyPreIme(keyCode, event)
+        return if (event.action == KeyEvent.ACTION_DOWN) inputStrategy.onKeyDown(event) else true
+    }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (inputStrategy.onKeyDown(event)) {
@@ -458,6 +485,22 @@ class EditorSurfaceView(
     override fun isOverMinimap(xPx: Float): Boolean {
         val mm = minimapWidthPx
         return mm > 0f && xPx >= (width - mm)
+    }
+
+    override fun foldMarkerAt(xPx: Float, yPx: Float): Int? {
+        val row = floor((yPx + scrollYpx) / lineHeightPx).toInt()
+        val line = cachedFrame?.lines?.find { it.row == row } ?: return null
+        val start = cellX(line.foldMarkerCell ?: return null)
+        return line.lineNumber.takeIf { xPx in start..start + FOLD_MARKER_CELLS * charAdvancePx }
+    }
+
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        val overGutter = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && isOverGutter(event.x)
+        if (overGutter != isGutterHovered) {
+            isGutterHovered = overGutter
+            invalidate()
+        }
+        return super.onHoverEvent(event)
     }
 
     override fun toggleBreakpointAtLine(line: Int) {
@@ -532,11 +575,40 @@ class EditorSurfaceView(
     override fun dispatchCoreAction(action: CoreEditorAction) {
         val id = docId ?: return
         val sized = if (action is CoreEditorAction.MoveCursor) action.copy(wrapCols = frameWrapCols) else action
-        docVersion = coreClient.applyAction(id, sized)
+        applyOrSuggest(id, sized)
         frameDirty = true
         ensureCursorVisibleAfterAction(id)
         resetCursorBlink()
         invalidate()
+    }
+
+    /** Aplica [action], salvo que sea para la lista de sugerencias, y pone esta al día. */
+    private fun applyOrSuggest(id: Long, action: CoreEditorAction) {
+        if (suggest.takes(action)) return
+        docVersion = coreClient.applyAction(id, action)
+        suggest.afterAction(id, action)
+    }
+
+    /** Atiende las órdenes que, con la lista de sugerencias o un snippet a medias, significan otra cosa. */
+    fun takesCommand(command: KeyCommand): Boolean {
+        val id = docId ?: return false
+        when (command) {
+            KeyCommand.TRIGGER_COMPLETION -> {
+                suggest.invoke(id)
+                invalidateFrameFromExternalMutation()
+            }
+            KeyCommand.INDENT -> if (suggest.items.isNullOrEmpty()) {
+                dispatchCoreAction(CoreEditorAction.Indent(SystemClock.uptimeMillis()))
+            } else {
+                suggest.accept(suggest.selected)
+            }
+            KeyCommand.OUTDENT -> dispatchCoreAction(CoreEditorAction.Outdent(SystemClock.uptimeMillis()))
+            else -> {
+                suggest.close()
+                return false
+            }
+        }
+        return true
     }
 
     override fun dispatchKeyCommand(command: KeyCommand) {
@@ -628,11 +700,15 @@ class EditorSurfaceView(
             ),
         )
         cachedFrame = frame
-        frameDirty = false
+        frameDirty = frame.isHighlightPending
+        if (frame.isHighlightPending) postInvalidateOnAnimation()
 
         val gutterWidth = gutterWidthFor(frame.totalLines)
         val gutterChanged = gutterWidth != gutterWidthPx
         gutterWidthPx = gutterWidth
+        if (suggest.isOpen) {
+            suggest.follow(SuggestAnchor(cellX(frame.primaryCell - suggest.wordCells), rowTop(frame.primaryRow), lineHeightPx), height)
+        }
         // Al dividir, el panel nuevo lee aquí por dónde iba este.
         saveScrollPosition()
         val pastEnd = scrollYpx > maxScrollY()
@@ -743,6 +819,16 @@ class EditorSurfaceView(
             }
             fillPaint.alpha = 255
         }
+        // Los bloques plegados se notan aunque no se mire el margen.
+        fillPaint.color = theme.editorSelectionBg.toArgb()
+        fillPaint.alpha = 72
+        for (i in frame.lines.indices) {
+            val rl = frame.lines[i]
+            if (rl.foldState != 2 && rl.foldMarkerCell == null) continue
+            val top = rowTop(rl.row)
+            canvas.drawRect(codeLeft, top, codeRight, top + lineHeightPx, fillPaint)
+        }
+        fillPaint.alpha = 255
         fillPaint.color = theme.editorLineHighlightBg.toArgb()
         for (i in frame.cursors.indices) {
             val top = rowTop(frame.cursors[i].row)
@@ -788,6 +874,13 @@ class EditorSurfaceView(
             if (top + lineHeightPx < 0f || top > height) continue
             val baseline = top + baselineOffsetPx
             drawRenderedLine(canvas, rl, baseline, defaultFg)
+            rl.foldMarkerCell?.let { drawFoldMarker(canvas, cellX(it), top + lineHeightPx * 0.55f) }
+        }
+
+        // Layer 5: Snippet Tab Stops
+        if (frame.snippetStops.isNotEmpty()) {
+            fillPaint.color = theme.snippetStopBg.toArgb()
+            for (i in frame.snippetStops.indices) drawCells(canvas, frame.snippetStops[i])
         }
 
         // Layer 5a: Matching Bracket Highlight
@@ -838,8 +931,8 @@ class EditorSurfaceView(
             }
         }
 
-        // Layer 6: Cursors
-        if (cursorVisible) {
+        // Layer 6: Cursors. Sin el foco no hay, como en VS Code: se vería dónde no se escribe.
+        if (cursorVisible && isFocused) {
             fillPaint.color = theme.editorCursorFg.toArgb()
             for (i in frame.cursors.indices) {
                 val cur = frame.cursors[i]
@@ -906,7 +999,9 @@ class EditorSurfaceView(
                 }
             }
 
-            if (rl.foldState != 0) {
+            val showsFoldArrow = rl.foldState == 2 ||
+                (rl.foldState == 1 && (currentInputMode == InputMode.TOUCH || isGutterHovered))
+            if (showsFoldArrow) {
                 val cx = codeLeft - foldReserve * 0.5f
                 val cy = top + lineHeightPx * 0.5f
                 val half = 3.5f * density
@@ -1005,6 +1100,13 @@ class EditorSurfaceView(
     private fun drawCells(canvas: Canvas, cells: CoreCellRect) {
         val top = rowTop(cells.row)
         canvas.drawRect(cellX(cells.startCell), top, cellX(cells.endCell), top + lineHeightPx, fillPaint)
+    }
+
+    private fun drawFoldMarker(canvas: Canvas, startX: Float, centerY: Float) {
+        fillPaint.color = (themeTokens ?: return).editorLineNumberActiveFg.toArgb()
+        for (dot in 1..3) {
+            canvas.drawCircle(startX + (0.5f + dot * 0.6f) * charAdvancePx, centerY, 1.3f * density, fillPaint)
+        }
     }
 
     private fun drawSelectionHandle(canvas: Canvas, end: CoreSelectionEnd, codeLeft: Float, codeRight: Float) {

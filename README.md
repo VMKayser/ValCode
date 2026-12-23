@@ -3,28 +3,30 @@
 [![CI](https://github.com/VMKayser/ValCode/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/VMKayser/ValCode/actions/workflows/ci.yml)
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
 
-Editor de código nativo para tablets Android, con una interfaz al estilo de Visual Studio Code. El núcleo está escrito en **Rust**, la interfaz en **Kotlin con Jetpack Compose**, y la terminal y los compiladores corren en **Termux**. No usa Electron ni un navegador por dentro.
+Editor de código nativo para Android, en tablets y teléfonos, con una interfaz al estilo de Visual Studio Code. El núcleo está escrito en **Rust**, la interfaz en **Kotlin con Jetpack Compose**, y los compiladores y servidores de lenguaje corren en **Termux**. No usa Electron ni un navegador por dentro.
 
 ValCode es un proyecto independiente. No es un port de VS Code ni tiene relación con Microsoft.
 
 ## Estado
 
-Versión 0.4.0, en desarrollo. Las fases 0 a 5 de la [hoja de ruta](docs/ROADMAP.md) están implementadas y probadas en una Xiaomi Pad 7 Pro. Todavía no hay una versión publicada en tiendas.
+Versión 0.4.0, en desarrollo. Las fases 0 a 10 de la [hoja de ruta](docs/ROADMAP.md) están implementadas y la 11, que busca parecerse a VS Code en los detalles, está en curso. Se prueba en una Xiaomi Pad 7 Pro y en un emulador con tamaño de teléfono. Todavía no hay una versión publicada en tiendas.
 
 ## Qué hace
 
 | Área | Qué hay |
 | :--- | :--- |
-| Edición | Multicursor, deshacer y rehacer, vista dividida, búsqueda en el archivo, plegado de código y guardado automático |
-| Lenguajes | Resaltado incremental con Tree-sitter para 14 gramáticas. Para el resto, gramáticas TextMate con `syntect` |
+| Edición | Multicursor, vista dividida, plegado, ajuste de línea, búsqueda y reemplazo con expresiones regulares, y sangría detectada en cada archivo |
+| Escritura | Sugerencias junto al cursor, snippets de VS Code, y paréntesis y comillas que se cierran solos |
+| Lenguajes | Tree-sitter para 14 lenguajes. Para el resto, las gramáticas TextMate de VS Code (67) o de una extensión, con un motor propio en Rust |
 | Teclado y ratón | Atajos de VS Code, incluidos los de dos pasos, y teclas muertas en español. También hay un modo táctil |
-| Terminal | Varias pestañas conectadas a la shell de Termux, con color y sin PRoot |
-| Inteligencia de código | Autocompletado, información al pasar el ratón, ir a la definición, diagnósticos y formato mediante LSP |
+| Terminal | Varias pestañas, con la shell de Termux o con la de Android, que no necesita instalar nada |
+| Inteligencia de código | Sugerencias del servidor de lenguaje, información al pasar el ratón, ir a la definición, diagnósticos y formato mediante LSP |
 | Depuración | Puntos de interrupción, variables, pila de llamadas y consola mediante DAP |
 | Git | Estado, preparar, descartar y confirmar cambios, con marcas en el margen |
-| Extensiones | Temas, iconos y gramáticas de paquetes `.vsix`, sin ejecutar su JavaScript. Plugins WebAssembly aislados |
+| Extensiones | Temas, iconos, gramáticas y snippets de Open VSX o de un `.vsix`, sin ejecutar su JavaScript. Plugins WebAssembly aislados |
+| Configuración | Pestaña con buscador que respeta tu `settings.json`, comentarios incluidos |
 
-La edición y el resaltado funcionan sin conexión y sin instalar nada más. La terminal, el LSP y la depuración necesitan Termux y las herramientas de cada lenguaje.
+La edición, las sugerencias, los snippets y la terminal de Android funcionan sin conexión y sin instalar nada más. El LSP, la depuración y los compiladores necesitan Termux y las herramientas de cada lenguaje.
 
 ## Cómo está organizado
 
@@ -33,8 +35,11 @@ android/app            Interfaz en Kotlin y Jetpack Compose
 android/rust-bridge    Módulo que compila el núcleo y genera los enlaces de Kotlin
 rust/crates/
   core-buffer          Texto, cursores, historial y conversión entre UTF-8 y UTF-16
-  core-syntax          Tree-sitter, TextMate y carga de paquetes .vsix
-  core-languages       Definición de lenguajes y ajustes
+  core-syntax          Tree-sitter, TextMate, temas, ajustes y carga de paquetes .vsix
+  core-languages       Definición de lenguajes
+  core-markdown        README de las extensiones
+  core-terminal        Emulador de terminal
+  core-pty             Procesos y terminales del sistema
   core-lsp, core-dap   Clientes de LSP y de depuración
   core-plugins         Entorno aislado para plugins WebAssembly
   core-protocol        Protocolo entre la app y el agente
@@ -61,7 +66,7 @@ cd android
           :app:assembleDebug
 ```
 
-El APK queda en `android/app/build/outputs/apk/debug/`. Requiere Android 9 o posterior y un procesador ARM64. Cada ejecución de CI también publica el APK como artefacto `valcode-arm64-debug`.
+El APK queda en `android/app/build/outputs/apk/debug/`. Requiere Android 9 o posterior y se compila para ARM64; con `-Pvalcode.abis=arm64-v8a,armeabi-v7a,x86_64` salen también las demás arquitecturas. Cada ejecución de CI también publica el APK como artefacto `valcode-arm64-debug`.
 
 ## Documentación
 

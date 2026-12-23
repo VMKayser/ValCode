@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
+use std::ops::Range;
 
 use ropey::{Rope, RopeSlice};
 use unicode_segmentation::UnicodeSegmentation;
@@ -162,6 +163,8 @@ impl Wrapper {
 pub(crate) struct WrapMap {
     metrics: RowMetrics,
     rows: Vec<u32>,
+    /// Líneas escondidas por el plegado: no ocupan ninguna fila.
+    hidden: Vec<Range<usize>>,
     /// Fila donde empieza cada línea, más el total al final; se suma al pedirla tras un cambio.
     starts: OnceCell<Vec<u32>>,
     /// Última línea larga que se pidió: suele llenar la pantalla cuadro tras cuadro.
@@ -173,6 +176,7 @@ impl WrapMap {
         let mut map = Self {
             metrics,
             rows: Vec::with_capacity(rope.len_lines()),
+            hidden: Vec::new(),
             starts: OnceCell::new(),
             long_line: RefCell::new(None),
         };
@@ -182,6 +186,13 @@ impl WrapMap {
 
     pub fn metrics(&self) -> RowMetrics {
         self.metrics
+    }
+
+    pub fn set_hidden(&mut self, hidden: &[Range<usize>]) {
+        if self.hidden != hidden {
+            self.hidden = hidden.to_vec();
+            self.starts.take();
+        }
     }
 
     /// Vuelve a contar las líneas que tocó `edit`; `rope` ya lo tiene aplicado.
@@ -198,8 +209,12 @@ impl WrapMap {
             let mut starts = Vec::with_capacity(self.rows.len() + 1);
             let mut total = 0;
             starts.push(total);
-            for rows in &self.rows {
-                total += rows;
+            let mut hidden = self.hidden.iter().peekable();
+            for (line, rows) in self.rows.iter().enumerate() {
+                while hidden.next_if(|h| h.end <= line).is_some() {}
+                if !hidden.peek().is_some_and(|h| h.start <= line) {
+                    total += rows;
+                }
                 starts.push(total);
             }
             starts
@@ -207,6 +222,9 @@ impl WrapMap {
     }
 
     fn line_rows(&self, line: usize, text: RopeSlice<'_>) -> LineRows {
+        if self.metrics.wrap_cols == 0 {
+            return LineRows::default();
+        }
         if text.len_bytes() < LONG_LINE_BYTES {
             return wrap_slice(text, self.metrics);
         }
@@ -228,6 +246,9 @@ fn wrap_slice(line: RopeSlice<'_>, metrics: RowMetrics) -> LineRows {
 }
 
 fn count_rows(line: RopeSlice<'_>, metrics: RowMetrics) -> u32 {
+    if metrics.wrap_cols == 0 {
+        return 1;
+    }
     // Ningún carácter ocupa más celdas que bytes, salvo el tabulador.
     let cols = metrics.wrap_cols as usize;
     let mut max_cells = line.len_bytes();
@@ -241,7 +262,8 @@ fn count_rows(line: RopeSlice<'_>, metrics: RowMetrics) -> u32 {
     wrap_slice(line, metrics).starts.len() as u32
 }
 
-/// El documento visto como filas de la pantalla. Sin ajuste de línea hay una fila por línea.
+/// El documento visto como filas de la pantalla. Sin ajuste de línea ni bloques plegados hay una
+/// fila por línea.
 #[derive(Copy, Clone)]
 pub struct RowLayout<'a> {
     rope: &'a Rope,
@@ -278,6 +300,19 @@ impl<'a> RowLayout<'a> {
                 (line, (row - w.starts()[line]) as usize)
             }
         }
+    }
+
+    /// Los tramos de `lines` que no esconde el plegado.
+    pub fn visible_runs(&self, lines: Range<usize>) -> impl Iterator<Item = Range<usize>> + 'a {
+        let hidden = self.wrap.map_or(&[][..], |w| &w.hidden);
+        let first = hidden.partition_point(|h| h.end <= lines.start);
+        let starts = std::iter::once(lines.start).chain(hidden[first..].iter().map(|h| h.end));
+        let ends = hidden[first..].iter().map(|h| h.start).chain([lines.end]);
+        starts
+            .zip(ends)
+            .take_while(move |(start, _)| *start < lines.end)
+            .map(move |(start, end)| start..end.min(lines.end))
+            .filter(|run| !run.is_empty())
     }
 
     pub fn line_rows(&self, line: usize) -> LineRows {

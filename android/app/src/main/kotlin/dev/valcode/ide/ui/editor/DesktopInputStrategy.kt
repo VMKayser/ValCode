@@ -96,10 +96,12 @@ class DesktopInputStrategy(
                 byWord = false,
                 pageLines = host.visibleLineCount(),
             )
-            KeyEvent.KEYCODE_DEL -> CoreEditorAction.Backspace(now)
-            KeyEvent.KEYCODE_FORWARD_DEL -> CoreEditorAction.DeleteForward(now)
+            KeyEvent.KEYCODE_DEL ->
+                if (event.isCtrlPressed) CoreEditorAction.DeleteWord(forward = false, now) else CoreEditorAction.Backspace(now)
+            KeyEvent.KEYCODE_FORWARD_DEL ->
+                if (event.isCtrlPressed) CoreEditorAction.DeleteWord(forward = true, now) else CoreEditorAction.DeleteForward(now)
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
-                CoreEditorAction.InsertText("\n", now)
+                CoreEditorAction.TypeText("\n", now)
             else -> null
         }
 
@@ -126,7 +128,7 @@ class DesktopInputStrategy(
                 }
                 if (resolvedChar >= 0x20 || resolvedChar == '\t'.code) {
                     val text = String(Character.toChars(resolvedChar))
-                    host.dispatchCoreAction(CoreEditorAction.InsertText(text, now))
+                    host.dispatchCoreAction(CoreEditorAction.TypeText(text, now))
                     return true
                 }
             }
@@ -186,6 +188,10 @@ class DesktopInputStrategy(
                     } else {
                         host.dispatchCoreAction(CoreEditorAction.ToggleFold(line))
                     }
+                    return true
+                }
+                host.foldMarkerAt(x, y)?.let { folded ->
+                    host.dispatchCoreAction(CoreEditorAction.ToggleFold(folded))
                     return true
                 }
 

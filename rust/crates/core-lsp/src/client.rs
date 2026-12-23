@@ -2,17 +2,17 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
-use core_protocol::ByteDuplexChannel;
+use core_protocol::{ByteDuplexChannel, OutputSignal};
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use crate::transport::{encode_lsp_message, LspFramingBuffer};
 use crate::types::{
-    file_uri_to_path, path_to_file_uri, LspCompletionItem, LspDiagnostic, LspError, LspHoverInfo,
+    file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,
     LspLocation, LspTextEdit,
 };
 
@@ -20,7 +20,30 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
 
 type PendingMap = StdMutex<HashMap<u64, oneshot::Sender<Result<Value, LspError>>>>;
-pub type SharedDiagnosticsMap = Arc<StdMutex<HashMap<String, Vec<LspDiagnostic>>>>;
+
+/// Lo último que dijo cada servidor de cada archivo.
+#[derive(Default)]
+pub struct Diagnostics {
+    by_path: StdMutex<HashMap<String, Vec<LspDiagnostic>>>,
+    /// Avisa de cada cambio a quien duerma esperándolo.
+    pub changed: OutputSignal,
+}
+
+impl Diagnostics {
+    pub fn read<T>(&self, look: impl FnOnce(&HashMap<String, Vec<LspDiagnostic>>) -> T) -> T {
+        look(&self.by_path.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn set(&self, path: String, found: Vec<LspDiagnostic>) {
+        let mut by_path = self.by_path.lock().unwrap_or_else(|p| p.into_inner());
+        let before = if found.is_empty() { by_path.remove(&path) } else { by_path.insert(path.clone(), found) };
+        let is_same = by_path.get(&path) == before.as_ref();
+        drop(by_path);
+        if !is_same {
+            self.changed.notify();
+        }
+    }
+}
 
 pub struct LspClient {
     channel: Arc<Box<dyn ByteDuplexChannel>>,
@@ -28,8 +51,11 @@ pub struct LspClient {
     next_id: AtomicU64,
     alive: Arc<AtomicBool>,
     pending: Arc<PendingMap>,
-    shared_diagnostics: SharedDiagnosticsMap,
+    diagnostics: Arc<Diagnostics>,
     owned_paths: Arc<StdMutex<Vec<String>>>,
+    /// Los documentos que tiene abiertos y la revisión que conoce de cada uno.
+    open_docs: StdMutex<HashMap<String, u64>>,
+    completion_triggers: OnceLock<Vec<String>>,
     reader_task: tokio::task::JoinHandle<()>,
     writer_task: tokio::task::JoinHandle<()>,
 }
@@ -47,7 +73,7 @@ impl LspClient {
     pub async fn start(
         channel: Box<dyn ByteDuplexChannel>,
         root_path: &str,
-        shared_diagnostics: SharedDiagnosticsMap,
+        diagnostics: Arc<Diagnostics>,
     ) -> Result<Arc<Self>, LspError> {
         let channel = Arc::new(channel);
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<Vec<u8>>(64);
@@ -70,7 +96,7 @@ impl LspClient {
         let reader_tx = outbound_tx.clone();
         let reader_alive = Arc::clone(&alive);
         let reader_pending = Arc::clone(&pending);
-        let reader_diags = Arc::clone(&shared_diagnostics);
+        let reader_diags = Arc::clone(&diagnostics);
         let reader_paths = Arc::clone(&owned_paths);
         let reader_task = tokio::spawn(async move {
             let mut framer = LspFramingBuffer::default();
@@ -101,8 +127,10 @@ impl LspClient {
             next_id: AtomicU64::new(1),
             alive,
             pending,
-            shared_diagnostics,
+            diagnostics,
             owned_paths,
+            open_docs: StdMutex::default(),
+            completion_triggers: OnceLock::new(),
             reader_task,
             writer_task,
         });
@@ -116,14 +144,39 @@ impl LspClient {
     }
 
     pub fn clear_owned_diagnostics(&self) {
-        if let (Ok(mut paths), Ok(mut diags)) = (
-            self.owned_paths.lock(),
-            self.shared_diagnostics.lock(),
-        ) {
-            for p in paths.drain(..) {
-                diags.remove(&p);
-            }
+        let paths = std::mem::take(&mut *self.owned_paths.lock().unwrap_or_else(|p| p.into_inner()));
+        paths.into_iter().for_each(|path| self.diagnostics.set(path, Vec::new()));
+    }
+
+    fn open_docs(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
+        self.open_docs.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn has_open(&self, path: &str) -> bool {
+        self.open_docs().contains_key(path)
+    }
+
+    /// Le cuenta cómo está el documento si no lo sabe ya. Devuelve si hizo falta.
+    pub async fn sync_document(
+        &self,
+        path: &str,
+        language_id: &str,
+        revision: u64,
+        text: impl FnOnce() -> String,
+    ) -> Result<bool, LspError> {
+        let known = self.open_docs().get(path).copied();
+        if known == Some(revision) {
+            return Ok(false);
         }
+        // `version` es de 32 bits en el protocolo y solo tiene que crecer.
+        let version = (revision & 0x7fff_ffff) as i32;
+        if known.is_none() {
+            self.did_open(path, language_id, version, &text()).await?;
+        } else {
+            self.did_change_full(path, version, &text()).await?;
+        }
+        self.open_docs().insert(path.to_owned(), revision);
+        Ok(true)
     }
 
     async fn initialize(&self, root_path: &str) -> Result<(), LspError> {
@@ -144,10 +197,16 @@ impl LspClient {
                         "willSaveWaitUntil": false
                     },
                     "completion": {
+                        "contextSupport": true,
                         "completionItem": {
-                            "snippetSupport": false,
+                            "snippetSupport": true,
+                            "deprecatedSupport": true,
+                            "preselectSupport": true,
+                            "labelDetailsSupport": true,
+                            "tagSupport": { "valueSet": [1] },
                             "documentationFormat": ["markdown", "plaintext"]
-                        }
+                        },
+                        "completionItemKind": { "valueSet": (1..=25).collect::<Vec<u8>>() }
                     },
                     "hover": {
                         "contentFormat": ["markdown", "plaintext"]
@@ -159,14 +218,17 @@ impl LspClient {
             }
         });
 
-        let _ = self
+        let result = self
             .send_request_with_timeout("initialize", params, INITIALIZE_TIMEOUT)
             .await?;
+        let triggers = result.pointer("/capabilities/completionProvider/triggerCharacters").and_then(Value::as_array);
+        let triggers = triggers.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        let _ = self.completion_triggers.set(triggers);
         self.send_notification("initialized", json!({})).await?;
         Ok(())
     }
 
-    pub async fn did_open(
+    async fn did_open(
         &self,
         path: &str,
         language_id: &str,
@@ -187,7 +249,7 @@ impl LspClient {
         .await
     }
 
-    pub async fn did_change_full(
+    async fn did_change_full(
         &self,
         path: &str,
         version: i32,
@@ -217,9 +279,8 @@ impl LspClient {
     }
 
     pub async fn did_close(&self, path: &str) -> Result<(), LspError> {
-        if let Ok(mut diags) = self.shared_diagnostics.lock() {
-            diags.remove(path);
-        }
+        self.open_docs().remove(path);
+        self.diagnostics.set(path.to_owned(), Vec::new());
         self.send_notification(
             "textDocument/didClose",
             json!({
@@ -229,23 +290,35 @@ impl LspClient {
         .await
     }
 
+    /// Lo que, al escribirlo, pide sugerencias: un punto, dos puntos…
+    pub fn completion_triggers(&self) -> &[String] {
+        self.completion_triggers.get().map_or(&[], Vec::as_slice)
+    }
+
+    /// `trigger` es lo escrito que las pidió, si es uno de los [`Self::completion_triggers`].
     pub async fn completion(
         &self,
         path: &str,
         line: u32,
         col_utf16: u32,
-    ) -> Result<Vec<LspCompletionItem>, LspError> {
+        trigger: Option<&str>,
+    ) -> Result<LspCompletionList, LspError> {
+        let context = match trigger {
+            Some(trigger) => json!({ "triggerKind": 2, "triggerCharacter": trigger }),
+            None => json!({ "triggerKind": 1 }),
+        };
         let result = self
             .send_request(
                 "textDocument/completion",
                 json!({
                     "textDocument": { "uri": path_to_file_uri(path) },
-                    "position": { "line": line, "character": col_utf16 }
+                    "position": { "line": line, "character": col_utf16 },
+                    "context": context
                 }),
             )
             .await?;
 
-        Ok(parse_completion_result(&result))
+        Ok(parse_completion_result(&result, line))
     }
 
     pub async fn hover(
@@ -387,7 +460,7 @@ async fn handle_inbound_message(
     msg: &Value,
     outbound_tx: &mpsc::Sender<Vec<u8>>,
     pending: &PendingMap,
-    shared_diags: &SharedDiagnosticsMap,
+    diagnostics: &Diagnostics,
     owned_paths: &StdMutex<Vec<String>>,
 ) {
     let has_id = !msg.get("id").map(Value::is_null).unwrap_or(true);
@@ -451,13 +524,7 @@ async fn handle_inbound_message(
                 paths.push(path.clone());
             }
         }
-        if let Ok(mut map) = shared_diags.lock() {
-            if list.is_empty() {
-                map.remove(&path);
-            } else {
-                map.insert(path, list);
-            }
-        }
+        diagnostics.set(path, list);
     }
 }
 
@@ -491,74 +558,48 @@ fn parse_diagnostics_list(path: &str, raw: Option<&Value>) -> Vec<LspDiagnostic>
         .collect()
 }
 
-fn parse_completion_result(val: &Value) -> Vec<LspCompletionItem> {
-    let items = if let Some(arr) = val.as_array() {
-        arr
-    } else if let Some(arr) = val.get("items").and_then(Value::as_array) {
-        arr
-    } else {
-        return Vec::new();
+/// Más no caben en la lista ni ayudan a encontrar nada.
+const MAX_COMPLETIONS: usize = 3000;
+
+fn parse_completion_result(val: &Value, line: u32) -> LspCompletionList {
+    let items = val.as_array().or_else(|| val.get("items")?.as_array());
+    let items = items.into_iter().flatten().take(MAX_COMPLETIONS).filter_map(|item| parse_completion_item(item, line));
+    LspCompletionList {
+        items: items.collect(),
+        is_incomplete: val.get("isIncomplete").and_then(Value::as_bool).unwrap_or(false),
+    }
+}
+
+fn parse_completion_item(item: &Value, line: u32) -> Option<LspCompletionItem> {
+    let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
+    let is_on = |key: &str| item.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let label = text("label")?;
+    let edit = item.get("textEdit").and_then(parse_text_edit);
+    let beside_label = |key: &str| {
+        let text = item.get("labelDetails")?.get(key)?.as_str()?;
+        (!text.trim().is_empty()).then(|| text.to_owned())
     };
-
-    let mut out = Vec::with_capacity(items.len().min(80));
-    for item in items.iter().take(80) {
-        let Some(label) = item.get("label").and_then(Value::as_str) else {
-            continue;
-        };
-        let insert_text = item
-            .pointer("/textEdit/newText")
-            .and_then(Value::as_str)
-            .or_else(|| item.get("insertText").and_then(Value::as_str))
-            .unwrap_or(label);
-        let clean_insert = strip_basic_snippets(insert_text);
-        let detail = item.get("detail").and_then(Value::as_str).map(str::to_string);
-        let kind = item
-            .get("kind")
-            .and_then(Value::as_u64)
-            .map(|k| k.min(255) as u8)
-            .unwrap_or(1);
-        let documentation = extract_markup_string(item.get("documentation"));
-        out.push(LspCompletionItem {
-            label: label.to_string(),
-            detail,
-            insert_text: clean_insert,
-            kind,
-            documentation,
-        });
-    }
-    out
+    let tags = item.get("tags").and_then(Value::as_array);
+    Some(LspCompletionItem {
+        signature: beside_label("detail"),
+        origin: beside_label("description"),
+        detail: text("detail"),
+        insert_text: edit.as_ref().map(|edit| edit.new_text.clone()).or_else(|| text("insertText")).unwrap_or_else(|| label.clone()),
+        is_snippet: item.get("insertTextFormat").and_then(Value::as_u64) == Some(2),
+        kind: item.get("kind").and_then(Value::as_u64).map_or(1, |kind| kind.min(255) as u8),
+        documentation: extract_markup_string(item.get("documentation")),
+        filter_text: text("filterText"),
+        sort_text: text("sortText"),
+        is_preselected: is_on("preselect"),
+        is_deprecated: is_on("deprecated") || tags.is_some_and(|tags| tags.iter().any(|tag| tag.as_u64() == Some(1))),
+        edit_cols_utf16: edit
+            .filter(|edit| edit.start_line == line && edit.end_line == line)
+            .map(|edit| (edit.start_col_utf16, edit.end_col_utf16)),
+        additional_edits: item.get("additionalTextEdits").and_then(Value::as_array).into_iter().flatten().filter_map(parse_text_edit).collect(),
+        label,
+    })
 }
 
-fn strip_basic_snippets(raw: &str) -> String {
-    // Limpieza simple de marcadores `$0` / `${1:arg}` cuando snippetSupport=false aún devuelve plantilla.
-    let mut out = String::with_capacity(raw.len());
-    let chars: Vec<char> = raw.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '$' && i + 1 < chars.len() {
-            if chars[i + 1].is_ascii_digit() {
-                i += 2;
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
-                continue;
-            }
-            if chars[i + 1] == '{' {
-                if let Some(close_rel) = chars[i + 2..].iter().position(|&c| c == '}') {
-                    let inside: String = chars[i + 2..i + 2 + close_rel].iter().collect();
-                    if let Some((_, default_txt)) = inside.split_once(':') {
-                        out.push_str(default_txt);
-                    }
-                    i += 3 + close_rel;
-                    continue;
-                }
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
-}
 
 fn parse_hover_result(val: &Value) -> Option<LspHoverInfo> {
     if val.is_null() {
@@ -642,24 +683,24 @@ fn parse_definition_result(val: &Value) -> Option<LspLocation> {
     })
 }
 
+fn parse_text_edit(item: &Value) -> Option<LspTextEdit> {
+    let at = |path: &str| item.pointer(path).and_then(Value::as_u64).map(|n| n as u32);
+    Some(LspTextEdit {
+        start_line: at("/range/start/line")?,
+        start_col_utf16: at("/range/start/character")?,
+        end_line: at("/range/end/line")?,
+        end_col_utf16: at("/range/end/character")?,
+        new_text: item.get("newText")?.as_str()?.to_owned(),
+    })
+}
+
 fn parse_text_edits(val: &Value) -> Vec<LspTextEdit> {
     let Some(arr) = val.as_array() else {
         return Vec::new();
     };
     let mut edits: Vec<LspTextEdit> = arr
         .iter()
-        .filter_map(|item| {
-            let start = item.pointer("/range/start")?;
-            let end = item.pointer("/range/end")?;
-            let new_text = item.get("newText")?.as_str()?.to_string();
-            Some(LspTextEdit {
-                start_line: start.get("line").and_then(Value::as_u64).unwrap_or(0) as u32,
-                start_col_utf16: start.get("character").and_then(Value::as_u64).unwrap_or(0) as u32,
-                end_line: end.get("line").and_then(Value::as_u64).unwrap_or(0) as u32,
-                end_col_utf16: end.get("character").and_then(Value::as_u64).unwrap_or(0) as u32,
-                new_text,
-            })
-        })
+        .filter_map(parse_text_edit)
         .collect();
     // Orden inverso para aplicar múltiples edits sin desplazar rangos previos.
     edits.sort_by(|a, b| {

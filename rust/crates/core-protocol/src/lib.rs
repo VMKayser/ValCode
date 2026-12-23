@@ -12,7 +12,7 @@ pub use auth::{
     SESSION_KEY_LEN,
 };
 pub use backend::{
-    BackendCapabilities, BackendError, ByteDuplexChannel, PtyChannel, RuntimeBackend,
+    rename_without_replacing, BackendCapabilities, BackendError, ByteDuplexChannel, PtyChannel, RuntimeBackend,
 };
 pub use client::{AgentClient, AgentDuplexChannel, AgentPtyChannel, OutputSignal, PtyOutputPoll};
 pub use framing::{

@@ -20,7 +20,7 @@ flowchart TB
         FFI["UniFFI Batched Bridge (1 ViewportFrame por frame)"]
         Buffer["core-buffer (ropey, UndoTree, Multi-cursor, UTF-8 / UTF-16)"]
         LangReg["core-languages (languages.toml, settings.json, Semantic Tokens)"]
-        Syntax["core-syntax (Tree-sitter 18+ estático, syntect regex-fancy, VSIX loader)"]
+        Syntax["core-syntax (Tree-sitter 18+ estático, motor TextMate propio, VSIX loader)"]
         LSP["core-lsp (Cliente LSP + DAP async en Tokio)"]
         Search["core-search (grep-searcher, ignore, nucleo fuzzy)"]
         Git["core-git (gitoxide / gix)"]
@@ -99,7 +99,7 @@ ValCode/
 │   └── crates/
 │       ├── core-buffer/               # ropey, undo/redo, multi-cursor, composing, UTF-8/UTF-16
 │       ├── core-languages/            # Registro declarativo de lenguajes y presets LSP/Runners
-│       ├── core-syntax/               # Tree-sitter (18+) + syntect (regex-fancy) + .vsix loader
+│       ├── core-syntax/               # Tree-sitter (18+) + motor TextMate propio + .vsix loader
 │       ├── core-search/               # grep-searcher + ignore + nucleo fuzzy matcher
 │       ├── core-git/                  # Diff en gutter + status/stage/commit con gix
 │       ├── core-lsp/                  # Cliente LSP + Semantic Tokens + DAP async (Tokio)
@@ -222,7 +222,7 @@ Hay dos clases de pestaña y comparten emulador, teclado y panel:
    - Android prohíbe `execve()` o carga dinámica de binarios escribibles desde el directorio de datos de la app.
    - Por ello, ValCode **nunca descarga ni carga `.so` en tiempo de ejecución (`dlopen`)**:
      - Nivel 1 (`Tree-sitter`): enlazado estáticamente dentro de `libvalcode_core.so`.
-     - Nivel 2 (`syntect` + `regex-fancy`): archivos de datos `.tmLanguage.json` / `.sublime-syntax` en Rust puro.
+     - Nivel 2 (motor TextMate propio sobre `fancy-regex`): las gramáticas de VS Code (`assets/grammars/`) y las de las extensiones, en Rust puro.
      - Nivel 3 (LSP/compiladores): ejecutados nativamente dentro del contexto permitido de Termux vía `valcode-agent`.
      - La terminal integrada ejecuta `/system/bin/sh`, que ya viene en Android. Un programa copiado en `files/home` no se puede ejecutar; un script sí, con `sh script.sh`.
 2. **Acceso Rápido al Sistema de Archivos (Evitando cuellos de SAF):**

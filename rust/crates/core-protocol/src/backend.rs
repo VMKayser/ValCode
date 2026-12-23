@@ -1,5 +1,9 @@
 //! Abstracción `RuntimeBackend` unificada para almacenamiento local, agente Termux o futuro SSH.
 
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::{fs, io};
+
 use thiserror::Error;
 
 use crate::framing::ProtocolError;
@@ -64,4 +68,41 @@ pub trait RuntimeBackend: Send + Sync {
     ) -> Result<Box<dyn ByteDuplexChannel>, BackendError>;
     async fn exec_oneshot(&self, spec: OneshotSpec) -> Result<OneshotOutput, BackendError>;
     async fn grep_search(&self, req: GrepSearchReq) -> Result<Vec<GrepFileMatch>, BackendError>;
+}
+
+/// `rename` borra sin avisar lo que hubiera en el destino; esto lo rechaza.
+///
+/// Cambiar solo mayúsculas sí vale en `/sdcard`, que no las distingue: ahí el destino «existe»
+/// porque es el mismo archivo.
+pub fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    if let Ok(there) = fs::symlink_metadata(to) {
+        let ours = fs::symlink_metadata(from)?;
+        if (there.dev(), there.ino()) != (ours.dev(), ours.ino()) {
+            let name = to.file_name().unwrap_or_default().to_string_lossy();
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("ya existe «{name}» en esa carpeta")));
+        }
+    }
+    fs::rename(from, to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renaming_never_destroys_another_file() {
+        let dir = std::env::temp_dir().join(format!("valcode-rename-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b, c) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("c.txt"));
+        fs::write(&a, "uno").unwrap();
+        fs::write(&b, "dos").unwrap();
+
+        let clash = rename_without_replacing(&a, &b).unwrap_err();
+        assert_eq!(clash.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!((fs::read_to_string(&a).unwrap(), fs::read_to_string(&b).unwrap()), ("uno".into(), "dos".into()));
+
+        rename_without_replacing(&a, &c).unwrap();
+        assert_eq!((a.exists(), fs::read_to_string(&c).unwrap()), (false, "uno".into()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

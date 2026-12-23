@@ -34,23 +34,44 @@ struct RawTokenColor {
     settings: Option<RawTokenSettings>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct RawVsCodeTheme {
     name: Option<String>,
+    include: Option<String>,
     #[serde(rename = "type")]
     theme_type: Option<String>,
     #[serde(default)]
     colors: HashMap<String, Option<String>>,
-    #[serde(rename = "tokenColors", default)]
+    #[serde(rename = "tokenColors", default, deserialize_with = "token_colors")]
     token_colors: Vec<RawTokenColor>,
 }
+
+/// `tokenColors` también puede ser la ruta de un `.tmTheme`: sin él, el tema vale igual para el resto.
+fn token_colors<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<RawTokenColor>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Source {
+        Rules(Vec<RawTokenColor>),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Source::deserialize(deserializer)? {
+        Source::Rules(rules) => rules,
+        Source::Other(_) => Vec::new(),
+    })
+}
+
+/// Un `include` puede llevar a otro; más allá de esto es un ciclo.
+const MAX_INCLUDES: usize = 8;
 
 /// Compiled TextMate scope rule ready for O(n) prefix matching.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TokenRule {
     pub scope_prefix: String,
+    /// Los ámbitos que deben rodear a `scope_prefix`, el más cercano primero.
+    pub parents: Vec<String>,
     pub fg_argb: Option<u32>,
-    pub style_flags: u8,
+    /// `None` si la regla no habla del estilo; vacío, si lo quita.
+    pub style_flags: Option<u8>,
 }
 
 /// Complete Workbench + Editor ARGB (`0xAARRGGBB`) palette and compiled `tokenColors`.
@@ -105,12 +126,30 @@ pub struct WorkbenchThemeColors {
     pub list_hover_bg: u32,
     pub list_active_selection_bg: u32,
     pub list_active_selection_fg: u32,
+    pub list_inactive_selection_bg: u32,
+    pub tree_indent_guide_fg: u32,
     pub input_bg: u32,
     pub input_fg: u32,
     pub input_border: u32,
     pub focus_border: u32,
     pub error_fg: u32,
     pub warning_fg: u32,
+    pub git_added_fg: u32,
+    pub git_modified_fg: u32,
+    pub git_deleted_fg: u32,
+    pub git_untracked_fg: u32,
+    pub quick_input_bg: u32,
+    pub list_highlight_fg: u32,
+    pub text_link_fg: u32,
+    pub widget_border: u32,
+    /// Los colores de los paréntesis, del nivel de fuera al de dentro y vuelta a empezar.
+    pub bracket_colors: Vec<u32>,
+    pub unexpected_bracket_fg: u32,
+    /// El fondo de los huecos de un snippet.
+    pub snippet_stop_bg: u32,
+    pub symbol_function_fg: u32,
+    pub symbol_class_fg: u32,
+    pub symbol_type_fg: u32,
     pub button_bg: u32,
     pub button_fg: u32,
     pub token_rules: Vec<TokenRule>,
@@ -125,18 +164,15 @@ impl WorkbenchThemeColors {
         let mut best_style = 0u8;
 
         for scope in scope_stack.split_whitespace().rev() {
-            for rule in &self.token_rules {
-                if scope == rule.scope_prefix
-                    || (scope.starts_with(&rule.scope_prefix)
-                        && scope.as_bytes().get(rule.scope_prefix.len()) == Some(&b'.'))
-                {
+            for rule in self.token_rules.iter().filter(|rule| rule.parents.is_empty()) {
+                if is_within(scope, &rule.scope_prefix) {
                     let score = rule.scope_prefix.len();
                     if score >= best_score {
                         best_score = score;
                         if let Some(fg) = rule.fg_argb {
                             best_fg = fg;
                         }
-                        best_style = rule.style_flags;
+                        best_style = rule.style_flags.unwrap_or(0);
                     }
                 }
             }
@@ -147,6 +183,48 @@ impl WorkbenchThemeColors {
 
         (best_fg, best_style)
     }
+
+    /// Lo que el tema dice de `scope`, el más interior de una pila. `outside` son los que lo
+    /// rodean, el más cercano primero; de ellos hereda lo que quede sin decir.
+    pub fn style_of_scope<'a, I>(&self, scope: &str, outside: I) -> (Option<u32>, Option<u8>)
+    where
+        I: Iterator<Item = &'a str> + Clone,
+    {
+        let depth_of = |rule: &TokenRule| rule.scope_prefix.split('.').count();
+        let mut plain: Vec<&TokenRule> = Vec::new();
+        let mut nested: Option<&TokenRule> = None;
+        for rule in self.token_rules.iter().filter(|rule| is_within(scope, &rule.scope_prefix)) {
+            if rule.parents.is_empty() {
+                plain.push(rule);
+                continue;
+            }
+            let mut around = outside.clone();
+            if !rule.parents.iter().all(|parent| around.any(|scope| is_within(scope, parent))) {
+                continue;
+            }
+            let weight = |rule: &TokenRule| (depth_of(rule), rule.parents.iter().map(String::len).collect::<Vec<_>>());
+            if nested.is_none_or(|best| weight(rule) >= weight(best)) {
+                nested = Some(rule);
+            }
+        }
+        // De lo general a lo concreto; a igualdad, manda la última.
+        plain.sort_by_key(|rule| depth_of(rule));
+        let mut deepest = 0;
+        let mut style = (None, None);
+        for rule in plain {
+            deepest = depth_of(rule);
+            style = (rule.fg_argb.or(style.0), rule.style_flags.or(style.1));
+        }
+        match nested.filter(|rule| depth_of(rule) >= deepest) {
+            Some(rule) => (rule.fg_argb.or(style.0), rule.style_flags.or(style.1)),
+            None => style,
+        }
+    }
+}
+
+/// Si `scope` es `wanted` o algo más concreto: `string.quoted` está en `string`.
+pub(crate) fn is_within(scope: &str, wanted: &str) -> bool {
+    scope.strip_prefix(wanted).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// Converts VS Code hex color (`#RGB`, `#RRGGBB`, `#RRGGBBAA`) into Android ARGB (`0xAARRGGBB`).
@@ -189,6 +267,11 @@ fn hex_nibble(b: u8, original: &str) -> Result<u32, SyntaxError> {
     }
 }
 
+fn faded(argb: u32, factor: f32) -> u32 {
+    let alpha = ((argb >> 24) as f32 * factor).round() as u32;
+    (alpha << 24) | (argb & 0x00FF_FFFF)
+}
+
 fn parse_font_style(style: &str) -> u8 {
     let mut flags = 0u8;
     for part in style.split_whitespace() {
@@ -218,10 +301,10 @@ impl Default for ThemeRegistry {
 impl ThemeRegistry {
     pub fn new_with_builtins() -> Self {
         let mut themes = HashMap::new();
-        if let Ok(dark) = Self::from_json_str(DARK_MODERN_JSON, None) {
+        if let Ok(dark) = Self::from_json_str(DARK_MODERN_JSON) {
             themes.insert(dark.name.clone(), dark);
         }
-        if let Ok(light) = Self::from_json_str(LIGHT_MODERN_JSON, None) {
+        if let Ok(light) = Self::from_json_str(LIGHT_MODERN_JSON) {
             themes.insert(light.name.clone(), light);
         }
         Self { themes }
@@ -242,6 +325,8 @@ impl ThemeRegistry {
             return Ok(exact.clone());
         }
         let normalized = name.trim().to_ascii_lowercase().replace('_', " ");
+        // En un `settings.json` de VS Code los de fábrica se llaman «Default Dark Modern».
+        let normalized = normalized.strip_prefix("default ").unwrap_or(&normalized);
         self.themes
             .values()
             .find(|t| t.name.to_ascii_lowercase() == normalized)
@@ -257,39 +342,67 @@ impl ThemeRegistry {
             "light modern" | "light" => LIGHT_MODERN_JSON,
             _ => return Err(SyntaxError::UnknownTheme(name.to_owned())),
         };
-        Self::from_json_str(raw_json, None)
+        Self::from_json_str(raw_json)
     }
 
-    /// Loads a VS Code JSON theme file from disk (strip `//` comments if JSONC).
-    pub fn load_from_file(path: &Path, fallback_name: Option<&str>) -> Result<WorkbenchThemeColors, SyntaxError> {
-        let content = fs::read_to_string(path).map_err(|e| SyntaxError::Io(e.to_string()))?;
-        Self::from_json_str(&content, fallback_name)
+    /// Lee el tema de una extensión, con los archivos que incluya sin salir de `root`. Manda la
+    /// etiqueta del manifiesto sobre el nombre del archivo, y `ui_theme` dice si es claro u oscuro.
+    pub fn load_from_extension(
+        path: &Path,
+        root: &Path,
+        label: Option<&str>,
+        ui_theme: Option<&str>,
+    ) -> Result<WorkbenchThemeColors, SyntaxError> {
+        let raw = Self::read_with_includes(path, root, MAX_INCLUDES)?;
+        let is_dark = ui_theme.map(|base| !matches!(base, "vs" | "hc-light"));
+        Self::resolve(raw, label, is_dark)
+    }
+
+    fn read_with_includes(path: &Path, root: &Path, depth: usize) -> Result<RawVsCodeTheme, SyntaxError> {
+        let io = |e: std::io::Error| SyntaxError::Io(e.to_string());
+        let path = path.canonicalize().map_err(io)?;
+        if depth == 0 || !path.starts_with(root.canonicalize().map_err(io)?) {
+            return Err(SyntaxError::VsixSecurity(format!("theme outside its extension: {}", path.display())));
+        }
+        let content = fs::read_to_string(&path).map_err(io)?;
+        let raw: RawVsCodeTheme = serde_json::from_str(&strip_jsonc_comments(&content))?;
+        let Some(base_path) = raw.include.as_deref().and_then(|rel| Some(path.parent()?.join(rel))) else {
+            return Ok(raw);
+        };
+        let mut base = Self::read_with_includes(&base_path, root, depth - 1)?;
+        base.colors.extend(raw.colors);
+        base.token_colors.extend(raw.token_colors);
+        Ok(RawVsCodeTheme { name: raw.name.or(base.name), theme_type: raw.theme_type.or(base.theme_type), include: None, ..base })
     }
 
     /// Parses a VS Code theme JSON payload into resolved ARGB tokens and compiled `tokenColors`.
-    pub fn from_json_str(
-        raw_json: &str,
-        fallback_name: Option<&str>,
+    pub fn from_json_str(raw_json: &str) -> Result<WorkbenchThemeColors, SyntaxError> {
+        Self::resolve(serde_json::from_str(&strip_jsonc_comments(raw_json))?, None, None)
+    }
+
+    fn resolve(
+        raw: RawVsCodeTheme,
+        label: Option<&str>,
+        is_dark: Option<bool>,
     ) -> Result<WorkbenchThemeColors, SyntaxError> {
-        let cleaned = strip_jsonc_comments(raw_json);
-        let raw: RawVsCodeTheme = serde_json::from_str(&cleaned)?;
-        let theme_name = raw
-            .name
+        let theme_name = label
+            .map(str::to_owned)
+            .or(raw.name)
             .filter(|n| !n.trim().is_empty())
-            .or_else(|| fallback_name.map(str::to_owned))
             .unwrap_or_else(|| "Custom VS Code Theme".to_owned());
 
-        let is_dark = !raw
-            .theme_type
-            .as_deref()
-            .unwrap_or("dark")
-            .eq_ignore_ascii_case("light");
-        let base_bg = if is_dark { 0xFF1F_1F1F } else { 0xFFFF_FFFF };
-        let chrome_bg = if is_dark { 0xFF18_1818 } else { 0xFFF8_F8F8 };
-        let base_fg = if is_dark { 0xFFCC_CCCC } else { 0xFF3B_3B3B };
-        let border_def = if is_dark { 0xFF2B_2B2B } else { 0xFFE5_E5E5 };
-        let accent_def = if is_dark { 0xFF00_78D4 } else { 0xFF00_5FB8 };
-
+        let is_dark = is_dark.unwrap_or_else(|| {
+            !matches!(raw.theme_type.as_deref(), Some("light" | "hcLight"))
+        });
+        let by_kind = |dark: u32, light: u32| if is_dark { dark } else { light };
+        // Los niveles que el tema deja transparentes no cuentan; de fábrica hay tres.
+        let own_brackets = [by_kind(0xFFFF_D700, 0xFF04_31FA), by_kind(0xFFDA_70D6, 0xFF31_9331), by_kind(0xFF17_9FFF, 0xFF7B_3814), 0, 0, 0];
+        let bracket_color = |(level, own): (usize, u32)| {
+            let hex = raw.colors.get(&format!("editorBracketHighlight.foreground{}", level + 1)).cloned().flatten();
+            hex.and_then(|hex| parse_vscode_hex_to_argb(&hex).ok()).unwrap_or(own)
+        };
+        let bracket_colors = own_brackets.into_iter().enumerate().map(bracket_color).filter(|color| color >> 24 != 0).collect();
+        let by_kind_f = |dark: f32, light: f32| if is_dark { dark } else { light };
         let pick = |key: &str, fallback: u32| -> Result<u32, SyntaxError> {
             match raw.colors.get(key) {
                 Some(Some(hex)) => Ok(parse_vscode_hex_to_argb(hex).unwrap_or(fallback)),
@@ -297,11 +410,23 @@ impl ThemeRegistry {
             }
         };
 
-        let editor_bg = pick("editor.background", base_bg)?;
-        let editor_fg = pick("editor.foreground", base_fg)?;
-        let title_bar_bg = pick("titleBar.activeBackground", chrome_bg)?;
-        let side_bar_bg = pick("sideBar.background", chrome_bg)?;
-        let status_bar_bg = pick("statusBar.background", chrome_bg)?;
+        // Lo que el tema no dice vale lo que en el registro de colores de VS Code. Un borde que allí
+        // no existe toma el color de su superficie.
+        let foreground = pick("foreground", by_kind(0xFFCC_CCCC, 0xFF61_6161))?;
+        let editor_bg = pick("editor.background", by_kind(0xFF1E_1E1E, 0xFFFF_FFFF))?;
+        let editor_fg = pick("editor.foreground", by_kind(0xFFBB_BBBB, 0xFF33_3333))?;
+        let title_bar_bg = pick("titleBar.activeBackground", by_kind(0xFF3C_3C3C, 0xFFDD_DDDD))?;
+        let activity_bar_bg = pick("activityBar.background", by_kind(0xFF33_3333, 0xFF2C_2C2C))?;
+        let activity_bar_fg = pick("activityBar.foreground", 0xFFFF_FFFF)?;
+        let badge_bg = pick("activityBarBadge.background", 0xFF00_7ACC)?;
+        let side_bar_bg = pick("sideBar.background", by_kind(0xFF25_2526, 0xFFF3_F3F3))?;
+        let side_bar_fg = pick("sideBar.foreground", foreground)?;
+        let status_bar_bg = pick("statusBar.background", 0xFF00_7ACC)?;
+        let tabs_bg = pick("editorGroupHeader.tabsBackground", by_kind(0xFF25_2526, 0xFFF3_F3F3))?;
+        let tab_active_bg = pick("tab.activeBackground", editor_bg)?;
+        let tab_active_fg = pick("tab.activeForeground", by_kind(0xFFFF_FFFF, 0xFF33_3333))?;
+        let panel_title_active_fg = pick("panelTitle.activeForeground", by_kind(0xFFE7_E7E7, 0xFF42_4242))?;
+        let input_bg = pick("input.background", by_kind(0xFF3C_3C3C, 0xFFFF_FFFF))?;
 
         let mut token_rules = Vec::new();
         for tc in raw.token_colors {
@@ -315,8 +440,7 @@ impl ThemeRegistry {
             let style_flags = settings
                 .font_style
                 .as_deref()
-                .map(parse_font_style)
-                .unwrap_or(0);
+                .map(parse_font_style);
             let Some(selector) = tc.scope else {
                 continue;
             };
@@ -336,9 +460,12 @@ impl ThemeRegistry {
                     .filter(|p| !p.is_empty())
                     .collect(),
             };
-            for scope_prefix in scopes {
+            for selector in scopes {
+                let mut path = selector.split_whitespace().rev().filter(|scope| *scope != ">").map(str::to_owned);
+                let Some(scope_prefix) = path.next() else { continue };
                 token_rules.push(TokenRule {
                     scope_prefix,
+                    parents: path.collect(),
                     fg_argb,
                     style_flags,
                 });
@@ -349,59 +476,75 @@ impl ThemeRegistry {
             name: theme_name,
             is_dark,
             title_bar_bg,
-            title_bar_fg: pick("titleBar.activeForeground", editor_fg)?,
-            title_bar_border: pick("titleBar.border", border_def)?,
-            activity_bar_bg: pick("activityBar.background", chrome_bg)?,
-            activity_bar_fg: pick("activityBar.foreground", editor_fg)?,
-            activity_bar_inactive_fg: pick("activityBar.inactiveForeground", 0xFF86_8686)?,
-            activity_bar_border: pick("activityBar.border", border_def)?,
-            activity_bar_active_border: pick("activityBar.activeBorder", accent_def)?,
-            activity_bar_badge_bg: pick("activityBarBadge.background", accent_def)?,
+            title_bar_fg: pick("titleBar.activeForeground", by_kind(0xFFCC_CCCC, 0xFF33_3333))?,
+            title_bar_border: pick("titleBar.border", title_bar_bg)?,
+            activity_bar_bg,
+            activity_bar_fg,
+            activity_bar_inactive_fg: pick("activityBar.inactiveForeground", faded(activity_bar_fg, 0.4))?,
+            activity_bar_border: pick("activityBar.border", activity_bar_bg)?,
+            activity_bar_active_border: pick("activityBar.activeBorder", activity_bar_fg)?,
+            activity_bar_badge_bg: badge_bg,
             activity_bar_badge_fg: pick("activityBarBadge.foreground", 0xFFFF_FFFF)?,
             side_bar_bg,
-            side_bar_fg: pick("sideBar.foreground", editor_fg)?,
-            side_bar_border: pick("sideBar.border", border_def)?,
-            side_bar_title_fg: pick("sideBarTitle.foreground", editor_fg)?,
+            side_bar_fg,
+            side_bar_border: pick("sideBar.border", side_bar_bg)?,
+            side_bar_title_fg: pick("sideBarTitle.foreground", side_bar_fg)?,
             editor_bg,
             editor_fg,
             editor_line_highlight_bg: pick("editor.lineHighlightBackground", editor_bg)?,
-            editor_selection_bg: pick("editor.selectionBackground", 0xFF26_4F78)?,
-            editor_cursor_fg: pick("editorCursor.foreground", editor_fg)?,
-            editor_line_number_fg: pick("editorLineNumber.foreground", 0xFF6E_7681)?,
-            editor_line_number_active_fg: pick("editorLineNumber.activeForeground", editor_fg)?,
+            editor_selection_bg: pick("editor.selectionBackground", by_kind(0xFF26_4F78, 0xFFAD_D6FF))?,
+            editor_cursor_fg: pick("editorCursor.foreground", by_kind(0xFFAE_AFAD, 0xFF00_0000))?,
+            editor_line_number_fg: pick("editorLineNumber.foreground", by_kind(0xFF85_8585, 0xFF23_7893))?,
+            editor_line_number_active_fg: pick("editorLineNumber.activeForeground", by_kind(0xFFC6_C6C6, 0xFF0B_216F))?,
             editor_gutter_added_bg: pick("editorGutter.addedBackground", 0xFF2E_A043)?,
-            editor_gutter_modified_bg: pick("editorGutter.modifiedBackground", accent_def)?,
+            editor_gutter_modified_bg: pick("editorGutter.modifiedBackground", by_kind(0xFF1B_81A8, 0xFF20_90D3))?,
             editor_gutter_deleted_bg: pick("editorGutter.deletedBackground", 0xFFF8_5149)?,
-            tabs_bg: pick("editorGroupHeader.tabsBackground", chrome_bg)?,
-            tabs_border: pick("editorGroupHeader.tabsBorder", border_def)?,
-            tab_active_bg: pick("tab.activeBackground", editor_bg)?,
-            tab_active_fg: pick("tab.activeForeground", editor_fg)?,
-            tab_inactive_bg: pick("tab.inactiveBackground", chrome_bg)?,
-            tab_inactive_fg: pick("tab.inactiveForeground", 0xFF9D_9D9D)?,
-            tab_border: pick("tab.border", border_def)?,
-            tab_active_border_top: pick("tab.activeBorderTop", accent_def)?,
+            tabs_bg,
+            tabs_border: pick("editorGroupHeader.tabsBorder", tabs_bg)?,
+            tab_active_bg,
+            tab_active_fg,
+            tab_inactive_bg: pick("tab.inactiveBackground", by_kind(0xFF2D_2D2D, 0xFFEC_ECEC))?,
+            tab_inactive_fg: pick("tab.inactiveForeground", faded(tab_active_fg, by_kind_f(0.5, 0.7)))?,
+            tab_border: pick("tab.border", by_kind(0xFF25_2526, 0xFFF3_F3F3))?,
+            tab_active_border_top: pick("tab.activeBorderTop", tab_active_bg)?,
             breadcrumb_bg: pick("breadcrumb.background", editor_bg)?,
-            breadcrumb_fg: pick("breadcrumb.foreground", 0xFFA9_A9A9)?,
-            panel_bg: pick("panel.background", chrome_bg)?,
-            panel_border: pick("panel.border", border_def)?,
-            panel_title_active_border: pick("panelTitle.activeBorder", accent_def)?,
-            panel_title_active_fg: pick("panelTitle.activeForeground", editor_fg)?,
-            panel_title_inactive_fg: pick("panelTitle.inactiveForeground", 0xFF9D_9D9D)?,
+            breadcrumb_fg: pick("breadcrumb.foreground", faded(foreground, 0.8))?,
+            panel_bg: pick("panel.background", editor_bg)?,
+            panel_border: pick("panel.border", 0x5980_8080)?,
+            panel_title_active_border: pick("panelTitle.activeBorder", panel_title_active_fg)?,
+            panel_title_active_fg,
+            panel_title_inactive_fg: pick("panelTitle.inactiveForeground", faded(panel_title_active_fg, by_kind_f(0.6, 0.75)))?,
             status_bar_bg,
-            status_bar_fg: pick("statusBar.foreground", editor_fg)?,
-            status_bar_border: pick("statusBar.border", border_def)?,
-            status_bar_remote_bg: pick("statusBarItem.remoteBackground", accent_def)?,
+            status_bar_fg: pick("statusBar.foreground", 0xFFFF_FFFF)?,
+            status_bar_border: pick("statusBar.border", status_bar_bg)?,
+            status_bar_remote_bg: pick("statusBarItem.remoteBackground", badge_bg)?,
             status_bar_remote_fg: pick("statusBarItem.remoteForeground", 0xFFFF_FFFF)?,
-            list_hover_bg: pick("list.hoverBackground", title_bar_bg)?,
-            list_active_selection_bg: pick("list.activeSelectionBackground", accent_def)?,
+            list_hover_bg: pick("list.hoverBackground", by_kind(0xFF2A_2D2E, 0xFFF0_F0F0))?,
+            list_active_selection_bg: pick("list.activeSelectionBackground", by_kind(0xFF04_395E, 0xFF00_60C0))?,
             list_active_selection_fg: pick("list.activeSelectionForeground", 0xFFFF_FFFF)?,
-            input_bg: pick("input.background", side_bar_bg)?,
-            input_fg: pick("input.foreground", editor_fg)?,
-            input_border: pick("input.border", border_def)?,
-            focus_border: pick("focusBorder", accent_def)?,
-            error_fg: pick("errorForeground", 0xFFF8_5149)?,
-            warning_fg: pick("editorWarning.foreground", 0xFFCC_A700)?,
-            button_bg: pick("button.background", accent_def)?,
+            list_inactive_selection_bg: pick("list.inactiveSelectionBackground", by_kind(0xFF37_373D, 0xFFE4_E6F1))?,
+            tree_indent_guide_fg: pick("tree.inactiveIndentGuidesStroke", by_kind(0x6658_5858, 0x66A9_A9A9))?,
+            input_bg,
+            input_fg: pick("input.foreground", foreground)?,
+            input_border: pick("input.border", input_bg)?,
+            focus_border: pick("focusBorder", by_kind(0xFF00_7FD4, 0xFF00_90F1))?,
+            error_fg: pick("errorForeground", by_kind(0xFFF4_8771, 0xFFA1_260D))?,
+            warning_fg: pick("editorWarning.foreground", by_kind(0xFFCC_A700, 0xFFBF_8803))?,
+            git_added_fg: pick("gitDecoration.addedResourceForeground", by_kind(0xFF81_B88B, 0xFF58_7C0C))?,
+            git_modified_fg: pick("gitDecoration.modifiedResourceForeground", by_kind(0xFFE2_C08D, 0xFF89_5503))?,
+            git_deleted_fg: pick("gitDecoration.deletedResourceForeground", by_kind(0xFFC7_4E39, 0xFFAD_0707))?,
+            git_untracked_fg: pick("gitDecoration.untrackedResourceForeground", by_kind(0xFF73_C991, 0xFF00_7100))?,
+            quick_input_bg: pick("quickInput.background", by_kind(0xFF25_2526, 0xFFF3_F3F3))?,
+            bracket_colors,
+            unexpected_bracket_fg: pick("editorBracketHighlight.unexpectedBracket.foreground", 0xCCFF_1212)?,
+            widget_border: pick("widget.border", by_kind(0xFF45_4545, 0xFFC8_C8C8))?,
+            text_link_fg: pick("textLink.foreground", by_kind(0xFF37_94FF, 0xFF00_6AB1))?,
+            list_highlight_fg: pick("list.highlightForeground", by_kind(0xFF2A_AAFF, 0xFF00_66BF))?,
+            snippet_stop_bg: pick("editor.snippetTabstopHighlightBackground", by_kind(0x4D7C_7C7C, 0x330A_3264))?,
+            symbol_function_fg: pick("symbolIcon.functionForeground", by_kind(0xFFB1_80D7, 0xFF65_2D90))?,
+            symbol_class_fg: pick("symbolIcon.classForeground", by_kind(0xFFEE_9D28, 0xFFD6_7E00))?,
+            symbol_type_fg: pick("symbolIcon.interfaceForeground", by_kind(0xFF75_BEFF, 0xFF00_7ACC))?,
+            button_bg: pick("button.background", by_kind(0xFF0E_639C, 0xFF00_7ACC))?,
             button_fg: pick("button.foreground", 0xFFFF_FFFF)?,
             token_rules,
         })

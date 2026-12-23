@@ -72,6 +72,10 @@ class TouchInputStrategy(
                     }
                     return true
                 }
+                host.foldMarkerAt(e.x, e.y)?.let { folded ->
+                    host.dispatchCoreAction(CoreEditorAction.ToggleFold(folded))
+                    return true
+                }
                 val (line, col) = host.hitTest(e.x, e.y)
                 host.dispatchCoreAction(
                     CoreEditorAction.ClickAt(

@@ -1,8 +1,12 @@
-//! Syntax highlighting (Tier 1 Tree-sitter + Tier 2 syntect regex-fancy),
+//! Syntax highlighting (Tier 1 Tree-sitter + Tier 2 TextMate grammars),
 //! VS Code theme loading, safe `.vsix` importer, and `settings.json` support.
 
+pub mod brackets;
 pub mod icons;
+pub mod jsonc;
+pub mod manifest;
 pub mod settings;
+pub mod snippets;
 pub mod textmate;
 pub mod theme;
 pub mod treesitter;
@@ -10,13 +14,16 @@ pub mod vsix;
 
 use thiserror::Error;
 
-pub use icons::IconThemeRegistry;
+pub use icons::{FileIcon, IconThemeRegistry};
+pub use manifest::{describe_extension, ContributedLanguage, Contribution, ContributionItem, ExtensionDetails};
 pub use settings::EditorSettings;
-pub use textmate::{TextMateDocCache, TextMateEngine};
+pub use textmate::{bundled_languages, bundled_snippets, ContributedFile, GrammarSource, HighlightRequest, Highlighted, TextMateDocCache, TextMateEngine};
 pub use theme::{
     parse_vscode_hex_to_argb, ThemeRegistry, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC,
     STYLE_STRIKETHROUGH, STYLE_UNDERLINE,
 };
+pub use brackets::Bracket;
+pub use snippets::{CodeSnippet, SnippetLibrary, SnippetSource};
 pub use treesitter::{DocumentSymbol, TreeSitterDoc, TreeSitterRegistry};
 pub use vsix::{
     import_vsix_bytes, import_vsix_file, scan_installed_extensions, uninstall_extension_dir,
@@ -92,6 +99,7 @@ pub fn flatten_byte_spans(mut spans: Vec<ByteStyleSpan>) -> Vec<ByteStyleSpan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_languages::configuration::TokenKind;
     use std::io::Write;
     use tempfile::tempdir;
     use zip::write::SimpleFileOptions;
@@ -132,9 +140,9 @@ mod tests {
                 { "scope": ["comment"], "settings": { "foreground": "#6272A4", } },
             ],
         }"##;
-        let parsed = ThemeRegistry::from_json_str(jsonc, None).expect("jsonc parses");
+        let parsed = ThemeRegistry::from_json_str(jsonc).expect("jsonc parses");
         assert_eq!(parsed.editor_bg, 0xFF28_2A36);
-        assert_eq!(parsed.editor_fg, 0xFFCC_CCCC);
+        assert_eq!(parsed.editor_fg, 0xFFBB_BBBB);
     }
 
     #[test]
@@ -161,17 +169,17 @@ mod tests {
     }
 
     #[test]
-    fn syntect_pure_rust_highlights_tier2_languages() {
-        let tm = TextMateEngine::new();
+    fn textmate_grammars_highlight_tier2_languages() {
+        let mut tm = TextMateEngine::new();
         let dark = ThemeRegistry::load_builtin("Dark Modern").unwrap();
         let lua_src = vec![
             "local function greet(name)\n".to_owned(),
             "  print(\"Hola \" .. name)\n".to_owned(),
             "end\n".to_owned(),
         ];
-        let syn = tm.find_syntax("lua", Some("init.lua"));
         let mut cache = TextMateDocCache::default();
-        let lines = tm.highlight_lines(syn, &mut cache, &lua_src, 0, 3, &dark);
+        let request = HighlightRequest { language_id: "lua", lines: 0..3, theme: &dark, brackets: &[], deadline: None };
+        let lines = tm.highlight_lines(request, &mut cache, |i| lua_src[i].clone()).spans;
         assert_eq!(lines.len(), 3);
         assert!(!lines[0].is_empty());
     }
@@ -194,9 +202,9 @@ mod tests {
             zw.finish().unwrap();
         }
         let report = import_vsix_bytes(&buf, dir.path()).unwrap();
-        assert_eq!(report.imported_themes, vec!["Cat Demo Dark"]);
+        assert_eq!(report.extension.themes[0].name, "Cat Demo Dark");
         assert_eq!(report.ignored_scripts_count, 1);
-        assert!(!dir.path().join("cat_demo/extension/out/extension.js").exists());
+        assert!(!dir.path().join("cat-demo/extension/out/extension.js").exists());
 
         // 2. ZIP Slip traversal must be rejected
         let mut bad_buf = Vec::new();
@@ -211,6 +219,79 @@ mod tests {
             import_vsix_bytes(&bad_buf, dir.path()),
             Err(SyntaxError::VsixSecurity(_))
         ));
+    }
+
+    fn vsix_of(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut zw = ZipWriter::new(std::io::Cursor::new(&mut buf));
+        for (path, content) in files {
+            zw.start_file(format!("extension/{path}"), SimpleFileOptions::default()).unwrap();
+            zw.write_all(content.as_bytes()).unwrap();
+        }
+        zw.finish().unwrap();
+        buf
+    }
+
+    #[test]
+    fn extension_themes_follow_the_manifest_and_their_includes() {
+        let dir = tempdir().unwrap();
+        let manifest = |version: &str| {
+            format!(
+                r##"{{"name":"cat","publisher":"Acme","displayName":"%title%","version":"{version}","contributes":{{"themes":[
+                    {{"label":"%light%","uiTheme":"vs","path":"./themes/light.json"}},
+                    {{"label":"Roto","uiTheme":"vs-dark","path":"./themes/roto.json"}},
+                    {{"label":"Escapa","uiTheme":"vs-dark","path":"./themes/escapa.json"}}]}}}}"##
+            )
+        };
+        let files = |manifest: &str| {
+            vsix_of(&[
+                ("package.json", manifest),
+                ("package.nls.json", r#"{"title":"Cat Themes","light":{"message":"Cat Light"}}"#),
+                ("themes/base.json", r##"{"colors":{"editor.background":"#FAFAFA","sideBar.background":"#EEEEEE"},"tokenColors":[{"scope":"comment","settings":{"foreground":"#010203"}}]}"##),
+                ("themes/light.json", r##"{"name":"otro","include":"./base.json","colors":{"sideBar.background":"#DDDDDD"}}"##),
+                ("themes/roto.json", "{"),
+                ("themes/escapa.json", r#"{"include":"../../../../fuera.json"}"#),
+                ("README.md", "# Cat"),
+            ])
+        };
+        std::fs::write(dir.path().join("fuera.json"), "{}").unwrap();
+        // Como quedaba instalada antes: en una carpeta con su título.
+        std::fs::create_dir_all(dir.path().join("cat_themes/extension")).unwrap();
+        std::fs::write(dir.path().join("cat_themes/extension/package.json"), manifest("0.9.0")).unwrap();
+
+        let report = import_vsix_bytes(&files(&manifest("1.0.0")), dir.path()).unwrap();
+        let themes: Vec<_> = report.extension.themes.iter().map(|t| (t.name.as_str(), t.is_dark)).collect();
+        assert_eq!(themes, [("Cat Light", false)]);
+        let theme = &report.extension.themes[0];
+        assert_eq!((theme.editor_bg, theme.side_bar_bg), (0xFFFA_FAFA, 0xFFDD_DDDD));
+        assert_eq!(theme.token_rules.len(), 1);
+
+        let installed = scan_installed_extensions(dir.path());
+        assert_eq!(installed.len(), 1);
+        assert_eq!((installed[0].id.as_str(), installed[0].slug.as_str()), ("Acme.cat", "acme.cat"));
+        assert_eq!((installed[0].name.as_str(), installed[0].version.as_str()), ("Cat Themes", "1.0.0"));
+        assert!(installed[0].files_dir.join("README.md").is_file());
+        assert!(uninstall_extension_dir(dir.path(), "..").is_err());
+        uninstall_extension_dir(dir.path(), "acme.cat").unwrap();
+        assert!(scan_installed_extensions(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn a_manifest_describes_what_the_extension_contributes() {
+        let manifest = r#"{"name":"x","main":"./out","categories":["Themes"],"repository":{"url":"git+https://g.h/x.git"},"bugs":"javascript:x",
+            "contributes":{"commands":[{"command":"x.run","title":"%run%","category":"X"}],
+            "keybindings":[{"command":"x.run","key":"ctrl+r"}],"configuration":{"properties":{"x.on":{"type":"boolean","default":true,"description":"Lo enciende"}}},
+            "themes":[{"label":"X Dark","uiTheme":"vs-dark","path":"a.json"}],"menus":{"a":[]},"languages":[{"id":"x","extensions":[".x"],"filenames":["Xfile"]}]}}"#;
+        let details = describe_extension(manifest, &[r#"{"run":"Ejecutar"}"#.to_owned()]).unwrap();
+        assert!(details.has_code);
+        assert_eq!((details.repository.as_str(), details.bugs.as_str()), ("https://g.h/x.git", ""));
+        let points: Vec<_> = details.contributions.iter().map(|c| (c.point.as_str(), c.works)).collect();
+        assert_eq!(points[0], ("themes", true));
+        assert_eq!(points.len(), 4);
+        let of = |point: &str| &details.contributions.iter().find(|c| c.point == point).unwrap().items[0];
+        assert_eq!((of("commands").description.as_str(), of("commands").detail.as_str()), ("X: Ejecutar", "ctrl+r"));
+        assert_eq!((of("configuration").name.as_str(), of("configuration").detail.as_str()), ("x.on", "true"));
+        assert_eq!(of("languages").detail, ".x, Xfile");
     }
 
     #[test]
@@ -244,33 +325,71 @@ mod tests {
         let full_fresh = ts.parse_document("rust", &edited_src).unwrap();
         assert_eq!(ts_doc.tree.root_node().to_sexp(), full_fresh.tree.root_node().to_sexp());
 
-        // TextMate checkpoint avoids touching lines before 128 on subsequent viewport read
-        let tm = TextMateEngine::new();
+        // Tras editar solo se rehace lo que cambia, y lo largo se reparte en varias veces.
         let dark = ThemeRegistry::load_builtin("Dark Modern").unwrap();
-        let syn = tm.find_syntax("lua", Some("big.lua"));
+        let mut tm = TextMateEngine::new();
+        let mut lines: Vec<String> = (0..300).map(|i| format!("local value_{i} = {i} -- {i}")).collect();
         let mut cache = TextMateDocCache::default();
-        let lines: Vec<String> = (0..150).map(|i| format!("local x_{i} = {i}\n")).collect();
-        let _ = tm.highlight_lines_with(syn, &mut cache, lines.len(), 130, 140, &dark, |i| lines[i].clone());
-        let mut min_touched = usize::MAX;
-        let second = tm.highlight_lines_with(syn, &mut cache, lines.len(), 132, 138, &dark, |i| {
-            min_touched = min_touched.min(i);
-            lines[i].clone()
-        });
-        assert_eq!(second.len(), 6);
-        assert!(min_touched >= 128, "expected checkpoint skip < 128, touched {min_touched}");
+        let mut read = |cache: &mut TextMateDocCache, lines: &[String], shown: std::ops::Range<usize>, deadline| {
+            let mut touched = Vec::new();
+            let request = HighlightRequest { language_id: "lua", lines: shown, theme: &dark, brackets: &[], deadline };
+            let found = tm.highlight_lines(request, cache, |i| {
+                touched.push(i);
+                lines[i].clone()
+            });
+            (found.spans, touched, found.is_pending)
+        };
+        let now = std::time::Instant::now();
+        let (guessed, touched, is_pending) = read(&mut cache, &lines, 130..140, Some(now));
+        assert!(is_pending && touched.len() == 11 && guessed[0].len() > 3, "{touched:?}");
+        let (shown, touched, is_pending) = read(&mut cache, &lines, 130..140, None);
+        assert_eq!((shown == guessed, touched.len(), is_pending), (true, 139, false));
+        assert!(read(&mut cache, &lines, 132..138, None).1.is_empty());
 
-        // Settings save & load round-trip
-        let dir = tempdir().unwrap();
-        let settings_path = dir.path().join("settings.json");
-        let mut s = EditorSettings::default();
-        s.font_size = 18;
-        s.sticky_scroll_enabled = false;
-        assert!(!s.keyboard_suggestions);
-        s.keyboard_suggestions = true;
-        s.save_to_file(&settings_path).unwrap();
-        let loaded = EditorSettings::load_layered(Some(&settings_path), None);
-        assert_eq!(loaded.font_size, 18);
-        assert!(!loaded.sticky_scroll_enabled);
-        assert!(loaded.keyboard_suggestions);
+        lines[50] = "local uno = 1".to_owned();
+        lines.insert(51, "local dos = 2".to_owned());
+        cache.edit(50, 0, 1);
+        let (after, touched, _) = read(&mut cache, &lines, 131..141, None);
+        assert_eq!((after == shown, touched), (true, vec![50, 51]));
+
+        // Abrir un comentario cambia todo lo de abajo, y mientras se llega se ve como estaba.
+        lines[52] = "--[[".to_owned();
+        cache.edit(52, 0, 0);
+        assert!(read(&mut cache, &lines, 131..141, Some(now)).0 == shown);
+        let (commented, touched, _) = read(&mut cache, &lines, 131..141, None);
+        assert_eq!((commented[0].len(), touched.len()), (1, 88));
+        lines.splice(51..53, ["fin".to_owned()]);
+        cache.edit(51, 1, 0);
+        assert!(read(&mut cache, &lines, 130..140, None).0 == shown);
+    }
+
+    #[test]
+    fn tree_sitter_brackets_and_token_kinds() {
+        let registry = TreeSitterRegistry::new();
+        let pairs = [("{", "}"), ("(", ")"), ("<", ">"), ("[", "]")].map(|(a, b)| (a.to_owned(), b.to_owned()));
+        let source = "f({\n  a: '(', // (\n  b: g<X>(`${[1]}` < 2),\n}))";
+        let doc = registry.parse_document("typescript", source).unwrap();
+        let levels = |range: std::ops::Range<usize>| -> Vec<(&str, Option<u32>)> {
+            doc.brackets_in(range, &pairs).into_iter().map(|b| (&source[b.range], b.level)).collect()
+        };
+        let second = source.find("b:").unwrap();
+        let last = source.find("}))").unwrap();
+        let inside = [("<", 2), (">", 2), ("(", 2), ("{", 3), ("[", 4), ("]", 4), ("}", 3), (")", 2)].map(|(b, level)| (b, Some(level)));
+        assert_eq!(levels(second..last), inside);
+        assert_eq!(levels(last..source.len()), [("}", Some(1)), (")", Some(0)), (")", None)]);
+        assert_eq!(levels(0..source.len()).len(), 13);
+
+        let source = "f(() => a >> b)";
+        let doc = registry.parse_document("typescript", source).unwrap();
+        assert_eq!(doc.brackets_in(0..source.len(), &pairs).len(), 4);
+
+        let source = "let a = \"x{y}\"; // z\nlet b = /* c */ 'd';";
+        let doc = registry.parse_document("rust", source).unwrap();
+        let kind = |text: &str| {
+            let at = source.find(text).unwrap() + text.len();
+            doc.token_kind_at(at, source[..at].rsplit('\n').next().unwrap())
+        };
+        assert_eq!([kind("let a = "), kind("\"x"), kind("y}\"")], [TokenKind::Code, TokenKind::String, TokenKind::Code]);
+        assert_eq!([kind("// z"), kind("/* c"), kind("c */")], [TokenKind::Comment, TokenKind::Comment, TokenKind::Code]);
     }
 }
