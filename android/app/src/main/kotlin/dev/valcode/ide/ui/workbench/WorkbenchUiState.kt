@@ -1031,6 +1031,52 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         )
     }
 
+    /**
+     * Reanudación con el mismo agente tras perder la conexión: las pestañas siguen vivas y solo
+     * se dan por cerradas las que el agente ya no conserva.
+     */
+    fun onAgentResumed(
+        state: WorkbenchUiState,
+        status: CoreAgentStatus,
+        lostChannels: List<Int>,
+    ): WorkbenchUiState {
+        var next = state.copy(
+            agentStatus = status,
+            isConnectingAgent = false,
+            termuxErrorMessage = null,
+            statusMessage = "Reconectado con valcode-agent (${status.lastRttMs} ms)",
+        )
+        for (channelId in lostChannels) {
+            next = markTerminalTabExited(next, channelId, -1)
+        }
+        return next
+    }
+
+    /**
+     * Agente nuevo porque el anterior ya no existía (Termux reiniciado o HyperOS lo cerró):
+     * las pestañas previas quedan cerradas pero conservan su historial, y se abre otra shell.
+     */
+    fun onAgentRelaunched(
+        state: WorkbenchUiState,
+        status: CoreAgentStatus,
+        newChannelId: Int,
+    ): WorkbenchUiState {
+        val previous = state.terminalTabs.map { if (it.exitCode == null) it.copy(exitCode = -1) else it }
+        val tab = TerminalTabState(channelId = newChannelId, label = "bash #${previous.size + 1}")
+        return state.copy(
+            agentStatus = status,
+            isConnectingAgent = false,
+            termuxSetupCommand = null,
+            termuxErrorMessage = null,
+            terminalTabs = previous + tab,
+            ptyChannelId = newChannelId,
+            ptyExitCode = null,
+            isPanelVisible = true,
+            activePanelTab = BottomPanelTab.TERMINAL,
+            statusMessage = "Termux se reinició: se abrió una sesión nueva (PID ${status.pid})",
+        )
+    }
+
     fun onAgentDisconnected(
         state: WorkbenchUiState,
         reason: String? = null,

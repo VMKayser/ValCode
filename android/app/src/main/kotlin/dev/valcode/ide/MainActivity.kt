@@ -24,7 +24,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.valcode.ide.bridge.CoreAgentReconnect
+import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreDapAction
+import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.NativeValCodeCoreClient
@@ -33,6 +36,7 @@ import dev.valcode.ide.marketplace.OpenVsxClient
 import dev.valcode.ide.termux.AgentLaunchOutcome
 import dev.valcode.ide.termux.AnsiTerminalBuffer
 import dev.valcode.ide.termux.TermuxBridgeManager
+import dev.valcode.ide.termux.TerminalSnapshot
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.editor.EditorSurfaceView
 import dev.valcode.ide.ui.editor.KeyCommand
@@ -44,20 +48,27 @@ import dev.valcode.ide.ui.icons.SvgIconCache
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
 import dev.valcode.ide.ui.workbench.ExtensionsSubTab
+import dev.valcode.ide.ui.workbench.TerminalTabState
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import dev.valcode.ide.ui.workbench.WorkbenchShell
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
 import dev.valcode.ide.workspace.SampleWorkspaceSeeder
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : ComponentActivity() {
 
     private companion object {
         private const val TAG = "ValCode"
+        private const val TERMINAL_FRAME_MS = 16L
+        private const val AGENT_HEARTBEAT_MS = 15_000L
+        private val AGENT_RESUME_BACKOFF_MS = longArrayOf(0L, 250L, 750L, 1_500L)
     }
 
     private lateinit var coreClient: NativeValCodeCoreClient
@@ -72,11 +83,29 @@ class MainActivity : ComponentActivity() {
     private val termuxRpcExecutor = Executors.newSingleThreadExecutor()
     private val marketplaceExecutor = Executors.newSingleThreadExecutor()
     private val ptyPollerExecutor = Executors.newSingleThreadScheduledExecutor()
-    private val terminalBuffers = mutableMapOf<Int, AnsiTerminalBuffer>()
+
+    /** Entrada del usuario a la terminal: nunca espera detrás de RPC lentas (árbol, git, LSP). */
+    private val ptyInputExecutor = Executors.newSingleThreadExecutor()
+
+    /** Conectar y reconectar con el agente (puede tardar segundos). */
+    private val agentLifecycleExecutor = Executors.newSingleThreadExecutor()
+
+    /** Se accede desde UI, lector de PTY y ejecutores: tiene que ser concurrente. */
+    private val terminalBuffers = ConcurrentHashMap<Int, AnsiTerminalBuffer>()
     private val emptyTerminalBuffer = AnsiTerminalBuffer()
 
+    private val ptyReaderLock = Any()
+
     @Volatile
-    private var ptyPollTask: ScheduledFuture<*>? = null
+    private var ptyReaderThread: Thread? = null
+
+    @Volatile
+    private var ptyReaderRunning = false
+
+    /** Cuántas veces se pidió al lector que mire el estado (protegido por [ptyReaderLock]). */
+    private var ptyReaderKicks = 0L
+    private val pendingTerminalUi = AtomicReference<TerminalUiUpdate?>(null)
+    private val agentRecoveryInFlight = AtomicBoolean(false)
 
     @Volatile
     private var dapPollTask: ScheduledFuture<*>? = null
@@ -514,7 +543,7 @@ class MainActivity : ComponentActivity() {
         isActivityStarted = true
         val st = uiState
         if (st != null && st.agentStatus.connected && st.terminalTabs.any { it.exitCode == null }) {
-            scheduleNextPtyPoll(33L)
+            ensurePtyReader()
         }
         if (st != null && st.dapSnapshot.state in setOf("initializing", "running", "stopped")) {
             scheduleNextDapPoll(250L)
@@ -526,9 +555,10 @@ class MainActivity : ComponentActivity() {
         activeSurfaces.values.forEach { it.resumeTimersIfFocused() }
         val env = TermuxBridgeManager.inspectEnvironment(this)
         uiState?.let { uiState = controller.updateTermuxEnv(it, env) }
-        if (uiState?.agentStatus?.connected == true) {
-            termuxRpcExecutor.execute {
-                val pingRes = runCatching { coreClient.termuxPingAgent() }
+        if (uiState?.agentStatus?.connected == true && !agentRecoveryInFlight.get()) {
+            agentLifecycleExecutor.execute {
+                // Plazo corto: un agente congelado acepta TCP pero no contesta.
+                val pingRes = runCatching { coreClient.termuxPingAgentTimeout(2_500) }
                 pingRes.onSuccess { refreshedStatus ->
                     runOnUiThread {
                         uiState?.let { cur ->
@@ -539,7 +569,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }.onFailure { err ->
                     Log.w(TAG, "onResume ping failed: ${err.message}")
-                    handleLostAgentConnection("La sesión de valcode-agent se detuvo en segundo plano. Pulsa Conectar.")
+                    recoverAgentConnectionAsync("La conexión con Termux se perdió mientras ValCode estaba en segundo plano")
                 }
             }
         }
@@ -555,7 +585,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         // Rule R-05: pause cursor blink, PTY polling, DAP polling, LSP/auto-save debounce & evict idle LSP servers cleanly
         isActivityStarted = false
-        cancelPtyPoll()
+        stopPtyReader()
         cancelDapPoll()
         lspSyncDebounceTask?.cancel(false)
         lspSyncDebounceTask = null
@@ -569,13 +599,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        cancelPtyPoll()
+        stopPtyReader()
         cancelDapPoll()
         lspSyncDebounceTask?.cancel(false)
         autoSaveDebounceTask?.cancel(false)
         termuxRpcExecutor.shutdownNow()
         marketplaceExecutor.shutdownNow()
         ptyPollerExecutor.shutdownNow()
+        ptyInputExecutor.shutdownNow()
+        agentLifecycleExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -669,100 +701,92 @@ class MainActivity : ComponentActivity() {
         uiState = controller.setConnectingAgent(
             state = controller.selectPanelTab(current, BottomPanelTab.TERMINAL),
             connecting = true,
-            statusMessage = "Lanzando valcode-agent en Termux...",
+            statusMessage = "Iniciando valcode-agent en Termux...",
             errorMessage = null,
         )
         val cols = lastPtyCols
         val rows = lastPtyRows
         val preferredCwd = if (current.isTermuxWorkspace) current.workspaceRoot else null
 
-        termuxRpcExecutor.execute {
-            val sessionHex = runCatching { coreClient.termuxGenerateSessionHex() }.getOrElse { err ->
-                Log.e(TAG, "termuxGenerateSessionHex failed", err)
-                runOnUiThread {
+        agentLifecycleExecutor.execute {
+            when (val result = launchFreshAgent(preferredCwd, cols, rows)) {
+                is FreshAgentResult.Connected -> runOnUiThread {
+                    val st = uiState ?: return@runOnUiThread
+                    Log.i(TAG, "Termux connected port=${result.status.port} pid=${result.status.pid} rtt=${result.status.lastRttMs}ms ch=${result.pty.channelId}")
+                    val buf = bufferForChannel(result.pty.channelId)
+                    buf.clear()
+                    buf.resize(cols, rows)
+                    uiState = controller.updateTerminalSnapshot(
+                        controller.onAgentConnected(st, result.status, result.pty.channelId),
+                        buf.snapshot(),
+                    )
+                    afterAgentConnected(st)
+                }
+                is FreshAgentResult.Problem -> runOnUiThread {
                     uiState?.let { st ->
-                        val msg = "Error generando clave HMAC: ${err.message}"
                         uiState = controller.setConnectingAgent(
                             st,
                             connecting = false,
-                            statusMessage = msg,
-                            errorMessage = msg,
+                            setupCommand = result.setupCommand ?: st.termuxSetupCommand,
+                            statusMessage = result.message,
+                            errorMessage = result.message,
                         )
-                    }
-                }
-                return@execute
-            }
-
-            when (val launch = TermuxBridgeManager.launchAgentViaRunCommand(this, sessionHex)) {
-                is AgentLaunchOutcome.Ready -> {
-                    val connResult = runCatching {
-                        val status = coreClient.termuxConnectAgent(launch.port, launch.sessionHex)
-                        val pty = coreClient.ptySpawnShell(preferredCwd ?: status.home, cols, rows)
-                        status to pty
-                    }
-                    runOnUiThread {
-                        val st = uiState ?: return@runOnUiThread
-                        connResult.onSuccess { (status, pty) ->
-                            Log.i(TAG, "Termux connected port=${launch.port} pid=${status.pid} rtt=${status.lastRttMs}ms ch=${pty.channelId}")
-                            val buf = bufferForChannel(pty.channelId)
-                            buf.clear()
-                            buf.resize(cols, rows)
-                            uiState = controller.updateTerminalSnapshot(
-                                controller.onAgentConnected(st, status, pty.channelId),
-                                buf.snapshot(),
-                            )
-                            scheduleNextPtyPoll(25L)
-                            probeTermuxToolsAsync()
-                            refreshGitStatusAsync()
-                            st.activeTab()?.docId?.let { syncDocLspSoon(it) }
-                        }.onFailure { err ->
-                            Log.e(TAG, "Handshake/PTY spawn failed port=${launch.port}", err)
-                            val msg = "Error conectando con valcode-agent (${launch.port}): ${err.message}"
-                            uiState = controller.setConnectingAgent(
-                                st,
-                                connecting = false,
-                                statusMessage = "Handshake HMAC falló: ${err.message}",
-                                errorMessage = msg,
-                            )
-                        }
-                    }
-                }
-                is AgentLaunchOutcome.NeedsSetup -> {
-                    Log.w(TAG, "connectTermuxAsync NeedsSetup: ${launch.reason}")
-                    runOnUiThread {
-                        uiState?.let { st ->
-                            uiState = controller.setConnectingAgent(
-                                st,
-                                connecting = false,
-                                setupCommand = launch.installCommand,
-                                statusMessage = launch.reason,
-                                errorMessage = launch.reason,
-                            )
-                        }
-                    }
-                }
-                is AgentLaunchOutcome.Failed -> {
-                    Log.e(TAG, "connectTermuxAsync Failed: ${launch.reason}")
-                    runOnUiThread {
-                        uiState?.let { st ->
-                            uiState = controller.setConnectingAgent(
-                                st,
-                                connecting = false,
-                                statusMessage = launch.reason,
-                                errorMessage = launch.reason,
-                            )
-                        }
                     }
                 }
             }
         }
     }
 
+    private sealed interface FreshAgentResult {
+        data class Connected(val status: CoreAgentStatus, val pty: CorePtySession) : FreshAgentResult
+        data class Problem(val message: String, val setupCommand: String?) : FreshAgentResult
+    }
+
+    /** Lanza un agente nuevo vía Termux, conecta y abre una shell. Bloquea: nunca en el hilo de UI. */
+    private fun launchFreshAgent(preferredCwd: String?, cols: Int, rows: Int): FreshAgentResult {
+        val sessionHex = runCatching { coreClient.termuxGenerateSessionHex() }.getOrElse { err ->
+            Log.e(TAG, "termuxGenerateSessionHex failed", err)
+            return FreshAgentResult.Problem("Error generando clave HMAC: ${err.message}", null)
+        }
+        var connectedStatus: CoreAgentStatus? = null
+        val launch = TermuxBridgeManager.launchAgentViaRunCommand(this, sessionHex) { port ->
+            val status = runCatching { coreClient.termuxConnectAgent(port, sessionHex) }.getOrNull()
+            connectedStatus = status
+            status != null
+        }
+        return when (launch) {
+            is AgentLaunchOutcome.Ready -> {
+                val status = connectedStatus
+                    ?: return FreshAgentResult.Problem("valcode-agent arrancó pero no se pudo autenticar.", null)
+                runCatching { coreClient.ptySpawnShell(preferredCwd ?: status.home, cols, rows) }
+                    .fold(
+                        onSuccess = { FreshAgentResult.Connected(status, it) },
+                        onFailure = { FreshAgentResult.Problem("Error abriendo la shell: ${it.message}", null) },
+                    )
+            }
+            is AgentLaunchOutcome.NeedsSetup -> {
+                Log.w(TAG, "launchFreshAgent NeedsSetup: ${launch.reason}")
+                FreshAgentResult.Problem(launch.reason, launch.installCommand)
+            }
+            is AgentLaunchOutcome.Failed -> {
+                Log.e(TAG, "launchFreshAgent Failed: ${launch.reason}")
+                FreshAgentResult.Problem(launch.reason, null)
+            }
+        }
+    }
+
+    private fun afterAgentConnected(previous: WorkbenchUiState) {
+        ensurePtyReader()
+        probeTermuxToolsAsync()
+        refreshGitStatusAsync()
+        previous.activeTab()?.docId?.let { syncDocLspSoon(it) }
+    }
+
     private fun disconnectTermuxAsync() {
         Log.i(TAG, "disconnectTermuxAsync invoked by user")
-        cancelPtyPoll()
+        stopPtyReader()
         terminalBuffers.clear()
-        termuxRpcExecutor.execute {
+        agentLifecycleExecutor.execute {
             runCatching { coreClient.termuxDisconnectAgent(shutdownRemote = true) }
             runOnUiThread {
                 uiState?.let { st ->
@@ -775,22 +799,107 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleLostAgentConnection(reason: String) {
-        Log.w(TAG, "Lost Termux agent connection: $reason")
-        cancelPtyPoll()
-        terminalBuffers.clear()
-        termuxRpcExecutor.execute {
-            runCatching { coreClient.termuxDisconnectAgent(shutdownRemote = false) }
-            runOnUiThread {
-                val cur = uiState ?: return@runOnUiThread
-                if (cur.agentStatus.connected) {
-                    uiState = controller.updateTerminalSnapshot(
-                        controller.onAgentDisconnected(cur, reason = reason, errorReason = reason),
-                        emptyTerminalBuffer.snapshot(),
+    private fun handleLostAgentConnection(reason: String) = recoverAgentConnectionAsync(reason)
+
+    /**
+     * Recupera la conexión sin intervención del usuario:
+     * 1. Reconecta al mismo agente (mismo puerto y clave) y reengancha las terminales, que
+     *    reciben la salida producida mientras no había conexión.
+     * 2. Si el agente ya no existe, lanza uno nuevo vía Termux y abre otra shell.
+     * Solo si eso también falla se vuelve al asistente de conexión.
+     */
+    private fun recoverAgentConnectionAsync(reason: String) {
+        if (!agentRecoveryInFlight.compareAndSet(false, true)) return
+        Log.w(TAG, "Recuperando conexión con valcode-agent: $reason")
+        stopPtyReader()
+        runOnUiThread {
+            uiState?.let { st ->
+                if (st.agentStatus.connected) {
+                    uiState = controller.setConnectingAgent(
+                        st,
+                        connecting = true,
+                        statusMessage = "Reconectando con Termux...",
+                        errorMessage = null,
                     )
                 }
             }
         }
+        agentLifecycleExecutor.execute {
+            try {
+                val resumed = resumeSameAgentWithBackoff()
+                if (resumed != null) {
+                    for (channelId in resumed.channelsWithGap) {
+                        bufferForChannel(channelId).feedText(
+                            "\r\n\u001b[33m[ValCode] Parte de la salida se perdió mientras no había conexión.\u001b[0m\r\n",
+                        )
+                    }
+                    runOnUiThread {
+                        val cur = uiState ?: return@runOnUiThread
+                        var next = controller.onAgentResumed(cur, resumed.status, resumed.lostChannels)
+                        next.ptyChannelId?.let { cid ->
+                            next = controller.updateTerminalSnapshot(next, bufferForChannel(cid).snapshot())
+                        }
+                        uiState = next
+                        ensurePtyReader()
+                        next.activeTab()?.docId?.let { syncDocLspSoon(it) }
+                    }
+                    return@execute
+                }
+
+                val before = uiState
+                val hadTabs = before?.terminalTabs?.isNotEmpty() == true
+                val cwd = if (before?.isTermuxWorkspace == true) before.workspaceRoot else null
+                val cols = lastPtyCols
+                val rows = lastPtyRows
+                when (val fresh = launchFreshAgent(cwd, cols, rows)) {
+                    is FreshAgentResult.Connected -> {
+                        val buf = bufferForChannel(fresh.pty.channelId)
+                        buf.clear()
+                        buf.resize(cols, rows)
+                        if (hadTabs) {
+                            buf.feedText("\u001b[33m[ValCode] Termux había cerrado la sesión anterior; esta es una shell nueva.\u001b[0m\r\n")
+                        }
+                        runOnUiThread {
+                            val cur = uiState ?: return@runOnUiThread
+                            uiState = controller.updateTerminalSnapshot(
+                                controller.onAgentRelaunched(cur, fresh.status, fresh.pty.channelId),
+                                buf.snapshot(),
+                            )
+                            afterAgentConnected(cur)
+                        }
+                    }
+                    is FreshAgentResult.Problem -> {
+                        runCatching { coreClient.termuxDisconnectAgent(shutdownRemote = false) }
+                        terminalBuffers.clear()
+                        runOnUiThread {
+                            val cur = uiState ?: return@runOnUiThread
+                            val msg = "Se perdió la conexión con Termux y no se pudo reabrir: ${fresh.message}"
+                            uiState = controller.updateTerminalSnapshot(
+                                controller.onAgentDisconnected(cur, reason = msg, errorReason = msg)
+                                    .copy(termuxSetupCommand = fresh.setupCommand ?: cur.termuxSetupCommand),
+                                emptyTerminalBuffer.snapshot(),
+                            )
+                        }
+                    }
+                }
+            } finally {
+                agentRecoveryInFlight.set(false)
+            }
+        }
+    }
+
+    private fun resumeSameAgentWithBackoff(): CoreAgentReconnect? {
+        if (!runCatching { coreClient.termuxHasResumableSession() }.getOrDefault(false)) return null
+        for (delayMs in AGENT_RESUME_BACKOFF_MS) {
+            if (delayMs > 0) Thread.sleep(delayMs)
+            val attempt = runCatching { coreClient.termuxReconnectAgent() }
+            attempt.onSuccess { result ->
+                Log.i(TAG, "Reanudado valcode-agent: ${result.resumedChannels.size} PTYs, perdidos=${result.lostChannels}")
+                return result
+            }
+            Log.w(TAG, "Reconexión al mismo agente falló: ${attempt.exceptionOrNull()?.message}")
+        }
+        return null
     }
 
     private fun spawnNewTerminalTabAsync() {
@@ -812,7 +921,7 @@ class MainActivity : ComponentActivity() {
                                 buf.snapshot(),
                             )
                         }
-                        scheduleNextPtyPoll(25L)
+                        ensurePtyReader()
                     }
                 }
                 .onFailure { err ->
@@ -953,31 +1062,27 @@ class MainActivity : ComponentActivity() {
 
     private fun sendPtyBytesAsync(bytes: ByteArray) {
         val cid = uiState?.ptyChannelId ?: return
-        termuxRpcExecutor.execute {
+        ptyInputExecutor.execute {
             runCatching { coreClient.ptyWrite(cid, bytes) }
                 .onFailure { err ->
                     Log.w(TAG, "ptyWrite(cid=$cid) failed: ${err.message}")
                     if (!runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)) {
-                        handleLostAgentConnection("Conexión con valcode-agent perdida. Pulsa Conectar para reabrir la sesión.")
-                        return@execute
+                        recoverAgentConnectionAsync("Conexión con valcode-agent perdida al escribir en la terminal")
                     }
                 }
-            if (isActivityStarted) scheduleNextPtyPoll(16L)
         }
     }
 
     private fun sendPtyInterruptAsync() {
         val cid = uiState?.ptyChannelId ?: return
-        termuxRpcExecutor.execute {
+        ptyInputExecutor.execute {
             runCatching { coreClient.ptySignal(cid, 2) } // SIGINT
                 .onFailure { err ->
                     Log.w(TAG, "ptySignal(SIGINT, cid=$cid) failed: ${err.message}")
                     if (!runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)) {
-                        handleLostAgentConnection("Conexión con valcode-agent perdida. Pulsa Conectar para reabrir la sesión.")
-                        return@execute
+                        recoverAgentConnectionAsync("Conexión con valcode-agent perdida al enviar Ctrl+C")
                     }
                 }
-            if (isActivityStarted) scheduleNextPtyPoll(16L)
         }
     }
 
@@ -997,82 +1102,173 @@ class MainActivity : ComponentActivity() {
         }
         val tabs = uiState?.terminalTabs.orEmpty()
         if (tabs.isEmpty()) return
-        termuxRpcExecutor.execute {
+        ptyInputExecutor.execute {
             tabs.filter { it.exitCode == null }.forEach { tab ->
                 runCatching { coreClient.ptyResize(tab.channelId, cols, rows) }
             }
         }
     }
 
-    private fun scheduleNextPtyPoll(delayMs: Long) {
+    /**
+     * Arranca (o despierta) el hilo lector de terminales. Duerme en `ptyWaitOutput` hasta que
+     * llega salida: 0 despertares en reposo y eco inmediato al teclear (antes: sondeo cada
+     * 33–120 ms aunque no pasara nada).
+     */
+    private fun ensurePtyReader() {
         if (!isActivityStarted) return
-        ptyPollTask?.cancel(false)
-        ptyPollTask = ptyPollerExecutor.schedule({
-            if (!isActivityStarted) return@schedule
-            val st = uiState ?: return@schedule
-            val tabs = st.terminalTabs
-            if (tabs.isEmpty()) return@schedule
-
-            var receivedAny = false
-            val activeCid = st.ptyChannelId
-            var updatedActiveSnap: dev.valcode.ide.termux.TerminalSnapshot? = null
-            val newlyClosed = mutableListOf<Pair<Int, Int>>()
-
-            for (tab in tabs) {
-                if (tab.exitCode != null) continue
-                val chunk = runCatching { coreClient.ptyPollOutput(tab.channelId) }.getOrNull() ?: continue
-                if (chunk.bytes.isNotEmpty()) {
-                    receivedAny = true
-                    val buf = bufferForChannel(tab.channelId)
-                    buf.feedBytes(chunk.bytes)
-                    if (tab.channelId == activeCid) {
-                        updatedActiveSnap = buf.snapshot()
-                    }
-                }
-                if (chunk.closed) {
-                    newlyClosed.add(tab.channelId to (chunk.exitCode ?: -1))
-                }
+        val st = uiState ?: return
+        if (!st.agentStatus.connected || st.terminalTabs.none { it.exitCode == null }) return
+        synchronized(ptyReaderLock) {
+            ptyReaderRunning = true
+            ptyReaderKicks++
+            if (ptyReaderThread?.isAlive == true) {
+                // Puede haber pestañas nuevas: que el lector vuelva a mirar el estado.
+                runCatching { coreClient.ptyWakeWaiters() }
+                return
             }
-
-            if (newlyClosed.isNotEmpty()) {
-                val agentStillConnected = runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)
-                if (!agentStillConnected) {
-                    handleLostAgentConnection(
-                        "Conexión con valcode-agent perdida (HyperOS pudo congelar Termux). Pon Termux en Batería: Sin restricciones y pulsa Conectar.",
-                    )
-                    return@schedule
-                }
+            ptyReaderThread = Thread(::ptyReaderLoop, "ValCodePtyReader").apply {
+                isDaemon = true
+                start()
             }
-
-            if (updatedActiveSnap != null || newlyClosed.isNotEmpty()) {
-                runOnUiThread {
-                    uiState?.let { cur ->
-                        var next = cur
-                        if (updatedActiveSnap != null && next.ptyChannelId == activeCid) {
-                            next = controller.updateTerminalSnapshot(next, updatedActiveSnap)
-                        }
-                        for ((cid, code) in newlyClosed) {
-                            next = controller.markTerminalTabExited(next, cid, code)
-                        }
-                        uiState = next
-                    }
-                }
-            }
-
-            val stillRunning = uiState?.terminalTabs?.any { it.exitCode == null } == true
-            if (stillRunning && isActivityStarted) {
-                scheduleNextPtyPoll(if (receivedAny) 33L else 120L)
-            }
-        }, delayMs, TimeUnit.MILLISECONDS)
+        }
     }
 
-    private fun cancelPtyPoll() {
-        ptyPollTask?.cancel(false)
-        ptyPollTask = null
+    private fun stopPtyReader() {
+        synchronized(ptyReaderLock) { ptyReaderRunning = false }
+        runCatching { coreClient.ptyWakeWaiters() }
+    }
+
+    private fun ptyReaderLoop() {
+        var lastUiPushMs = 0L
+        var lastAliveMs = SystemClock.elapsedRealtime()
+        while (true) {
+            val kicksSeen = synchronized(ptyReaderLock) {
+                if (!ptyReaderRunning || !isActivityStarted) {
+                    if (ptyReaderThread === Thread.currentThread()) ptyReaderThread = null
+                    return
+                }
+                ptyReaderKicks
+            }
+            val st = uiState
+            val liveTabs = st?.terminalTabs?.filter { it.exitCode == null }.orEmpty()
+            if (st == null || !st.agentStatus.connected || liveTabs.isEmpty()) {
+                // Solo se termina si nadie pidió mirar de nuevo mientras tanto: si se abrió una
+                // pestaña justo ahora, `uiState` ya la tiene y hay que volver a leerlo.
+                val exit = synchronized(ptyReaderLock) {
+                    if (ptyReaderKicks != kicksSeen) {
+                        false
+                    } else {
+                        ptyReaderRunning = false
+                        if (ptyReaderThread === Thread.currentThread()) ptyReaderThread = null
+                        true
+                    }
+                }
+                if (exit) return else continue
+            }
+
+            // La generación se lee ANTES de drenar: lo que llegue después despierta la espera.
+            val generation = runCatching { coreClient.ptyOutputGeneration() }.getOrDefault(0L)
+            val update = drainPtyOutputs(liveTabs, st.ptyChannelId)
+            val now = SystemClock.elapsedRealtime()
+            if (update != null) {
+                lastAliveMs = now
+                postTerminalUiUpdate(update)
+                // Como mucho ~60 actualizaciones de UI por segundo: el resto se agrupa.
+                val sinceLast = now - lastUiPushMs
+                lastUiPushMs = now
+                if (sinceLast < TERMINAL_FRAME_MS) Thread.sleep(TERMINAL_FRAME_MS - sinceLast)
+            }
+
+            if (!runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)) {
+                synchronized(ptyReaderLock) {
+                    ptyReaderRunning = false
+                    if (ptyReaderThread === Thread.currentThread()) ptyReaderThread = null
+                }
+                recoverAgentConnectionAsync("Se cerró la conexión con valcode-agent")
+                return
+            }
+            if (now - lastAliveMs >= AGENT_HEARTBEAT_MS) {
+                lastAliveMs = now
+                // Un agente congelado mantiene el socket abierto pero no contesta.
+                if (runCatching { coreClient.termuxPingAgentTimeout(3_000) }.isFailure) {
+                    synchronized(ptyReaderLock) {
+                        ptyReaderRunning = false
+                        if (ptyReaderThread === Thread.currentThread()) ptyReaderThread = null
+                    }
+                    recoverAgentConnectionAsync("valcode-agent no responde (¿Termux congelado?)")
+                    return
+                }
+            }
+            runCatching { coreClient.ptyWaitOutput(generation, AGENT_HEARTBEAT_MS.toInt()) }
+        }
+    }
+
+    private data class TerminalUiUpdate(
+        val activeChannelId: Int?,
+        val activeSnapshot: TerminalSnapshot?,
+        val exited: List<Pair<Int, Int>>,
+    ) {
+        fun mergedWith(newer: TerminalUiUpdate): TerminalUiUpdate = TerminalUiUpdate(
+            activeChannelId = if (newer.activeSnapshot != null) newer.activeChannelId else activeChannelId,
+            activeSnapshot = newer.activeSnapshot ?: activeSnapshot,
+            exited = exited + newer.exited,
+        )
+    }
+
+    private fun drainPtyOutputs(tabs: List<TerminalTabState>, activeCid: Int?): TerminalUiUpdate? {
+        var activeDirty = false
+        val exited = ArrayList<Pair<Int, Int>>()
+        for (tab in tabs) {
+            val chunk = runCatching { coreClient.ptyPollOutput(tab.channelId) }.getOrNull() ?: continue
+            if (chunk.bytes.isNotEmpty()) {
+                bufferForChannel(tab.channelId).feedBytes(chunk.bytes)
+                if (tab.channelId == activeCid) activeDirty = true
+            }
+            if (chunk.closed) {
+                exited.add(tab.channelId to (chunk.exitCode ?: -1))
+            }
+        }
+        if (!activeDirty && exited.isEmpty()) return null
+        val snapshot = if (activeDirty && activeCid != null) bufferForChannel(activeCid).snapshot() else null
+        return TerminalUiUpdate(activeCid, snapshot, exited)
+    }
+
+    /** Agrupa actualizaciones: como mucho un `runOnUiThread` pendiente a la vez. */
+    private fun postTerminalUiUpdate(update: TerminalUiUpdate) {
+        while (true) {
+            val prev = pendingTerminalUi.get()
+            val merged = prev?.mergedWith(update) ?: update
+            if (pendingTerminalUi.compareAndSet(prev, merged)) {
+                if (prev == null) runOnUiThread { applyPendingTerminalUi() }
+                return
+            }
+        }
+    }
+
+    private fun applyPendingTerminalUi() {
+        val update = pendingTerminalUi.getAndSet(null) ?: return
+        val cur = uiState ?: return
+        var next = cur
+        val snap = update.activeSnapshot
+        if (snap != null && next.ptyChannelId == update.activeChannelId) {
+            next = controller.updateTerminalSnapshot(next, snap)
+        }
+        for ((cid, code) in update.exited) {
+            next = controller.markTerminalTabExited(next, cid, code)
+        }
+        uiState = next
     }
 
     private fun bufferForChannel(channelId: Int): AnsiTerminalBuffer =
-        terminalBuffers.getOrPut(channelId) { AnsiTerminalBuffer(lastPtyCols, lastPtyRows) }
+        terminalBuffers.computeIfAbsent(channelId) {
+            AnsiTerminalBuffer(lastPtyCols, lastPtyRows).apply {
+                // Respuestas a consultas del programa (posición del cursor, tipo de terminal):
+                // sin ellas, fzf, vim o algunos prompts se quedan esperando.
+                onResponse = { reply ->
+                    ptyInputExecutor.execute { runCatching { coreClient.ptyWrite(channelId, reply) } }
+                }
+            }
+        }
 
     private fun selectDocumentLanguageAsync(langId: String) {
         val st = uiState ?: return

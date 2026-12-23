@@ -14,7 +14,7 @@ pub use auth::{
 pub use backend::{
     BackendCapabilities, BackendError, ByteDuplexChannel, PtyChannel, RuntimeBackend,
 };
-pub use client::{AgentClient, AgentDuplexChannel, AgentPtyChannel, PtyOutputPoll};
+pub use client::{AgentClient, AgentDuplexChannel, AgentPtyChannel, OutputSignal, PtyOutputPoll};
 pub use framing::{
     decode_header, decode_msgpack, encode_header, encode_msgpack, read_frame, write_frame, Frame,
     FrameType, ProtocolError, FRAME_MAGIC, HEADER_LEN, MAX_PAYLOAD_LEN, PROTOCOL_VERSION,
@@ -22,6 +22,6 @@ pub use framing::{
 pub use rpc::{
     DirEntryMeta, FileChunk, FileSnapshot, FileStatInfo, GrepFileMatch, GrepLineMatch,
     GrepSearchReq, OneshotOutput, OneshotSpec, ProcessSpawnResult, ProcessSpawnSpec,
-    PtySpawnResult, PtySpawnSpec, RpcEvent, RpcMethod, RpcOutcome, RpcRequest, RpcResponse,
+    PtyInfo, PtySpawnResult, PtySpawnSpec, RpcEvent, RpcMethod, RpcOutcome, RpcRequest, RpcResponse,
     RpcResult, SysEnvInfo,
 };

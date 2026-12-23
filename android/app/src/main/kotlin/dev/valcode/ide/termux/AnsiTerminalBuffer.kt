@@ -14,6 +14,14 @@ data class TerminalSpan(
     val italic: Boolean = false,
     val dim: Boolean = false,
     val strikethrough: Boolean = false,
+    /** Columnas que ocupa en pantalla. */
+    val columns: Int = text.length,
+    /**
+     * `true` si el tramo es una sola celda especial (emoji, ideograma, icono fuera del BMP o letra
+     * con marcas combinantes): se dibuja entera y ocupa exactamente [columns] columnas. En un tramo
+     * normal cada `Char` de `text` es una columna.
+     */
+    val isCluster: Boolean = false,
 )
 
 data class TerminalLineSnapshot(
@@ -31,6 +39,10 @@ data class TerminalSnapshot(
     val revision: Long,
     val cursorVisible: Boolean = true,
     val isAlternateScreen: Boolean = false,
+    /** DECCKM (`CSI ?1h`): las flechas deben enviarse como `ESC O A` (vim, less, htop…). */
+    val applicationCursorKeys: Boolean = false,
+    /** `CSI ?2004h`: el pegado debe ir entre `ESC[200~` y `ESC[201~`. */
+    val bracketedPaste: Boolean = false,
 )
 
 /**
@@ -44,8 +56,15 @@ class AnsiTerminalBuffer(
     private val defaultBgArgb: Int = DEFAULT_BG,
     private val maxScrollback: Int = 2000,
 ) {
+    /**
+     * Una celda de la rejilla. `cp` es el code point completo (un emoji no cabe en un `Char`),
+     * `extra` guarda las marcas combinantes que se le pegan (é = e + U+0301, ❤️ = ❤ + U+FE0F) y
+     * `width` vale 2 en la primera celda de un carácter ancho y 0 en la celda que le sigue.
+     */
     private data class Cell(
-        var ch: Char = ' ',
+        var cp: Int = ' '.code,
+        var extra: String? = null,
+        var width: Int = 1,
         var fgArgb: Int = DEFAULT_FG,
         var bgArgb: Int = DEFAULT_BG,
         var bold: Boolean = false,
@@ -71,10 +90,36 @@ class AnsiTerminalBuffer(
     private var grid = MutableList(rows) { blankRow(cols) }
     private val scrollback = ArrayDeque<Array<Cell>>()
 
+    /**
+     * Instantánea ya comprimida de cada línea del historial. Una línea que sale de la pantalla
+     * no vuelve a cambiar, así que se comprime una sola vez al entrar al historial en lugar de
+     * recomprimir las 2.000 líneas en cada actualización.
+     */
+    private val scrollbackLines = ArrayDeque<TerminalLineSnapshot>()
+
+    /**
+     * Líneas descartadas del principio del historial. Hace que `rowIndex` sea absoluto y estable
+     * (una línea conserva su índice al desplazarse), lo que evita recomponer filas sin cambios.
+     */
+    private var droppedLines = 0
+
     private var cursorRow = 0
     private var cursorCol = 0
     private var pendingWrap = false
     private var cursorVisible = true
+
+    /** Región de desplazamiento DECSTBM (filas inclusivas); por defecto, toda la pantalla. */
+    private var scrollTop = 0
+    private var scrollBottom = rows - 1
+    private var applicationCursorKeys = false
+    private var bracketedPaste = false
+
+    /**
+     * Respuestas que el programa espera por su stdin (posición del cursor, identificación de
+     * terminal). Se invoca dentro de [feedBytes]: debe ser rápida y no bloquear.
+     */
+    @Volatile
+    var onResponse: ((ByteArray) -> Unit)? = null
     private var savedCursorRow = 0
     private var savedCursorCol = 0
     private var savedPendingWrap = false
@@ -107,6 +152,40 @@ class AnsiTerminalBuffer(
 
     private fun blankRow(width: Int = cols) = Array(width) { blankCell() }
 
+    private fun pushScrollback(row: Array<Cell>) {
+        val absIndex = droppedLines + scrollback.size
+        scrollback.addLast(row)
+        scrollbackLines.addLast(TerminalLineSnapshot(absIndex, compressRow(row)))
+        while (scrollback.size > maxScrollback) {
+            scrollback.removeFirst()
+            scrollbackLines.removeFirst()
+            droppedLines++
+        }
+    }
+
+    private fun clearScrollback() {
+        droppedLines += scrollback.size
+        scrollback.clear()
+        scrollbackLines.clear()
+    }
+
+    private fun isBlankRow(cells: Array<Cell>): Boolean = cells.all {
+        it.isBlankGlyph() && it.bgArgb == defaultBgArgb && !it.underline && !it.strikethrough
+    }
+
+    private fun Cell.isBlankGlyph(): Boolean = cp == ' '.code && width == 1 && extra == null
+
+    /** Texto visible de una fila; las celdas de continuación de un carácter ancho no aportan nada. */
+    private fun rowText(row: Array<Cell>): String {
+        val sb = StringBuilder(row.size)
+        for (cell in row) {
+            if (cell.width == 0) continue
+            sb.appendCodePoint(cell.cp)
+            cell.extra?.let { sb.append(it) }
+        }
+        return sb.toString()
+    }
+
     @Synchronized
     fun resize(newCols: Int, newRows: Int) {
         val targetCols = newCols.coerceIn(10, 400)
@@ -116,11 +195,7 @@ class AnsiTerminalBuffer(
         if (!inAltScreen && targetRows < rows && cursorRow >= targetRows) {
             val overflow = (cursorRow - (targetRows - 1)).coerceIn(0, grid.size - targetRows)
             repeat(overflow) {
-                val top = grid.removeAt(0)
-                scrollback.addLast(top)
-                while (scrollback.size > maxScrollback) {
-                    scrollback.removeFirst()
-                }
+                pushScrollback(grid.removeAt(0))
             }
             cursorRow = (cursorRow - overflow).coerceIn(0, targetRows - 1)
         }
@@ -138,6 +213,7 @@ class AnsiTerminalBuffer(
         grid = resized
         cols = targetCols
         rows = targetRows
+        resetScrollRegion()
         cursorRow = cursorRow.coerceIn(0, rows - 1)
         cursorCol = cursorCol.coerceIn(0, cols - 1)
         pendingWrap = false
@@ -146,7 +222,8 @@ class AnsiTerminalBuffer(
 
     @Synchronized
     fun clear() {
-        scrollback.clear()
+        clearScrollback()
+        resetScrollRegion()
         for (r in 0 until rows) {
             for (c in 0 until cols) {
                 grid[r][c] = blankCell()
@@ -176,7 +253,22 @@ class AnsiTerminalBuffer(
         }
 
         while (outBuf.hasRemaining()) {
-            processChar(outBuf.get())
+            val ch = outBuf.get()
+            // El decodificador nunca parte un par sustituto entre fragmentos (decodifica secuencias
+            // UTF-8 completas), así que basta con mirar el siguiente `Char`.
+            if (Character.isHighSurrogate(ch) && outBuf.hasRemaining() &&
+                Character.isLowSurrogate(outBuf.get(outBuf.position()))
+            ) {
+                val low = outBuf.get()
+                if (parseState == ParseState.GROUND) {
+                    printCodePoint(Character.toCodePoint(ch, low))
+                } else {
+                    processChar(ch)
+                    processChar(low)
+                }
+            } else {
+                processChar(ch)
+            }
         }
         revision++
     }
@@ -203,28 +295,28 @@ class AnsiTerminalBuffer(
                 revision = revision,
                 cursorVisible = cursorVisible,
                 isAlternateScreen = true,
+                applicationCursorKeys = applicationCursorKeys,
+                bracketedPaste = bracketedPaste,
             )
         }
 
         var lastNonEmptyRow = -1
         for (r in grid.indices.reversed()) {
-            if (compressRow(grid[r]).isNotEmpty()) {
+            if (!isBlankRow(grid[r])) {
                 lastNonEmptyRow = r
                 break
             }
         }
         val lastGridRow = maxOf(cursorRow, lastNonEmptyRow).coerceIn(0, grid.lastIndex)
-        val total = scrollback.size + lastGridRow + 1
-        val lines = ArrayList<TerminalLineSnapshot>(total)
-        scrollback.forEachIndexed { idx, rowCells ->
-            lines.add(TerminalLineSnapshot(idx, compressRow(rowCells)))
-        }
+        val gridBase = droppedLines + scrollback.size
+        val lines = ArrayList<TerminalLineSnapshot>(scrollbackLines.size + lastGridRow + 1)
+        lines.addAll(scrollbackLines)
         for (idx in 0..lastGridRow) {
-            lines.add(TerminalLineSnapshot(scrollback.size + idx, compressRow(grid[idx])))
+            lines.add(TerminalLineSnapshot(gridBase + idx, compressRow(grid[idx])))
         }
         return TerminalSnapshot(
             lines = lines,
-            cursorRow = scrollback.size + cursorRow,
+            cursorRow = gridBase + cursorRow,
             cursorCol = cursorCol,
             windowTitle = windowTitle,
             cols = cols,
@@ -232,6 +324,8 @@ class AnsiTerminalBuffer(
             revision = revision,
             cursorVisible = cursorVisible,
             isAlternateScreen = false,
+            applicationCursorKeys = applicationCursorKeys,
+            bracketedPaste = bracketedPaste,
         )
     }
 
@@ -240,11 +334,11 @@ class AnsiTerminalBuffer(
         val all = ArrayList<String>(scrollback.size + grid.size)
         if (!inAltScreen) {
             for (row in scrollback) {
-                all.add(row.joinToString("") { it.ch.toString() }.trimEnd())
+                all.add(rowText(row).trimEnd())
             }
         }
         for (row in grid) {
-            all.add(row.joinToString("") { it.ch.toString() }.trimEnd())
+            all.add(rowText(row).trimEnd())
         }
         while (all.size > 1 && all.last().isEmpty()) {
             all.removeAt(all.lastIndex)
@@ -256,7 +350,7 @@ class AnsiTerminalBuffer(
         var lastNonSpace = -1
         for (i in cells.indices.reversed()) {
             val c = cells[i]
-            if (c.ch != ' ' || c.bgArgb != defaultBgArgb || c.underline || c.strikethrough) {
+            if (!c.isBlankGlyph() || c.bgArgb != defaultBgArgb || c.underline || c.strikethrough) {
                 lastNonSpace = i
                 break
             }
@@ -273,41 +367,8 @@ class AnsiTerminalBuffer(
         var curDim = cells[0].dim
         var curStrike = cells[0].strikethrough
 
-        for (i in 0..lastNonSpace) {
-            val c = cells[i]
-            if (sb.isNotEmpty() &&
-                (c.fgArgb != curFg ||
-                    c.bgArgb != curBg ||
-                    c.bold != curBold ||
-                    c.underline != curUnder ||
-                    c.italic != curItalic ||
-                    c.dim != curDim ||
-                    c.strikethrough != curStrike)
-            ) {
-                spans.add(
-                    TerminalSpan(
-                        text = sb.toString(),
-                        fgArgb = curFg,
-                        bgArgb = curBg,
-                        bold = curBold,
-                        underline = curUnder,
-                        italic = curItalic,
-                        dim = curDim,
-                        strikethrough = curStrike,
-                    ),
-                )
-                sb.clear()
-                curFg = c.fgArgb
-                curBg = c.bgArgb
-                curBold = c.bold
-                curUnder = c.underline
-                curItalic = c.italic
-                curDim = c.dim
-                curStrike = c.strikethrough
-            }
-            sb.append(c.ch)
-        }
-        if (sb.isNotEmpty()) {
+        fun flush() {
+            if (sb.isEmpty()) return
             spans.add(
                 TerminalSpan(
                     text = sb.toString(),
@@ -320,7 +381,62 @@ class AnsiTerminalBuffer(
                     strikethrough = curStrike,
                 ),
             )
+            sb.clear()
         }
+
+        var i = 0
+        while (i <= lastNonSpace) {
+            val c = cells[i]
+            if (sb.isNotEmpty() &&
+                (c.fgArgb != curFg ||
+                    c.bgArgb != curBg ||
+                    c.bold != curBold ||
+                    c.underline != curUnder ||
+                    c.italic != curItalic ||
+                    c.dim != curDim ||
+                    c.strikethrough != curStrike)
+            ) {
+                flush()
+            }
+            curFg = c.fgArgb
+            curBg = c.bgArgb
+            curBold = c.bold
+            curUnder = c.underline
+            curItalic = c.italic
+            curDim = c.dim
+            curStrike = c.strikethrough
+
+            // Carácter ancho completo (su continuación está en la celda siguiente).
+            val wide = c.width == 2 && i + 1 < cells.size && cells[i + 1].width == 0
+            val simple = !wide && c.width == 1 && c.extra == null && c.cp <= 0xFFFF
+            when {
+                // Continuación huérfana (se borró o sobrescribió la mitad izquierda): un espacio.
+                c.width == 0 -> sb.append(' ')
+                simple -> sb.append(c.cp.toChar())
+                else -> {
+                    flush()
+                    val glyph = StringBuilder(4).appendCodePoint(c.cp)
+                    c.extra?.let { glyph.append(it) }
+                    spans.add(
+                        TerminalSpan(
+                            text = glyph.toString(),
+                            fgArgb = c.fgArgb,
+                            bgArgb = c.bgArgb,
+                            bold = c.bold,
+                            underline = c.underline,
+                            italic = c.italic,
+                            dim = c.dim,
+                            strikethrough = c.strikethrough,
+                            columns = if (wide) 2 else 1,
+                            isCluster = true,
+                        ),
+                    )
+                    if (wide) i++
+                }
+            }
+            i++
+        }
+        flush()
         return spans
     }
 
@@ -396,6 +512,9 @@ class AnsiTerminalBuffer(
             'c' -> {
                 clear()
                 resetSgr()
+                applicationCursorKeys = false
+                bracketedPaste = false
+                cursorVisible = true
                 parseState = ParseState.GROUND
             }
             '7' -> {
@@ -459,54 +578,130 @@ class AnsiTerminalBuffer(
             '\u0007' -> Unit
             else -> {
                 if (ch.code < 0x20) return
-                if (pendingWrap) {
-                    cursorCol = 0
-                    lineFeed()
-                    pendingWrap = false
-                }
-                val fg = if (currentInverse) currentBg else currentFg
-                val bg = if (currentInverse) currentFg else currentBg
-                grid[cursorRow][cursorCol] = Cell(
-                    ch = ch,
-                    fgArgb = fg,
-                    bgArgb = bg,
-                    bold = currentBold,
-                    underline = currentUnderline,
-                    italic = currentItalic,
-                    dim = currentDim,
-                    strikethrough = currentStrikethrough,
-                )
-                if (cursorCol < cols - 1) {
-                    cursorCol++
-                } else {
-                    pendingWrap = true
-                }
+                printCodePoint(ch.code)
             }
         }
     }
 
-    private fun lineFeed() {
-        if (cursorRow < rows - 1) {
-            cursorRow++
+    private fun newCell(cp: Int, width: Int): Cell {
+        val fg = if (currentInverse) currentBg else currentFg
+        val bg = if (currentInverse) currentFg else currentBg
+        return Cell(
+            cp = cp,
+            width = width,
+            fgArgb = fg,
+            bgArgb = bg,
+            bold = currentBold,
+            underline = currentUnderline,
+            italic = currentItalic,
+            dim = currentDim,
+            strikethrough = currentStrikethrough,
+        )
+    }
+
+    /** Escribe un carácter en el cursor respetando su ancho (0, 1 o 2 columnas). */
+    private fun printCodePoint(cp: Int) {
+        val width = TerminalCharWidth.of(cp)
+        if (width == 0) {
+            if (cp in 0x7F..0x9F) return // controles C1: no se dibujan
+            attachCombining(cp)
+            return
+        }
+        if (pendingWrap) {
+            cursorCol = 0
+            lineFeed()
+            pendingWrap = false
+        }
+        if (width == 2 && cols < 2) return
+        if (width == 2 && cursorCol == cols - 1) {
+            // No cabe en la última columna: como xterm, se deja en blanco y pasa a la línea siguiente.
+            clearCellForOverwrite(cursorRow, cursorCol)
+            grid[cursorRow][cursorCol] = newCell(' '.code, 1)
+            cursorCol = 0
+            lineFeed()
+        }
+        val row = grid[cursorRow]
+        clearCellForOverwrite(cursorRow, cursorCol)
+        row[cursorCol] = newCell(cp, width)
+        if (width == 2) {
+            clearCellForOverwrite(cursorRow, cursorCol + 1)
+            row[cursorCol + 1] = newCell(' '.code, 0)
+        }
+        val next = cursorCol + width
+        if (next <= cols - 1) {
+            cursorCol = next
         } else {
-            val top = grid.removeAt(0)
-            if (!inAltScreen) {
-                scrollback.addLast(top)
-                while (scrollback.size > maxScrollback) {
-                    scrollback.removeFirst()
-                }
-            }
-            grid.add(blankRow())
+            cursorCol = cols - 1
+            pendingWrap = true
+        }
+    }
+
+    /**
+     * Antes de sobrescribir una celda que es la mitad de un carácter ancho, se borra la otra
+     * mitad: si no, quedaría medio emoji colgando.
+     */
+    private fun clearCellForOverwrite(row: Int, col: Int) {
+        val cells = grid[row]
+        val cell = cells.getOrNull(col) ?: return
+        when (cell.width) {
+            2 -> cells.getOrNull(col + 1)?.takeIf { it.width == 0 }?.let { cells[col + 1] = blankCell() }
+            0 -> cells.getOrNull(col - 1)?.takeIf { it.width == 2 }?.let { cells[col - 1] = blankCell() }
+        }
+    }
+
+    /** Marca combinante, ZWJ o selector de variación: se pega al último carácter escrito. */
+    private fun attachCombining(cp: Int) {
+        var col = if (pendingWrap) cursorCol else cursorCol - 1
+        if (col < 0) return
+        val cells = grid[cursorRow]
+        if (cells[col].width == 0 && col > 0) col--
+        val target = cells[col]
+        val current = target.extra
+        if ((current?.length ?: 0) >= MAX_COMBINING_CHARS) return
+        target.extra = (current ?: "") + String(Character.toChars(cp))
+    }
+
+    private fun lineFeed() {
+        if (cursorRow == scrollBottom) {
+            scrollRegionUp(1)
+        } else if (cursorRow < rows - 1) {
+            cursorRow++
         }
     }
 
     private fun reverseIndex() {
-        if (cursorRow > 0) {
+        if (cursorRow == scrollTop) {
+            scrollRegionDown(1)
+        } else if (cursorRow > 0) {
             cursorRow--
-        } else {
-            grid.removeAt(rows - 1)
-            grid.add(0, blankRow())
         }
+    }
+
+    private fun resetScrollRegion() {
+        scrollTop = 0
+        scrollBottom = rows - 1
+    }
+
+    /** Sube el contenido de la región; solo pasa al historial si la región es toda la pantalla. */
+    private fun scrollRegionUp(count: Int) {
+        val fullScreen = scrollTop == 0 && scrollBottom == rows - 1
+        repeat(count.coerceIn(0, scrollBottom - scrollTop + 1)) {
+            val top = grid.removeAt(scrollTop)
+            if (fullScreen && !inAltScreen) pushScrollback(top)
+            grid.add(scrollBottom, blankRow())
+        }
+    }
+
+    private fun scrollRegionDown(count: Int) {
+        repeat(count.coerceIn(0, scrollBottom - scrollTop + 1)) {
+            grid.removeAt(scrollBottom)
+            grid.add(scrollTop, blankRow())
+        }
+    }
+
+    private fun respond(text: String) {
+        val cb = onResponse ?: return
+        runCatching { cb(text.toByteArray(Charsets.US_ASCII)) }
     }
 
     private fun applyOsc(raw: String) {
@@ -528,13 +723,16 @@ class AnsiTerminalBuffer(
         val codes = paramsRaw.substring(1).split(';').mapNotNull { it.toIntOrNull() }
         for (code in codes) {
             when (code) {
+                1 -> applicationCursorKeys = enable
                 25 -> cursorVisible = enable
+                2004 -> bracketedPaste = enable
                 47, 1047, 1049 -> {
                     if (enable) {
                         enterAltScreen(saveCursor = (code == 1049), clearScreen = (code == 1049 || code == 1047))
                     } else {
                         exitAltScreen(restoreCursor = (code == 1049))
                     }
+                    resetScrollRegion()
                 }
             }
         }
@@ -587,6 +785,8 @@ class AnsiTerminalBuffer(
             return
         }
         if (paramsRaw.startsWith(">") || paramsRaw.startsWith("=")) {
+            // Secondary Device Attributes: algunos programas (vim, tmux) esperan la respuesta.
+            if (paramsRaw.startsWith(">") && finalChar == 'c') respond("\u001b[>1;10;0c")
             return
         }
         val params = if (paramsRaw.isEmpty()) {
@@ -661,43 +861,52 @@ class AnsiTerminalBuffer(
                 pendingWrap = false
             }
             'L' -> {
-                val count = p1.coerceAtMost(rows - cursorRow)
-                repeat(count) {
-                    grid.removeAt(rows - 1)
-                    grid.add(cursorRow, blankRow())
+                if (cursorRow in scrollTop..scrollBottom) {
+                    repeat(p1.coerceAtMost(scrollBottom - cursorRow + 1)) {
+                        grid.removeAt(scrollBottom)
+                        grid.add(cursorRow, blankRow())
+                    }
+                    cursorCol = 0
                 }
                 pendingWrap = false
             }
             'M' -> {
-                val count = p1.coerceAtMost(rows - cursorRow)
-                repeat(count) {
-                    grid.removeAt(cursorRow)
-                    grid.add(blankRow())
+                if (cursorRow in scrollTop..scrollBottom) {
+                    repeat(p1.coerceAtMost(scrollBottom - cursorRow + 1)) {
+                        grid.removeAt(cursorRow)
+                        grid.add(scrollBottom, blankRow())
+                    }
+                    cursorCol = 0
                 }
                 pendingWrap = false
             }
             'S' -> {
-                val count = p1.coerceAtMost(rows)
-                repeat(count) {
-                    val top = grid.removeAt(0)
-                    if (!inAltScreen) {
-                        scrollback.addLast(top)
-                        while (scrollback.size > maxScrollback) {
-                            scrollback.removeFirst()
-                        }
-                    }
-                    grid.add(blankRow())
-                }
+                scrollRegionUp(p1)
                 pendingWrap = false
             }
             'T' -> {
-                val count = p1.coerceAtMost(rows)
-                repeat(count) {
-                    grid.removeAt(rows - 1)
-                    grid.add(0, blankRow())
-                }
+                scrollRegionDown(p1)
                 pendingWrap = false
             }
+            'r' -> {
+                // DECSTBM: región de desplazamiento (vim, less, nano, htop, tmux la usan).
+                val top = (params.getOrNull(0)?.takeIf { it > 0 } ?: 1) - 1
+                val bottom = ((params.getOrNull(1)?.takeIf { it > 0 } ?: rows) - 1).coerceAtMost(rows - 1)
+                if (top < bottom) {
+                    scrollTop = top
+                    scrollBottom = bottom
+                } else {
+                    resetScrollRegion()
+                }
+                cursorRow = 0
+                cursorCol = 0
+                pendingWrap = false
+            }
+            'n' -> when (params.firstOrNull() ?: 0) {
+                5 -> respond("\u001b[0n")
+                6 -> respond("\u001b[${cursorRow + 1};${cursorCol + 1}R")
+            }
+            'c' -> if ((params.firstOrNull() ?: 0) == 0) respond("\u001b[?62;22c")
             's' -> {
                 savedCursorRow = cursorRow
                 savedCursorCol = cursorCol
@@ -718,7 +927,7 @@ class AnsiTerminalBuffer(
                         }
                     }
                     3 -> {
-                        if (!inAltScreen) scrollback.clear()
+                        if (!inAltScreen) clearScrollback()
                         for (r in 0 until rows) {
                             clearRowRange(r, 0, cols)
                         }
@@ -812,6 +1021,9 @@ class AnsiTerminalBuffer(
     }
 
     companion object {
+        /** Tope de marcas combinantes por celda (evita que un flujo malicioso crezca sin límite). */
+        private const val MAX_COMBINING_CHARS = 16
+
         const val DEFAULT_FG = 0xFFCCCCCC.toInt()
         const val DEFAULT_BG = 0xFF181818.toInt()
 

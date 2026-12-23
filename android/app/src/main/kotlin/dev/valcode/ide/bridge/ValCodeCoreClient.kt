@@ -448,6 +448,14 @@ data class CoreAgentStatus(
     }
 }
 
+/** Resultado de reanudar la sesión con el mismo `valcode-agent` tras perder la conexión. */
+data class CoreAgentReconnect(
+    val status: CoreAgentStatus,
+    val resumedChannels: List<Int>,
+    val channelsWithGap: List<Int>,
+    val lostChannels: List<Int>,
+)
+
 data class CorePtySession(
     val channelId: Int,
     val pid: Int,
@@ -594,6 +602,15 @@ interface ValCodeCoreClient {
     fun termuxDisconnectAgent(shutdownRemote: Boolean)
     fun termuxGetStatus(): CoreAgentStatus
     fun termuxPingAgent(): CoreAgentStatus
+
+    /** Ping con plazo corto para detectar un agente congelado sin esperar 15 s. */
+    fun termuxPingAgentTimeout(timeoutMs: Int): CoreAgentStatus = termuxPingAgent()
+
+    /** Reconecta al mismo agente (puerto y clave en memoria) y reengancha sus PTYs. */
+    fun termuxReconnectAgent(): CoreAgentReconnect =
+        throw UnsupportedOperationException("Reconexión no disponible")
+
+    fun termuxHasResumableSession(): Boolean = false
     fun termuxListDirectory(path: String, showHidden: Boolean = false): List<CoreDirEntry>
     fun termuxOpenFile(remotePath: String): CoreDocumentMeta
     fun termuxWhichTools(binaries: List<String>): List<CoreTermuxToolCheck>
@@ -604,6 +621,21 @@ interface ValCodeCoreClient {
     fun ptySignal(channelId: Int, signal: Int)
     fun ptyPollOutput(channelId: Int): CorePtyOutputChunk
     fun ptyClose(channelId: Int)
+
+    /** Generación de la señal de salida de PTY; ver [ptyWaitOutput]. */
+    fun ptyOutputGeneration(): Long = 0L
+
+    /**
+     * Bloquea el hilo llamador hasta que haya salida nueva de algún PTY, un cierre, un cambio de
+     * conexión o venza [timeoutMs]. Nunca llamar desde el hilo de UI.
+     */
+    fun ptyWaitOutput(seenGeneration: Long, timeoutMs: Int): Long {
+        Thread.sleep(timeoutMs.toLong().coerceIn(0L, 50L))
+        return seenGeneration + 1
+    }
+
+    /** Despierta a quien esté esperando en [ptyWaitOutput]. */
+    fun ptyWakeWaiters() = Unit
 
     fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta
     fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long
@@ -767,6 +799,21 @@ class NativeValCodeCoreClient(
 
     override fun termuxPingAgent(): CoreAgentStatus = engine.termuxPingAgent().toCore()
 
+    override fun termuxPingAgentTimeout(timeoutMs: Int): CoreAgentStatus =
+        engine.termuxPingAgentTimeout(timeoutMs.coerceAtLeast(100).toUInt()).toCore()
+
+    override fun termuxReconnectAgent(): CoreAgentReconnect {
+        val dto = engine.termuxReconnectAgent()
+        return CoreAgentReconnect(
+            status = dto.status.toCore(),
+            resumedChannels = dto.resumedChannels.map { it.toInt() },
+            channelsWithGap = dto.channelsWithGap.map { it.toInt() },
+            lostChannels = dto.lostChannels.map { it.toInt() },
+        )
+    }
+
+    override fun termuxHasResumableSession(): Boolean = engine.termuxHasResumableSession()
+
     override fun termuxListDirectory(path: String, showHidden: Boolean): List<CoreDirEntry> =
         engine.termuxListDirectory(path, showHidden).map { it.toCore() }
 
@@ -793,6 +840,13 @@ class NativeValCodeCoreClient(
 
     override fun ptyClose(channelId: Int) =
         engine.ptyClose(channelId.toUInt())
+
+    override fun ptyOutputGeneration(): Long = engine.ptyOutputGeneration().toLong()
+
+    override fun ptyWaitOutput(seenGeneration: Long, timeoutMs: Int): Long =
+        engine.ptyWaitOutput(seenGeneration.toULong(), timeoutMs.coerceAtLeast(0).toUInt()).toLong()
+
+    override fun ptyWakeWaiters() = engine.ptyWakeWaiters()
 
     override fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta =
         engine.setDocumentLanguage(docId.toULong(), languageId).toCore()

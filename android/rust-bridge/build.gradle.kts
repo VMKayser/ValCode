@@ -88,6 +88,20 @@ val buildTermuxAgentArm64 by tasks.registering(Exec::class) {
     workingDir = repoRoot
     environment("PATH", rustPath)
     environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+    // Sin entradas declaradas Gradle daba la tarea por "al día" mientras existiera el asset,
+    // y el APK empaquetaba un valcode-agent viejo tras cambiar su código o el protocolo.
+    inputs.files(
+        fileTree(repoRoot) {
+            include(
+                "Cargo.toml",
+                "Cargo.lock",
+                "rust-toolchain.toml",
+                "rust/crates/termux-agent/**",
+                "rust/crates/core-protocol/**",
+            )
+            exclude("**/target/**")
+        },
+    )
     outputs.file(agentAssetOut)
     commandLine(
         "$cargoBinDir/cargo",

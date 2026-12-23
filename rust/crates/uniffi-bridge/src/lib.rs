@@ -16,6 +16,7 @@ use core_lsp::{LspManager, LspTextEdit};
 use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
     decode_hex, generate_session_token, AgentClient, GrepSearchReq, OneshotOutput, OneshotSpec,
+    OutputSignal,
     ProcessSpawnSpec, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
 use core_syntax::{
@@ -597,6 +598,18 @@ pub struct PtyOutputChunkDto {
     pub exit_code: Option<i32>,
 }
 
+/// Resultado de reanudar una sesión con el mismo `valcode-agent` tras perder la conexión.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AgentReconnectDto {
+    pub status: AgentStatusDto,
+    /// PTYs reenganchados; su salida pendiente llega por `pty_poll_output` como siempre.
+    pub resumed_channels: Vec<u32>,
+    /// PTYs reenganchados con salida perdida (salió del búfer circular del agente).
+    pub channels_with_gap: Vec<u32>,
+    /// PTYs que el agente ya no conserva (p. ej. se reinició): la pestaña debe darse por cerrada.
+    pub lost_channels: Vec<u32>,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct TermuxToolCheckDto {
     pub name: String,
@@ -664,6 +677,10 @@ struct EngineState {
     runtime: Arc<tokio::runtime::Runtime>,
     agent: Option<Arc<AgentClient>>,
     agent_port: u16,
+    /// Clave de la sesión vigente: permite reconectar al mismo agente (y a sus PTYs) sin
+    /// relanzarlo vía Termux. Solo vive en memoria.
+    agent_session_key: Option<Vec<u8>>,
+    pty_output_signal: Arc<OutputSignal>,
     agent_env: Option<SysEnvInfo>,
     agent_last_rtt_ms: u64,
     lsp_manager: Arc<LspManager>,
@@ -712,6 +729,8 @@ impl ValCodeEngine {
                 runtime: Arc::new(runtime),
                 agent: None,
                 agent_port: 0,
+                agent_session_key: None,
+                pty_output_signal: OutputSignal::new(),
                 agent_env: None,
                 agent_last_rtt_ms: 0,
                 lsp_manager: Arc::new(LspManager::new(2)),
@@ -2112,16 +2131,17 @@ impl ValCodeEngine {
         let key = decode_hex(&session_hex).map_err(|e| ValCodeError::AgentError {
             detail: e.to_string(),
         })?;
-        let runtime = {
+        let (runtime, signal) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            Arc::clone(&guard.runtime)
+            (Arc::clone(&guard.runtime), Arc::clone(&guard.pty_output_signal))
         };
 
         let addr = format!("127.0.0.1:{port}");
+        let conn_key = key.clone();
         let (client, env, rtt) = runtime
             .block_on(async move {
-                let client = AgentClient::connect(&addr, &key).await?;
-                let rtt = client.ping().await?;
+                let client = AgentClient::connect_with_signal(&addr, &conn_key, signal).await?;
+                let rtt = client.ping_with_timeout(Duration::from_secs(5)).await?;
                 let env = client.env_info().await?;
                 Ok::<_, core_protocol::ProtocolError>((client, env, rtt))
             })
@@ -2145,16 +2165,121 @@ impl ValCodeEngine {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.agent = Some(client);
         guard.agent_port = port;
+        guard.agent_session_key = Some(key);
         guard.agent_env = Some(env);
         guard.agent_last_rtt_ms = rtt;
         guard.missing_lsp_commands.clear();
         Ok(dto)
     }
 
+    /// Vuelve a conectar con el mismo agente (mismo puerto y clave) y reengancha sus PTYs
+    /// reenviando la salida que se produjo mientras no había conexión.
+    ///
+    /// Falla si no hay sesión previa o si el agente ya no existe; en ese caso hay que
+    /// relanzarlo vía Termux con `termux_connect_agent`.
+    pub fn termux_reconnect_agent(&self) -> Result<AgentReconnectDto, ValCodeError> {
+        let (runtime, signal, port, key, known_seqs) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let key = guard.agent_session_key.clone().ok_or_else(|| ValCodeError::AgentError {
+                detail: "No hay una sesión previa de valcode-agent para reanudar".into(),
+            })?;
+            if guard.agent_port == 0 {
+                return Err(ValCodeError::AgentError {
+                    detail: "Puerto de la sesión previa desconocido".into(),
+                });
+            }
+            // El cliente anterior se conserva hasta que la reconexión funcione: si falla, un
+            // nuevo intento necesita sus secuencias de PTY para reanudar sin repetir salida.
+            let seqs = guard
+                .agent
+                .as_ref()
+                .map(|c| c.pty_received_seqs())
+                .unwrap_or_default();
+            (
+                Arc::clone(&guard.runtime),
+                Arc::clone(&guard.pty_output_signal),
+                guard.agent_port,
+                key,
+                seqs,
+            )
+        };
+
+        let addr = format!("127.0.0.1:{port}");
+        let result = runtime.block_on(async move {
+            let client = AgentClient::connect_with_signal(&addr, &key, signal).await?;
+            let rtt = client.ping_with_timeout(Duration::from_secs(3)).await?;
+            let env = client.env_info().await?;
+            let alive = client.list_ptys().await?;
+            let mut resumed = Vec::new();
+            let mut with_gap = Vec::new();
+            let mut lost = Vec::new();
+            for (channel_id, seq) in known_seqs {
+                if !alive.iter().any(|p| p.channel_id == channel_id) {
+                    lost.push(channel_id);
+                    continue;
+                }
+                match client.attach_pty(channel_id, seq).await {
+                    Ok((_, gap)) => {
+                        resumed.push(channel_id);
+                        if gap {
+                            with_gap.push(channel_id);
+                        }
+                    }
+                    Err(_) => lost.push(channel_id),
+                }
+            }
+            Ok::<_, core_protocol::ProtocolError>((client, env, rtt, resumed, with_gap, lost))
+        });
+        let (client, env, rtt, resumed, with_gap, lost) =
+            result.map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })?;
+
+        let status = AgentStatusDto {
+            connected: true,
+            port,
+            agent_version: env.agent_version.clone(),
+            pid: env.pid,
+            home: env.home.clone(),
+            prefix: env.prefix.clone(),
+            shell: env.shell.clone(),
+            arch: env.arch.clone(),
+            ram_mb: env.ram_mb,
+            last_rtt_ms: rtt,
+        };
+        let (old_client, lsp_manager) = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            // Los LSP vivían en la conexión anterior y el agente ya los cerró.
+            for doc in guard.docs.values_mut() {
+                doc.lsp_opened = false;
+            }
+            let old = guard.agent.replace(client);
+            guard.agent_env = Some(env);
+            guard.agent_last_rtt_ms = rtt;
+            guard.missing_lsp_commands.clear();
+            (old, Arc::clone(&guard.lsp_manager))
+        };
+        drop(old_client);
+        runtime.block_on(lsp_manager.shutdown_all());
+        Ok(AgentReconnectDto {
+            status,
+            resumed_channels: resumed,
+            channels_with_gap: with_gap,
+            lost_channels: lost,
+        })
+    }
+
+    /// `true` si hay una sesión (puerto + clave) que `termux_reconnect_agent` puede reanudar.
+    pub fn termux_has_resumable_session(&self) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.agent_session_key.is_some() && guard.agent_port != 0
+    }
+
     pub fn termux_disconnect_agent(&self, shutdown_remote: bool) {
         let (runtime, client, lsp_manager) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             guard.agent_port = 0;
+            guard.agent_session_key = None;
             guard.agent_env = None;
             guard.agent_last_rtt_ms = 0;
             guard.missing_lsp_commands.clear();
@@ -2212,9 +2337,15 @@ impl ValCodeEngine {
     }
 
     pub fn termux_ping_agent(&self) -> Result<AgentStatusDto, ValCodeError> {
+        self.termux_ping_agent_timeout(15_000)
+    }
+
+    /// Ping con plazo propio: detecta en pocos segundos un agente congelado por el sistema.
+    pub fn termux_ping_agent_timeout(&self, timeout_ms: u32) -> Result<AgentStatusDto, ValCodeError> {
         let (runtime, client) = self.require_agent()?;
+        let max_wait = Duration::from_millis(u64::from(timeout_ms.max(100)));
         let rtt = runtime
-            .block_on(client.ping())
+            .block_on(client.ping_with_timeout(max_wait))
             .map_err(|e| ValCodeError::AgentError {
                 detail: e.to_string(),
             })?;
@@ -3014,12 +3145,42 @@ impl ValCodeEngine {
                     exit_code: poll.exit_code,
                 }
             }
+            // Sin conexión no se sabe si el PTY terminó: no se marca cerrado (puede reanudarse).
             None => PtyOutputChunkDto {
                 bytes: Vec::new(),
-                closed: true,
+                closed: false,
                 exit_code: None,
             },
         }
+    }
+
+    /// Generación actual de la señal de salida (para pasarla a `pty_wait_output`).
+    pub fn pty_output_generation(&self) -> u64 {
+        let signal = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(&guard.pty_output_signal)
+        };
+        signal.generation()
+    }
+
+    /// Bloquea el hilo llamador (nunca el de UI) hasta que llegue salida de algún PTY, se cierre
+    /// uno, cambie la conexión o venza `timeout_ms`. Devuelve la nueva generación. Sustituye
+    /// el sondeo periódico: en reposo no hay ningún despertar.
+    pub fn pty_wait_output(&self, seen_generation: u64, timeout_ms: u32) -> u64 {
+        let signal = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(&guard.pty_output_signal)
+        };
+        signal.wait(seen_generation, Duration::from_millis(u64::from(timeout_ms)))
+    }
+
+    /// Despierta a quien esté en `pty_wait_output` (al pausar la app o cambiar de sesión).
+    pub fn pty_wake_waiters(&self) {
+        let signal = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(&guard.pty_output_signal)
+        };
+        signal.notify();
     }
 
     pub fn pty_close(&self, channel_id: u32) {

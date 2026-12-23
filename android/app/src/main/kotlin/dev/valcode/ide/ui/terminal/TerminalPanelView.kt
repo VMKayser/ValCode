@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreAgentStatus
@@ -138,8 +140,34 @@ fun TerminalPanelView(
         )
     }
 
-    LaunchedEffect(snapshot.revision, snapshot.lines.size) {
-        if (snapshot.lines.isNotEmpty()) {
+    // Emoji, ideogramas e iconos salen de fuentes de respaldo cuyo avance no es múltiplo exacto
+    // de la celda de JetBrains Mono: se mide cada glifo una vez y se corrige con letterSpacing para
+    // que ocupe justo sus columnas y no desalinee el resto de la línea (tablas, htop, prompts).
+    val clusterSpacing: (String, Int) -> TextUnit = remember(measurer, density) {
+        val style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 13.sp)
+        val cellAdvancePx = measurer.measure(AnnotatedString("M".repeat(20)), style)
+            .multiParagraph.maxIntrinsicWidth / 20f
+        val glyphAdvancePx = HashMap<String, Float>()
+        val spacing: (String, Int) -> TextUnit = { glyph, columns ->
+            val advance = glyphAdvancePx.getOrPut(glyph) {
+                measurer.measure(AnnotatedString(glyph), style).multiParagraph.maxIntrinsicWidth
+            }
+            with(density) { (columns * cellAdvancePx - advance).toSp() }
+        }
+        spacing
+    }
+
+    // Igual que VS Code: la salida nueva solo arrastra al final si el usuario ya estaba abajo.
+    // Si subió a leer el historial se queda ahí hasta que vuelva a bajar o escriba algo.
+    var stickToBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+            .collect { (scrolling, canScrollForward) ->
+                if (scrolling) stickToBottom = !canScrollForward
+            }
+    }
+    LaunchedEffect(snapshot.revision, snapshot.lines.size, stickToBottom) {
+        if (stickToBottom && snapshot.lines.isNotEmpty()) {
             listState.scrollToItem((snapshot.lines.size - 1).coerceAtLeast(0))
         }
     }
@@ -161,8 +189,12 @@ fun TerminalPanelView(
         ) {
             CodiconGlyph(Codicons.TERMINAL, tint = colors.statusBarRemoteBg, size = 13.sp)
             Text(
-                text = "PID ${agentStatus.pid} · ${agentStatus.lastRttMs}ms",
-                color = colors.sideBarFg,
+                text = if (isConnecting) {
+                    "Reconectando con Termux…"
+                } else {
+                    "PID ${agentStatus.pid} · ${agentStatus.lastRttMs}ms"
+                },
+                color = if (isConnecting) colors.statusBarRemoteBg else colors.sideBarFg,
                 fontSize = 10.sp,
                 maxLines = 1,
             )
@@ -257,11 +289,14 @@ fun TerminalPanelView(
                             event = keyEvent,
                             onCopy = { onCopyOutput?.invoke(snapshotPlainText(snapshot)) },
                             onPaste = { onPasteClipboard?.invoke() },
+                            applicationCursorKeys = snapshot.applicationCursorKeys,
+                            bracketedPaste = snapshot.bracketedPaste,
                         )
                     ) {
                         TerminalKeyAction.Pass -> false
                         TerminalKeyAction.Consumed -> true
                         is TerminalKeyAction.SendBytes -> {
+                            stickToBottom = true
                             onSendPtyBytes(action.bytes)
                             true
                         }
@@ -286,6 +321,7 @@ fun TerminalPanelView(
                             cursorCol = snapshot.cursorCol,
                             showCursorOnLine = showCursor,
                             colors = colors,
+                            clusterSpacing = clusterSpacing,
                         )
                     }
                     Text(
@@ -311,8 +347,12 @@ fun TerminalPanelView(
         ) {
             TerminalChipButton("TAB", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x09)) }
             TerminalChipButton("ESC", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x1B)) }
-            TerminalChipButton("↑", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes("\u001b[A".toByteArray()) }
-            TerminalChipButton("↓", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes("\u001b[B".toByteArray()) }
+            TerminalChipButton("↑", colors.sideBarFg, colors.panelBorder) {
+                onSendPtyBytes(cursorKeySequence('A', snapshot.applicationCursorKeys))
+            }
+            TerminalChipButton("↓", colors.sideBarFg, colors.panelBorder) {
+                onSendPtyBytes(cursorKeySequence('B', snapshot.applicationCursorKeys))
+            }
             TerminalChipButton("Ctrl+D", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x04)) }
 
             BasicTextField(
@@ -348,11 +388,11 @@ fun TerminalPanelView(
                                 true
                             }
                             lineInput.isEmpty() && keyEvent.key == Key.DirectionUp -> {
-                                onSendPtyBytes("\u001b[A".toByteArray())
+                                onSendPtyBytes(cursorKeySequence('A', snapshot.applicationCursorKeys))
                                 true
                             }
                             lineInput.isEmpty() && keyEvent.key == Key.DirectionDown -> {
-                                onSendPtyBytes("\u001b[B".toByteArray())
+                                onSendPtyBytes(cursorKeySequence('B', snapshot.applicationCursorKeys))
                                 true
                             }
                             lineInput.isEmpty() && keyEvent.key == Key.Tab -> {
@@ -537,6 +577,7 @@ private fun buildTerminalLineAnnotatedString(
     cursorCol: Int,
     showCursorOnLine: Boolean,
     colors: ValCodeThemeTokens,
+    clusterSpacing: ((String, Int) -> TextUnit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     val defaultFg = colors.editorFg
     val cursorFg = colors.panelBg
@@ -557,7 +598,12 @@ private fun buildTerminalLineAnnotatedString(
         else -> Color(argb)
     }
 
-    fun appendStyledSegment(span: TerminalSpan, text: String, isCursorCell: Boolean) {
+    fun appendStyledSegment(
+        span: TerminalSpan,
+        text: String,
+        isCursorCell: Boolean,
+        letterSpacing: TextUnit = TextUnit.Unspecified,
+    ) {
         val deco = when {
             span.underline && span.strikethrough -> TextDecoration.combine(
                 listOf(TextDecoration.Underline, TextDecoration.LineThrough),
@@ -573,6 +619,7 @@ private fun buildTerminalLineAnnotatedString(
                 fontWeight = if (span.bold) FontWeight.Bold else FontWeight.Normal,
                 fontStyle = if (span.italic) FontStyle.Italic else FontStyle.Normal,
                 textDecoration = deco,
+                letterSpacing = letterSpacing,
             ),
         )
         append(text)
@@ -595,6 +642,20 @@ private fun buildTerminalLineAnnotatedString(
     var colOffset = 0
     var cursorDrawn = false
     for (span in line.spans) {
+        if (span.isCluster) {
+            // Una sola celda (emoji, ideograma…): se dibuja entera y ocupa justo span.columns.
+            val endCol = colOffset + span.columns
+            val isCursorCell = showCursorOnLine && !cursorDrawn && cursorCol in colOffset until endCol
+            appendStyledSegment(
+                span,
+                span.text,
+                isCursorCell,
+                letterSpacing = clusterSpacing?.invoke(span.text, span.columns) ?: TextUnit.Unspecified,
+            )
+            if (isCursorCell) cursorDrawn = true
+            colOffset = endCol
+            continue
+        }
         val text = span.text
         val endCol = colOffset + text.length
         if (showCursorOnLine && !cursorDrawn && cursorCol in colOffset until endCol) {
@@ -628,10 +689,31 @@ private sealed interface TerminalKeyAction {
     data class SendBytes(val bytes: ByteArray) : TerminalKeyAction
 }
 
+/**
+ * Flechas, Inicio y Fin: en modo DECCKM (`CSI ?1h`, lo activan vim, less, htop, nano…) se envían
+ * como `ESC O x`; en modo normal, como `ESC [ x`. Igual que xterm y la terminal de VS Code.
+ */
+internal fun cursorKeySequence(final: Char, applicationCursorKeys: Boolean): ByteArray =
+    (if (applicationCursorKeys) "\u001bO$final" else "\u001b[$final").toByteArray(Charsets.US_ASCII)
+
+/**
+ * Texto pegado. Con bracketed paste (`CSI ?2004h`, lo activan bash 5.1+, zsh, vim) se envuelve
+ * para que la shell no ejecute cada línea al pegar; se quitan los delimitadores internos para
+ * que un texto pegado no pueda cerrar el bloque antes de tiempo.
+ */
+internal fun pasteBytes(text: String, bracketedPaste: Boolean): ByteArray {
+    val normalized = text.replace("\r\n", "\r").replace('\n', '\r')
+    if (!bracketedPaste) return normalized.toByteArray(Charsets.UTF_8)
+    val safe = normalized.replace("\u001b[200~", "").replace("\u001b[201~", "")
+    return ("\u001b[200~" + safe + "\u001b[201~").toByteArray(Charsets.UTF_8)
+}
+
 private fun mapTerminalKeyEvent(
     event: KeyEvent,
     onCopy: () -> Unit,
     onPaste: () -> String?,
+    applicationCursorKeys: Boolean = false,
+    bracketedPaste: Boolean = false,
 ): TerminalKeyAction {
     val native = event.nativeKeyEvent
     if (event.isCtrlPressed && event.isShiftPressed) {
@@ -645,7 +727,7 @@ private fun mapTerminalKeyEvent(
                 return if (clip.isEmpty()) {
                     TerminalKeyAction.Consumed
                 } else {
-                    TerminalKeyAction.SendBytes(clip.toByteArray(Charsets.UTF_8))
+                    TerminalKeyAction.SendBytes(pasteBytes(clip, bracketedPaste))
                 }
             }
             else -> Unit
@@ -687,12 +769,12 @@ private fun mapTerminalKeyEvent(
         Key.Backspace -> byteArrayOf(0x7F)
         Key.Tab -> if (event.isShiftPressed) "\u001b[Z".toByteArray() else byteArrayOf('\t'.code.toByte())
         Key.Escape -> byteArrayOf(0x1B)
-        Key.DirectionUp -> "\u001b[A".toByteArray()
-        Key.DirectionDown -> "\u001b[B".toByteArray()
-        Key.DirectionRight -> "\u001b[C".toByteArray()
-        Key.DirectionLeft -> "\u001b[D".toByteArray()
-        Key.MoveHome -> "\u001b[H".toByteArray()
-        Key.MoveEnd -> "\u001b[F".toByteArray()
+        Key.DirectionUp -> cursorKeySequence('A', applicationCursorKeys)
+        Key.DirectionDown -> cursorKeySequence('B', applicationCursorKeys)
+        Key.DirectionRight -> cursorKeySequence('C', applicationCursorKeys)
+        Key.DirectionLeft -> cursorKeySequence('D', applicationCursorKeys)
+        Key.MoveHome -> cursorKeySequence('H', applicationCursorKeys)
+        Key.MoveEnd -> cursorKeySequence('F', applicationCursorKeys)
         Key.PageUp -> "\u001b[5~".toByteArray()
         Key.PageDown -> "\u001b[6~".toByteArray()
         Key.Delete -> "\u001b[3~".toByteArray()
