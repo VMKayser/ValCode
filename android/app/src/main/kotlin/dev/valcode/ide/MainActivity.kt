@@ -943,7 +943,9 @@ class MainActivity : ComponentActivity() {
         val pending = pendingTermuxSession ?: return
         termuxRpcExecutor.execute {
             val expanded = pending.expandedDirs.toSet()
-            val tree = pending.workspaceRoot?.let { controller.buildFileTree(it, expanded, useTermux = true) }
+            val tree = pending.workspaceRoot
+                ?.takeIf { root -> runCatching { coreClient.termuxListDirectory(root) }.isSuccess }
+                ?.let { controller.buildFileTree(it, expanded, useTermux = true) }
             val metas = pending.tabs.mapNotNull { tab ->
                 tab.path?.let { path -> runCatching { coreClient.termuxOpenFile(path) }.getOrNull() }
             }
@@ -965,10 +967,10 @@ class MainActivity : ComponentActivity() {
                     if (next.sidebarIsDrawer) next = next.copy(isSidebarVisible = false)
                 }
                 val missing = pending.tabs.size - metas.size
-                uiState = if (missing > 0) {
-                    controller.setStatusMessage(next, "$missing archivo(s) de Termux ya no se pudieron abrir")
-                } else {
-                    next
+                uiState = when {
+                    root != null && tree == null -> controller.setStatusMessage(next, "Ya no se puede abrir la carpeta de Termux ${root.substringAfterLast('/')}")
+                    missing > 0 -> controller.setStatusMessage(next, "$missing archivo(s) de Termux ya no se pudieron abrir")
+                    else -> next
                 }
                 refreshGitStatusAsync()
             }
