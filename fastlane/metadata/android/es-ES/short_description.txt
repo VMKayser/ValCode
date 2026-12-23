@@ -1,0 +1,1 @@
+Editor de código nativo al estilo de VS Code, hecho en Rust y Kotlin

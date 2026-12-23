@@ -82,7 +82,8 @@ ValCode/
 ├── rust-toolchain.toml                # Toolchain fijado + target aarch64-linux-android
 ├── LICENSE                            # Licencia MIT del código fuente
 ├── NOTICE                             # Atribución CC-BY-4.0 (vscode-codicons) y avisos legales
-├── README.md
+├── README.md                          # En inglés; README.es.md es el mismo en español
+├── fastlane/                          # Textos y capturas para las tiendas, como F-Droid
 ├── docs/
 │   ├── ARCHITECTURE.md                # Este documento
 │   ├── DESIGN_RULES.md                # Reglas de ingeniería R-01 a R-12
