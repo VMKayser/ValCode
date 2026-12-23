@@ -475,6 +475,7 @@ sealed interface CoreEditorAction {
     data object FinishComposing : CoreEditorAction
     data class Backspace(val timestampMs: Long) : CoreEditorAction
     data class DeleteForward(val timestampMs: Long) : CoreEditorAction
+    data class DeleteWord(val forward: Boolean, val timestampMs: Long) : CoreEditorAction
     data class MoveCursor(
         val dir: CoreMoveDir,
         val extend: Boolean,
@@ -1016,7 +1017,11 @@ interface ValCodeCoreClient {
     fun closeSuggestions(docId: Long)
     fun suggestionDetails(docId: Long, index: Int): CoreSuggestionDetails?
 
+    /** Pone al día al servidor de lenguaje, arrancándolo si hace falta; `true` si algo había cambiado. */
     fun lspSyncDocument(docId: Long, workspaceRoot: String): Boolean
+
+    /** Duerme hasta que cambien los errores que dan los servidores y devuelve su revisión. */
+    fun lspWaitDiagnostics(seen: Long, timeoutMs: Int): Long = seen
     fun lspCloseDocument(docId: Long)
     fun lspGetDiagnostics(): List<CoreLspDiagnostic>
     fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover?
@@ -1361,6 +1366,9 @@ class NativeValCodeCoreClient(
 
     override fun lspSyncDocument(docId: Long, workspaceRoot: String): Boolean =
         engine.lspSyncDocument(docId.toULong(), workspaceRoot)
+
+    override fun lspWaitDiagnostics(seen: Long, timeoutMs: Int): Long =
+        engine.lspWaitDiagnostics(seen.toULong(), timeoutMs.toUInt()).toLong()
 
     override fun lspCloseDocument(docId: Long) =
         engine.lspCloseDocument(docId.toULong())
@@ -1758,6 +1766,7 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
     CoreEditorAction.FinishComposing -> EditorAction.FinishComposing
     is CoreEditorAction.Backspace -> EditorAction.Backspace(timestampMs.toULong())
     is CoreEditorAction.DeleteForward -> EditorAction.DeleteForward(timestampMs.toULong())
+    is CoreEditorAction.DeleteWord -> EditorAction.DeleteWord(forward, timestampMs.toULong())
     is CoreEditorAction.MoveCursor -> EditorAction.MoveCursor(
         dir = dir.toRust(),
         extend = extend,

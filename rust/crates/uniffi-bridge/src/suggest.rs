@@ -3,7 +3,7 @@
 
 use crate::extension_page::MarkdownBlockDto;
 use crate::snippet_variables::SnippetVariables;
-use crate::{sync_syntax_incremental, token_kind_at, EngineState, OpenDocumentEntry, ValCodeEngine, ValCodeError};
+use crate::{sync_syntax_incremental, token_kind_at, DocumentServer, EngineState, OpenDocumentEntry, ValCodeEngine, ValCodeError};
 use core_buffer::snippet::{Snippet, SnippetPlace};
 use core_buffer::selection::is_word_char;
 use core_buffer::Document;
@@ -489,8 +489,8 @@ impl ValCodeEngine {
             (line, open.start, col, text, trigger)
         };
         let col_utf16 = text[..col].encode_utf16().count() as u32;
-        let answer = self.require_lsp_for_doc(doc_id).and_then(|(path, server, runtime)| {
-            let answer = runtime.block_on(server.completion(&path, line as u32, col_utf16, trigger.as_deref()));
+        let answer = self.language_server(doc_id, None).and_then(|DocumentServer { path, client, runtime, .. }| {
+            let answer = runtime.block_on(client.completion(&path, line as u32, col_utf16, trigger.as_deref()));
             answer.map_err(|e| ValCodeError::AgentError { detail: e.to_string() })
         });
 

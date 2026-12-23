@@ -1,7 +1,8 @@
 //! Lo que pasa al teclear: cerrar solo los paréntesis y comillas, rodear la selección, sangrar la
 //! línea nueva y quitar por parejas, con las reglas de cada lenguaje y como lo hace VS Code.
 
-use crate::selection::{is_word_char, Selection, SelectionSet};
+use crate::indentation::Indentation;
+use crate::selection::{is_word_char, next_word_end, prev_word_boundary, Selection, SelectionSet};
 use crate::undo::TextEdit;
 use crate::Document;
 use core_languages::configuration::{AutoClosingPair, EnterIndent, LanguageConfiguration, Pattern, TokenKind};
@@ -34,8 +35,7 @@ impl AutoClosing {
 /// Las reglas con las que se teclea en un documento.
 pub struct Typing<'a> {
     pub language: &'a LanguageConfiguration,
-    pub tab_size: u8,
-    pub insert_spaces: bool,
+    pub indentation: Indentation,
     pub closes_brackets: AutoClosing,
     pub closes_quotes: AutoClosing,
     pub surrounds: bool,
@@ -43,32 +43,6 @@ pub struct Typing<'a> {
     pub indents: bool,
     /// Qué sería una letra escrita en ese byte.
     pub token_at: &'a dyn Fn(usize) -> TokenKind,
-}
-
-impl Typing<'_> {
-    fn columns(&self, whitespace: &str) -> usize {
-        let tab = usize::from(self.tab_size.max(1));
-        whitespace.chars().fold(0, |column, c| if c == '\t' { (column / tab + 1) * tab } else { column + 1 })
-    }
-
-    /// El sangrado `whitespace` con `levels` niveles más, escrito con tabuladores o espacios.
-    fn shifted(&self, whitespace: &str, levels: isize) -> String {
-        if levels == 0 {
-            return whitespace.to_owned();
-        }
-        let tab = usize::from(self.tab_size.max(1));
-        let columns = self.columns(whitespace);
-        let columns = if levels < 0 {
-            (columns.div_ceil(tab).saturating_sub(levels.unsigned_abs())) * tab
-        } else {
-            (columns / tab + levels.unsigned_abs()) * tab
-        };
-        if self.insert_spaces {
-            " ".repeat(columns)
-        } else {
-            "\t".repeat(columns / tab)
-        }
-    }
 }
 
 /// Un cierre que se escribió solo: escribirlo encima lo salta y borrar su apertura se lo lleva.
@@ -257,7 +231,7 @@ impl Document {
                     let line = self.byte_to_line_col(head).0;
                     let above = (0..line).rev().filter_map(|line| self.line_text(line)).find(|text| !text.trim().is_empty())?;
                     let has_opened = typing.language.increase_indent.as_ref().is_some_and(|rule| rule.matches(&above));
-                    Some(typing.shifted(leading_whitespace(&above), if has_opened { 0 } else { -1 }))
+                    Some(typing.indentation.shifted(leading_whitespace(&above), if has_opened { 0 } else { -1 }))
                 })
             };
             let Some(wanted) = wanted.filter(|wanted| wanted != indent) else { return false };
@@ -319,22 +293,22 @@ impl Document {
                 EnterIndent::Indent | EnterIndent::IndentOutdent => tabs + 1,
                 EnterIndent::Outdent => tabs - 1,
             };
-            return (typing.shifted(kept, levels), rule.indent, append.to_owned());
+            return (typing.indentation.shifted(kept, levels), rule.indent, append.to_owned());
         }
         let (start, end) = (before.trim_end(), after.trim_start());
         if (typing.token_at)(at) == TokenKind::Code {
             if let Some((_, close)) = language.brackets.iter().find(|(open, _)| start.ends_with(open.as_str())) {
                 let kind = if end.starts_with(close.as_str()) { EnterIndent::IndentOutdent } else { EnterIndent::Indent };
-                return (typing.shifted(&own, 1), kind, String::new());
+                return (typing.indentation.shifted(&own, 1), kind, String::new());
             }
         }
         let is = |rule: &Option<Pattern>, text: &str| rule.as_ref().is_some_and(|rule| rule.matches(text));
         if is(&language.increase_indent, before) {
             let kind = if is(&language.decrease_indent, end) { EnterIndent::IndentOutdent } else { EnterIndent::Indent };
-            return (typing.shifted(&own, 1), kind, String::new());
+            return (typing.indentation.shifted(&own, 1), kind, String::new());
         }
         if is(&language.indent_next, before) {
-            return (typing.shifted(&own, 1), EnterIndent::Indent, String::new());
+            return (typing.indentation.shifted(&own, 1), EnterIndent::Indent, String::new());
         }
         if is(&language.indent_next, previous) && !start.is_empty() {
             return (leading_whitespace(previous).to_owned(), EnterIndent::Same, String::new());
@@ -345,16 +319,108 @@ impl Document {
     /// Lo que borra Retroceso en `at`, si no es una letra: la pareja recién cerrada, o el sangrado
     /// hasta el tabulador anterior.
     pub(crate) fn backspace_range(&self, at: usize, tab_size: u8) -> Option<(usize, usize)> {
-        let before = self.line_around(at).0;
-        if let Some(closed) = self.auto_closed.iter().find(|closed| closed.open_end == at && closed.close_start == at) {
-            let open = before.chars().next_back()?;
-            return Some((at - open.len_utf8(), at + closed.length));
+        if let Some(pair) = self.closed_pair_around(at) {
+            return Some(pair);
         }
+        let before = self.line_around(at).0;
         if before.is_empty() || !before.bytes().all(|b| b == b' ') {
             return None;
         }
         let tab = usize::from(tab_size.max(1));
         Some((at - ((before.len() - 1) % tab + 1), at))
+    }
+
+    /// La pareja que se cerró sola alrededor de `at`, si sigue vacía.
+    fn closed_pair_around(&self, at: usize) -> Option<(usize, usize)> {
+        let closed = self.auto_closed.iter().find(|closed| closed.open_end == at && closed.close_start == at)?;
+        let open = self.line_around(at).0.chars().next_back()?;
+        Some((at - open.len_utf8(), at + closed.length))
+    }
+
+    /// `Ctrl+Retroceso` y `Ctrl+Supr`: borra hasta el principio o el final de la palabra.
+    pub fn delete_word(&mut self, forward: bool, now_ms: u64) {
+        // Varios espacios seguidos se borran solos, sin llevarse la palabra.
+        if forward {
+            self.delete_after(now_ms, |doc, at| {
+                let after = doc.line_around(at).1;
+                let blanks = leading_whitespace(&after).len();
+                let length = if blanks > 1 { blanks } else { next_word_end(&after, 0) };
+                (length > 0).then_some((at, at + length))
+            });
+        } else {
+            self.delete_backward(now_ms, |doc, at| {
+                let before = doc.line_around(at).0;
+                let kept = before.trim_end_matches([' ', '\t']).len();
+                let start = if before.len() - kept > 1 { kept } else { prev_word_boundary(&before, before.len()) };
+                doc.closed_pair_around(at).or((!before.is_empty()).then_some((at - before.len() + start, at)))
+            });
+        }
+    }
+
+    /// La tecla `Tab`: sangra las líneas elegidas o escribe hasta la siguiente parada.
+    pub fn type_tab(&mut self, typing: &Typing, now_ms: u64) {
+        self.finish_composing_text();
+        let mut edits = Vec::with_capacity(self.selections.ranges.len());
+        for sel in &self.selections.ranges {
+            let (before, after) = (self.line_around(sel.start()).0, self.line_around(sel.end()).1);
+            let line = self.byte_to_line_col(sel.start()).0;
+            let has_whole_lines = line != self.byte_to_line_col(sel.end()).0 || (before.is_empty() && after.is_empty());
+            if !sel.is_empty() && has_whole_lines {
+                return self.shift_lines(1, typing.indentation, now_ms);
+            }
+            // En una línea en blanco va de una vez a la altura que le toca.
+            let is_blank = sel.is_empty() && before.trim().is_empty() && after.trim().is_empty();
+            let wanted = is_blank.then(|| self.indent_after_line_above(typing, line)).flatten();
+            let (from, to, inserted) = match wanted.filter(|wanted| !format!("{before}{after}").starts_with(wanted)) {
+                Some(wanted) => (sel.start() - before.len(), sel.end() + after.len(), wanted),
+                None => (sel.start(), sel.end(), typing.indentation.next_stop(&before)),
+            };
+            edits.push(TextEdit { start_byte: from, deleted: self.slice_bytes_to_string(from, to), inserted });
+        }
+        self.apply_edits_as_transaction(edits, now_ms, false);
+    }
+
+    /// Con qué empezaría una línea nueva detrás de la última con texto.
+    fn indent_after_line_above(&self, typing: &Typing, line: usize) -> Option<String> {
+        let text_of = |line: usize| self.line_text(line).unwrap_or_default();
+        let above = (0..line).rev().find(|line| !text_of(*line).trim().is_empty())?;
+        let (text, previous) = (text_of(above), above.checked_sub(1).map(text_of).unwrap_or_default());
+        let end = self.rope().line_to_byte(above) + text.len();
+        Some(self.new_line(typing, end, &previous, &text, "").0).filter(|indent| !indent.is_empty())
+    }
+
+    /// Mete o saca `levels` niveles las líneas de cada selección, que sigue siendo la misma.
+    pub fn shift_lines(&mut self, levels: isize, to: Indentation, now_ms: u64) {
+        self.finish_composing_text();
+        let lines = self.covered_line_indices();
+        let mut edits = Vec::with_capacity(lines.len());
+        for &line in &lines {
+            let text = self.line_text(line).unwrap_or_default();
+            let mut own = leading_whitespace(&text);
+            let is_skipped = if levels > 0 { text.is_empty() && lines.len() > 1 } else { own.is_empty() };
+            if is_skipped {
+                continue;
+            }
+            // El espacio que alinea los ` * ` de un comentario no es sangría.
+            if text[own.len()..].starts_with('*') && to.columns(own) % usize::from(to.tab_size.max(1)) == 1 {
+                own = own.strip_suffix(' ').unwrap_or(own);
+            }
+            let start_byte = self.rope().line_to_byte(line);
+            edits.push(TextEdit { start_byte, deleted: own.to_owned(), inserted: to.shifted(own, levels) });
+        }
+        // Lo elegido desde el principio de una línea sigue empezando ahí.
+        let starts = self.selections.ranges.iter().map(|sel| {
+            let (line, byte) = self.byte_to_line_col(sel.start());
+            (!sel.is_empty() && byte == 0).then_some(line)
+        });
+        let starts: Vec<Option<usize>> = starts.collect();
+        self.edit_around_cursors(edits, now_ms);
+        let mut selected = self.selections.clone();
+        for (sel, line) in selected.ranges.iter_mut().zip(starts) {
+            let Some(start) = line.map(|line| self.rope().line_to_byte(line)) else { continue };
+            *sel = if sel.anchor.0 < sel.head.0 { Selection::new(start, sel.head.0) } else { Selection::new(sel.anchor.0, start) };
+        }
+        self.select_after_edit(selected);
     }
 
     /// `Shift+Alt+A` de VS Code: pone o quita un comentario de bloque alrededor de cada selección.
@@ -450,7 +516,8 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
 
-    /// Teclea `keys` donde está `|` y devuelve el texto con el cursor; `<` borra y lo demás se escribe.
+    /// Teclea `keys` donde está `|` y devuelve el texto con el cursor; `<` borra, `≤` y `≥` borran
+    /// una palabra, `>` es `Tab` y lo demás se escribe.
     fn typed(config: &Value, start: &str, keys: &str) -> String {
         let language = LanguageConfiguration::parse(config.as_object().unwrap());
         // Para la prueba, lo que va detrás de una comilla o de `//` en su línea es texto o comentario.
@@ -468,8 +535,7 @@ mod tests {
         };
         let typing = Typing {
             language: &language,
-            tab_size: 4,
-            insert_spaces: true,
+            indentation: Indentation { tab_size: 4, insert_spaces: true },
             closes_brackets: AutoClosing::default(),
             closes_quotes: AutoClosing::default(),
             surrounds: true,
@@ -487,10 +553,11 @@ mod tests {
         }
         for (i, key) in keys.chars().enumerate() {
             source.replace(doc.full_text());
-            if key == '<' {
-                doc.type_backspace(4, i as u64);
-            } else {
-                doc.type_text(&key.to_string(), &typing, i as u64);
+            match key {
+                '<' => doc.type_backspace(4, i as u64),
+                '≤' | '≥' => doc.delete_word(key == '≥', i as u64),
+                '>' => doc.type_tab(&typing, i as u64),
+                _ => doc.type_text(&key.to_string(), &typing, i as u64),
             }
         }
         let mut out = doc.full_text();
@@ -594,6 +661,43 @@ mod tests {
         assert_eq!(typed(&config, "      |x", "<"), "    |x");
         assert_eq!(typed(&config, "    |x", "<"), "|x");
         assert_eq!(typed(&config, "a    |", "<"), "a   |");
+    }
+
+    #[test]
+    fn tab_goes_to_the_next_stop() {
+        let config = braces();
+        assert_eq!(typed(&config, "ab|", ">"), "ab  |");
+        assert_eq!(typed(&config, "\tab|c", ">"), "\tab  |c");
+        // Una línea en blanco va a la altura de su bloque, y a partir de ahí de parada en parada.
+        assert_eq!(typed(&config, "  f() {\n|\n  }", ">"), "  f() {\n    |\n  }");
+        assert_eq!(typed(&config, "  f() {\n    |\n  }", ">"), "  f() {\n        |\n  }");
+    }
+
+    #[test]
+    fn shifted_lines_stay_selected() {
+        let to = Indentation { tab_size: 2, insert_spaces: true };
+        let mut doc = Document::from_str(1, "a\n\n   b\n * c\nd");
+        let state = |doc: &Document| (doc.full_text(), doc.selections.ranges.iter().map(|sel| (sel.anchor.0, sel.head.0)).collect::<Vec<_>>());
+        doc.selections = SelectionSet { ranges: vec![Selection::new(11, 0)], primary_index: 0 };
+        doc.shift_lines(1, to, 1);
+        assert_eq!(state(&doc), ("  a\n\n    b\n   * c\nd".to_owned(), vec![(16, 0)]));
+        doc.shift_lines(-1, to, 2);
+        assert_eq!(state(&doc), ("a\n\n  b\n * c\nd".to_owned(), vec![(10, 0)]));
+        doc.undo();
+        assert_eq!(state(&doc).1, [(16, 0)]);
+    }
+
+    #[test]
+    fn words_are_deleted_like_vs_code() {
+        let config = braces();
+        assert_eq!(typed(&config, "uno.dos tres|", "≤"), "uno.dos |");
+        assert_eq!(typed(&config, "uno.dos |", "≤≤"), "uno|");
+        assert_eq!(typed(&config, "uno   |", "≤"), "uno|");
+        assert_eq!(typed(&config, "a\n|b", "≤"), "a|b");
+        assert_eq!(typed(&config, "f|", "(≤"), "f|");
+        assert_eq!(typed(&config, "|uno dos", "≥≥"), "|");
+        assert_eq!(typed(&config, "a|   b", "≥"), "a|b");
+        assert_eq!(typed(&config, "a|\nb", "≥"), "a|b");
     }
 
     #[test]

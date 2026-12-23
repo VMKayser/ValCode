@@ -1564,15 +1564,11 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun setGitBusy(state: WorkbenchUiState, busy: Boolean): WorkbenchUiState =
         state.copy(isGitBusy = busy)
 
-    fun updateLspState(
-        state: WorkbenchUiState,
-        diagnostics: List<CoreLspDiagnostic>,
-        servers: List<CoreLspServerStatus>,
-    ): WorkbenchUiState = state.copy(
-        diagnostics = diagnostics,
-        lspServers = servers,
-        mutationTick = state.mutationTick + 1,
-    )
+    fun updateDiagnostics(state: WorkbenchUiState, found: List<CoreLspDiagnostic>): WorkbenchUiState =
+        state.copy(diagnostics = found, mutationTick = state.mutationTick + 1)
+
+    fun updateLspServers(state: WorkbenchUiState, servers: List<CoreLspServerStatus>): WorkbenchUiState =
+        state.copy(lspServers = servers)
 
     fun updateDetectedTools(
         state: WorkbenchUiState,

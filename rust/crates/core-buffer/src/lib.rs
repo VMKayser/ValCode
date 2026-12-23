@@ -20,7 +20,7 @@ use encoding::{
 };
 use find::{FindQuery, FindState, FindStatus, FindStep};
 use ropey::{Rope, RopeSlice};
-use selection::{next_word_boundary, prev_word_boundary, word_bounds_at, Selection, SelectionSet};
+use selection::{word_bounds_at, word_left, word_right, Selection, SelectionSet};
 use std::collections::BTreeSet;
 use undo::{TextEdit, Transaction, UndoHistory};
 use typing::AutoClosed;
@@ -437,7 +437,10 @@ impl Document {
             before.fold(at, |now, edit| {
                 // Si está dentro de lo que cambia, avanza lo mismo, sin salirse.
                 let passed = (at - edit.start_byte).min(edit.deleted.len());
-                let kept = if passed == edit.deleted.len() { edit.inserted.len() } else { passed.min(edit.inserted.len()) };
+                let mut kept = if passed == edit.deleted.len() { edit.inserted.len() } else { passed.min(edit.inserted.len()) };
+                while !edit.inserted.is_char_boundary(kept) {
+                    kept -= 1;
+                }
                 now + kept - passed
             })
         };
@@ -670,6 +673,11 @@ impl Document {
 
     /// Deletes one grapheme cluster (or line break) forward at each cursor, or deletes selections.
     pub fn delete_forward(&mut self, now_ms: u64) {
+        self.delete_after(now_ms, |_, _| None);
+    }
+
+    /// `special` puede decidir qué borrar en un cursor.
+    fn delete_after(&mut self, now_ms: u64, special: impl Fn(&Self, usize) -> Option<(usize, usize)>) {
         self.finish_composing_text();
         let total_bytes = self.rope.len_bytes();
         let mut edits = Vec::with_capacity(self.selections.ranges.len());
@@ -677,6 +685,8 @@ impl Document {
         for sel in &self.selections.ranges {
             let (del_start, del_end) = if !sel.is_empty() {
                 (sel.start(), sel.end())
+            } else if let Some(range) = special(self, sel.start()) {
+                range
             } else {
                 let pos = sel.start().min(total_bytes);
                 if pos >= total_bytes {
@@ -770,7 +780,7 @@ impl Document {
                         let line_start = self.rope.line_to_byte(line_idx);
                         let line_str = self.line_text(line_idx).unwrap_or_default();
                         let next_b = if by_word {
-                            prev_word_boundary(&line_str, byte_in_line)
+                            word_left(&line_str, byte_in_line)
                         } else {
                             prev_grapheme_byte(&line_str, byte_in_line)
                         };
@@ -791,7 +801,7 @@ impl Document {
                         let line_start = self.rope.line_to_byte(line_idx);
                         let line_str = self.line_text(line_idx).unwrap_or_default();
                         let next_b = if by_word {
-                            next_word_boundary(&line_str, byte_in_line)
+                            word_right(&line_str, byte_in_line)
                         } else {
                             next_grapheme_byte(&line_str, byte_in_line)
                         };
@@ -1106,70 +1116,6 @@ impl Document {
             coalescable: false,
         });
         self.version += 1;
-    }
-
-    /// Indents or outdents selected lines (or inserts spaces/tab when single empty selection).
-    pub fn indent_lines(&mut self, indent: bool, tab_size: u8, insert_spaces: bool, now_ms: u64) {
-        self.finish_composing_text();
-        if indent && self.selections.ranges.len() == 1 && self.selections.primary().is_empty() {
-            let indent_str = if insert_spaces {
-                " ".repeat(tab_size.max(1) as usize)
-            } else {
-                "\t".to_owned()
-            };
-            self.insert_text(&indent_str, now_ms);
-            return;
-        }
-        self.indent_lines_strict(indent, tab_size, insert_spaces, now_ms);
-    }
-
-    /// Always indents or outdents the whole covered lines (`Ctrl+]` / `Ctrl+[`).
-    pub fn indent_lines_strict(
-        &mut self,
-        indent: bool,
-        tab_size: u8,
-        insert_spaces: bool,
-        now_ms: u64,
-    ) {
-        self.finish_composing_text();
-        let indent_str = if insert_spaces {
-            " ".repeat(tab_size.max(1) as usize)
-        } else {
-            "\t".to_owned()
-        };
-
-        let target_lines = self.covered_line_indices();
-        let mut edits = Vec::new();
-        for line_idx in target_lines {
-            let line_start = self.rope.line_to_byte(line_idx);
-            if indent {
-                edits.push(TextEdit {
-                    start_byte: line_start,
-                    deleted: String::new(),
-                    inserted: indent_str.clone(),
-                });
-            } else {
-                let txt = self.line_text(line_idx).unwrap_or_default();
-                let remove_len = if txt.starts_with('\t') {
-                    1
-                } else {
-                    txt.bytes()
-                        .take(tab_size.max(1) as usize)
-                        .take_while(|&b| b == b' ')
-                        .count()
-                };
-                if remove_len > 0 {
-                    edits.push(TextEdit {
-                        start_byte: line_start,
-                        deleted: txt[..remove_len].to_owned(),
-                        inserted: String::new(),
-                    });
-                }
-            }
-        }
-        if !edits.is_empty() {
-            self.apply_edits_as_transaction(edits, now_ms, false);
-        }
     }
 
     /// Deja listo el reparto en filas para `metrics`: recorre el texto solo la primera vez.
@@ -2214,9 +2160,10 @@ mod tests {
 
         // Strict indent & outdent mid-line
         doc.click_at(0, 4, 4, false, false, 1);
-        doc.indent_lines_strict(true, 4, true, 140);
-        assert_eq!(doc.line_text(0).as_deref(), Some("      one"));
-        doc.indent_lines_strict(false, 4, true, 150);
+        let two = indentation::Indentation { tab_size: 2, insert_spaces: true };
+        doc.shift_lines(1, two, 140);
+        assert_eq!(doc.line_text(0).as_deref(), Some("    one"));
+        doc.shift_lines(-1, two, 150);
         assert_eq!(doc.line_text(0).as_deref(), Some("  one"));
 
         // Delete line

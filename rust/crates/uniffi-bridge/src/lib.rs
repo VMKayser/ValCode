@@ -637,6 +637,7 @@ pub enum EditorAction {
     FinishComposing,
     Backspace { timestamp_ms: u64 },
     DeleteForward { timestamp_ms: u64 },
+    DeleteWord { forward: bool, timestamp_ms: u64 },
     MoveCursor {
         dir: MoveDir,
         extend: bool,
@@ -966,6 +967,15 @@ impl From<&EditorSettings> for EditorSettingsDto {
     }
 }
 
+/// El servidor de lenguaje que se ocupa de un documento.
+struct DocumentServer {
+    path: String,
+    client: Arc<core_lsp::LspClient>,
+    runtime: Arc<tokio::runtime::Runtime>,
+    /// El documento había cambiado desde la última vez.
+    is_news: bool,
+}
+
 struct OpenDocumentEntry {
     doc: Document,
     title: String,
@@ -976,8 +986,8 @@ struct OpenDocumentEntry {
     /// Fecha del archivo al leerlo o guardarlo por última vez, para no pisar cambios ajenos.
     disk_mtime_ns: Option<u64>,
     git_markers: HashMap<u32, u8>,
+    /// Algún servidor de lenguaje se ocupa de él.
     lsp_opened: bool,
-    lsp_synced_doc_version: u64,
     /// Lo que, al escribirlo, pide sugerencias al servidor.
     lsp_triggers: Vec<String>,
     /// La lista que se está enseñando.
@@ -1016,6 +1026,8 @@ struct EngineState {
     agent_last_rtt_ms: u64,
     lsp_manager: Arc<LspManager>,
     missing_lsp_commands: HashSet<String>,
+    /// El proyecto abierto y la carpeta desde la que arrancan sus servidores de lenguaje.
+    server_root: Option<(String, String)>,
     breakpoints: HashMap<String, BTreeSet<u32>>,
     dap_client: Option<Arc<DapClient>>,
     quick_open: Arc<QuickOpenIndex>,
@@ -1118,6 +1130,7 @@ impl ValCodeEngine {
                 lsp_manager: Arc::new(LspManager::new(2)),
                 quick_open: Arc::default(),
                 missing_lsp_commands: HashSet::new(),
+                server_root: None,
                 breakpoints: HashMap::new(),
                 dap_client: None,
             }),
@@ -1707,7 +1720,8 @@ impl ValCodeEngine {
         let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        let Indentation { tab_size, insert_spaces } = entry.indentation;
+        let indentation = entry.indentation;
+        let Indentation { tab_size, .. } = indentation;
         let language = guard.languages.by_id(&entry.language_id);
         let comment_prefix = language.map_or_else(|| "//".to_owned(), |language| language.comment_line.clone());
 
@@ -1740,7 +1754,11 @@ impl ValCodeEngine {
                     text_mutated = true;
                 }
                 EditorAction::Backspace { timestamp_ms } => {
-                    entry.doc.type_backspace(tab_size, timestamp_ms);
+                    entry.doc.type_backspace(indentation.tab_size, timestamp_ms);
+                    text_mutated = true;
+                }
+                EditorAction::DeleteWord { forward, timestamp_ms } => {
+                    entry.doc.delete_word(forward, timestamp_ms);
                     text_mutated = true;
                 }
                 EditorAction::DeleteForward { timestamp_ms } => {
@@ -1785,8 +1803,7 @@ impl ValCodeEngine {
                     let kinds = token_kinds_at_cursors(tm_engine, entry, &text);
                     let typing = Typing {
                         language: languages.configuration(&entry.language_id),
-                        tab_size,
-                        insert_spaces,
+                        indentation,
                         closes_brackets: AutoClosing::from_setting(&settings.auto_closing_brackets),
                         closes_quotes: AutoClosing::from_setting(&settings.auto_closing_quotes),
                         surrounds: settings.auto_surround != "never",
@@ -1815,11 +1832,20 @@ impl ValCodeEngine {
                     text_mutated = true;
                 }
                 EditorAction::Indent { timestamp_ms } => {
-                    entry.doc.indent_lines(true, tab_size, insert_spaces, timestamp_ms);
+                    let typing = Typing {
+                        language: languages.configuration(&entry.language_id),
+                        indentation,
+                        closes_brackets: AutoClosing::default(),
+                        closes_quotes: AutoClosing::default(),
+                        surrounds: false,
+                        indents: !matches!(settings.auto_indent.as_str(), "none" | "keep"),
+                        token_at: &|_| TokenKind::Code,
+                    };
+                    entry.doc.type_tab(&typing, timestamp_ms);
                     text_mutated = true;
                 }
                 EditorAction::Outdent { timestamp_ms } => {
-                    entry.doc.indent_lines(false, tab_size, insert_spaces, timestamp_ms);
+                    entry.doc.shift_lines(-1, indentation, timestamp_ms);
                     text_mutated = true;
                 }
                 EditorAction::ClickAt {
@@ -1871,7 +1897,7 @@ impl ValCodeEngine {
                     text_mutated = true;
                 }
                 EditorAction::IndentStrict { timestamp_ms } => {
-                    entry.doc.indent_lines_strict(true, tab_size, insert_spaces, timestamp_ms);
+                    entry.doc.shift_lines(1, indentation, timestamp_ms);
                     text_mutated = true;
                 }
                 EditorAction::SelectLine => entry.doc.select_current_line(),
@@ -2775,7 +2801,6 @@ impl ValCodeEngine {
             disk_mtime_ns,
             git_markers: HashMap::new(),
             lsp_opened: false,
-            lsp_synced_doc_version: 0,
             lsp_triggers: Vec::new(),
             suggestions: None,
             words: (0, Vec::new()),
@@ -2928,6 +2953,7 @@ impl ValCodeEngine {
             guard.agent_env = Some(env);
             guard.agent_last_rtt_ms = rtt;
             guard.missing_lsp_commands.clear();
+            guard.server_root = None;
             (old, Arc::clone(&guard.lsp_manager))
         };
         drop(old_client);
@@ -2955,6 +2981,7 @@ impl ValCodeEngine {
             guard.terminals.forget_remote();
             guard.agent_last_rtt_ms = 0;
             guard.missing_lsp_commands.clear();
+            guard.server_root = None;
             for doc in guard.docs.values_mut() {
                 doc.lsp_opened = false;
             }
@@ -3204,7 +3231,6 @@ impl ValCodeEngine {
         entry.ts_doc = ts_doc;
         entry.tm_cache = TextMateDocCache::default();
         entry.lsp_opened = false;
-        entry.lsp_synced_doc_version = 0;
         Ok(meta_from_entry(entry))
     }
 
@@ -3449,133 +3475,41 @@ impl ValCodeEngine {
         Ok(count)
     }
 
-    pub fn lsp_sync_document(
-        &self,
-        doc_id: u64,
-        workspace_root: String,
-    ) -> Result<bool, ValCodeError> {
-        let (path, lang_id, lang_def, version, text, already_opened, already_synced, runtime, agent, lsp_mgr, is_known_missing) = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(entry) = guard.docs.get(&doc_id) else {
-                return Ok(false);
-            };
-            let Some(path) = entry.doc.file_path().map(str::to_owned) else {
-                return Ok(false);
-            };
-            let Some(lang_def) = guard.languages.by_id(&entry.language_id).cloned() else {
-                return Ok(false);
-            };
-            let missing = lang_def
-                .lsp
-                .as_ref()
-                .map(|c| guard.missing_lsp_commands.contains(&c.command))
-                .unwrap_or(true);
-            (
-                path,
-                entry.language_id.clone(),
-                lang_def,
-                entry.doc.version(),
-                entry.doc.full_text(),
-                entry.lsp_opened,
-                entry.lsp_synced_doc_version,
-                Arc::clone(&guard.runtime),
-                guard.agent.clone(),
-                Arc::clone(&guard.lsp_manager),
-                missing,
-            )
-        };
-
-        let Some(client) = agent.filter(|c| c.is_connected()) else {
-            return Ok(false);
-        };
-        if is_known_missing {
-            return Ok(false);
-        }
-        if already_opened && already_synced == version {
-            return Ok(true);
-        }
-
-        let Some(lsp_cmd) = lang_def.lsp.as_ref().map(|c| c.command.clone()) else {
-            return Ok(false);
-        };
-
-        let server = match runtime.block_on(lsp_mgr.ensure_server(
-            &client,
-            &lang_def,
-            Some(&path),
-            &workspace_root,
-        )) {
-            Ok(s) => s,
-            Err(_) => {
-                let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                guard.missing_lsp_commands.insert(lsp_cmd);
-                return Ok(false);
+    /// Le cuenta al servidor de lenguaje cómo va un documento, y lo arranca si hace falta. Devuelve si
+    /// hubo algo que contarle.
+    pub fn lsp_sync_document(&self, doc_id: u64, workspace_root: String) -> bool {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.server_root.as_ref().is_some_and(|(project, _)| *project != workspace_root) {
+                guard.server_root = None;
             }
-        };
-
-        let sync_res = runtime.block_on(async {
-            if !already_opened {
-                server.did_open(&path, &lang_id, version as i32, &text).await
-            } else {
-                server.did_change_full(&path, version as i32, &text).await
+            let has_server = guard.docs.get(&doc_id).and_then(|entry| guard.languages.by_id(&entry.language_id)?.lsp.as_ref());
+            if has_server.is_none_or(|server| guard.missing_lsp_commands.contains(&server.command)) {
+                return false;
             }
-        });
-
-        match sync_res {
-            Ok(()) => {
-                let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(entry) = guard.docs.get_mut(&doc_id) {
-                    entry.lsp_opened = true;
-                    entry.lsp_synced_doc_version = version;
-                    entry.lsp_triggers = server.completion_triggers().to_vec();
-                }
-                Ok(true)
-            }
-            Err(_) => Ok(false),
         }
+        self.language_server(doc_id, Some(workspace_root)).is_ok_and(|server| server.is_news)
     }
 
     pub fn lsp_close_document(&self, doc_id: u64) {
-        let (path, lang_id, markers, runtime, lsp_mgr, ws_fallback) = {
+        let (path, runtime, lsp_mgr) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let (path, lang_id) = {
-                let Some(entry) = guard.docs.get_mut(&doc_id) else {
-                    return;
-                };
-                if !entry.lsp_opened {
-                    return;
-                }
-                entry.lsp_opened = false;
-                let Some(path) = entry.doc.file_path().map(str::to_owned) else {
-                    return;
-                };
-                (path, entry.language_id.clone())
-            };
-            let markers = guard
-                .languages
-                .by_id(&lang_id)
-                .and_then(|l| l.lsp.as_ref())
-                .map(|c| c.root_markers.clone())
-                .unwrap_or_default();
-            let ws = guard
-                .agent_env
-                .as_ref()
-                .map(|e| e.home.clone())
-                .unwrap_or_else(|| "/".into());
-            (
-                path,
-                lang_id,
-                markers,
-                Arc::clone(&guard.runtime),
-                Arc::clone(&guard.lsp_manager),
-                ws,
-            )
+            let Some(entry) = guard.docs.get_mut(&doc_id).filter(|entry| entry.lsp_opened) else { return };
+            entry.lsp_opened = false;
+            let Some(path) = entry.doc.file_path().map(str::to_owned) else { return };
+            (path, Arc::clone(&guard.runtime), Arc::clone(&guard.lsp_manager))
         };
-        runtime.block_on(async move {
-            if let Some(srv) = lsp_mgr.existing_server(&lang_id, &path, &ws_fallback, &markers).await {
-                let _ = srv.did_close(&path).await;
-            }
-        });
+        runtime.block_on(lsp_mgr.close_document(&path));
+    }
+
+    /// Duerme hasta que cambien los errores que dan los servidores de lenguaje o venza el plazo.
+    /// Devuelve la revisión actual, para la próxima espera.
+    pub fn lsp_wait_diagnostics(&self, seen: u64, timeout_ms: u32) -> u64 {
+        let diagnostics = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.lsp_manager.diagnostics()
+        };
+        diagnostics.changed.wait(seen, Duration::from_millis(timeout_ms.into()))
     }
 
     pub fn lsp_get_diagnostics(&self) -> Vec<LspDiagnosticDto> {
@@ -3605,7 +3539,7 @@ impl ValCodeEngine {
         line: u32,
         col_utf16: u32,
     ) -> Result<Option<LspHoverDto>, ValCodeError> {
-        let (path, srv, runtime) = self.require_lsp_for_doc(doc_id)?;
+        let DocumentServer { path, client: srv, runtime, .. } = self.language_server(doc_id, None)?;
         let hover = runtime
             .block_on(srv.hover(&path, line, col_utf16))
             .map_err(|e| ValCodeError::AgentError {
@@ -3620,7 +3554,7 @@ impl ValCodeEngine {
         line: u32,
         col_utf16: u32,
     ) -> Result<Option<LspLocationDto>, ValCodeError> {
-        let (path, srv, runtime) = self.require_lsp_for_doc(doc_id)?;
+        let DocumentServer { path, client: srv, runtime, .. } = self.language_server(doc_id, None)?;
         let loc = runtime
             .block_on(srv.goto_definition(&path, line, col_utf16))
             .map_err(|e| ValCodeError::AgentError {
@@ -3634,18 +3568,15 @@ impl ValCodeEngine {
     }
 
     pub fn lsp_format_document(&self, doc_id: u64) -> Result<u32, ValCodeError> {
-        let (path, srv, runtime, tab_size, insert_spaces) = {
+        let DocumentServer { path, client: srv, runtime, .. } = self.language_server(doc_id, None)?;
+        let Indentation { tab_size, insert_spaces } = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            guard.docs.get(&doc_id).map(|entry| entry.indentation).ok_or_else(|| ValCodeError::DocumentNotFound {
                 detail: doc_id.to_string(),
-            })?;
-            let (tab, spaces) = (entry.indentation.tab_size.into(), entry.indentation.insert_spaces);
-            drop(guard);
-            let (p, s, rt) = self.require_lsp_for_doc(doc_id)?;
-            (p, s, rt, tab, spaces)
+            })?
         };
         let edits: Vec<LspTextEdit> = runtime
-            .block_on(srv.format_document(&path, tab_size, insert_spaces))
+            .block_on(srv.format_document(&path, tab_size.into(), insert_spaces))
             .map_err(|e| ValCodeError::AgentError {
                 detail: e.to_string(),
             })?;
@@ -3676,7 +3607,7 @@ impl ValCodeEngine {
         let entry = docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        entry.doc.apply_line_col_edits(&tuple_edits, now_ms);
+        entry.doc.apply_edits_elsewhere(&tuple_edits, now_ms);
         sync_syntax_incremental(ts_registry, entry);
         Ok(applied_count)
     }
@@ -4188,105 +4119,63 @@ impl ValCodeEngine {
         Ok((Arc::clone(&guard.runtime), client))
     }
 
-    fn require_lsp_for_doc(
-        &self,
-        doc_id: u64,
-    ) -> Result<(String, Arc<core_lsp::LspClient>, Arc<tokio::runtime::Runtime>), ValCodeError> {
-        let (path, lang_id, doc_version, full_text, lsp_opened, lsp_synced_ver, lang_def, runtime, agent, lsp_mgr, ws_root) = {
+    /// El servidor de lenguaje de un documento, con el texto al día. Arranca uno si no lo hay.
+    fn language_server(&self, doc_id: u64, project: Option<String>) -> Result<DocumentServer, ValCodeError> {
+        let agent_error = |detail: String| ValCodeError::AgentError { detail };
+        let (path, language, runtime, agent, manager, known_root, home) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
                 detail: doc_id.to_string(),
             })?;
-            let path = entry
-                .doc
-                .file_path()
-                .map(str::to_owned)
-                .ok_or_else(|| ValCodeError::AgentError {
-                    detail: "Guarda o abre un archivo en disco para usar LSP".into(),
-                })?;
-            let lang_def = guard
-                .languages
-                .by_id(&entry.language_id)
-                .cloned()
-                .ok_or_else(|| ValCodeError::AgentError {
-                    detail: format!("Sin configuración LSP para '{}'", entry.language_id),
-                })?;
-            if lang_def.lsp.is_none() {
-                return Err(ValCodeError::AgentError {
-                    detail: format!("'{}' no define servidor LSP en languages.toml", lang_def.name),
-                });
-            }
-            let ws_root = guard
-                .agent_env
-                .as_ref()
-                .map(|e| e.home.clone())
-                .unwrap_or_else(|| {
-                    Path::new(&path)
-                        .parent()
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "/".into())
-                });
-            (
-                path,
-                entry.language_id.clone(),
-                entry.doc.version(),
-                entry.doc.full_text(),
-                entry.lsp_opened,
-                entry.lsp_synced_doc_version,
-                lang_def,
-                Arc::clone(&guard.runtime),
-                guard.agent.clone(),
-                Arc::clone(&guard.lsp_manager),
-                ws_root,
-            )
+            let path = entry.doc.file_path().map(str::to_owned);
+            let path = path.ok_or_else(|| agent_error("Guarda o abre un archivo en disco para usar LSP".into()))?;
+            let language = guard.languages.by_id(&entry.language_id).cloned();
+            let language = language.ok_or_else(|| agent_error(format!("Sin configuración LSP para '{}'", entry.language_id)))?;
+            let agent = guard.agent.clone().filter(|agent| agent.is_connected());
+            let agent = agent.ok_or_else(|| agent_error("Conecta Termux (valcode-agent) para usar autocompletado/LSP".into()))?;
+            let home = guard.agent_env.as_ref().map_or_else(|| "/".to_owned(), |env| env.home.clone());
+            (path, language, Arc::clone(&guard.runtime), agent, Arc::clone(&guard.lsp_manager), guard.server_root.clone(), home)
+        };
+        let Some(command) = language.lsp.as_ref().map(|server| server.command.clone()) else {
+            return Err(agent_error(format!("'{}' no define servidor LSP en languages.toml", language.name)));
         };
 
-        let client = agent
-            .filter(|c| c.is_connected())
-            .ok_or_else(|| ValCodeError::AgentError {
-                detail: "Conecta Termux (valcode-agent) para usar autocompletado/LSP".into(),
-            })?;
-
-        let srv = runtime
-            .block_on(lsp_mgr.ensure_server(&client, &lang_def, Some(&path), &ws_root))
-            .map_err(|e| ValCodeError::AgentError {
-                detail: format!(
-                    "LSP '{}' no disponible ({}). Instálalo en Termux desde panel Languages.",
-                    lang_def
-                        .lsp
-                        .as_ref()
-                        .map(|c| c.command.as_str())
-                        .unwrap_or("lsp"),
-                    e
-                ),
-            })?;
-
-        if !lsp_opened || lsp_synced_ver != doc_version {
-            let path_ref = &path;
-            let lang_ref = &lang_id;
-            let text_ref = &full_text;
-            let synced_ok = runtime
-                .block_on(async {
-                    if !lsp_opened {
-                        srv.did_open(path_ref, lang_ref, doc_version as i32, text_ref)
-                            .await
-                    } else {
-                        srv.did_change_full(path_ref, doc_version as i32, text_ref)
-                            .await
-                    }
-                })
-                .is_ok();
-            if synced_ok {
+        // Termux no entra en la carpeta privada de la app: ahí el servidor arranca desde su `home`.
+        let root = match (known_root, project) {
+            (Some((_, root)), _) => root,
+            (None, Some(project)) => {
+                let is_reachable = runtime.block_on(agent.fs_stat(&project)).is_ok_and(|found| found.is_dir);
+                let root = if is_reachable { project.clone() } else { home.clone() };
                 let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                if let Some(entry) = guard.docs.get_mut(&doc_id) {
-                    entry.lsp_opened = true;
-                    entry.lsp_synced_doc_version = doc_version;
-                    entry.lsp_triggers = srv.completion_triggers().to_vec();
-                }
+                guard.server_root = Some((project, root.clone()));
+                root
             }
-        }
+            (None, None) => home.clone(),
+        };
+        let path_inside = (root != home || path.starts_with(&home)).then_some(path.as_str());
+        let started = runtime.block_on(manager.ensure_server(&agent, &language, path_inside, &root));
 
-        Ok((path, srv, runtime))
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let client = match started {
+            Ok(client) => client,
+            Err(e) => {
+                let detail = format!("LSP '{command}' no disponible ({e}). Instálalo en Termux desde panel Languages.");
+                guard.missing_lsp_commands.insert(command);
+                return Err(agent_error(detail));
+            }
+        };
+        guard.missing_lsp_commands.remove(&command);
+        let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+        entry.lsp_opened = true;
+        entry.lsp_triggers = client.completion_triggers().to_vec();
+        let (revision, rope) = (entry.doc.text_revision(), entry.doc.rope().clone());
+        drop(guard);
+        let is_news = runtime
+            .block_on(client.sync_document(&path, &language.id, revision, || rope.to_string()))
+            .map_err(|e| agent_error(e.to_string()))?;
+        Ok(DocumentServer { path, client, runtime, is_news })
     }
 
     fn run_git_command(

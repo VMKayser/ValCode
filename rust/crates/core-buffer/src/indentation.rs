@@ -53,6 +53,34 @@ fn step(before: (&str, usize), after: (&str, usize)) -> Step {
 }
 
 impl Indentation {
+    fn tab(self) -> usize {
+        usize::from(self.tab_size.max(1))
+    }
+
+    /// Lo que ocupa `text`, en columnas.
+    pub(crate) fn columns(self, text: &str) -> usize {
+        text.chars().fold(0, |column, c| if c == '\t' { (column / self.tab() + 1) * self.tab() } else { column + 1 })
+    }
+
+    /// El sangrado `whitespace` con `levels` niveles más, de parada en parada.
+    pub(crate) fn shifted(self, whitespace: &str, levels: isize) -> String {
+        if levels == 0 {
+            return whitespace.to_owned();
+        }
+        let columns = self.columns(whitespace);
+        let stops = if levels < 0 {
+            columns.div_ceil(self.tab()).saturating_sub(levels.unsigned_abs())
+        } else {
+            columns / self.tab() + levels.unsigned_abs()
+        };
+        if self.insert_spaces { " ".repeat(stops * self.tab()) } else { "\t".repeat(stops) }
+    }
+
+    /// Lo que falta desde el final de `before` hasta la siguiente parada.
+    pub(crate) fn next_stop(self, before: &str) -> String {
+        if self.insert_spaces { " ".repeat(self.tab() - self.columns(before) % self.tab()) } else { "\t".to_owned() }
+    }
+
     /// La que usa el texto; lo que no se pueda saber sale de `default`. Hace las mismas cuentas que VS Code.
     pub fn detect(rope: &Rope, default: Self) -> Self {
         let (mut with_tabs, mut with_spaces) = (0usize, 0usize);

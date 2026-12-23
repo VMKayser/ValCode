@@ -99,6 +99,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.thread
 
 class MainActivity : ComponentActivity() {
 
@@ -108,6 +109,8 @@ class MainActivity : ComponentActivity() {
         private const val TERMINAL_FLOOD_FRAME_MS = 100L
         private const val TERMINAL_FLOOD_LINES = 100
         private const val AGENT_HEARTBEAT_MS = 15_000L
+        private const val DIAGNOSTICS_WAIT_MS = 60_000
+        private const val DIAGNOSTICS_PAUSE_MS = 100L
         private const val DISK_REFRESH_QUIET_MS = 600L
         private const val DISK_REFRESH_GAP_MS = 5_000L
         /** Ctrl+C, Ctrl+D y Enter: lo que lanza o termina un comando. */
@@ -162,6 +165,7 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     private var ptyReaderThread: Thread? = null
+    private var diagnosticsWatcher: Thread? = null
 
     @Volatile
     private var ptyReaderRunning = false
@@ -670,6 +674,7 @@ class MainActivity : ComponentActivity() {
         // Lo recuperado de la sesión anterior se guarda sin esperar a otra edición.
         scheduleAutoSave()
         ensurePtyReader()
+        ensureDiagnosticsWatcher()
         if (st != null && st.dapSnapshot.state in setOf("initializing", "running", "stopped")) {
             scheduleNextDapPoll(250L)
         }
@@ -924,6 +929,7 @@ class MainActivity : ComponentActivity() {
 
     private fun afterAgentConnected(previous: WorkbenchUiState) {
         ensurePtyReader()
+        ensureDiagnosticsWatcher()
         probeTermuxToolsAsync()
         refreshGitStatusAsync()
         previous.activeTab()?.docId?.let { syncDocLspSoon(it) }
@@ -1028,6 +1034,7 @@ class MainActivity : ComponentActivity() {
                         val cur = uiState ?: return@runOnUiThread
                         val next = controller.onAgentResumed(cur, resumed.status, resumed.lostChannels)
                         uiState = withActiveTerminal(next)
+                        ensureDiagnosticsWatcher()
                         next.activeTab()?.docId?.let { syncDocLspSoon(it) }
                     }
                     return@execute
@@ -1744,22 +1751,37 @@ class MainActivity : ComponentActivity() {
         if (!st.agentStatus.connected) return
         val ws = st.workspaceRoot
         termuxRpcExecutor.execute {
-            val ok = runCatching { coreClient.lspSyncDocument(docId, ws) }.getOrDefault(false)
-            if (ok) {
-                refreshLspDiagnosticsOnWorker()
+            val isNews = runCatching { coreClient.lspSyncDocument(docId, ws) }.getOrDefault(false)
+            if (isNews) refreshLspServersOnWorker()
+        }
+    }
+
+    /**
+     * Los servidores mandan los errores cuando los tienen, no cuando se les pregunta: un hilo duerme
+     * hasta que lleguen, sin gastar nada mientras tanto.
+     */
+    private fun ensureDiagnosticsWatcher() {
+        if (!isActivityStarted || diagnosticsWatcher?.isAlive == true) return
+        diagnosticsWatcher = thread(name = "ValCodeDiagnostics", isDaemon = true) {
+            var seen = -1L
+            while (isActivityStarted && uiState?.agentStatus?.connected == true) {
+                val current = runCatching { coreClient.lspWaitDiagnostics(seen, DIAGNOSTICS_WAIT_MS) }.getOrNull() ?: break
+                if (current == seen) continue
+                seen = current
+                val found = runCatching { coreClient.lspGetDiagnostics() }.getOrDefault(emptyList())
+                runOnUiThread {
+                    uiState?.let { uiState = controller.updateDiagnostics(it, found) }
+                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+                }
+                // Lo que llegue mientras tanto se muestra junto.
+                Thread.sleep(DIAGNOSTICS_PAUSE_MS)
             }
         }
     }
 
-    private fun refreshLspDiagnosticsOnWorker() {
-        val diags = runCatching { coreClient.lspGetDiagnostics() }.getOrDefault(emptyList())
-        val srvs = runCatching { coreClient.lspActiveServers() }.getOrDefault(emptyList())
-        runOnUiThread {
-            uiState?.let { cur ->
-                uiState = controller.updateLspState(cur, diags, srvs)
-            }
-            activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-        }
+    private fun refreshLspServersOnWorker() {
+        val servers = runCatching { coreClient.lspActiveServers() }.getOrDefault(emptyList())
+        runOnUiThread { uiState?.let { uiState = controller.updateLspServers(it, servers) } }
     }
 
     private fun triggerLspHoverAsync() {
@@ -2275,7 +2297,6 @@ class MainActivity : ComponentActivity() {
         if (!before.agentStatus.connected) return
         termuxRpcExecutor.execute {
             closed.forEach { docId -> runCatching { coreClient.lspCloseDocument(docId) } }
-            refreshLspDiagnosticsOnWorker()
         }
     }
 

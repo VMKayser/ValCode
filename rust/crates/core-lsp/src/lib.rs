@@ -233,11 +233,11 @@ mod tests {
             .await
             .expect("start rust lsp");
 
-        client
-            .did_open("/ws/main.rs", "rust", 1, "fn bad() {}\n")
-            .await
-            .unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        let text = || "fn bad() {}\n".to_owned();
+        assert!(client.sync_document("/ws/main.rs", "rust", 1, text).await.unwrap());
+        assert!(!client.sync_document("/ws/main.rs", "rust", 1, || unreachable!("ya lo sabe")).await.unwrap());
+        let changes = manager.diagnostics();
+        tokio::task::spawn_blocking(move || changes.changed.wait(0, std::time::Duration::from_secs(5))).await.unwrap();
 
         let diags = manager.diagnostics_for_path("/ws/main.rs");
         assert_eq!(diags.len(), 1);
@@ -277,6 +277,14 @@ mod tests {
 
         let active = manager.active_servers().await;
         assert_eq!(active.len(), 2);
+
+        // Uno nuevo no sabe nada de lo que tenía abierto el anterior.
+        manager.close_document("/ws/main.rs").await;
+        let again = manager.ensure_server(&backend, &rust_lang, None, "/ws").await.unwrap();
+        assert!(!Arc::ptr_eq(&again, &client) && !again.has_open("/ws/main.rs"));
+        // Dos lenguajes del mismo servidor lo comparten.
+        let toml = dummy_lang("toml", "rust-analyzer");
+        assert!(Arc::ptr_eq(&again, &manager.ensure_server(&backend, &toml, None, "/ws").await.unwrap()));
 
         manager.shutdown_all().await;
         assert!(manager.active_servers().await.is_empty());

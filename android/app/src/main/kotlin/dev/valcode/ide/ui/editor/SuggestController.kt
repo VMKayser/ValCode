@@ -92,7 +92,7 @@ class SuggestController(
         when (action) {
             is CoreEditorAction.TypeText -> ask(id, if (action.text.isEmpty()) CoreSuggestTrigger.Moved else CoreSuggestTrigger.Typed(action.text))
             is CoreEditorAction.SetComposing -> ask(id, if (action.text.isEmpty()) CoreSuggestTrigger.Moved else CoreSuggestTrigger.Typed(action.text))
-            is CoreEditorAction.Backspace, is CoreEditorAction.DeleteForward -> if (isOpen) ask(id, CoreSuggestTrigger.Moved)
+            is CoreEditorAction.Backspace, is CoreEditorAction.DeleteForward, is CoreEditorAction.DeleteWord -> if (isOpen) ask(id, CoreSuggestTrigger.Moved)
             is CoreEditorAction.MoveCursor -> {
                 val staysInLine = action.dir == CoreMoveDir.LEFT || action.dir == CoreMoveDir.RIGHT
                 if (isOpen && staysInLine && !action.extend) ask(id, CoreSuggestTrigger.Moved) else close()

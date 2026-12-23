@@ -96,8 +96,10 @@ class DesktopInputStrategy(
                 byWord = false,
                 pageLines = host.visibleLineCount(),
             )
-            KeyEvent.KEYCODE_DEL -> CoreEditorAction.Backspace(now)
-            KeyEvent.KEYCODE_FORWARD_DEL -> CoreEditorAction.DeleteForward(now)
+            KeyEvent.KEYCODE_DEL ->
+                if (event.isCtrlPressed) CoreEditorAction.DeleteWord(forward = false, now) else CoreEditorAction.Backspace(now)
+            KeyEvent.KEYCODE_FORWARD_DEL ->
+                if (event.isCtrlPressed) CoreEditorAction.DeleteWord(forward = true, now) else CoreEditorAction.DeleteForward(now)
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
                 CoreEditorAction.TypeText("\n", now)
             else -> null
