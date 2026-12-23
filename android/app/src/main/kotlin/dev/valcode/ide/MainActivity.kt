@@ -1472,8 +1472,10 @@ class MainActivity : ComponentActivity() {
         showSource = { page, line ->
             uiState?.let { showPreviewSource(it, page, line) }
         },
-        openFile = { path, anchor ->
-            if (coreClient.hasPreview(path)) {
+        openFile = { from, path, anchor ->
+            val isPreview = coreClient.hasPreview(path)
+            uiState = uiState?.let { controller.focusForLink(it, from, isPreview) }
+            if (isPreview) {
                 val page = EditorPage.MarkdownPreview(path, docId = null, name = path.substringAfterLast('/'), anchor = anchor)
                 uiState = uiState?.let { controller.openPage(it, page) }
             } else {

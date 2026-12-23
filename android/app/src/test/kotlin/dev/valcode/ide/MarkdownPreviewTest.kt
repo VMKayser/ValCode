@@ -114,6 +114,8 @@ class MarkdownPreviewTest {
         assertEquals(readme, state.activeTab())
         val page = state.secondaryPane!!.selectedTab()!!.page as EditorPage.MarkdownPreview
         assertEquals(readme, page.sourceIn(state))
+        // Un enlace a otro Markdown sigue en su panel; el código va al del texto.
+        assertEquals(listOf(2, 1), listOf(true, false).map { controller.focusForLink(state, page, it).focusedPaneId })
 
         // Ya estaba aquí mismo: pasa al otro panel en vez de estar dos veces.
         val here = controller.previewMarkdown(stateWith(readme), beside = false)

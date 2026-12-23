@@ -1133,6 +1133,12 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             .withDrawerClosed().copy(overlay = WorkbenchOverlay.None, activeTopMenu = null)
     }
 
+    /** Lleva el foco adonde se abre un enlace de [page]: su panel, o el otro si es un archivo que se edita. */
+    fun focusForLink(state: WorkbenchUiState, page: EditorPage.MarkdownPreview, isPreview: Boolean): WorkbenchUiState {
+        val own = if (state.secondaryPane?.tabs?.any { it.docId == page.tabId } == true) 2 else 1
+        return focusPane(state, if (isPreview || state.secondaryPane == null) own else 3 - own)
+    }
+
     /** Va a la pestaña con el texto de [page]; null si no está abierta. */
     fun showSource(state: WorkbenchUiState, page: EditorPage.MarkdownPreview): WorkbenchUiState? {
         val source = page.sourceIn(state) ?: return null

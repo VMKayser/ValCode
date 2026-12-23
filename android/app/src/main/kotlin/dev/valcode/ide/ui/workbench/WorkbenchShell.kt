@@ -1136,68 +1136,72 @@ private fun EditorPaneColumn(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(layout.tabHeightDp.dp)
-                .background(colors.tabsBg)
-                .horizontalScroll(rememberScrollState()),
+                .background(colors.tabsBg),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            pane.tabs.forEach { tab ->
-                val isSelected = tab.docId == pane.activeDocId
-                val tabPosition = remember(tab.docId) { BringIntoViewRequester() }
-                val hover = remember(tab.docId) { MutableInteractionSource() }
-                val isHovered by hover.collectIsHoveredAsState()
-                LaunchedEffect(tab.docId, isSelected) {
-                    if (isSelected) tabPosition.bringIntoView()
-                }
-                Box(
-                    modifier = Modifier
-                        .bringIntoViewRequester(tabPosition)
-                        .fillMaxHeight()
-                        .background(if (isSelected) colors.tabActiveBg else colors.tabInactiveBg)
-                        .hoverable(hover)
-                        .clickable { onSelectTab(tab.docId) },
-                ) {
-                    if (isSelected) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(if (isFocused) colors.tabActiveBorderTop else colors.tabBorder),
-                        )
+            // Solo se desplazan las pestañas: los botones están siempre a la vista.
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                pane.tabs.forEach { tab ->
+                    val isSelected = tab.docId == pane.activeDocId
+                    val tabPosition = remember(tab.docId) { BringIntoViewRequester() }
+                    val hover = remember(tab.docId) { MutableInteractionSource() }
+                    val isHovered by hover.collectIsHoveredAsState()
+                    LaunchedEffect(tab.docId, isSelected) {
+                        if (isSelected) tabPosition.bringIntoView()
                     }
-                    Row(
+                    Box(
                         modifier = Modifier
+                            .bringIntoViewRequester(tabPosition)
                             .fillMaxHeight()
-                            .padding(start = 10.dp, end = if (touch) 2.dp else 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .background(if (isSelected) colors.tabActiveBg else colors.tabInactiveBg)
+                            .hoverable(hover)
+                            .clickable { onSelectTab(tab.docId) },
                     ) {
-                        when (val tabPage = tab.page) {
-                            EditorPage.Settings -> CodiconGlyph(Codicons.SETTINGS, colors.sideBarFg, size = 16.sp)
-                            is EditorPage.Extension -> CodiconGlyph(Codicons.EXTENSIONS, colors.sideBarFg, size = 16.sp)
-                            is EditorPage.Comparison -> FileIcon(tabPage.name)
-                            is EditorPage.MarkdownPreview -> CodiconGlyph(Codicons.PREVIEW, colors.sideBarFg, size = 16.sp)
-                            null -> FileIcon(tab.title, languageId = tab.languageId)
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .background(if (isFocused) colors.tabActiveBorderTop else colors.tabBorder),
+                            )
                         }
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = tab.title,
-                            color = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
-                            fontSize = 13.sp,
-                        )
-                        Spacer(Modifier.width(if (touch) 2.dp else 6.dp))
-                        TabCloseButton(
-                            title = tab.title,
-                            isDirty = tab.isDirty,
-                            isHovered = isHovered,
-                            isAlwaysVisible = isSelected || touch,
-                            size = if (touch) 32.dp else 20.dp,
-                            onClose = { onCloseTab(tab.docId) },
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(start = 10.dp, end = if (touch) 2.dp else 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            when (val tabPage = tab.page) {
+                                EditorPage.Settings -> CodiconGlyph(Codicons.SETTINGS, colors.sideBarFg, size = 16.sp)
+                                is EditorPage.Extension -> CodiconGlyph(Codicons.EXTENSIONS, colors.sideBarFg, size = 16.sp)
+                                is EditorPage.Comparison -> FileIcon(tabPage.name)
+                                is EditorPage.MarkdownPreview -> CodiconGlyph(Codicons.PREVIEW, colors.sideBarFg, size = 16.sp)
+                                null -> FileIcon(tab.title, languageId = tab.languageId)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = tab.title,
+                                color = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
+                                fontSize = 13.sp,
+                            )
+                            Spacer(Modifier.width(if (touch) 2.dp else 6.dp))
+                            TabCloseButton(
+                                title = tab.title,
+                                isDirty = tab.isDirty,
+                                isHovered = isHovered,
+                                isAlwaysVisible = isSelected || touch,
+                                size = if (touch) 32.dp else 20.dp,
+                                onClose = { onCloseTab(tab.docId) },
+                            )
+                        }
                     }
+                    VerticalDividerLine(colors.tabBorder)
                 }
-                VerticalDividerLine(colors.tabBorder)
             }
-            Spacer(Modifier.weight(1f))
             val actionSize = if (touch) 32.dp else 22.dp
             if (activeTab?.hasPreview == true) {
                 // En un teléfono los paneles van uno sobre otro y no queda sitio para leer.

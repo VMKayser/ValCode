@@ -50,8 +50,8 @@ private val WEB = Regex("^(https?|mailto):", RegexOption.IGNORE_CASE)
 class MarkdownPreviewActions(
     /** Vuelve al texto del que sale la vista previa, en esa línea. */
     val showSource: (page: EditorPage.MarkdownPreview, line: Int) -> Unit,
-    /** Abre otro archivo del proyecto; [anchor] es lo que iba tras `#` en el enlace. */
-    val openFile: (path: String, anchor: String?) -> Unit,
+    /** Abre otro archivo del proyecto desde un enlace de [page]; [anchor] es lo que iba tras `#`. */
+    val openFile: (page: EditorPage.MarkdownPreview, path: String, anchor: String?) -> Unit,
 )
 
 /** [isBeside]: el texto se ve en el otro panel, y la vista previa se mueve con él. */
@@ -115,7 +115,7 @@ internal fun MarkdownPreviewPage(
     val scope = rememberCoroutineScope()
     val browser = LocalUriHandler.current
     val dir = page.path?.substringBeforeLast('/') ?: state.workspaceRoot
-    val links = remember(browser, dir, state.workspaceRoot, blocks) {
+    val links = remember(browser, page, dir, state.workspaceRoot, blocks) {
         object : UriHandler {
             override fun openUri(uri: String) {
                 if (WEB.containsMatchIn(uri)) {
@@ -128,7 +128,7 @@ internal fun MarkdownPreviewPage(
                     scope.launch { list.animateScrollToItem(block) }
                 } else {
                     val (path, anchor) = resolveLink(link, dir, state.workspaceRoot)
-                    actions.openFile(path, anchor)
+                    actions.openFile(page, path, anchor)
                 }
             }
         }

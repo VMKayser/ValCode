@@ -74,10 +74,10 @@ internal fun MarkdownBlock(block: CoreMarkdownBlock, resolveImage: (String) -> S
                 lineHeight = BODY_LINE,
                 textAlign = TextAlign.End,
                 maxLines = 1,
-                modifier = Modifier.width((block.indent * 22).dp).padding(end = 8.dp),
+                modifier = Modifier.alignByBaseline().width((block.indent * 22).dp).padding(end = 8.dp),
             )
         }
-        Box(Modifier.weight(1f), contentAlignment = if (block.isCentered) Alignment.TopCenter else Alignment.TopStart) {
+        Box(Modifier.weight(1f).alignByBaseline(), contentAlignment = if (block.isCentered) Alignment.TopCenter else Alignment.TopStart) {
             when (val content = block.content) {
                 is CoreMarkdownContent.Paragraph -> Spans(content.spans, block.isCentered, resolveImage)
                 is CoreMarkdownContent.Heading -> Column(Modifier.fillMaxWidth()) {
