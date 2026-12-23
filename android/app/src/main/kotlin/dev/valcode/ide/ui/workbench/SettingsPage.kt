@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -106,12 +107,12 @@ internal fun SettingsPage(
             Spacer(Modifier.height(12.dp))
             SearchField(query, shown.size, touch, takeFocus, onFocusTaken, onChange = { query = it })
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                ScopeTab("Usuario", !inWorkspace, touch) { wantsWorkspace = false }
-                if (hasWorkspaceFile) ScopeTab("Área de trabajo", inWorkspace, touch) { wantsWorkspace = true }
+                UnderlinedTab("Usuario", !inWorkspace, touch) { wantsWorkspace = false }
+                if (hasWorkspaceFile) UnderlinedTab("Área de trabajo", inWorkspace, touch) { wantsWorkspace = true }
                 Spacer(Modifier.weight(1f))
                 IconAction(Codicons.GO_TO_FILE, "Abrir configuración (JSON)", if (touch) 40.dp else 24.dp) { onOpenJson(inWorkspace) }
             }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.panelBorder))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.widgetBorder))
             Row(Modifier.fillMaxSize()) {
                 if (showIndex) {
                     val groups = shown.map { it.group }.distinct()
@@ -222,7 +223,7 @@ private fun FieldBox(modifier: Modifier, touch: Boolean, content: @Composable an
 }
 
 @Composable
-private fun ScopeTab(label: String, isSelected: Boolean, touch: Boolean, onSelect: () -> Unit) {
+internal fun UnderlinedTab(label: String, isSelected: Boolean, touch: Boolean, size: TextUnit = 13.sp, onSelect: () -> Unit) {
     val colors = ValCodeTheme.colors
     Column(
         Modifier
@@ -233,7 +234,7 @@ private fun ScopeTab(label: String, isSelected: Boolean, touch: Boolean, onSelec
         Text(
             text = label,
             color = if (isSelected) colors.editorFg else colors.tabInactiveFg,
-            fontSize = 13.sp,
+            fontSize = size,
             maxLines = 1,
             modifier = Modifier.padding(vertical = if (touch) 11.dp else 5.dp),
         )

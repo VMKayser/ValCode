@@ -5,6 +5,7 @@ members = [
     "rust/crates/core-languages",
     "rust/crates/core-lsp",
     "rust/crates/core-dap",
+    "rust/crates/core-markdown",
     "rust/crates/core-plugins",
     "rust/crates/core-protocol",
     "rust/crates/core-pty",
@@ -26,6 +27,7 @@ hmac = "0.12"
 ignore = "0.4"
 libc = "0.2"
 nucleo-matcher = "0.3"
+pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 rmp-serde = "1.3"
 ropey = "1.6"

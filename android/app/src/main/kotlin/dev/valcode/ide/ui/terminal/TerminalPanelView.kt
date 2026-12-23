@@ -299,7 +299,7 @@ private fun TerminalPanelContent(
                             )
                             .border(
                                 1.dp,
-                                if (isSelected) colors.tabActiveBorderTop else colors.panelBorder,
+                                if (isSelected) colors.tabActiveBorderTop else colors.widgetBorder,
                                 RoundedCornerShape(3.dp),
                             )
                             .clickable { onSelectTerminalTab(tab.channelId) }
@@ -323,18 +323,18 @@ private fun TerminalPanelContent(
                         }
                     }
                 }
-                TerminalChipButton("+", colors.tabActiveBorderTop, colors.panelBorder, onNewTerminalTab)
+                TerminalChipButton("+", colors.tabActiveBorderTop, colors.widgetBorder, onNewTerminalTab)
                 if (agentStatus.connected) {
-                    TerminalChipButton("+ sh", colors.sideBarFg, colors.panelBorder, onNewLocalTerminalTab)
+                    TerminalChipButton("+ sh", colors.sideBarFg, colors.widgetBorder, onNewLocalTerminalTab)
                 }
             }
-            TerminalChipButton("Ctrl+C", colors.sideBarFg, colors.panelBorder, onSendInterrupt)
-            TerminalChipButton("Limpiar", colors.sideBarFg, colors.panelBorder, onClearBuffer)
+            TerminalChipButton("Ctrl+C", colors.sideBarFg, colors.widgetBorder, onSendInterrupt)
+            TerminalChipButton("Limpiar", colors.sideBarFg, colors.widgetBorder, onClearBuffer)
             if (agentStatus.connected) {
-                TerminalChipButton("Tools", colors.sideBarFg, colors.panelBorder, onProbeTools)
-                TerminalChipButton("Desconectar", colors.sideBarFg, colors.panelBorder, onDisconnectTermux)
+                TerminalChipButton("Tools", colors.sideBarFg, colors.widgetBorder, onProbeTools)
+                TerminalChipButton("Desconectar", colors.sideBarFg, colors.widgetBorder, onDisconnectTermux)
             } else if (!isConnecting) {
-                TerminalChipButton("Usar Termux", colors.sideBarFg, colors.panelBorder) { onShowTermuxSetup(true) }
+                TerminalChipButton("Usar Termux", colors.sideBarFg, colors.widgetBorder) { onShowTermuxSetup(true) }
             }
         }
 
@@ -506,15 +506,15 @@ private fun TerminalPanelContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            TerminalChipButton("TAB", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x09)) }
-            TerminalChipButton("ESC", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x1B)) }
-            TerminalChipButton("↑", colors.sideBarFg, colors.panelBorder) {
+            TerminalChipButton("TAB", colors.sideBarFg, colors.widgetBorder) { onSendPtyBytes(byteArrayOf(0x09)) }
+            TerminalChipButton("ESC", colors.sideBarFg, colors.widgetBorder) { onSendPtyBytes(byteArrayOf(0x1B)) }
+            TerminalChipButton("↑", colors.sideBarFg, colors.widgetBorder) {
                 onSendPtyBytes(cursorKeySequence('A', snapshot.applicationCursorKeys))
             }
-            TerminalChipButton("↓", colors.sideBarFg, colors.panelBorder) {
+            TerminalChipButton("↓", colors.sideBarFg, colors.widgetBorder) {
                 onSendPtyBytes(cursorKeySequence('B', snapshot.applicationCursorKeys))
             }
-            TerminalChipButton("Ctrl+D", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x04)) }
+            TerminalChipButton("Ctrl+D", colors.sideBarFg, colors.widgetBorder) { onSendPtyBytes(byteArrayOf(0x04)) }
 
             BasicTextField(
                 value = lineInput,
@@ -599,7 +599,7 @@ private fun TouchKeyRow(
 ) {
     val colors = ValCodeTheme.colors
     val fg = colors.sideBarFg
-    val bg = colors.panelBorder
+    val bg = colors.widgetBorder
     fun arrow(final: Char) = onSend(cursorKeySequence(final, snapshot.applicationCursorKeys))
     Row(
         modifier = Modifier
@@ -665,7 +665,7 @@ private fun TermuxSetupWizardCard(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
-            TerminalChipButton("Volver a la terminal", colors.sideBarFg, colors.panelBorder, onBack)
+            TerminalChipButton("Volver a la terminal", colors.sideBarFg, colors.widgetBorder, onBack)
         }
         Text(
             text = "La terminal integrada trae los comandos de Android. Termux añade git, Python, Node, " +
@@ -726,11 +726,11 @@ private fun TermuxSetupWizardCard(
             if (!termuxEnv.hasRunCommandPermission) {
                 TerminalChipButton("Conceder permiso", colors.buttonFg, colors.buttonBg, onRequestPermission)
             }
-            TerminalChipButton("Copiar comando (1 vez)", colors.sideBarFg, colors.panelBorder, onCopySetupCommand)
+            TerminalChipButton("Copiar comando (1 vez)", colors.sideBarFg, colors.widgetBorder, onCopySetupCommand)
             if (termuxEnv.termuxInstalled) {
-                TerminalChipButton("Abrir Termux", colors.sideBarFg, colors.panelBorder, onOpenTermuxApp)
+                TerminalChipButton("Abrir Termux", colors.sideBarFg, colors.widgetBorder, onOpenTermuxApp)
             }
-            TerminalChipButton("Ajustes de batería", colors.sideBarFg, colors.panelBorder, onOpenBatterySettings)
+            TerminalChipButton("Ajustes de batería", colors.sideBarFg, colors.widgetBorder, onOpenBatterySettings)
             TerminalChipButton(
                 if (isConnecting) "Conectando..." else "Conectar valcode-agent",
                 colors.buttonFg,
@@ -745,7 +745,7 @@ private fun TermuxSetupWizardCard(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(4.dp))
                     .background(colors.inputBg)
-                    .border(1.dp, colors.panelBorder, RoundedCornerShape(4.dp))
+                    .border(1.dp, colors.widgetBorder, RoundedCornerShape(4.dp))
                     .padding(8.dp),
             ) {
                 Text(

@@ -60,6 +60,13 @@ object Codicons {
     const val NEW_FOLDER = "\uEA80"
     const val REFRESH = "\uEB37"
     const val COLLAPSE_ALL = "\uEAC5"
+    const val FILTER = "\uEAF1"
+    const val INFO = "\uEA74"
+    const val CLOUD_DOWNLOAD = "\uEAC2"
+    const val STAR_FULL = "\uEB59"
+    const val STAR_HALF = "\uEB5A"
+    const val STAR_EMPTY = "\uEA6A"
+    const val VERIFIED = "\uEBE9"
 }
 
 @Composable

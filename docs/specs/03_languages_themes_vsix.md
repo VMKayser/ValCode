@@ -242,8 +242,15 @@ Un archivo `.vsix` es un paquete Open Packaging Conventions (`.zip`). `core-synt
    - Límite duro de **500 entradas** y **50 MB** totales descomprimidos en streaming.
    - Rechazar cualquier ruta relativa que contenga `..`, rutas absolutas o enlaces simbólicos.
 3. **Allowlist estricta de recursos pasivos:**
-   - **Permitido:** `extension/package.json`, `*.json` (temas, gramáticas, icon themes), `*.tmLanguage`, `*.plist`, `*.svg`, `*.ttf`, `*.woff`, `*.woff2`, `*.png`.
+   - **Permitido:** `extension/package.json`, `README.md`, `CHANGELOG.md`, `*.json` (temas, gramáticas, icon themes), `*.tmLanguage`, `*.plist`, `*.svg`, `*.ttf`, `*.woff`, `*.woff2`, `*.png`.
    - **Descartado e ignorado estrictamente:** `*.js`, `*.mjs`, `*.cjs`, `*.ts`, `*.wasm`, `*.node`, ejecutables ELF/PE/Mach-O o scripts shell. Si el `.vsix` solo contiene código sin contribuciones pasivas (`themes`, `grammars`, `iconThemes`), se informa claramente al usuario que esa extensión requiere Node.js y no aporta recursos pasivos importables.
+
+#### Instalación y ficha
+
+- Cada extensión vive en una carpeta con su `editor.nombre`. Se prepara aparte y se cambia de una vez: si algo falla a medias, la versión anterior sigue entera.
+- Un recurso roto se salta sin invalidar los demás. Los textos `%clave%` salen de `package.nls.es.json` o `package.nls.json`.
+- `core-syntax::manifest` describe lo que aporta una extensión y marca lo que ValCode usa. Con eso la ficha avisa y la tienda no baja un paquete del que nada serviría.
+- `core-markdown` convierte README y registro de cambios en bloques con estilo, con el HTML habitual (`<img>`, `<p align="center">`, `<table>`) y sin ejecutar nada; Kotlin los dibuja con componentes nativos.
 
 ### 6.2 Mapeo de Tokens de Color VS Code → Jetpack Compose (`ValCodeThemeTokens`)
 Todos los paneles del Workbench leen desde una única instancia inmutable `ValCodeThemeTokens` generada en Rust al cargar el tema activo:

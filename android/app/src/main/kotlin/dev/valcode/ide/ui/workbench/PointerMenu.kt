@@ -94,7 +94,7 @@ internal fun PointerMenu(at: Offset, entries: List<TopMenuEntry>, touch: Boolean
                 .width(IntrinsicSize.Max)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
-                .border(1.dp, colors.panelBorder, RoundedCornerShape(6.dp))
+                .border(1.dp, colors.widgetBorder, RoundedCornerShape(6.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 4.dp),
         ) {
@@ -118,7 +118,7 @@ internal fun MenuEntries(
                     .fillMaxWidth()
                     .padding(vertical = 4.dp)
                     .height(1.dp)
-                    .background(colors.panelBorder),
+                    .background(colors.widgetBorder),
             )
             is TopMenuEntry.Action -> Row(
                 modifier = Modifier

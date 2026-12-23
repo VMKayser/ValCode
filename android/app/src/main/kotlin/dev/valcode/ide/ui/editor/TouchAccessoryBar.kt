@@ -74,7 +74,7 @@ fun TouchAccessoryBar(
             .fillMaxWidth()
             .height(46.dp)
             .background(colors.tabsBg)
-            .border(0.5.dp, colors.panelBorder)
+            .border(0.5.dp, colors.widgetBorder)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -87,7 +87,7 @@ fun TouchAccessoryBar(
                     .widthIn(min = 40.dp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(colors.inputBg)
-                    .border(1.dp, colors.panelBorder, RoundedCornerShape(4.dp))
+                    .border(1.dp, colors.widgetBorder, RoundedCornerShape(4.dp))
                     .clickable(role = Role.Button, onClick = action)
                     .padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,

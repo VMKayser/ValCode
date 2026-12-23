@@ -70,6 +70,7 @@
     "input.foreground": "#CCCCCC",
     "input.border": "#3C3C3C",
 
+    "widget.border": "#313131",
     "quickInput.background": "#222222",
     "quickInput.foreground": "#CCCCCC",
 

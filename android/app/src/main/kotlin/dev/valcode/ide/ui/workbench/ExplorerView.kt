@@ -170,7 +170,7 @@ internal fun ExplorerView(state: WorkbenchUiState, touch: Boolean, actions: Expl
     }
 
     Column(Modifier.fillMaxSize()) {
-        ExplorerSectionHeader(
+        SideBarSectionHeader(
             title = root.substringAfterLast('/'),
             isOpen = isOpen,
             touch = touch,
@@ -283,7 +283,7 @@ internal fun ExplorerMoreButton(touch: Boolean, actions: ExplorerActions) {
 }
 
 @Composable
-private fun ExplorerSectionHeader(
+internal fun SideBarSectionHeader(
     title: String,
     isOpen: Boolean,
     touch: Boolean,

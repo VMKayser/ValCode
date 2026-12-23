@@ -26,6 +26,9 @@ import dev.valcode.ide.rust.FindStatusDto
 import dev.valcode.ide.rust.GitFileChangeDto
 import dev.valcode.ide.rust.GitStatusDto
 import dev.valcode.ide.rust.InstalledExtensionDto
+import dev.valcode.ide.rust.MarkdownBlockDto
+import dev.valcode.ide.rust.MarkdownKindDto
+import dev.valcode.ide.rust.MarkdownSpanDto
 import dev.valcode.ide.rust.LanguageSummary
 import dev.valcode.ide.rust.LspCompletionItemDto
 import dev.valcode.ide.rust.LspDiagnosticDto
@@ -312,10 +315,15 @@ data class CoreGitFileChange(
     val statusCode: String,
 )
 
+/** Una extensión instalada. [filesDir] es donde están su `package.json`, su README y su icono. */
 data class CoreInstalledExtension(
     val slug: String,
+    val id: String,
     val name: String,
+    val publisher: String,
     val version: String,
+    val description: String,
+    val filesDir: String,
     val themes: List<String>,
     val grammars: List<String>,
     val iconThemes: List<String> = emptyList(),
@@ -490,11 +498,55 @@ data class CoreTextAroundCursor(
 )
 
 data class CoreVsixImportSummary(
-    val extensionName: String,
-    val importedThemes: List<String>,
-    val importedGrammars: List<String>,
-    val importedIconThemes: List<String> = emptyList(),
+    val extension: CoreInstalledExtension,
     val ignoredScriptsCount: Int,
+)
+
+/** Lo que dice de sí misma una extensión en su `package.json`. */
+data class CoreExtensionDetails(
+    val license: String,
+    val repository: String,
+    val homepage: String,
+    val bugs: String,
+    val categories: List<String>,
+    /** Trae un programa en JavaScript además de lo que declara. */
+    val hasCode: Boolean,
+    val contributions: List<CoreContribution>,
+)
+
+/** Lo que aporta de una clase ([point] es `themes`, `commands`…) y si ValCode lo usa. */
+data class CoreContribution(val point: String, val works: Boolean, val items: List<CoreContributionItem>)
+
+data class CoreContributionItem(val name: String, val description: String, val detail: String)
+
+/** Un bloque de Markdown ya interpretado. */
+data class CoreMarkdownBlock(
+    val content: CoreMarkdownContent,
+    val indent: Int = 0,
+    val marker: String? = null,
+    val isQuoted: Boolean = false,
+    val isCentered: Boolean = false,
+)
+
+sealed interface CoreMarkdownContent {
+    data class Paragraph(val spans: List<CoreMarkdownSpan>) : CoreMarkdownContent
+    data class Heading(val level: Int, val spans: List<CoreMarkdownSpan>) : CoreMarkdownContent
+    data class Code(val language: String, val text: String) : CoreMarkdownContent
+
+    /** Filas de celdas; la primera es la cabecera. */
+    data class Table(val rows: List<List<List<CoreMarkdownSpan>>>) : CoreMarkdownContent
+    data object Rule : CoreMarkdownContent
+}
+
+data class CoreMarkdownSpan(
+    val text: String,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val strike: Boolean = false,
+    val code: Boolean = false,
+    val link: String? = null,
+    val image: String? = null,
+    val imageWidth: Int? = null,
 )
 
 data class CoreAgentStatus(
@@ -707,6 +759,8 @@ data class CoreTheme(
     val gitUntrackedFg: UInt,
     val quickInputBg: UInt,
     val listHighlightFg: UInt,
+    val textLinkFg: UInt,
+    val widgetBorder: UInt,
     val symbolFunctionFg: UInt,
     val symbolClassFg: UInt,
     val symbolTypeFg: UInt,
@@ -727,6 +781,10 @@ interface ValCodeCoreClient {
     fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary
     fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension>
     fun uninstallExtension(storageDir: String, slug: String): List<CoreInstalledExtension>
+
+    /** [strings] son los textos traducidos del `package.json`, el idioma preferido primero. */
+    fun describeExtension(manifest: String, strings: List<String>): CoreExtensionDetails
+    fun parseMarkdown(text: String): List<CoreMarkdownBlock>
     fun listLanguages(): List<CoreLanguage>
     fun detectLanguage(filename: String, firstLine: String? = null): String
     fun probeBuffer(sampleText: String): CoreBufferProbe
@@ -942,6 +1000,24 @@ class NativeValCodeCoreClient(
 
     override fun uninstallExtension(storageDir: String, slug: String): List<CoreInstalledExtension> =
         engine.uninstallExtension(storageDir, slug).map { it.toCore() }
+
+    override fun describeExtension(manifest: String, strings: List<String>): CoreExtensionDetails =
+        engine.describeExtension(manifest, strings).run {
+            CoreExtensionDetails(
+                license = license,
+                repository = repository,
+                homepage = homepage,
+                bugs = bugs,
+                categories = categories,
+                hasCode = hasCode,
+                contributions = contributions.map { group ->
+                    val items = group.items.map { CoreContributionItem(it.name, it.description, it.detail) }
+                    CoreContribution(group.point, group.works, items)
+                },
+            )
+        }
+
+    override fun parseMarkdown(text: String): List<CoreMarkdownBlock> = engine.parseMarkdown(text).map { it.toCore() }
 
     override fun listLanguages(): List<CoreLanguage> = engine.listLanguages().map { it.toCore() }
     override fun detectLanguage(filename: String, firstLine: String?): String =
@@ -1657,22 +1733,38 @@ private fun TextAroundCursor.toCore(): CoreTextAroundCursor = CoreTextAroundCurs
     after = after,
 )
 
-private fun VsixImportSummary.toCore(): CoreVsixImportSummary = CoreVsixImportSummary(
-    extensionName = extensionName,
-    importedThemes = importedThemes,
-    importedGrammars = importedGrammars,
-    importedIconThemes = importedIconThemes,
-    ignoredScriptsCount = ignoredScriptsCount.toInt(),
-)
+private fun VsixImportSummary.toCore(): CoreVsixImportSummary =
+    CoreVsixImportSummary(extension.toCore(), ignoredScriptsCount.toInt())
 
 private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstalledExtension(
     slug = slug,
+    id = id,
     name = name,
+    publisher = publisher,
     version = version,
+    description = description,
+    filesDir = filesDir,
     themes = themes,
     grammars = grammars,
     iconThemes = iconThemes,
 )
+
+private fun MarkdownBlockDto.toCore(): CoreMarkdownBlock = CoreMarkdownBlock(
+    content = when (val kind = kind) {
+        is MarkdownKindDto.Paragraph -> CoreMarkdownContent.Paragraph(kind.spans.map { it.toCore() })
+        is MarkdownKindDto.Heading -> CoreMarkdownContent.Heading(kind.level.toInt(), kind.spans.map { it.toCore() })
+        is MarkdownKindDto.Code -> CoreMarkdownContent.Code(kind.language, kind.text)
+        is MarkdownKindDto.Table -> CoreMarkdownContent.Table(kind.rows.map { row -> row.map { cell -> cell.map { it.toCore() } } })
+        MarkdownKindDto.Rule -> CoreMarkdownContent.Rule
+    },
+    indent = indent.toInt(),
+    marker = marker,
+    isQuoted = quoted,
+    isCentered = centered,
+)
+
+private fun MarkdownSpanDto.toCore(): CoreMarkdownSpan =
+    CoreMarkdownSpan(text, bold, italic, strike, code, link, image, imageWidth?.toInt())
 
 private fun DapBreakpointDto.toCore(): CoreDapBreakpoint = CoreDapBreakpoint(
     path = path,
@@ -1834,6 +1926,8 @@ private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     gitUntrackedFg = gitUntrackedFg,
     quickInputBg = quickInputBg,
     listHighlightFg = listHighlightFg,
+    textLinkFg = textLinkFg,
+    widgetBorder = widgetBorder,
     symbolFunctionFg = symbolFunctionFg,
     symbolClassFg = symbolClassFg,
     symbolTypeFg = symbolTypeFg,

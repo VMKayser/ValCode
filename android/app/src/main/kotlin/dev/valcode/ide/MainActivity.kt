@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
+import android.net.http.HttpResponseCache
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -31,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.IntentCompat
+import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreAgentReconnect
 import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreDapAction
@@ -41,7 +43,7 @@ import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.NativeValCodeCoreClient
 import dev.valcode.ide.bridge.reason
-import dev.valcode.ide.marketplace.MarketplaceExtension
+import dev.valcode.ide.marketplace.ExtensionPages
 import dev.valcode.ide.marketplace.OpenVsxClient
 import dev.valcode.ide.session.PendingTermuxSession
 import dev.valcode.ide.session.SessionManager
@@ -63,7 +65,12 @@ import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
 import dev.valcode.ide.ui.workbench.ExplorerActions
-import dev.valcode.ide.ui.workbench.ExtensionsSubTab
+import dev.valcode.ide.ui.workbench.EditorPage
+import dev.valcode.ide.ui.workbench.ExtensionActions
+import dev.valcode.ide.ui.workbench.ExtensionItem
+import dev.valcode.ide.ui.workbench.ExtensionPageState
+import dev.valcode.ide.ui.workbench.ExtensionQuery
+import dev.valcode.ide.ui.workbench.ExtensionsState
 import dev.valcode.ide.ui.workbench.FocusTarget
 import dev.valcode.ide.ui.workbench.OpenTab
 import dev.valcode.ide.ui.workbench.TerminalTabState
@@ -71,9 +78,12 @@ import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import dev.valcode.ide.ui.workbench.WorkbenchShell
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
+import dev.valcode.ide.ui.workbench.isUseful
+import dev.valcode.ide.ui.workbench.supportNote
 import dev.valcode.ide.workspace.SampleWorkspaceSeeder
 import dev.valcode.ide.workspace.documentRealPath
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -81,8 +91,14 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -121,6 +137,7 @@ class MainActivity : ComponentActivity() {
 
     private val termuxRpcExecutor = Executors.newSingleThreadExecutor()
     private val marketplaceExecutor = Executors.newSingleThreadExecutor()
+    private var extensionSearch: Job? = null
     private val ptyPollerExecutor = Executors.newSingleThreadScheduledExecutor()
 
     /** Entrada del usuario a la terminal: nunca espera detrás de RPC lentas (árbol, git, LSP). */
@@ -211,27 +228,10 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri == null) return@registerForActivityResult
-        val current = uiState ?: return@registerForActivityResult
-        val tempVsix = File(cacheDir, "import_temp.vsix")
-        runCatching {
-            contentResolver.openInputStream(uri)?.use { input ->
-                tempVsix.outputStream().use { out -> input.copyTo(out) }
-            }
-            extensionStorageDir.mkdirs()
-            val imported = controller.importVsix(current, tempVsix.absolutePath, extensionStorageDir.absolutePath)
-            val installed = runCatching {
-                coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
-            }.getOrNull()
-            uiState = if (installed != null) {
-                controller.updateInstalledExtensions(imported, installed)
-            } else {
-                imported
-            }
-            activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-        }.onFailure { err ->
-            uiState = controller.setStatusMessage(current, "Error leyendo .vsix: ${err.reason}")
+        installVsix(id = null, name = resolveDocumentDisplayName(uri, fallback = "extension.vsix")) { dest ->
+            val input = contentResolver.openInputStream(uri) ?: throw IOException("no se pudo abrir el archivo")
+            input.use { from -> dest.outputStream().use { from.copyTo(it) } }
         }
-        tempVsix.delete()
     }
 
     private val wasmPickerLauncher = registerForActivityResult(
@@ -267,6 +267,8 @@ class MainActivity : ComponentActivity() {
         coreClient = NativeValCodeCoreClient()
         controller = WorkbenchController(coreClient)
 
+        // Iconos y capturas de extensiones: no se vuelven a bajar mientras el servidor diga que valen.
+        runCatching { HttpResponseCache.install(File(cacheDir, "http"), 24L * 1024 * 1024) }
         extensionStorageDir.mkdirs()
         wasmPluginsDir.mkdirs()
         val restoredExtensions = runCatching {
@@ -387,15 +389,7 @@ class MainActivity : ComponentActivity() {
                     onSelectTheme = { name -> uiState = controller.setThemeByName(state, name) },
                     onPreviewTheme = { name -> uiState = uiState?.let { controller.previewTheme(it, name) } },
                     onSelectActivity = { sec ->
-                        val next = controller.selectActivity(state, sec)
-                        uiState = next
-                        if (sec == ActivitySection.LANGUAGES &&
-                            next.isSidebarVisible &&
-                            next.marketplaceResults.isEmpty() &&
-                            !next.isLoadingMarketplace
-                        ) {
-                            runMarketplaceSearchAsync(next.marketplaceQuery, next.marketplaceCategory)
-                        }
+                        uiState = controller.selectActivity(state, sec)
                     },
                     onToggleSidebar = { uiState = controller.toggleSidebar(state) },
                     onResizeSidebar = { deltaDp -> uiState = controller.resizeSidebar(state, deltaDp) },
@@ -413,6 +407,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     explorer = explorerActions,
+                    extensions = extensionActions,
                     onSelectTab = { paneId, docId ->
                         uiState = controller.selectTab(state, paneId, docId)
                         refreshGitMarkersAsync()
@@ -556,31 +551,6 @@ class MainActivity : ComponentActivity() {
                     onSelectLanguage = { langId -> selectDocumentLanguageAsync(langId) },
                     onInstallLanguageTool = { cmd -> installLanguageToolInTerminal(cmd) },
                     onInsertCompletion = { txt -> insertCompletionText(txt) },
-                    onSelectExtensionsSubTab = { subTab ->
-                        val cur = uiState ?: return@WorkbenchShell
-                        val next = controller.selectExtensionsSubTab(cur, subTab)
-                        uiState = next
-                        if (subTab == ExtensionsSubTab.MARKETPLACE &&
-                            next.marketplaceResults.isEmpty() &&
-                            !next.isLoadingMarketplace
-                        ) {
-                            runMarketplaceSearchAsync(next.marketplaceQuery, next.marketplaceCategory)
-                        }
-                    },
-                    onMarketplaceQueryChange = { q ->
-                        uiState?.let { cur ->
-                            uiState = controller.updateMarketplaceState(cur, query = q)
-                        }
-                    },
-                    onRunMarketplaceSearch = { q, cat ->
-                        runMarketplaceSearchAsync(q, cat)
-                    },
-                    onInstallMarketplaceExtension = { ext ->
-                        installMarketplaceExtensionAsync(ext)
-                    },
-                    onUninstallExtension = { slug ->
-                        uninstallExtensionAsync(slug)
-                    },
                     onToggleBreakpoint = { path, line0 -> toggleBreakpointAsync(path, line0) },
                     onStartDebug = { startDebugSessionAsync() },
                     onDapAction = { action -> runDapActionAsync(action) },
@@ -611,10 +581,6 @@ class MainActivity : ComponentActivity() {
                             uiState = controller.setIconThemeByName(st, name)
                         }
                     },
-                    onInstallWasmPlugin = {
-                        wasmPickerLauncher.launch(arrayOf("application/wasm", "text/plain", "application/octet-stream", "*/*"))
-                    },
-                    onUninstallWasmPlugin = { pid -> uninstallWasmPluginAsync(pid) },
                     onRunWasmPlugin = { pid, cmdId -> runWasmPluginAsync(pid, cmdId) },
                     onCycleInputMode = {
                         uiState?.let { st ->
@@ -1290,6 +1256,27 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private val extensionActions = ExtensionActions(
+        search = ::searchExtensions,
+        loadPopular = ::loadPopularExtensions,
+        open = { id ->
+            uiState = uiState?.let { controller.openPage(it, EditorPage.Extension(id, it.extensions.item(id).name)) }
+        },
+        reload = ::loadExtensionPage,
+        install = ::installExtension,
+        uninstall = ::uninstallExtension,
+        importVsix = { vsixPickerLauncher.launch(arrayOf("*/*")) },
+        pickTheme = { extension -> uiState = uiState?.let { controller.pickTheme(it, extension.themes) } },
+        pickIconTheme = { extension -> uiState = uiState?.let { controller.pickIconTheme(it, extension.iconThemes) } },
+        installWasm = {
+            wasmPickerLauncher.launch(arrayOf("application/wasm", "text/plain", "application/octet-stream", "*/*"))
+        },
+        uninstallWasm = ::uninstallWasmPluginAsync,
+        runWasm = ::runWasmPluginAsync,
+        probeTools = ::probeTermuxToolsAsync,
+        installTool = ::installLanguageToolInTerminal,
+    )
 
     private val explorerActions = ExplorerActions(
         openFile = { path, focusEditor ->
@@ -2537,132 +2524,126 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun runMarketplaceSearchAsync(query: String, category: String?) {
-        val current = uiState ?: return
-        uiState = controller.updateMarketplaceState(
-            state = current,
-            query = query,
-            category = category,
-            loading = true,
-        )
-        marketplaceExecutor.execute {
-            val res = runCatching {
-                OpenVsxClient.search(query = query, category = category, size = 25)
-            }
-            runOnUiThread {
-                val cur = uiState ?: return@runOnUiThread
-                res.onSuccess { items ->
-                    uiState = controller.updateMarketplaceState(
-                        state = cur,
-                        loading = false,
-                        results = items,
-                    ).copy(statusMessage = "${items.size} extensiones en Open VSX")
-                }.onFailure { err ->
-                    uiState = controller.updateMarketplaceState(
-                        state = cur,
-                        loading = false,
-                    ).copy(statusMessage = "Error buscando en Open VSX: ${err.reason}")
-                }
+    private fun updateExtensions(change: (ExtensionsState) -> ExtensionsState) {
+        uiState = uiState?.let { controller.updateExtensions(it, change) }
+    }
+
+    private fun searchExtensions(text: String) {
+        val query = ExtensionQuery.parse(text)
+        val asksStore = text.isNotBlank() && !query.onlyInstalled
+        extensionSearch?.cancel()
+        uiState = uiState?.copy(isSidebarVisible = true, activeActivity = ActivitySection.LANGUAGES)
+        updateExtensions { it.copy(query = text, results = if (asksStore) it.results else emptyList(), isLoading = asksStore, error = null) }
+        if (!asksStore) return
+        extensionSearch = lifecycleScope.launch {
+            // Espera a que se deje de escribir.
+            delay(400)
+            val found = withContext(Dispatchers.IO) { runCatching { OpenVsxClient.search(query.words, query.category, size = 50) } }
+            updateExtensions { it.copy(results = found.getOrDefault(emptyList()), isLoading = false, error = storeError(found)) }
+        }
+    }
+
+    private fun loadPopularExtensions() {
+        if (uiState?.extensions?.let { it.query.isNotBlank() || it.isLoading } != false) return
+        updateExtensions { it.copy(isLoading = true, error = null) }
+        extensionSearch = lifecycleScope.launch {
+            val useful = async(Dispatchers.IO) { runCatching { OpenVsxClient.search("", "themes", size = 12) } }
+            val found = withContext(Dispatchers.IO) { runCatching { OpenVsxClient.search("", size = 30) } }
+            val recommended = useful.await()
+            updateExtensions {
+                it.copy(
+                    recommended = recommended.getOrDefault(it.recommended),
+                    popular = found.getOrDefault(it.popular),
+                    isLoading = false,
+                    error = storeError(found),
+                )
             }
         }
     }
 
-    private fun installMarketplaceExtensionAsync(ext: MarketplaceExtension) {
+    private fun storeError(result: Result<*>): String? =
+        result.exceptionOrNull()?.let { "No se pudo consultar Open VSX: ${it.reason}" }
+
+    private fun loadExtensionPage(id: String) {
+        fun show(page: ExtensionPageState) = updateExtensions { it.copy(pages = it.pages + (id to page)) }
+        val installed = uiState?.extensions?.installedById(id)
+        show(ExtensionPageState.Loading)
+        lifecycleScope.launch {
+            val content = runCatching { ExtensionPages.load(id, installed, coreClient) }
+            show(content.fold({ ExtensionPageState.Ready(it) }, { ExtensionPageState.Failed(it.reason) }))
+        }
+    }
+
+    private fun installExtension(item: ExtensionItem) {
+        val store = item.store ?: return
+        installVsix(store.id, store.displayName) { dest ->
+            // Antes de bajar decenas de megas se mira si algo de ella sirve aquí.
+            val details = ExtensionPages.loadDetails(store, installed = null, coreClient)
+            if (!details.isUseful()) throw NotUsefulException(supportNote(details).orEmpty())
+            OpenVsxClient.downloadVsix(store.downloadUrl, dest)
+        }
+    }
+
+    /** Instala el paquete que [fetch] deja en el archivo que recibe. */
+    private fun installVsix(id: String?, name: String, fetch: (File) -> Unit) {
         val current = uiState ?: return
-        if (current.installingExtensionId != null) return
+        if (current.extensions.busyId != null) {
+            uiState = controller.setStatusMessage(current, "Espera a que termine la extensión anterior")
+            return
+        }
         uiState = controller.setStatusMessage(
-            controller.setInstallingExtension(current, ext.id),
-            "Descargando ${ext.displayName} v${ext.version}...",
+            controller.updateExtensions(current) { it.copy(busyId = id.orEmpty()) },
+            "Instalando $name...",
         )
-        marketplaceExecutor.execute {
-            extensionStorageDir.mkdirs()
-            val safeSlug = "${ext.namespace}.${ext.name}".replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val tempVsix = File(cacheDir, "vsix_${safeSlug}_${System.currentTimeMillis()}.vsix")
-            val result = try {
-                OpenVsxClient.downloadVsix(ext.downloadUrl, tempVsix)
-                val summary = coreClient.importVsixFile(tempVsix.absolutePath, extensionStorageDir.absolutePath)
-                val installed = coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
-                val themes = coreClient.listThemes()
-                Result.success(Triple(summary, installed, themes))
-            } catch (err: Throwable) {
-                Result.failure(err)
-            } finally {
-                tempVsix.delete()
-            }
-
-            runOnUiThread {
-                val cur = uiState ?: return@runOnUiThread
-                val cleared = controller.setInstallingExtension(cur, null)
-                result.onSuccess { (summary, installed, themes) ->
-                    var next = controller.updateInstalledExtensions(cleared, installed)
-                        .copy(themesList = themes)
-                    summary.importedThemes.firstOrNull()?.let { themeName ->
-                        runCatching { controller.setThemeByName(next, themeName) }.getOrNull()?.let { applied ->
-                            next = applied
-                        }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val vsix = File.createTempFile("extension", ".vsix", cacheDir)
+                try {
+                    runCatching {
+                        fetch(vsix)
+                        val summary = coreClient.importVsixFile(vsix.absolutePath, extensionStorageDir.absolutePath)
+                        summary to coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
                     }
-                    summary.importedIconThemes.firstOrNull()?.let { iconThemeName ->
-                        SvgIconCache.clear()
-                        next = controller.setIconThemeByName(next, iconThemeName)
-                    }
-                    val statusMsg = if (
-                        summary.importedThemes.isEmpty() &&
-                        summary.importedGrammars.isEmpty() &&
-                        summary.importedIconThemes.isEmpty() &&
-                        summary.ignoredScriptsCount > 0
-                    ) {
-                        "Instalada '${summary.extensionName}' (${summary.ignoredScriptsCount} scripts JS omitidos — usa Plugins WASM o LSP Termux)"
-                    } else {
-                        val parts = buildList {
-                            if (summary.importedThemes.isNotEmpty()) add("${summary.importedThemes.size} temas")
-                            if (summary.importedGrammars.isNotEmpty()) add("${summary.importedGrammars.size} gramáticas")
-                            if (summary.importedIconThemes.isNotEmpty()) add("${summary.importedIconThemes.size} iconos SVG")
-                        }.joinToString(", ").ifEmpty { "0 recursos" }
-                        val baseMsg = "Instalada '${summary.extensionName}': $parts"
-                        if (summary.ignoredScriptsCount > 0) {
-                            "$baseMsg (${summary.ignoredScriptsCount} scripts JS omitidos)"
-                        } else {
-                            baseMsg
-                        }
-                    }
-                    uiState = controller.setStatusMessage(next, statusMsg)
-                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-                }.onFailure { err ->
-                    uiState = controller.setStatusMessage(
-                        cleared,
-                        "Error instalando ${ext.displayName}: ${err.reason}",
-                    )
+                } finally {
+                    vsix.delete()
                 }
+            }
+            val before = uiState ?: return@launch
+            result.onSuccess { (summary, installed) ->
+                SvgIconCache.clear()
+                uiState = controller.extensionInstalled(before, summary, installed)
+                activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+            }.onFailure { error ->
+                updateExtensions { it.copy(busyId = null) }
+                uiState = uiState?.let { controller.setStatusMessage(it, "No se instaló $name: ${error.reason}") }
+                // La ficha explica por qué no sirve.
+                if (error is NotUsefulException && id != null) extensionActions.open(id)
             }
         }
     }
 
-    private fun uninstallExtensionAsync(slug: String) {
-        marketplaceExecutor.execute {
-            val res = runCatching {
-                val remaining = coreClient.uninstallExtension(extensionStorageDir.absolutePath, slug)
-                val themes = coreClient.listThemes()
-                remaining to themes
+    private class NotUsefulException(message: String) : IOException(message)
+
+    private fun uninstallExtension(extension: CoreInstalledExtension) {
+        if (uiState?.extensions?.busyId != null) return
+        updateExtensions { it.copy(busyId = extension.id) }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { coreClient.uninstallExtension(extensionStorageDir.absolutePath, extension.slug) }
             }
-            runOnUiThread {
-                val cur = uiState ?: return@runOnUiThread
-                res.onSuccess { (remaining, themes) ->
-                    var next = controller.updateInstalledExtensions(cur, remaining)
-                        .copy(themesList = themes)
-                    if (!themes.contains(next.settings.colorTheme)) {
-                        runCatching { controller.setThemeByName(next, "Dark Modern") }.getOrNull()?.let { fallback ->
-                            next = fallback
-                        }
-                    }
-                    if (!next.iconThemesList.contains(next.settings.iconTheme)) {
-                        next = controller.setIconThemeByName(next, "vs-seti")
-                    }
-                    SvgIconCache.clear()
-                    uiState = controller.setStatusMessage(next, "Extensión desinstalada: $slug")
-                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-                }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, "Error desinstalando: ${err.reason}")
+            updateExtensions { it.copy(busyId = null) }
+            val before = uiState ?: return@launch
+            result.onSuccess { remaining ->
+                var next = controller.updateInstalledExtensions(before, remaining)
+                if (next.settings.colorTheme !in next.themesList) {
+                    next = runCatching { controller.setThemeByName(next, "Dark Modern") }.getOrDefault(next)
                 }
+                if (next.settings.iconTheme !in next.iconThemesList) next = controller.setIconThemeByName(next, "vs-seti")
+                SvgIconCache.clear()
+                uiState = controller.setStatusMessage(next, "${extension.name} desinstalada")
+                activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+            }.onFailure { error ->
+                uiState = controller.setStatusMessage(before, "No se pudo desinstalar ${extension.name}: ${error.reason}")
             }
         }
     }

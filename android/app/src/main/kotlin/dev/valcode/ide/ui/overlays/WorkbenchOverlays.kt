@@ -82,7 +82,6 @@ fun WorkbenchOverlayHost(
     cursorCol: Int,
     colorTheme: String,
     iconTheme: String,
-    iconThemes: List<String>,
     onPreviewTheme: (String?) -> Unit,
     onSelectTheme: (String) -> Unit,
     onSelectIconTheme: (String) -> Unit,
@@ -229,7 +228,7 @@ fun WorkbenchOverlayHost(
                                 )
                             }
                         }
-                        is WorkbenchOverlay.IconThemePicker -> iconThemes.mapNotNull { id ->
+                        is WorkbenchOverlay.IconThemePicker -> overlay.themes.mapNotNull { id ->
                             val name = iconThemeLabel(id)
                             QuickPickItem(
                                 key = id,
@@ -578,7 +577,7 @@ private fun EditorContextMenuPopup(
                 .width(240.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
-                .border(1.dp, colors.panelBorder, RoundedCornerShape(6.dp))
+                .border(1.dp, colors.widgetBorder, RoundedCornerShape(6.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 4.dp),
         ) {
@@ -737,7 +736,7 @@ private fun KeyboardShortcutsModal(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(3.dp))
                                 .background(colors.inputBg)
-                                .border(1.dp, colors.panelBorder, RoundedCornerShape(3.dp))
+                                .border(1.dp, colors.widgetBorder, RoundedCornerShape(3.dp))
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
                             Text(

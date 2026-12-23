@@ -16,7 +16,9 @@ import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreGitStatus
+import dev.valcode.ide.bridge.CoreExtensionDetails
 import dev.valcode.ide.bridge.CoreInstalledExtension
+import dev.valcode.ide.bridge.CoreMarkdownBlock
 import dev.valcode.ide.bridge.CoreLanguage
 import dev.valcode.ide.bridge.CoreLspCompletionItem
 import dev.valcode.ide.bridge.CoreLspDiagnostic
@@ -50,7 +52,7 @@ import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
 import dev.valcode.ide.ui.workbench.EditorPage
-import dev.valcode.ide.ui.workbench.ExtensionsSubTab
+import dev.valcode.ide.ui.workbench.ExtensionQuery
 import dev.valcode.ide.ui.workbench.FocusTarget
 import dev.valcode.ide.ui.workbench.TopMenuCategory
 import dev.valcode.ide.ui.workbench.WorkbenchController
@@ -62,6 +64,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private fun installedExtension(id: String, name: String, themes: List<String> = emptyList()) =
+    CoreInstalledExtension(id.lowercase(), id, name, id.substringBefore('.'), "1.0.0", "", "/ext/$id", themes, emptyList())
 
 class WorkbenchStateTest {
 
@@ -107,7 +112,7 @@ class WorkbenchStateTest {
                 inputBg = chrome, inputFg = fg, inputBorder = border, focusBorder = accent,
                 errorFg = 0xFFF85149u, warningFg = 0xFFCCA700u,
                 gitAddedFg = 0xFF81B88Bu, gitModifiedFg = 0xFFE2C08Du, gitDeletedFg = 0xFFC74E39u, gitUntrackedFg = 0xFF73C991u,
-                quickInputBg = chrome, listHighlightFg = accent,
+                quickInputBg = chrome, listHighlightFg = accent, textLinkFg = accent, widgetBorder = border,
                 symbolFunctionFg = accent, symbolClassFg = accent, symbolTypeFg = accent,
                 buttonBg = accent, buttonFg = 0xFFFFFFFFu,
             )
@@ -122,7 +127,7 @@ class WorkbenchStateTest {
 
         override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary {
             themes.add("Cat Demo")
-            return CoreVsixImportSummary("Cat Demo", listOf("Cat Demo"), emptyList(), emptyList(), 1)
+            return CoreVsixImportSummary(installedExtension("acme.cat", "Cat Demo", listOf("Cat Demo")), 1)
         }
 
         private val installedExts = mutableListOf<CoreInstalledExtension>()
@@ -134,6 +139,11 @@ class WorkbenchStateTest {
             installedExts.removeAll { it.slug == slug }
             return installedExts.toList()
         }
+
+        override fun describeExtension(manifest: String, strings: List<String>) =
+            CoreExtensionDetails("", "", "", "", emptyList(), false, emptyList())
+
+        override fun parseMarkdown(text: String): List<CoreMarkdownBlock> = emptyList()
 
         override fun listLanguages() = listOf(
             CoreLanguage("rust", "Rust", "tree-sitter", "rs", "rust-analyzer"),
@@ -437,13 +447,8 @@ class WorkbenchStateTest {
         val closed = controller.setOverlay(typing, WorkbenchOverlay.None)
         assertEquals("cerrado antes de tiempo, no se reabre", closed, controller.quickOpenLoaded(closed))
 
-        // VSIX import registers and applies theme
-        val vsixState = controller.importVsix(withFind, "/tmp/demo.vsix", "/tmp/imported")
-        assertEquals("Cat Demo", vsixState.theme.name)
-        assertTrue(vsixState.themesList.contains("Cat Demo"))
-
         // Sidebar / panel toggles
-        val collapsed = controller.selectActivity(vsixState, ActivitySection.EXPLORER)
+        val collapsed = controller.selectActivity(withFind, ActivitySection.EXPLORER)
         assertFalse(collapsed.isSidebarVisible)
         val panel = controller.selectPanelTab(collapsed, BottomPanelTab.TERMINAL)
         assertTrue(panel.isPanelVisible)
@@ -580,35 +585,53 @@ class WorkbenchStateTest {
         val remoteWs = controller.openTermuxWorkspace(removed)
         val remoteCreated = controller.createWorkspaceEntry(remoteWs, remoteWs.workspaceRoot, "new.py", false)(remoteWs)
         assertEquals("new.py", remoteCreated.activeTab()?.title)
+    }
 
-        val tabUpdated = controller.selectExtensionsSubTab(remoteCreated, ExtensionsSubTab.INSTALLED)
-        assertEquals(ExtensionsSubTab.INSTALLED, tabUpdated.extensionsSubTab)
-        val storeUpdated = controller.updateMarketplaceState(
-            tabUpdated,
-            query = "dracula",
-            category = "Themes",
-            loading = false,
-            results = listOf(
-                MarketplaceExtension(
-                    id = "dracula-theme.theme-dracula",
-                    namespace = "dracula-theme",
-                    name = "theme-dracula",
-                    displayName = "Dracula Official",
-                    description = "Theme",
-                    version = "2.25.1",
-                    downloadCount = 8000000L,
-                    averageRating = 4.9,
-                    verified = true,
-                    downloadUrl = "https://open-vsx.org/api/a/b/c.vsix",
-                ),
-            ),
+    private fun storeExtension(id: String, name: String) = MarketplaceExtension(
+        id = id, namespace = id.substringBefore('.'), name = id.substringAfter('.'), displayName = name, description = "De la tienda",
+        version = "2.0.0", downloadCount = 8, averageRating = 4.9, verified = true, downloadUrl = "https://open-vsx.org/x.vsix",
+    )
+
+    @Test
+    fun `una extension se ve igual desde la tienda y desde las instaladas`() {
+        val controller = WorkbenchController(FakeCoreClient())
+        val cat = installedExtension("Acme.cat", "Cat Demo", listOf("Cat Demo"))
+        val found = controller.updateExtensions(controller.initialState("/ws", null)) {
+            it.copy(results = listOf(storeExtension("acme.cat", "Cat"), storeExtension("acme.dog", "Dog")))
+        }
+        val installed = controller.extensionInstalled(found, CoreVsixImportSummary(cat, 0), listOf(cat))
+        assertEquals(listOf("Cat Demo"), (installed.overlay as WorkbenchOverlay.ThemePicker).themes.map { it.name })
+
+        val (known, unknown) = installed.extensions.storeItems(installed.extensions.results)
+        assertEquals("Cat Demo" to "1.0.0", known.name to known.version)
+        assertEquals("De la tienda", known.description)
+        assertNull(unknown.installed)
+        assertEquals(listOf("Acme.cat"), installed.extensions.installedItems("demo acme").map { it.id })
+        assertEquals(emptyList<String>(), installed.extensions.installedItems("perro").map { it.id })
+    }
+
+    @Test
+    fun `la pagina de una extension se abre una sola vez`() {
+        val controller = WorkbenchController(FakeCoreClient())
+        val start = controller.initialState("/ws", null)
+        val page = EditorPage.Extension("acme.cat", "Cat")
+        val twice = controller.openPage(controller.openPage(start, page), page.copy(id = "Acme.Cat"))
+        assertEquals(1, twice.primaryPane.tabs.count { it.page is EditorPage.Extension })
+        assertEquals("Extensión: Cat", twice.primaryPane.selectedTab()?.title)
+        val other = controller.openPage(twice, EditorPage.Extension("acme.dog", "Dog"))
+        assertEquals(2, other.primaryPane.tabs.count { it.page is EditorPage.Extension })
+    }
+
+    @Test
+    fun `el buscador de extensiones entiende los filtros`() {
+        assertEquals(ExtensionQuery("dark theme", onlyInstalled = false, category = null), ExtensionQuery.parse("dark  theme"))
+        assertEquals(ExtensionQuery("cat", onlyInstalled = true, category = null), ExtensionQuery.parse("@installed cat"))
+        assertEquals(ExtensionQuery("go", onlyInstalled = false, category = "themes"), ExtensionQuery.parse("@category:themes go"))
+        assertEquals(
+            ExtensionQuery("", onlyInstalled = false, category = "programming languages"),
+            ExtensionQuery.parse("@category:\"programming languages\" "),
         )
-        assertEquals(1, storeUpdated.marketplaceResults.size)
-        val withInstalled = controller.updateInstalledExtensions(
-            storeUpdated,
-            listOf(CoreInstalledExtension("dracula_official", "Dracula Official", "2.25.1", listOf("Dracula"), emptyList())),
-        )
-        assertEquals(1, withInstalled.installedExtensions.size)
+        assertNull(ExtensionQuery.parse("@category:").category)
     }
 
     @Test

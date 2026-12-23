@@ -871,8 +871,8 @@ class EditorSurfaceView(
             }
         }
 
-        // Layer 6: Cursors
-        if (cursorVisible) {
+        // Layer 6: Cursors. Sin el foco no hay, como en VS Code: se vería dónde no se escribe.
+        if (cursorVisible && isFocused) {
             fillPaint.color = theme.editorCursorFg.toArgb()
             for (i in frame.cursors.indices) {
                 val cur = frame.cursors[i]

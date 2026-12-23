@@ -21,8 +21,8 @@ use core_protocol::{
     ProcessSpawnSpec, ProtocolError, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
 use core_syntax::{
-    import_vsix_file, scan_installed_extensions, uninstall_extension_dir, ByteStyleSpan,
-    DocumentSymbol, EditorSettings, FileIcon, IconThemeRegistry, TextMateDocCache, TextMateEngine,
+    describe_extension, import_vsix_file, scan_installed_extensions, uninstall_extension_dir, ByteStyleSpan,
+    DocumentSymbol, EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors, STYLE_BOLD,
 };
 use core_syntax::settings::{SettingKind, SETTINGS};
@@ -49,9 +49,11 @@ const QUICK_OPEN_MAX_FILES: u32 = 20_000;
 /// Distingue los temporales de guardados simultáneos dentro del mismo proceso.
 static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+mod extension_page;
 mod git;
 mod settings_files;
 mod terminals;
+use extension_page::{ExtensionDetailsDto, MarkdownBlockDto};
 use git::{parse_git_status_porcelain_v2, parse_unified_diff_markers};
 use settings_files::SettingsFiles;
 use terminals::{LocalShellSpec, TerminalHub, TerminalSession};
@@ -156,6 +158,8 @@ pub struct ThemeTokens {
     pub git_untracked_fg: u32,
     pub quick_input_bg: u32,
     pub list_highlight_fg: u32,
+    pub text_link_fg: u32,
+    pub widget_border: u32,
     pub symbol_function_fg: u32,
     pub symbol_class_fg: u32,
     pub symbol_type_fg: u32,
@@ -229,6 +233,8 @@ impl From<&WorkbenchThemeColors> for ThemeTokens {
             git_untracked_fg: c.git_untracked_fg,
             quick_input_bg: c.quick_input_bg,
             list_highlight_fg: c.list_highlight_fg,
+            text_link_fg: c.text_link_fg,
+            widget_border: c.widget_border,
             symbol_function_fg: c.symbol_function_fg,
             symbol_class_fg: c.symbol_class_fg,
             symbol_type_fg: c.symbol_type_fg,
@@ -680,21 +686,39 @@ pub struct TextAroundCursor {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct VsixImportSummary {
-    pub extension_name: String,
-    pub imported_themes: Vec<String>,
-    pub imported_grammars: Vec<String>,
-    pub imported_icon_themes: Vec<String>,
+    pub extension: InstalledExtensionDto,
     pub ignored_scripts_count: u32,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct InstalledExtensionDto {
     pub slug: String,
+    pub id: String,
     pub name: String,
+    pub publisher: String,
     pub version: String,
+    pub description: String,
+    pub files_dir: String,
     pub themes: Vec<String>,
     pub grammars: Vec<String>,
     pub icon_themes: Vec<String>,
+}
+
+impl From<&InstalledExtensionInfo> for InstalledExtensionDto {
+    fn from(info: &InstalledExtensionInfo) -> Self {
+        Self {
+            slug: info.slug.clone(),
+            id: info.id.clone(),
+            name: info.name.clone(),
+            publisher: info.publisher.clone(),
+            version: info.version.clone(),
+            description: info.description.clone(),
+            files_dir: info.files_dir.to_string_lossy().into_owned(),
+            themes: info.themes.iter().map(|theme| theme.name.clone()).collect(),
+            grammars: info.grammars.clone(),
+            icon_themes: info.icon_themes.iter().map(|theme| theme.label.clone()).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -969,6 +993,18 @@ struct EngineState {
     quick_open: Arc<QuickOpenIndex>,
 }
 
+impl EngineState {
+    /// Deja disponibles los temas de una extensión.
+    fn use_extension(&mut self, extension: &InstalledExtensionInfo) {
+        for theme in &extension.themes {
+            self.themes.register_theme(theme.clone());
+        }
+        for icons in &extension.icon_themes {
+            let _ = self.icon_themes.register_from_file(Path::new(&icons.json_path), Path::new(&icons.ext_root), &icons.label);
+        }
+    }
+}
+
 #[derive(Default)]
 struct QuickOpenIndex {
     root: String,
@@ -1085,27 +1121,11 @@ impl ValCodeEngine {
             import_vsix_file(Path::new(&vsix_path), dest).map_err(|e| ValCodeError::VsixError {
                 detail: e.to_string(),
             })?;
-
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        for theme_file in &report.theme_paths {
-            if let Ok(parsed) = ThemeRegistry::load_from_file(Path::new(theme_file), None) {
-                guard.themes.register_theme(parsed);
-            }
-        }
-        for icon_ref in &report.icon_theme_refs {
-            let _ = guard.icon_themes.register_from_file(
-                Path::new(&icon_ref.json_path),
-                Path::new(&icon_ref.ext_root),
-                &icon_ref.label,
-            );
-        }
+        guard.use_extension(&report.extension);
         guard.tm_engine.load_extra_grammars_from_dir(dest);
-
         Ok(VsixImportSummary {
-            extension_name: report.extension_name,
-            imported_themes: report.imported_themes,
-            imported_grammars: report.imported_grammars,
-            imported_icon_themes: report.imported_icon_themes,
+            extension: InstalledExtensionDto::from(&report.extension),
             ignored_scripts_count: report.ignored_scripts_count,
         })
     }
@@ -1114,32 +1134,9 @@ impl ValCodeEngine {
         let dest = Path::new(&storage_dir);
         let infos = scan_installed_extensions(dest);
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        for info in &infos {
-            for theme_file in &info.theme_paths {
-                if let Ok(parsed) = ThemeRegistry::load_from_file(Path::new(theme_file), None) {
-                    guard.themes.register_theme(parsed);
-                }
-            }
-            for icon_ref in &info.icon_theme_refs {
-                let _ = guard.icon_themes.register_from_file(
-                    Path::new(&icon_ref.json_path),
-                    Path::new(&icon_ref.ext_root),
-                    &icon_ref.label,
-                );
-            }
-        }
+        infos.iter().for_each(|info| guard.use_extension(info));
         guard.tm_engine.load_extra_grammars_from_dir(dest);
-        infos
-            .into_iter()
-            .map(|info| InstalledExtensionDto {
-                slug: info.slug,
-                name: info.extension_name,
-                version: info.version,
-                themes: info.themes,
-                grammars: info.grammars,
-                icon_themes: info.icon_themes,
-            })
-            .collect()
+        infos.iter().map(InstalledExtensionDto::from).collect()
     }
 
     pub fn uninstall_extension(
@@ -1158,21 +1155,7 @@ impl ValCodeEngine {
         let icon_theme = guard.icon_themes.active_name().to_owned();
         guard.icon_themes = IconThemeRegistry::new_with_builtins();
         guard.tm_engine = TextMateEngine::new();
-
-        for info in &infos {
-            for theme_file in &info.theme_paths {
-                if let Ok(parsed) = ThemeRegistry::load_from_file(Path::new(theme_file), None) {
-                    guard.themes.register_theme(parsed);
-                }
-            }
-            for icon_ref in &info.icon_theme_refs {
-                let _ = guard.icon_themes.register_from_file(
-                    Path::new(&icon_ref.json_path),
-                    Path::new(&icon_ref.ext_root),
-                    &icon_ref.label,
-                );
-            }
-        }
+        infos.iter().for_each(|info| guard.use_extension(info));
         guard.tm_engine.load_extra_grammars_from_dir(dest);
 
         let current_name = guard.active_theme.name.clone();
@@ -1185,18 +1168,19 @@ impl ValCodeEngine {
         // Si la extensión quitada era la de los iconos, quedan los de fábrica.
         let _ = guard.icon_themes.set_active(&icon_theme);
         guard.settings.icon_theme = guard.icon_themes.active_name().to_owned();
+        Ok(infos.iter().map(InstalledExtensionDto::from).collect())
+    }
 
-        Ok(infos
-            .into_iter()
-            .map(|info| InstalledExtensionDto {
-                slug: info.slug,
-                name: info.extension_name,
-                version: info.version,
-                themes: info.themes,
-                grammars: info.grammars,
-                icon_themes: info.icon_themes,
-            })
-            .collect())
+    /// Describe una extensión por su `package.json`; `strings` son sus textos traducidos, el
+    /// idioma preferido primero.
+    pub fn describe_extension(&self, manifest: String, strings: Vec<String>) -> Result<ExtensionDetailsDto, ValCodeError> {
+        let details = describe_extension(&manifest, &strings)
+            .map_err(|e| ValCodeError::VsixError { detail: format!("package.json: {e}") })?;
+        Ok(ExtensionDetailsDto::from(details))
+    }
+
+    pub fn parse_markdown(&self, text: String) -> Vec<MarkdownBlockDto> {
+        core_markdown::parse(&text).into_iter().map(MarkdownBlockDto::from).collect()
     }
 
     pub fn list_icon_themes(&self) -> Vec<String> {
@@ -5160,7 +5144,7 @@ mod tests {
                 dir.path().join("imported").to_string_lossy().into_owned(),
             )
             .unwrap();
-        assert_eq!(summary.imported_themes, vec!["Nord Mini"]);
+        assert_eq!(summary.extension.themes, vec!["Nord Mini"]);
         let tokens = engine.set_theme("Nord Mini".to_owned()).unwrap();
         assert_eq!(tokens.editor_bg, 0xFF2E_3440);
     }

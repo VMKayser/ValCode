@@ -2,6 +2,7 @@ package dev.valcode.ide.marketplace
 
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -20,7 +21,16 @@ data class MarketplaceExtension(
     val averageRating: Double?,
     val verified: Boolean,
     val downloadUrl: String,
-)
+    val iconUrl: String? = null,
+    /** Fecha ISO de esta versión. */
+    val updatedAt: String = "",
+    val downloadSize: Long? = null,
+    val readmeUrl: String? = null,
+    val changelogUrl: String? = null,
+) {
+    /** Los archivos de dentro del paquete, sin tener que bajarlo. */
+    val filesUrl: String get() = "https://open-vsx.org/vscode/unpkg/$namespace/$name/$version/extension/"
+}
 
 /**
  * Cliente ligero y 100% nativo (HTTP + JSONObject) para el registro abierto Open VSX (`open-vsx.org`).
@@ -29,6 +39,8 @@ data class MarketplaceExtension(
 object OpenVsxClient {
     private const val BASE_URL = "https://open-vsx.org/api"
     private const val MAX_VSIX_BYTES = 25 * 1024 * 1024
+    private const val MAX_TEXT_BYTES = 4 * 1024 * 1024
+    private const val USER_AGENT = "ValCode/0.1.0 (Android)"
 
     fun search(
         query: String,
@@ -39,23 +51,44 @@ object OpenVsxClient {
         val catParam = category?.takeIf { it.isNotBlank() }?.let {
             "&category=${URLEncoder.encode(it, Charsets.UTF_8.name())}"
         }.orEmpty()
-        val url = "$BASE_URL/-/search?query=$encodedQ&size=${size.coerceIn(1, 50)}&sortBy=downloadCount&sortOrder=desc$catParam"
+        // Con palabras manda el parecido; si no, lo más bajado.
+        val order = if (query.isBlank()) "downloadCount" else "relevance"
+        val url = "$BASE_URL/-/search?query=$encodedQ&size=${size.coerceIn(1, 50)}&sortBy=$order&sortOrder=desc$catParam"
 
+        return parseSearchJson(getText(url))
+    }
+
+    /** La ficha de una extensión: lo mismo que da la búsqueda y además dónde está su README. */
+    fun find(id: String): MarketplaceExtension {
+        val (namespace, name) = id.split('.', limit = 2).map { URLEncoder.encode(it, Charsets.UTF_8.name()) }
+        return parseExtension(JSONObject(getText("$BASE_URL/$namespace/$name")))
+            ?: throw IOException("Open VSX no tiene descarga de $id")
+    }
+
+    fun getText(url: String): String = getBytes(url, MAX_TEXT_BYTES).toString(Charsets.UTF_8)
+
+    /** Baja [url] a memoria; falla si pasa de [maxBytes]. */
+    fun getBytes(url: String, maxBytes: Int): ByteArray {
+        if (!url.startsWith("https://")) throw SecurityException("Solo se permiten direcciones HTTPS")
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
             connectTimeout = 8_000
             readTimeout = 12_000
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("User-Agent", "ValCode/0.1.0 (Android)")
+            setRequestProperty("User-Agent", USER_AGENT)
         }
-
         try {
             val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IOException("Open VSX respondió HTTP $code")
+            if (code !in 200..299) throw IOException("${conn.url.host} respondió HTTP $code")
+            return conn.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    if (out.size() > maxBytes) throw IOException("La respuesta de ${conn.url.host} es demasiado grande")
+                }
+                out.toByteArray()
             }
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            return parseSearchJson(body)
         } finally {
             conn.disconnect()
         }
@@ -64,41 +97,34 @@ object OpenVsxClient {
     fun parseSearchJson(rawJson: String): List<MarketplaceExtension> {
         val root = JSONObject(rawJson)
         val arr = root.optJSONArray("extensions") ?: return emptyList()
-        val out = ArrayList<MarketplaceExtension>(arr.length())
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val namespace = obj.optString("namespace").trim()
-            val name = obj.optString("name").trim()
-            if (namespace.isEmpty() || name.isEmpty()) continue
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseExtension) }
+    }
 
-            val filesObj = obj.optJSONObject("files")
-            val downloadUrl = filesObj?.optString("download")?.takeIf { it.startsWith("https://") }
-                ?: obj.optString("downloadUrl").takeIf { it.startsWith("https://") }
-                ?: continue
-
-            val displayName = obj.optString("displayName").takeIf { it.isNotBlank() } ?: name
-            val rating = if (obj.has("averageRating") && !obj.isNull("averageRating")) {
-                obj.optDouble("averageRating")
-            } else {
-                null
-            }
-
-            out.add(
-                MarketplaceExtension(
-                    id = "$namespace.$name",
-                    namespace = namespace,
-                    name = name,
-                    displayName = displayName,
-                    description = obj.optString("description").trim(),
-                    version = obj.optString("version", "0.0.0"),
-                    downloadCount = obj.optLong("downloadCount", 0L),
-                    averageRating = rating,
-                    verified = obj.optBoolean("verified", false),
-                    downloadUrl = downloadUrl,
-                ),
-            )
-        }
-        return out
+    private fun parseExtension(obj: JSONObject): MarketplaceExtension? {
+        val namespace = obj.optString("namespace").trim()
+        val name = obj.optString("name").trim()
+        if (namespace.isEmpty() || name.isEmpty()) return null
+        val files = obj.optJSONObject("files")
+        fun file(key: String) = files?.optString(key)?.takeIf { it.startsWith("https://") }
+        return MarketplaceExtension(
+            id = "$namespace.$name",
+            namespace = namespace,
+            name = name,
+            displayName = obj.optString("displayName").ifBlank { name },
+            description = obj.optString("description").trim(),
+            version = obj.optString("version", "0.0.0"),
+            downloadCount = obj.optLong("downloadCount", 0L),
+            averageRating = obj.optDouble("averageRating").takeUnless { it.isNaN() },
+            verified = obj.optBoolean("verified", false),
+            downloadUrl = file("download") ?: obj.optString("downloadUrl").takeIf { it.startsWith("https://") } ?: return null,
+            iconUrl = file("icon"),
+            updatedAt = obj.optString("timestamp"),
+            downloadSize = obj.optJSONObject("downloadSizes")?.let { sizes ->
+                sizes.keys().asSequence().firstOrNull()?.let { sizes.optLong(it) }?.takeIf { it > 0 }
+            },
+            readmeUrl = file("readme"),
+            changelogUrl = file("changelog"),
+        )
     }
 
     fun downloadVsix(downloadUrl: String, destFile: File) {
@@ -110,10 +136,12 @@ object OpenVsxClient {
             }
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
+                // Llenaría la caché de iconos y capturas con algo que se baja una vez.
+                useCaches = false
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 20_000
-                setRequestProperty("User-Agent", "ValCode/0.1.0 (Android)")
+                setRequestProperty("User-Agent", USER_AGENT)
             }
             try {
                 val code = conn.responseCode

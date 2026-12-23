@@ -87,6 +87,10 @@ data class ValCodeThemeTokens(
     val gitUntrackedFg: Color,
     val quickInputBg: Color,
     val listHighlightFg: Color,
+    val textLinkFg: Color,
+
+    /** Separadores y bordes de menús, cuadros y páginas. */
+    val widgetBorder: Color,
     val symbolFunctionFg: Color,
     val symbolClassFg: Color,
     val symbolTypeFg: Color,
@@ -158,6 +162,8 @@ data class ValCodeThemeTokens(
             gitUntrackedFg = Color(t.gitUntrackedFg.toInt()),
             quickInputBg = Color(t.quickInputBg.toInt()),
             listHighlightFg = Color(t.listHighlightFg.toInt()),
+            textLinkFg = Color(t.textLinkFg.toInt()),
+            widgetBorder = Color(t.widgetBorder.toInt()),
             symbolFunctionFg = Color(t.symbolFunctionFg.toInt()),
             symbolClassFg = Color(t.symbolClassFg.toInt()),
             symbolTypeFg = Color(t.symbolTypeFg.toInt()),

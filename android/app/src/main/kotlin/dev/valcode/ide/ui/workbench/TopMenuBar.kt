@@ -199,7 +199,7 @@ fun TopMenuDropdownOverlay(
                 .heightIn(max = minOf(maxHeight - 8.dp, 520.dp))
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
-                .border(1.dp, colors.panelBorder, RoundedCornerShape(6.dp))
+                .border(1.dp, colors.widgetBorder, RoundedCornerShape(6.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -216,7 +216,7 @@ fun TopMenuDropdownOverlay(
                     itemPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                 )
-                Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(1.dp).background(colors.panelBorder))
+                Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(1.dp).background(colors.widgetBorder))
             }
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 MenuEntries(entries, touch, showShortcuts = !compact, onDismiss = onDismiss)

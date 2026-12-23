@@ -1,9 +1,10 @@
 //! Safe passive `.vsix` importer (Rule R-10): extracts only themes, grammars,
 //! fonts, and icons while rejecting path traversal, zip bombs, and all executable/JS files.
 
-use crate::theme::ThemeRegistry;
+use crate::manifest::{list_of, localized_manifest, text_of};
+use crate::theme::{ThemeRegistry, WorkbenchThemeColors};
 use crate::SyntaxError;
-use serde::Deserialize;
+use serde_json::Value;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
@@ -12,45 +13,9 @@ use zip::ZipArchive;
 const MAX_COMPRESSED_BYTES: usize = 25 * 1024 * 1024;
 const MAX_UNCOMPRESSED_BYTES: usize = 50 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 2000;
+const STAGING_PREFIX: &str = ".preparando-";
 
-#[derive(Deserialize)]
-struct VsixPackageJson {
-    name: Option<String>,
-    #[serde(rename = "displayName")]
-    display_name: Option<String>,
-    version: Option<String>,
-    contributes: Option<VsixContributes>,
-}
-
-#[derive(Deserialize)]
-struct VsixContributes {
-    #[serde(default)]
-    themes: Vec<VsixThemeEntry>,
-    #[serde(default)]
-    grammars: Vec<VsixGrammarEntry>,
-    #[serde(default, rename = "iconThemes")]
-    icon_themes: Vec<VsixIconThemeEntry>,
-}
-
-#[derive(Deserialize)]
-struct VsixIconThemeEntry {
-    id: Option<String>,
-    label: Option<String>,
-    path: String,
-}
-
-#[derive(Deserialize)]
-struct VsixThemeEntry {
-    label: Option<String>,
-    path: String,
-}
-
-#[derive(Deserialize)]
-struct VsixGrammarEntry {
-    language: Option<String>,
-    path: String,
-}
-
+/// Un tema de iconos y dónde está.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VsixIconThemeRef {
     pub label: String,
@@ -58,28 +23,29 @@ pub struct VsixIconThemeRef {
     pub ext_root: String,
 }
 
-/// Summary returned after safely importing passive VS Code assets from a `.vsix`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VsixImportReport {
-    pub extension_name: String,
-    pub imported_themes: Vec<String>,
-    pub imported_grammars: Vec<String>,
-    pub imported_icon_themes: Vec<String>,
-    pub ignored_scripts_count: u32,
-    pub theme_paths: Vec<String>,
-    pub icon_theme_refs: Vec<VsixIconThemeRef>,
+/// Una extensión instalada: lo que se sabe de ella y lo que ValCode puede usar.
+#[derive(Clone, Debug)]
+pub struct InstalledExtensionInfo {
+    /// Su carpeta dentro del almacén.
+    pub slug: String,
+    /// `editor.nombre`, como en la tienda.
+    pub id: String,
+    pub name: String,
+    pub publisher: String,
+    pub version: String,
+    pub description: String,
+    /// Carpeta con su `package.json`, su README y sus recursos.
+    pub files_dir: PathBuf,
+    pub themes: Vec<WorkbenchThemeColors>,
+    pub grammars: Vec<String>,
+    pub icon_themes: Vec<VsixIconThemeRef>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InstalledExtensionInfo {
-    pub slug: String,
-    pub extension_name: String,
-    pub version: String,
-    pub themes: Vec<String>,
-    pub theme_paths: Vec<String>,
-    pub grammars: Vec<String>,
-    pub icon_themes: Vec<String>,
-    pub icon_theme_refs: Vec<VsixIconThemeRef>,
+/// Summary returned after safely importing passive VS Code assets from a `.vsix`.
+#[derive(Clone, Debug)]
+pub struct VsixImportReport {
+    pub extension: InstalledExtensionInfo,
+    pub ignored_scripts_count: u32,
 }
 
 pub fn import_vsix_file(vsix_path: &Path, dest_dir: &Path) -> Result<VsixImportReport, SyntaxError> {
@@ -158,209 +124,136 @@ pub fn import_vsix_bytes(data: &[u8], dest_dir: &Path) -> Result<VsixImportRepor
         staged_files.push((rel_path, buf));
     }
 
-    let pkg: VsixPackageJson = match package_json_bytes {
-        Some(raw) => serde_json::from_slice(&raw)
-            .map_err(|e| SyntaxError::VsixSecurity(format!("invalid package.json: {e}")))?,
-        None => {
-            return Err(SyntaxError::VsixSecurity(
-                "missing extension/package.json in VSIX".to_owned(),
-            ));
-        }
-    };
-
-    let ext_name = pkg
-        .display_name
-        .or(pkg.name)
-        .unwrap_or_else(|| "imported-vsix".to_owned());
-    let slug: String = ext_name
+    let raw_manifest = package_json_bytes.ok_or_else(|| {
+        SyntaxError::VsixSecurity("missing extension/package.json in VSIX".to_owned())
+    })?;
+    let manifest: Value = serde_json::from_slice(&raw_manifest)
+        .map_err(|e| SyntaxError::VsixSecurity(format!("invalid package.json: {e}")))?;
+    let slug: String = extension_id(&manifest, "imported-vsix")
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') { c.to_ascii_lowercase() } else { '_' })
         .collect();
-    let ext_dir = dest_dir.join(slug);
-    fs::create_dir_all(&ext_dir).map_err(|e| SyntaxError::Io(e.to_string()))?;
+    let slug = slug.trim_start_matches('.').replace("..", "_");
 
+    // Se prepara aparte: si algo falla a medias, la versión instalada sigue entera.
+    let io = |e: std::io::Error| SyntaxError::Io(e.to_string());
+    let staging = dest_dir.join(format!("{STAGING_PREFIX}{slug}"));
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(io)?;
+    }
     for (rel_path, bytes) in &staged_files {
-        let out_path = ext_dir.join(rel_path);
+        let out_path = staging.join(rel_path);
         if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| SyntaxError::Io(e.to_string()))?;
+            fs::create_dir_all(parent).map_err(io)?;
         }
-        fs::write(&out_path, bytes).map_err(|e| SyntaxError::Io(e.to_string()))?;
+        fs::write(&out_path, bytes).map_err(io)?;
     }
-
-    let mut imported_themes = Vec::new();
-    let mut theme_paths = Vec::new();
-    let mut imported_grammars = Vec::new();
-    let mut imported_icon_themes = Vec::new();
-    let mut icon_theme_refs = Vec::new();
-
-    if let Some(contributes) = pkg.contributes {
-        for t in contributes.themes {
-            let clean_rel = normalize_manifest_rel_path(&t.path)?;
-            let candidate = ext_dir.join("extension").join(&clean_rel);
-            let theme_file = if candidate.is_file() {
-                candidate
-            } else {
-                ext_dir.join(&clean_rel)
-            };
-            if theme_file.is_file() {
-                let parsed = ThemeRegistry::load_from_file(&theme_file, t.label.as_deref())?;
-                imported_themes.push(parsed.name);
-                theme_paths.push(theme_file.to_string_lossy().into_owned());
-            }
-        }
-        for g in contributes.grammars {
-            let clean_rel = normalize_manifest_rel_path(&g.path)?;
-            let candidate = ext_dir.join("extension").join(&clean_rel);
-            if candidate.is_file() || ext_dir.join(&clean_rel).is_file() {
-                imported_grammars.push(g.language.unwrap_or_else(|| clean_rel.to_string_lossy().into_owned()));
-            }
-        }
-        for ic in contributes.icon_themes {
-            let clean_rel = normalize_manifest_rel_path(&ic.path)?;
-            let candidate = ext_dir.join("extension").join(&clean_rel);
-            let icon_file = if candidate.is_file() {
-                candidate
-            } else {
-                ext_dir.join(&clean_rel)
-            };
-            if icon_file.is_file() {
-                let label = ic
-                    .label
-                    .or(ic.id)
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| ext_name.clone());
-                imported_icon_themes.push(label.clone());
-                icon_theme_refs.push(VsixIconThemeRef {
-                    label,
-                    json_path: icon_file.to_string_lossy().into_owned(),
-                    ext_root: ext_dir.to_string_lossy().into_owned(),
-                });
-            }
+    let incoming = read_extension(&staging, &slug).ok_or_else(|| {
+        SyntaxError::VsixSecurity("unreadable package.json in VSIX".to_owned())
+    })?;
+    // La versión anterior pudo quedar en una carpeta con otro nombre.
+    for old in scan_installed_extensions(dest_dir) {
+        if old.id.eq_ignore_ascii_case(&incoming.id) {
+            uninstall_extension_dir(dest_dir, &old.slug)?;
         }
     }
+    let ext_dir = dest_dir.join(&slug);
+    if ext_dir.exists() {
+        fs::remove_dir_all(&ext_dir).map_err(io)?;
+    }
+    fs::rename(&staging, &ext_dir).map_err(io)?;
 
-    Ok(VsixImportReport {
-        extension_name: ext_name,
-        imported_themes,
-        imported_grammars,
-        imported_icon_themes,
-        ignored_scripts_count,
-        theme_paths,
-        icon_theme_refs,
-    })
+    let extension = read_extension(&ext_dir, &slug)
+        .ok_or_else(|| SyntaxError::Io(format!("cannot read {}", ext_dir.display())))?;
+    Ok(VsixImportReport { extension, ignored_scripts_count })
 }
 
 pub fn scan_installed_extensions(storage_dir: &Path) -> Vec<InstalledExtensionInfo> {
-    let Ok(rd) = fs::read_dir(storage_dir) else {
+    let Ok(entries) = fs::read_dir(storage_dir) else {
         return Vec::new();
     };
-    let mut installed = Vec::new();
-    for entry in rd.flatten() {
-        let ext_dir = entry.path();
-        if !ext_dir.is_dir() {
-            continue;
-        }
-        let slug = entry.file_name().to_string_lossy().into_owned();
-        let pkg_path = if ext_dir.join("extension/package.json").is_file() {
-            ext_dir.join("extension/package.json")
-        } else if ext_dir.join("package.json").is_file() {
-            ext_dir.join("package.json")
-        } else {
-            continue;
-        };
-
-        let Ok(raw_pkg) = fs::read(&pkg_path) else {
-            continue;
-        };
-        let Ok(pkg) = serde_json::from_slice::<VsixPackageJson>(&raw_pkg) else {
-            continue;
-        };
-
-        let extension_name = pkg
-            .display_name
-            .or(pkg.name)
-            .unwrap_or_else(|| slug.clone());
-        let version = pkg.version.unwrap_or_else(|| "0.0.0".to_owned());
-
-        let mut themes = Vec::new();
-        let mut theme_paths = Vec::new();
-        let mut grammars = Vec::new();
-        let mut icon_themes = Vec::new();
-        let mut icon_theme_refs = Vec::new();
-
-        if let Some(contributes) = pkg.contributes {
-            for t in contributes.themes {
-                let Ok(clean_rel) = normalize_manifest_rel_path(&t.path) else {
-                    continue;
-                };
-                let candidate = ext_dir.join("extension").join(&clean_rel);
-                let theme_file = if candidate.is_file() {
-                    candidate
-                } else {
-                    ext_dir.join(&clean_rel)
-                };
-                if theme_file.is_file() {
-                    if let Ok(parsed) = ThemeRegistry::load_from_file(&theme_file, t.label.as_deref()) {
-                        themes.push(parsed.name);
-                        theme_paths.push(theme_file.to_string_lossy().into_owned());
-                    }
-                }
+    let mut installed: Vec<InstalledExtensionInfo> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let slug = entry.file_name().to_string_lossy().into_owned();
+            if slug.starts_with(STAGING_PREFIX) {
+                return None;
             }
-            for g in contributes.grammars {
-                let Ok(clean_rel) = normalize_manifest_rel_path(&g.path) else {
-                    continue;
-                };
-                let candidate = ext_dir.join("extension").join(&clean_rel);
-                if candidate.is_file() || ext_dir.join(&clean_rel).is_file() {
-                    grammars.push(g.language.unwrap_or_else(|| clean_rel.to_string_lossy().into_owned()));
-                }
-            }
-            for ic in contributes.icon_themes {
-                let Ok(clean_rel) = normalize_manifest_rel_path(&ic.path) else {
-                    continue;
-                };
-                let candidate = ext_dir.join("extension").join(&clean_rel);
-                let icon_file = if candidate.is_file() {
-                    candidate
-                } else {
-                    ext_dir.join(&clean_rel)
-                };
-                if icon_file.is_file() {
-                    let label = ic
-                        .label
-                        .or(ic.id)
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| extension_name.clone());
-                    icon_themes.push(label.clone());
-                    icon_theme_refs.push(VsixIconThemeRef {
-                        label,
-                        json_path: icon_file.to_string_lossy().into_owned(),
-                        ext_root: ext_dir.to_string_lossy().into_owned(),
-                    });
-                }
-            }
-        }
-
-        installed.push(InstalledExtensionInfo {
-            slug,
-            extension_name,
-            version,
-            themes,
-            theme_paths,
-            grammars,
-            icon_themes,
-            icon_theme_refs,
-        });
-    }
-    installed.sort_by(|a, b| a.extension_name.to_lowercase().cmp(&b.extension_name.to_lowercase()));
+            read_extension(&entry.path(), &slug)
+        })
+        .collect();
+    installed.sort_by_key(|ext| ext.name.to_lowercase());
     installed
+}
+
+/// `editor.nombre`; una extensión sin editor es solo su nombre.
+fn extension_id(manifest: &Value, fallback: &str) -> String {
+    let name = text_of(manifest, "name").unwrap_or_else(|| fallback.to_owned());
+    match text_of(manifest, "publisher") {
+        Some(publisher) => format!("{publisher}.{name}"),
+        None => name,
+    }
+}
+
+/// Lee una extensión ya extraída. Un recurso roto se salta: no invalida los demás.
+fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> {
+    let files_dir = [ext_dir.join("extension"), ext_dir.to_owned()]
+        .into_iter()
+        .find(|dir| dir.join("package.json").is_file())?;
+    let read = |name: &str| fs::read_to_string(files_dir.join(name)).ok();
+    let strings: Vec<String> = ["package.nls.es.json", "package.nls.json"].into_iter().filter_map(read).collect();
+    let manifest = localized_manifest(&read("package.json")?, &strings).ok()?;
+    let contributes = manifest.get("contributes").unwrap_or(&Value::Null);
+    let resource = |entry: &Value| {
+        let path = files_dir.join(normalize_manifest_rel_path(&text_of(entry, "path")?).ok()?);
+        path.is_file().then_some(path)
+    };
+
+    let id = extension_id(&manifest, slug);
+    let name = text_of(&manifest, "displayName").or_else(|| text_of(&manifest, "name")).unwrap_or_else(|| slug.to_owned());
+    let themes = list_of(contributes, "themes")
+        .iter()
+        .filter_map(|entry| {
+            let (label, base) = (text_of(entry, "label"), text_of(entry, "uiTheme"));
+            ThemeRegistry::load_from_extension(&resource(entry)?, &files_dir, label.as_deref(), base.as_deref()).ok()
+        })
+        .collect();
+    let grammars = list_of(contributes, "grammars")
+        .iter()
+        .filter(|entry| resource(entry).is_some())
+        .filter_map(|entry| text_of(entry, "language").or_else(|| text_of(entry, "scopeName")))
+        .collect();
+    let icon_themes = list_of(contributes, "iconThemes")
+        .iter()
+        .filter_map(|entry| {
+            Some(VsixIconThemeRef {
+                json_path: resource(entry)?.to_string_lossy().into_owned(),
+                ext_root: ext_dir.to_string_lossy().into_owned(),
+                label: text_of(entry, "label").or_else(|| text_of(entry, "id")).unwrap_or_else(|| name.clone()),
+            })
+        })
+        .collect();
+
+    Some(InstalledExtensionInfo {
+        slug: slug.to_owned(),
+        publisher: text_of(&manifest, "publisher").unwrap_or_default(),
+        version: text_of(&manifest, "version").unwrap_or_else(|| "0.0.0".to_owned()),
+        description: text_of(&manifest, "description").unwrap_or_default(),
+        id,
+        name,
+        files_dir,
+        themes,
+        grammars,
+        icon_themes,
+    })
 }
 
 pub fn uninstall_extension_dir(storage_dir: &Path, slug: &str) -> Result<(), SyntaxError> {
     if slug.is_empty()
+        || slug.starts_with('.')
         || !slug
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
     {
         return Err(SyntaxError::VsixSecurity(format!(
             "invalid extension slug: {slug}"
@@ -406,7 +299,7 @@ fn is_allowed_passive_asset(path: &Path) -> bool {
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if file_name == "package.json" {
+    if matches!(file_name.as_str(), "package.json" | "readme.md" | "changelog.md") {
         return true;
     }
     let ext = path

@@ -22,12 +22,12 @@ import dev.valcode.ide.bridge.CoreLspDiagnostic
 import dev.valcode.ide.bridge.CoreLspServerStatus
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
 import dev.valcode.ide.bridge.CoreRefreshOutcome
+import dev.valcode.ide.bridge.CoreVsixImportSummary
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.bridge.isFileChanged
 import dev.valcode.ide.bridge.reason
-import dev.valcode.ide.marketplace.MarketplaceExtension
 import dev.valcode.ide.session.isTermuxPath
 import dev.valcode.ide.termux.TermuxEnvironmentCheck
 import dev.valcode.ide.ui.terminal.TerminalSnapshot
@@ -42,13 +42,6 @@ enum class ActivitySection(val title: String) {
     SOURCE_CONTROL("CONTROL DE CÓDIGO FUENTE"),
     RUN_DEBUG("EJECUTAR Y DEPURAR"),
     LANGUAGES("EXTENSIONES"),
-}
-
-enum class ExtensionsSubTab(val label: String) {
-    MARKETPLACE("Tienda"),
-    INSTALLED("Instaladas"),
-    PLUGINS("Plugins"),
-    LSPS("LSPs"),
 }
 
 enum class BottomPanelTab(val label: String) {
@@ -79,6 +72,11 @@ sealed interface EditorPage {
         override val tabId = -1L
         override val title = "Configuración"
     }
+
+    data class Extension(val id: String, val name: String) : EditorPage {
+        override val tabId = -2L - (id.lowercase().hashCode().toLong() and 0xFFFFFFFFL)
+        override val title = "Extensión: $name"
+    }
 }
 
 data class EditorPaneState(
@@ -100,7 +98,7 @@ data class EditorPaneState(
 }
 
 /** Campo que debe recibir el foco en cuanto se dibuje. */
-enum class FocusTarget { FIND, WORKSPACE_SEARCH, TERMINAL }
+enum class FocusTarget { FIND, WORKSPACE_SEARCH, EXTENSION_SEARCH, TERMINAL }
 
 data class FileTreeNode(
     val depth: Int,
@@ -151,7 +149,7 @@ sealed interface WorkbenchOverlay {
     data class ThemePicker(val query: String, val themes: List<ThemeChoice>) : QuickInput {
         override val input get() = query
     }
-    data class IconThemePicker(val query: String) : QuickInput {
+    data class IconThemePicker(val query: String, val themes: List<String>) : QuickInput {
         override val input get() = query
     }
 
@@ -238,13 +236,7 @@ data class WorkbenchUiState(
     val diagnostics: List<CoreLspDiagnostic> = emptyList(),
     val lspServers: List<CoreLspServerStatus> = emptyList(),
     val detectedToolPaths: Map<String, String?> = emptyMap(),
-    val extensionsSubTab: ExtensionsSubTab = ExtensionsSubTab.MARKETPLACE,
-    val marketplaceQuery: String = "",
-    val marketplaceCategory: String? = null,
-    val marketplaceResults: List<MarketplaceExtension> = emptyList(),
-    val isLoadingMarketplace: Boolean = false,
-    val installingExtensionId: String? = null,
-    val installedExtensions: List<CoreInstalledExtension> = emptyList(),
+    val extensions: ExtensionsState = ExtensionsState(),
     val iconThemesList: List<String> = listOf("vs-seti"),
     val wasmPlugins: List<CoreWasmPlugin> = emptyList(),
     val dapSnapshot: CoreDapSnapshot = CoreDapSnapshot.IDLE,
@@ -704,6 +696,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 activeActivity = ActivitySection.LANGUAGES,
                 isSidebarVisible = true,
                 overlay = WorkbenchOverlay.None,
+                pendingFocus = FocusTarget.EXTENSION_SEARCH,
             )
             KeyCommand.TOGGLE_PANEL -> togglePanel(state)
             KeyCommand.SHOW_PROBLEMS -> state.copy(
@@ -741,14 +734,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.OPEN_SETTINGS_JSON -> openSettingsFile(state, inWorkspace = false)
             KeyCommand.OPEN_KEYBINDINGS -> state.copy(overlay = WorkbenchOverlay.KeyboardShortcuts(""))
             KeyCommand.OPEN_ABOUT -> state.copy(overlay = WorkbenchOverlay.AboutValCode)
-            KeyCommand.OPEN_THEME_PICKER -> {
-                val themes = state.themesList.mapNotNull { name ->
-                    runCatching { ThemeChoice(name, coreClient.loadTheme(name).isDark) }.getOrNull()
-                }
-                state.copy(overlay = WorkbenchOverlay.ThemePicker("", themes.sortedBy { it.isDark }), activeTopMenu = null)
-            }
-            KeyCommand.OPEN_ICON_THEME_PICKER ->
-                state.copy(overlay = WorkbenchOverlay.IconThemePicker(""), activeTopMenu = null)
+            KeyCommand.OPEN_THEME_PICKER -> pickTheme(state)
+            KeyCommand.OPEN_ICON_THEME_PICKER -> pickIconTheme(state)
             KeyCommand.CLOSE_ALL_TABS -> requestCloseTabs(state, pane.paneId, pane.tabs.map { it.docId })
             KeyCommand.GLOBAL_SEARCH -> state.copy(
                 activeActivity = ActivitySection.SEARCH,
@@ -981,33 +968,6 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun toggleTheme(state: WorkbenchUiState): WorkbenchUiState {
         val next = if (state.theme.isDark) "Light Modern" else "Dark Modern"
         return setThemeByName(state, next)
-    }
-
-    fun importVsix(state: WorkbenchUiState, vsixPath: String, storageDir: String): WorkbenchUiState {
-        val summary = runCatching { coreClient.importVsixFile(vsixPath, storageDir) }.getOrElse { err ->
-            return state.copy(statusMessage = "VSIX rechazado: ${err.reason}")
-        }
-        val themes = coreClient.listThemes()
-        val iconThemes = runCatching { coreClient.listIconThemes() }.getOrDefault(state.iconThemesList)
-        var next = summary.importedThemes.firstOrNull()?.let { themeName ->
-            runCatching { setThemeByName(state, themeName) }.getOrNull()
-        } ?: state
-        summary.importedIconThemes.firstOrNull()?.let { iconName ->
-            runCatching { setIconThemeByName(next, iconName) }.getOrNull()?.let { applied ->
-                next = applied
-            }
-        }
-
-        val iconNote = if (summary.importedIconThemes.isNotEmpty()) {
-            ", ${summary.importedIconThemes.size} iconos"
-        } else {
-            ""
-        }
-        return next.copy(
-            themesList = themes,
-            iconThemesList = iconThemes,
-            statusMessage = "VSIX '${summary.extensionName}': ${summary.importedThemes.size} temas, ${summary.importedGrammars.size} gramáticas$iconNote (${summary.ignoredScriptsCount} scripts ignorados)",
-        )
     }
 
     fun toggleMinimap(state: WorkbenchUiState): WorkbenchUiState =
@@ -1601,33 +1561,50 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         toolPaths: Map<String, String?>,
     ): WorkbenchUiState = state.copy(detectedToolPaths = toolPaths)
 
-    fun selectExtensionsSubTab(state: WorkbenchUiState, tab: ExtensionsSubTab): WorkbenchUiState =
-        state.copy(extensionsSubTab = tab)
+    fun updateExtensions(state: WorkbenchUiState, change: (ExtensionsState) -> ExtensionsState): WorkbenchUiState =
+        state.copy(extensions = change(state.extensions))
 
-    fun updateMarketplaceState(
-        state: WorkbenchUiState,
-        query: String = state.marketplaceQuery,
-        category: String? = state.marketplaceCategory,
-        loading: Boolean = state.isLoadingMarketplace,
-        results: List<MarketplaceExtension> = state.marketplaceResults,
-    ): WorkbenchUiState = state.copy(
-        marketplaceQuery = query,
-        marketplaceCategory = category,
-        isLoadingMarketplace = loading,
-        marketplaceResults = results,
-    )
-
-    fun setInstallingExtension(state: WorkbenchUiState, extId: String?): WorkbenchUiState =
-        state.copy(installingExtensionId = extId)
-
+    /** Pone lo instalado y, con ello, los temas que se pueden elegir. */
     fun updateInstalledExtensions(
         state: WorkbenchUiState,
         installed: List<CoreInstalledExtension>,
     ): WorkbenchUiState = state.copy(
-        installedExtensions = installed,
+        extensions = state.extensions.copy(installed = installed),
         themesList = coreClient.listThemes(),
         iconThemesList = runCatching { coreClient.listIconThemes() }.getOrDefault(state.iconThemesList),
     )
+
+    /** Recién instalada: si trae temas, ofrece elegir uno, como VS Code. */
+    fun extensionInstalled(
+        state: WorkbenchUiState,
+        summary: CoreVsixImportSummary,
+        installed: List<CoreInstalledExtension>,
+    ): WorkbenchUiState {
+        val extension = summary.extension
+        val next = updateInstalledExtensions(state, installed)
+        // La página pudo leerse de la tienda; al volver a ella se lee de lo instalado.
+        val pages = next.extensions.pages.filterKeys { !it.equals(extension.id, ignoreCase = true) }
+        val ready = next.copy(
+            extensions = next.extensions.copy(busyId = null, pages = pages),
+            statusMessage = "${extension.name} ${extension.version} instalada",
+        )
+        return when {
+            extension.themes.isNotEmpty() -> pickTheme(ready, extension.themes)
+            extension.iconThemes.isNotEmpty() -> pickIconTheme(ready, extension.iconThemes)
+            else -> ready
+        }
+    }
+
+    /** Abre el selector con esos temas, o con todos. */
+    fun pickTheme(state: WorkbenchUiState, names: List<String> = state.themesList): WorkbenchUiState {
+        val themes = names.mapNotNull { name ->
+            runCatching { ThemeChoice(name, coreClient.loadTheme(name).isDark) }.getOrNull()
+        }
+        return state.copy(overlay = WorkbenchOverlay.ThemePicker("", themes.sortedBy { it.isDark }), activeTopMenu = null)
+    }
+
+    fun pickIconTheme(state: WorkbenchUiState, names: List<String> = state.iconThemesList): WorkbenchUiState =
+        state.copy(overlay = WorkbenchOverlay.IconThemePicker("", names), activeTopMenu = null)
 
     fun resolveEffectiveInputMode(modeStr: String, hardwareKeyboardAttached: Boolean): InputMode =
         when (modeStr.lowercase()) {

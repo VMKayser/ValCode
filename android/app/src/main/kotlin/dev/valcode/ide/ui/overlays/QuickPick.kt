@@ -139,7 +139,7 @@ internal fun QuickPick(
                 .shadow(8.dp, shape)
                 .clip(shape)
                 .background(colors.quickInputBg)
-                .border(1.dp, colors.panelBorder, shape)
+                .border(1.dp, colors.widgetBorder, shape)
                 .clickable(remember { MutableInteractionSource() }, indication = null, onClick = {}),
         ) {
             Box(
@@ -177,7 +177,7 @@ internal fun QuickPick(
             LazyColumn(state = list, modifier = Modifier.heightIn(max = 440.dp).padding(horizontal = 6.dp)) {
                 itemsIndexed(items, key = { _, item -> item.key }) { index, item ->
                     val startsGroup = item.group.isNotEmpty() && items.getOrNull(index - 1)?.group != item.group
-                    if (startsGroup && index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(colors.panelBorder))
+                    if (startsGroup && index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(colors.widgetBorder))
                     QuickPickRow(item, isSelected = index == selected, group = if (startsGroup) item.group else "", touch = touch)
                 }
             }
