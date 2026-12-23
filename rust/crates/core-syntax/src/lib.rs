@@ -10,7 +10,7 @@ pub mod vsix;
 
 use thiserror::Error;
 
-pub use icons::IconThemeRegistry;
+pub use icons::{FileIcon, IconThemeRegistry};
 pub use settings::EditorSettings;
 pub use textmate::{TextMateDocCache, TextMateEngine};
 pub use theme::{

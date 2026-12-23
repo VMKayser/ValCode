@@ -56,11 +56,13 @@ import dev.valcode.ide.ui.editor.KeyMatchResult
 import dev.valcode.ide.ui.editor.KeyStroke
 import dev.valcode.ide.ui.editor.KeybindingEngine
 import dev.valcode.ide.ui.editor.buildMoveCursorAction
+import dev.valcode.ide.ui.icons.ProvideFileIcons
 import dev.valcode.ide.ui.icons.SvgIconCache
 import dev.valcode.ide.ui.terminal.TerminalMirror
 import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
+import dev.valcode.ide.ui.workbench.ExplorerActions
 import dev.valcode.ide.ui.workbench.ExtensionsSubTab
 import dev.valcode.ide.ui.workbench.FocusTarget
 import dev.valcode.ide.ui.workbench.OpenTab
@@ -361,13 +363,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            ValCodeTheme(tokens = state.theme) { ExactTextInput {
+            ValCodeTheme(tokens = state.theme) { ExactTextInput { ProvideFileIcons(coreClient, state.settings.iconTheme, state.iconThemesList) {
                 WorkbenchShell(
                     state = state,
                     coreClient = coreClient,
                     onRegisterSurface = { paneId, view -> activeSurfaces[paneId] = view },
                     onToggleTheme = { uiState = controller.toggleTheme(state) },
                     onSelectTheme = { name -> uiState = controller.setThemeByName(state, name) },
+                    onPreviewTheme = { name -> uiState = uiState?.let { controller.previewTheme(it, name) } },
                     onSelectActivity = { sec ->
                         val next = controller.selectActivity(state, sec)
                         uiState = next
@@ -394,25 +397,7 @@ class MainActivity : ComponentActivity() {
                             hideSoftKeyboard()
                         }
                     },
-                    onOpenFile = { path -> openFilePossiblyRemote(path) },
-                    onToggleDir = { dir -> toggleDirPossiblyRemote(dir) },
-                    onOpenNewEntryDialog = { isDir ->
-                        uiState = controller.setOverlay(
-                            state,
-                            WorkbenchOverlay.NewEntryDialog(isDir, state.workspaceRoot),
-                        )
-                    },
-                    onCreateEntry = { parent, name, isDir ->
-                        if (state.isTermuxWorkspace || parent.startsWith("/data/data/com.termux/")) {
-                            termuxRpcExecutor.execute {
-                                val updated = controller.createWorkspaceEntry(state, parent, name, isDir)
-                                runOnUiThread { uiState = updated }
-                            }
-                        } else {
-                            uiState = controller.createWorkspaceEntry(state, parent, name, isDir)
-                        }
-                    },
-                    onOpenSdcard = { handleOpenSdcard() },
+                    explorer = explorerActions,
                     onSelectTab = { paneId, docId ->
                         uiState = controller.selectTab(state, paneId, docId)
                         refreshGitMarkersAsync()
@@ -456,9 +441,13 @@ class MainActivity : ComponentActivity() {
                     },
                     onCloseFind = { paneId -> closeFind(paneId) },
                     onOpenQuickOpen = { openQuickOpenAsync() },
-                    onQuickOpenQueryChange = { q -> uiState = controller.updateQuickOpenQuery(state, q) },
+                    onQuickInputChange = { input ->
+                        val next = controller.updateQuickInput(state, input)
+                        uiState = next
+                        val startsFiles = state.overlay !is WorkbenchOverlay.QuickOpen && next.overlay is WorkbenchOverlay.QuickOpen
+                        if (startsFiles) loadQuickOpenAsync(next)
+                    },
                     onOpenCommandPalette = { uiState = controller.openCommandPalette(state) },
-                    onCommandPaletteQueryChange = { q -> uiState = controller.updateCommandPaletteQuery(state, q) },
                     onContextMenu = { x, y ->
                         uiState = controller.setOverlay(state, WorkbenchOverlay.ContextMenu(x, y))
                     },
@@ -467,7 +456,6 @@ class MainActivity : ComponentActivity() {
                     onToggleMinimap = { uiState = controller.toggleMinimap(state) },
                     onAdjustFontSize = { delta -> uiState = controller.adjustFontSize(state, delta) },
                     onOpenSettingsFile = { uiState = controller.openSettingsFile(state) },
-                    onOpenTermuxHome = { openTermuxHomeAsync() },
                     onConnectTermux = { connectTermuxAsync() },
                     onDisconnectTermux = { disconnectTermuxAsync() },
                     onRequestTermuxPermission = {
@@ -624,13 +612,6 @@ class MainActivity : ComponentActivity() {
                     },
                     onGoToLine = { ln1, col1 -> jumpToLineInActive(ln1, col1) },
                     onGoToSymbolJump = { ln0, colU16 -> jumpToLineInActive(ln0 + 1, colU16 + 1) },
-                    onOpenRenameDialog = { path, name, isDir ->
-                        uiState = controller.setOverlay(state, WorkbenchOverlay.RenameEntryDialog(path, name, isDir))
-                    },
-                    onRenameEntry = { oldPath, newName, isDir -> renameEntryPossiblyRemote(oldPath, newName, isDir) },
-                    onOpenDeleteDialog = { path, name, isDir ->
-                        uiState = controller.setOverlay(state, WorkbenchOverlay.ConfirmDeleteDialog(path, name, isDir))
-                    },
                     onDeleteEntry = { path, isDir -> deleteEntryPossiblyRemote(path, isDir) },
                     onToggleStickyScroll = {
                         uiState = controller.toggleStickyScroll(state)
@@ -661,7 +642,6 @@ class MainActivity : ComponentActivity() {
                         uiState?.let { uiState = controller.applyWindowLayout(it, sidebarAsDrawer) }
                     },
                     isTerminalFocused = isTerminalFocused,
-                    onOpenFolder = { pickFolder() },
                     onSaveAndClose = { dialog -> saveAndCloseAsync(dialog) },
                     onResolveConflict = { docId, keepMine -> resolveConflictAsync(docId, keepMine) },
                     onDiscardAndClose = { dialog ->
@@ -673,7 +653,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onSaveAs = { dialog, name -> saveAsPossiblyRemote(dialog, name) },
                 )
-            } }
+            } } }
         }
     }
 
@@ -1286,21 +1266,90 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun toggleDirPossiblyRemote(dirPath: String) {
+    private val explorerActions = ExplorerActions(
+        openFile = { path, focusEditor ->
+            openFilePossiblyRemote(path)
+            if (focusEditor) focusEditor()
+        },
+        toggleDir = { dir ->
+            uiState?.expandedDirs?.let { showExpandedDirs(if (dir in it) it - dir else it + dir) }
+        },
+        collapseAll = { uiState?.let { showExpandedDirs(setOf(it.workspaceRoot)) } },
+        refresh = ::refreshFromDiskAsync,
+        create = ::createEntryPossiblyRemote,
+        rename = ::renameEntryPossiblyRemote,
+        askDelete = { path, name, isDir ->
+            uiState = uiState?.let { controller.setOverlay(it, WorkbenchOverlay.ConfirmDeleteDialog(path, name, isDir)) }
+        },
+        openFolder = ::pickFolder,
+        openSdcard = ::handleOpenSdcard,
+        openTermuxHome = ::openTermuxHomeAsync,
+    )
+
+    /** Tras el próximo dibujado: si era la primera pestaña, el editor aún no existe. */
+    private fun focusEditor() {
+        window.decorView.post { uiState?.let { activeSurfaces[it.focusedPaneId]?.requestEditorFocus() } }
+    }
+
+    private fun showExpandedDirs(expandedDirs: Set<String>) {
         val st = uiState ?: return
         if (!st.isTermuxWorkspace) {
-            uiState = controller.toggleDirectory(st, dirPath)
+            uiState = controller.showExpandedDirs(st, expandedDirs)
             return
         }
-        val nextExpanded = st.expandedDirs.toMutableSet()
-        if (!nextExpanded.add(dirPath)) nextExpanded.remove(dirPath)
+        // Se anota ya: si se abre otra carpeta antes de que Termux conteste, no se pierde esta.
+        uiState = st.copy(expandedDirs = expandedDirs)
         termuxRpcExecutor.execute {
-            val tree = controller.buildFileTree(st.workspaceRoot, nextExpanded, useTermux = true)
+            val tree = controller.buildFileTree(st.workspaceRoot, expandedDirs, useTermux = true)
             runOnUiThread {
-                uiState?.let { cur ->
-                    uiState = cur.copy(expandedDirs = nextExpanded, fileTree = tree)
+                val cur = uiState ?: return@runOnUiThread
+                if (cur.workspaceRoot == st.workspaceRoot && cur.expandedDirs == expandedDirs) {
+                    uiState = cur.copy(fileTree = tree)
                 }
             }
+        }
+    }
+
+    private fun createEntryPossiblyRemote(parentDir: String, name: String, isDir: Boolean) {
+        changeEntry(parentDir, { controller.createWorkspaceEntry(it, parentDir, name, isDir) }) {
+            if (!isDir) focusEditor()
+        }
+    }
+
+    private fun renameEntryPossiblyRemote(oldPath: String, newName: String) {
+        changeEntry(oldPath, { controller.renameWorkspaceEntry(it, oldPath, newName) }) { before ->
+            val oldPaths = before.allTabs().associate { it.docId to it.path }
+            uiState?.allTabs()?.filter { oldPaths[it.docId] != it.path }?.forEach { syncDocLspSoon(it.docId) }
+        }
+    }
+
+    private fun deleteEntryPossiblyRemote(path: String, isDir: Boolean) {
+        uiState = uiState?.let { controller.setOverlay(it, WorkbenchOverlay.None) }
+        changeEntry(path, { controller.deleteWorkspaceEntry(it, path, isDir) }) { before ->
+            uiState?.let { releaseClosedDocuments(before, it) }
+        }
+    }
+
+    /** Crea, renombra o borra en disco, sin parar la pantalla si es en Termux, y luego lo muestra. */
+    private fun changeEntry(
+        path: String,
+        change: (WorkbenchUiState) -> (WorkbenchUiState) -> WorkbenchUiState,
+        afterShown: (before: WorkbenchUiState) -> Unit,
+    ) {
+        val st = uiState ?: return
+        fun show(result: (WorkbenchUiState) -> WorkbenchUiState) {
+            val before = uiState ?: return
+            uiState = result(before)
+            afterShown(before)
+            refreshGitStatusAsync()
+        }
+        if (st.isTermuxWorkspace || isTermuxPath(path)) {
+            termuxRpcExecutor.execute {
+                val result = change(st)
+                runOnUiThread { show(result) }
+            }
+        } else {
+            show(change(st))
         }
     }
 
@@ -2022,39 +2071,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun renameEntryPossiblyRemote(oldPath: String, newName: String, isDir: Boolean) {
-        val st = uiState ?: return
-        if (st.isTermuxWorkspace || oldPath.startsWith("/data/data/com.termux/")) {
-            termuxRpcExecutor.execute {
-                val updated = controller.renameWorkspaceEntry(st, oldPath, newName, isDir)
-                runOnUiThread {
-                    uiState = updated
-                    refreshGitStatusAsync()
-                }
-            }
-        } else {
-            uiState = controller.renameWorkspaceEntry(st, oldPath, newName, isDir)
-            refreshGitStatusAsync()
-        }
-    }
-
-    private fun deleteEntryPossiblyRemote(path: String, isDir: Boolean) {
-        val st = uiState ?: return
-        val dismissed = controller.setOverlay(st, WorkbenchOverlay.None)
-        if (dismissed.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")) {
-            termuxRpcExecutor.execute {
-                val updated = controller.deleteWorkspaceEntry(dismissed, path, isDir)
-                runOnUiThread {
-                    uiState = updated
-                    refreshGitStatusAsync()
-                }
-            }
-        } else {
-            uiState = controller.deleteWorkspaceEntry(dismissed, path, isDir)
-            refreshGitStatusAsync()
-        }
-    }
-
     /**
      * Tras un comando puede haber cambiado cualquier archivo: se mira cuando la terminal deja de
      * escribir. Lo que redibuja solo (`top`) no cuenta como comando y se mira más espaciado.
@@ -2149,6 +2165,10 @@ class MainActivity : ComponentActivity() {
     private fun openQuickOpenAsync() {
         val st = controller.openQuickOpen(uiState ?: return)
         uiState = st
+        loadQuickOpenAsync(st)
+    }
+
+    private fun loadQuickOpenAsync(st: WorkbenchUiState) {
         val executor = if (st.isTermuxWorkspace) termuxRpcExecutor else localFilesExecutor
         executor.execute {
             val res = runCatching { coreClient.quickOpenLoad(st.workspaceRoot, st.isTermuxWorkspace) }
@@ -2607,7 +2627,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (!next.iconThemesList.contains(next.settings.iconTheme)) {
-                        next = controller.setIconThemeByName(next, "codicons-default")
+                        next = controller.setIconThemeByName(next, "vs-seti")
                     }
                     SvgIconCache.clear()
                     uiState = controller.setStatusMessage(next, "Extensión desinstalada: $slug")

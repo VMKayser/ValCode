@@ -15,6 +15,7 @@ import dev.valcode.ide.rust.DirEntry
 import dev.valcode.ide.rust.DocumentMeta
 import dev.valcode.ide.rust.DocumentSymbolDto
 import dev.valcode.ide.rust.EditorAction
+import dev.valcode.ide.rust.FileIconDto
 import dev.valcode.ide.rust.EditorSettingsDto
 import dev.valcode.ide.rust.EngineInfo
 import dev.valcode.ide.rust.FindMove
@@ -293,6 +294,15 @@ data class CoreWorkspaceSearchFile(
     val relativePath: String,
     val matches: List<CoreWorkspaceSearchHit>,
 )
+
+/** Dibujo de un icono de archivo. */
+sealed interface CoreFileIcon {
+    /** Imagen SVG o PNG de una extensión. */
+    data class Image(val path: String) : CoreFileIcon
+
+    /** Carácter de la fuente de Seti, que viaja con la app. */
+    data class Seti(val glyph: String, val argb: Int) : CoreFileIcon
+}
 
 data class CoreGitFileChange(
     val relPath: String,
@@ -586,7 +596,7 @@ data class CoreTermuxToolCheck(
 
 data class CoreEditorSettings(
     val colorTheme: String = "Dark Modern",
-    val iconTheme: String = "codicons-default",
+    val iconTheme: String = "vs-seti",
     val fontSize: Int = 14,
     val tabSize: Int = 4,
     val insertSpaces: Boolean = true,
@@ -649,12 +659,23 @@ data class CoreTheme(
     val listHoverBg: UInt,
     val listActiveSelectionBg: UInt,
     val listActiveSelectionFg: UInt,
+    val listInactiveSelectionBg: UInt,
+    val treeIndentGuideFg: UInt,
     val inputBg: UInt,
     val inputFg: UInt,
     val inputBorder: UInt,
     val focusBorder: UInt,
     val errorFg: UInt,
     val warningFg: UInt,
+    val gitAddedFg: UInt,
+    val gitModifiedFg: UInt,
+    val gitDeletedFg: UInt,
+    val gitUntrackedFg: UInt,
+    val quickInputBg: UInt,
+    val listHighlightFg: UInt,
+    val symbolFunctionFg: UInt,
+    val symbolClassFg: UInt,
+    val symbolTypeFg: UInt,
     val buttonBg: UInt,
     val buttonFg: UInt,
 )
@@ -668,6 +689,9 @@ interface ValCodeCoreClient {
     fun loadTheme(name: String): CoreTheme
     fun listThemes(): List<String>
     fun setTheme(name: String): CoreTheme
+
+    /** Pinta con otro tema sin guardarlo en la configuración. */
+    fun previewTheme(name: String): CoreTheme
     fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary
     fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension>
     fun uninstallExtension(storageDir: String, slug: String): List<CoreInstalledExtension>
@@ -744,7 +768,8 @@ interface ValCodeCoreClient {
     fun listDirectory(path: String, showHidden: Boolean = false): List<CoreDirEntry>
     fun createFile(path: String)
     fun createDir(path: String)
-    fun renamePath(from: String, to: String)
+    /** Renombra en disco y devuelve los documentos abiertos que se mudaron con el archivo o carpeta. */
+    fun renamePath(from: String, to: String): List<CoreDocumentMeta>
     fun deletePath(path: String)
 
     /** Lee la lista de archivos del proyecto donde busca [quickOpenSearch]; devuelve cuántos hay. */
@@ -813,7 +838,7 @@ interface ValCodeCoreClient {
 
     fun termuxCreateFile(remotePath: String)
     fun termuxCreateDir(remotePath: String)
-    fun termuxRenamePath(from: String, to: String)
+    fun termuxRenamePath(from: String, to: String): List<CoreDocumentMeta>
     fun termuxDeletePath(remotePath: String, recursive: Boolean)
 
     fun workspaceSearch(
@@ -853,7 +878,8 @@ interface ValCodeCoreClient {
 
     fun listIconThemes(): List<String>
     fun setIconTheme(name: String): String
-    fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): String?
+    /** Con [languageId] vacío lo deduce del nombre. */
+    fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): CoreFileIcon?
 
     fun loadWasmPlugins(storageDir: String): List<CoreWasmPlugin>
     fun installWasmPlugin(wasmPath: String, storageDir: String): CoreWasmPlugin
@@ -869,6 +895,7 @@ class NativeValCodeCoreClient(
     override fun loadTheme(name: String): CoreTheme = engine.loadBuiltinTheme(name).toCore()
     override fun listThemes(): List<String> = engine.listThemes()
     override fun setTheme(name: String): CoreTheme = engine.setTheme(name).toCore()
+    override fun previewTheme(name: String): CoreTheme = engine.previewTheme(name).toCore()
 
     override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary =
         engine.importVsixFile(vsixPath, storageDir).toCore()
@@ -994,7 +1021,8 @@ class NativeValCodeCoreClient(
 
     override fun createFile(path: String) = engine.createFile(path)
     override fun createDir(path: String) = engine.createDir(path)
-    override fun renamePath(from: String, to: String) = engine.renamePath(from, to)
+    override fun renamePath(from: String, to: String): List<CoreDocumentMeta> =
+        engine.renamePath(from, to).map { it.toCore() }
     override fun deletePath(path: String) = engine.deletePath(path)
 
     override fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean): Int =
@@ -1087,7 +1115,8 @@ class NativeValCodeCoreClient(
 
     override fun termuxCreateFile(remotePath: String) = engine.termuxCreateFile(remotePath)
     override fun termuxCreateDir(remotePath: String) = engine.termuxCreateDir(remotePath)
-    override fun termuxRenamePath(from: String, to: String) = engine.termuxRenamePath(from, to)
+    override fun termuxRenamePath(from: String, to: String): List<CoreDocumentMeta> =
+        engine.termuxRenamePath(from, to).map { it.toCore() }
     override fun termuxDeletePath(remotePath: String, recursive: Boolean) =
         engine.termuxDeletePath(remotePath, recursive)
 
@@ -1188,7 +1217,11 @@ class NativeValCodeCoreClient(
         isDir: Boolean,
         isExpanded: Boolean,
         languageId: String,
-    ): String? = engine.resolveFileIcon(name, isDir, isExpanded, languageId)
+    ): CoreFileIcon? = when (val icon = engine.resolveFileIcon(name, isDir, isExpanded, languageId)) {
+        is FileIconDto.Image -> CoreFileIcon.Image(icon.path)
+        is FileIconDto.Seti -> CoreFileIcon.Seti(icon.glyph, icon.argb.toInt())
+        null -> null
+    }
 
     override fun loadWasmPlugins(storageDir: String): List<CoreWasmPlugin> =
         engine.loadWasmPlugins(storageDir).map { it.toCore() }
@@ -1730,12 +1763,23 @@ private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     listHoverBg = listHoverBg,
     listActiveSelectionBg = listActiveSelectionBg,
     listActiveSelectionFg = listActiveSelectionFg,
+    listInactiveSelectionBg = listInactiveSelectionBg,
+    treeIndentGuideFg = treeIndentGuideFg,
     inputBg = inputBg,
     inputFg = inputFg,
     inputBorder = inputBorder,
     focusBorder = focusBorder,
     errorFg = errorFg,
     warningFg = warningFg,
+    gitAddedFg = gitAddedFg,
+    gitModifiedFg = gitModifiedFg,
+    gitDeletedFg = gitDeletedFg,
+    gitUntrackedFg = gitUntrackedFg,
+    quickInputBg = quickInputBg,
+    listHighlightFg = listHighlightFg,
+    symbolFunctionFg = symbolFunctionFg,
+    symbolClassFg = symbolClassFg,
+    symbolTypeFg = symbolTypeFg,
     buttonBg = buttonBg,
     buttonFg = buttonFg,
 )

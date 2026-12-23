@@ -9,6 +9,7 @@ import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreDocumentSymbol
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreFileIcon
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreFindMove
@@ -68,6 +69,7 @@ class WorkbenchStateTest {
         private var docSeq = 1L
         private val docs = mutableMapOf<Long, CoreDocumentMeta>()
         var searchSeed: String? = "selected"
+        var docsMovedOnRename: List<CoreDocumentMeta> = emptyList()
         val findMoves = mutableListOf<Pair<CoreFindQuery, CoreFindMove>>()
 
         override fun engineInfo() = CoreEngineInfo("0.1.0", "aarch64", 27, 23, 4)
@@ -98,8 +100,13 @@ class WorkbenchStateTest {
                 statusBarBg = chrome, statusBarFg = fg, statusBarBorder = border,
                 statusBarRemoteBg = accent, statusBarRemoteFg = 0xFFFFFFFFu,
                 listHoverBg = chrome, listActiveSelectionBg = accent, listActiveSelectionFg = 0xFFFFFFFFu,
+                listInactiveSelectionBg = border, treeIndentGuideFg = border,
                 inputBg = chrome, inputFg = fg, inputBorder = border, focusBorder = accent,
-                errorFg = 0xFFF85149u, warningFg = 0xFFCCA700u, buttonBg = accent, buttonFg = 0xFFFFFFFFu,
+                errorFg = 0xFFF85149u, warningFg = 0xFFCCA700u,
+                gitAddedFg = 0xFF81B88Bu, gitModifiedFg = 0xFFE2C08Du, gitDeletedFg = 0xFFC74E39u, gitUntrackedFg = 0xFF73C991u,
+                quickInputBg = chrome, listHighlightFg = accent,
+                symbolFunctionFg = accent, symbolClassFg = accent, symbolTypeFg = accent,
+                buttonBg = accent, buttonFg = 0xFFFFFFFFu,
             )
         }
 
@@ -109,6 +116,8 @@ class WorkbenchStateTest {
             currentTheme = name
             return loadTheme(name)
         }
+
+        override fun previewTheme(name: String): CoreTheme = loadTheme(name)
 
         override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary {
             themes.add("Cat Demo")
@@ -221,7 +230,7 @@ class WorkbenchStateTest {
 
         override fun createFile(path: String) {}
         override fun createDir(path: String) {}
-        override fun renamePath(from: String, to: String) {}
+        override fun renamePath(from: String, to: String): List<CoreDocumentMeta> = docsMovedOnRename
         override fun deletePath(path: String) {}
 
         override fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean) = 1
@@ -294,7 +303,7 @@ class WorkbenchStateTest {
         override fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long = 5L
         override fun termuxCreateFile(remotePath: String) {}
         override fun termuxCreateDir(remotePath: String) {}
-        override fun termuxRenamePath(from: String, to: String) {}
+        override fun termuxRenamePath(from: String, to: String): List<CoreDocumentMeta> = docsMovedOnRename
         override fun termuxDeletePath(remotePath: String, recursive: Boolean) {}
 
         override fun workspaceSearch(
@@ -338,8 +347,8 @@ class WorkbenchStateTest {
         override fun lspShutdownAll() {}
 
         private val breakpointsMap = mutableMapOf<String, MutableSet<Int>>()
-        private var currentIconTheme = "codicons-default"
-        private val iconThemes = mutableListOf("codicons-default", "Material Demo Icons")
+        private var currentIconTheme = "vs-seti"
+        private val iconThemes = mutableListOf("vs-seti", "Material Demo Icons")
         private val wasmPlugins = mutableListOf(
             CoreWasmPlugin(
                 id = "valcode.builtin.whitespace",
@@ -377,8 +386,8 @@ class WorkbenchStateTest {
             return name
         }
 
-        override fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): String? =
-            if (currentIconTheme == "codicons-default") null else "/tmp/icons/$name.svg"
+        override fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): CoreFileIcon? =
+            if (currentIconTheme == "vs-seti") null else CoreFileIcon.Image("/tmp/icons/$name.svg")
 
         override fun loadWasmPlugins(storageDir: String): List<CoreWasmPlugin> = wasmPlugins.toList()
         override fun installWasmPlugin(wasmPath: String, storageDir: String): CoreWasmPlugin = wasmPlugins.first()
@@ -561,7 +570,7 @@ class WorkbenchStateTest {
         assertEquals(2, removed.ptyChannelId)
 
         val remoteWs = controller.openTermuxWorkspace(removed)
-        val remoteCreated = controller.createWorkspaceEntry(remoteWs, remoteWs.workspaceRoot, "new.py", false)
+        val remoteCreated = controller.createWorkspaceEntry(remoteWs, remoteWs.workspaceRoot, "new.py", false)(remoteWs)
         assertEquals("new.py", remoteCreated.activeTab()?.title)
 
         val tabUpdated = controller.selectExtensionsSubTab(remoteCreated, ExtensionsSubTab.INSTALLED)
@@ -695,6 +704,22 @@ class WorkbenchStateTest {
         val sSym = controller.executeKeyCommand(sUnzen, KeyCommand.GOTO_SYMBOL, { "" }, {})
         assertTrue(sSym.overlay is WorkbenchOverlay.GoToSymbol)
         assertEquals(2, (sSym.overlay as WorkbenchOverlay.GoToSymbol).symbols.size)
+
+        // Un solo cuadro: el primer signo decide qué se busca.
+        val sCommands = controller.updateQuickInput(sSym, ">gua")
+        assertEquals(WorkbenchOverlay.CommandPalette("gua"), sCommands.overlay)
+        assertEquals(WorkbenchOverlay.GoToLine("12"), controller.updateQuickInput(sCommands, ":12").overlay)
+        val back = controller.updateQuickInput(sCommands, "@s").overlay as WorkbenchOverlay.GoToSymbol
+        assertEquals("s" to 2, back.query to back.symbols.size)
+        assertEquals(WorkbenchOverlay.QuickOpen("ma", isLoading = true), controller.updateQuickInput(sCommands, "ma").overlay)
+        val picker = controller.setOverlay(sSym, WorkbenchOverlay.LanguagePicker(""))
+        assertEquals(WorkbenchOverlay.LanguagePicker(">c"), controller.updateQuickInput(picker, ">c").overlay)
+        val sThemes = controller.executeKeyCommand(sSym, KeyCommand.OPEN_THEME_PICKER, { "" }, {})
+        assertEquals(listOf(false, true), (sThemes.overlay as WorkbenchOverlay.ThemePicker).themes.map { it.isDark })
+        val sSeen = controller.previewTheme(sThemes, "Light Modern")
+        assertEquals("Light Modern" to "Dark Modern", sSeen.theme.name to sSeen.settings.colorTheme)
+        assertEquals("al cerrar vuelve el elegido", sThemes, controller.previewTheme(sSeen, null))
+        assertEquals("cerrado, no se reabre", sUnzen, controller.updateQuickInput(sUnzen, "x"))
 
         val sKeys = controller.executeKeyCommand(sSym, KeyCommand.OPEN_KEYBINDINGS, { "" }, {})
         assertTrue(sKeys.overlay is WorkbenchOverlay.KeyboardShortcuts)
@@ -869,5 +894,28 @@ class WorkbenchStateTest {
 
         val connected = controller.onAgentConnected(failed, fake.termuxConnectAgent(1, "a".repeat(64)), ptyChannelId = 1)
         assertFalse(connected.showTermuxSetup)
+    }
+
+    @Test
+    fun renamingAndDeletingFollowWhatIsOpen() {
+        val core = FakeCoreClient()
+        val controller = WorkbenchController(core)
+        var state = controller.openFile(controller.initialState("/ws", null), "/ws/src/a.rs")
+        state = controller.openFile(state, "/ws/src/b.rs")
+        val (a, b) = state.primaryPane.tabs.takeLast(2)
+        state = controller.recordNavigation(state)
+
+        core.docsMovedOnRename = listOf(core.getDocumentMeta(b.docId).copy(title = "c.rs", path = "/ws/src/c.rs", isDirty = true))
+        val rename = controller.renameWorkspaceEntry(state, "/ws/src/b.rs", "c.rs")
+        // Entretanto se cambió de pestaña: el resultado no la devuelve atrás.
+        val renamed = rename(controller.selectTab(state, 1, a.docId))
+        assertEquals(a.docId, renamed.activeTab()?.docId)
+        assertEquals(listOf("a.rs", "c.rs"), renamed.primaryPane.tabs.takeLast(2).map { it.title })
+        assertEquals("/ws/src/c.rs", renamed.navBackStack.last().path)
+
+        val deleted = controller.deleteWorkspaceEntry(renamed, "/ws/src", isDir = true)(renamed)
+        assertTrue(deleted.allTabs().none { it.docId == a.docId })
+        assertTrue("sin guardar: es la única copia", deleted.allTabs().any { it.docId == b.docId })
+        assertTrue(deleted.closedTabPaths.none { it.startsWith("/ws/src/") })
     }
 }

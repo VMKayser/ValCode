@@ -1,6 +1,5 @@
 package dev.valcode.ide.ui.workbench
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,7 +8,9 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -99,7 +100,9 @@ import dev.valcode.ide.ui.editor.EditorSurfaceView
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.editor.TouchAccessoryBar
-import dev.valcode.ide.ui.icons.SvgIconCache
+import dev.valcode.ide.ui.icons.FileIcon
+import dev.valcode.ide.ui.icons.iconThemeLabel
+import dev.valcode.ide.ui.icons.FileNameAndFolder
 import kotlinx.coroutines.delay
 import dev.valcode.ide.ui.overlays.WorkbenchOverlayHost
 import dev.valcode.ide.ui.terminal.TerminalPanelView
@@ -112,16 +115,13 @@ fun WorkbenchShell(
     onRegisterSurface: (Int, EditorSurfaceView) -> Unit,
     onToggleTheme: () -> Unit,
     onSelectTheme: (String) -> Unit,
+    onPreviewTheme: (String?) -> Unit,
     onSelectActivity: (ActivitySection) -> Unit,
     onToggleSidebar: () -> Unit,
     onResizeSidebar: (Float) -> Unit,
     onTogglePanel: () -> Unit,
     onSelectPanelTab: (BottomPanelTab) -> Unit,
-    onOpenFile: (String) -> Unit,
-    onToggleDir: (String) -> Unit,
-    onOpenNewEntryDialog: (isDir: Boolean) -> Unit,
-    onCreateEntry: (parentDir: String, name: String, isDir: Boolean) -> Unit,
-    onOpenSdcard: () -> Unit,
+    explorer: ExplorerActions,
     onSelectTab: (paneId: Int, docId: Long) -> Unit,
     onCloseTab: (paneId: Int, docId: Long) -> Unit,
     onToggleSplit: () -> Unit,
@@ -136,16 +136,14 @@ fun WorkbenchShell(
     onReplaceAction: (Int, Boolean) -> Unit,
     onCloseFind: (Int) -> Unit,
     onOpenQuickOpen: () -> Unit,
-    onQuickOpenQueryChange: (String) -> Unit,
+    onQuickInputChange: (String) -> Unit,
     onOpenCommandPalette: () -> Unit,
-    onCommandPaletteQueryChange: (String) -> Unit,
     onContextMenu: (Float, Float) -> Unit,
     onDismissOverlay: () -> Unit,
     onImportVsix: () -> Unit,
     onToggleMinimap: () -> Unit,
     onAdjustFontSize: (Int) -> Unit,
     onOpenSettingsFile: () -> Unit,
-    onOpenTermuxHome: () -> Unit,
     onConnectTermux: () -> Unit,
     onDisconnectTermux: () -> Unit,
     onRequestTermuxPermission: () -> Unit,
@@ -207,9 +205,6 @@ fun WorkbenchShell(
     onOpenGoToLine: () -> Unit = {},
     onGoToLine: (Int, Int) -> Unit = { _, _ -> },
     onGoToSymbolJump: (Int, Int) -> Unit = { _, _ -> },
-    onOpenRenameDialog: (path: String, currentName: String, isDir: Boolean) -> Unit = { _, _, _ -> },
-    onRenameEntry: (oldPath: String, newName: String, isDir: Boolean) -> Unit = { _, _, _ -> },
-    onOpenDeleteDialog: (path: String, name: String, isDir: Boolean) -> Unit = { _, _, _ -> },
     onDeleteEntry: (path: String, isDir: Boolean) -> Unit = { _, _ -> },
     onToggleStickyScroll: () -> Unit = {},
     onToggleWordWrap: () -> Unit = {},
@@ -222,7 +217,6 @@ fun WorkbenchShell(
     onReadClipboardText: () -> String = { "" },
     onWindowLayout: (sidebarAsDrawer: Boolean) -> Unit = {},
     isTerminalFocused: Boolean = false,
-    onOpenFolder: () -> Unit = {},
     onSaveAndClose: (WorkbenchOverlay.ConfirmCloseDialog) -> Unit = {},
     onDiscardAndClose: (WorkbenchOverlay.ConfirmCloseDialog) -> Unit = {},
     onSaveAs: (WorkbenchOverlay.SaveAsDialog, String) -> Unit = { _, _ -> },
@@ -261,7 +255,6 @@ fun WorkbenchShell(
         val activityBar = @Composable {
             ActivityBar(
                 active = state.activeActivity,
-                languageCount = state.languages.size,
                 onSelect = onSelectActivity,
                 onOpenSettings = { onSelectActivity(ActivitySection.SETTINGS) },
             )
@@ -272,13 +265,7 @@ fun WorkbenchShell(
                 state = state,
                 touch = touch,
                 coreClient = coreClient,
-                onOpenFile = onOpenFile,
-                onToggleDir = onToggleDir,
-                onOpenNewEntryDialog = onOpenNewEntryDialog,
-                onOpenRenameDialog = onOpenRenameDialog,
-                onOpenDeleteDialog = onOpenDeleteDialog,
-                onOpenSdcard = onOpenSdcard,
-                onOpenFolder = onOpenFolder,
+                explorer = explorer,
                 onSelectTheme = onSelectTheme,
                 onSelectIconTheme = onSelectIconTheme,
                 onImportVsix = onImportVsix,
@@ -290,7 +277,6 @@ fun WorkbenchShell(
                 onOpenKeybindings = onOpenKeybindings,
                 onAdjustFontSize = onAdjustFontSize,
                 onOpenSettingsFile = onOpenSettingsFile,
-                onOpenTermuxHome = onOpenTermuxHome,
                 onFocusTaken = onFocusTaken,
                 onSearchQueryChange = onSearchQueryChange,
                 onToggleSearchCaseSensitive = onToggleSearchCaseSensitive,
@@ -538,7 +524,6 @@ fun WorkbenchShell(
                 StatusBar(
                     state = state,
                     compact = layout.compactChrome,
-                    onToggleTheme = onToggleTheme,
                     onOpenTerminal = { onSelectPanelTab(BottomPanelTab.TERMINAL) },
                     onOpenProblems = { onSelectPanelTab(BottomPanelTab.PROBLEMS) },
                     onOpenSourceControl = { onSelectActivity(ActivitySection.SOURCE_CONTROL) },
@@ -559,11 +544,11 @@ fun WorkbenchShell(
                 touch = touch,
                 state = state,
                 onSelectCategory = onSelectTopMenu,
-                onOpenFolder = onOpenFolder,
+                onOpenFolder = explorer.openFolder,
                 onDismiss = { onSelectTopMenu(null) },
                 onExecuteCommand = onKeyCommand,
-                onOpenSdcard = onOpenSdcard,
-                onOpenTermuxHome = onOpenTermuxHome,
+                onOpenSdcard = explorer.openSdcard,
+                onOpenTermuxHome = explorer.openTermuxHome,
                 onToggleAutoSave = onToggleAutoSave,
                 onToggleMinimap = onToggleMinimap,
                 onToggleStickyScroll = onToggleStickyScroll,
@@ -576,6 +561,15 @@ fun WorkbenchShell(
 
         WorkbenchOverlayHost(
             overlay = state.overlay,
+            touch = touch,
+            cursorLine = state.cursorLine,
+            cursorCol = state.cursorCol,
+            colorTheme = state.settings.colorTheme,
+            iconTheme = state.settings.iconTheme,
+            iconThemes = state.iconThemesList,
+            onPreviewTheme = onPreviewTheme,
+            onSelectTheme = onSelectTheme,
+            onSelectIconTheme = onSelectIconTheme,
             languages = state.languages,
             wasmPlugins = state.wasmPlugins,
             engineInfo = state.engineInfo,
@@ -583,16 +577,13 @@ fun WorkbenchShell(
             installedExtensionsCount = state.installedExtensions.size,
             activeInputModeLabel = if (state.effectiveInputMode == InputMode.TOUCH) "Táctil" else "Desktop",
             onDismiss = onDismissOverlay,
-            onQuickOpenQueryChange = onQuickOpenQueryChange,
-            onOpenFile = onOpenFile,
-            onCommandPaletteQueryChange = onCommandPaletteQueryChange,
+            onQuickInputChange = onQuickInputChange,
+            onOpenFile = { explorer.openFile(it, true) },
             onExecuteCommand = onKeyCommand,
             onImportVsixRequested = onImportVsix,
             onToggleMinimap = onToggleMinimap,
             onToggleStickyScroll = onToggleStickyScroll,
             onToggleAutoSave = onToggleAutoSave,
-            onCreateEntry = onCreateEntry,
-            onRenameEntry = onRenameEntry,
             onDeleteEntry = onDeleteEntry,
             onSelectLanguage = onSelectLanguage,
             onInsertCompletion = onInsertCompletion,
@@ -878,7 +869,6 @@ private fun TitleActionIcon(glyph: String, description: String, size: Dp = 26.dp
 @Composable
 private fun ActivityBar(
     active: ActivitySection,
-    languageCount: Int,
     onSelect: (ActivitySection) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -921,23 +911,6 @@ private fun ActivityBar(
                     tint = if (selected) colors.activityBarFg else colors.activityBarInactiveFg,
                     size = 21.sp,
                 )
-                if (section == ActivitySection.LANGUAGES) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 6.dp, bottom = 6.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.activityBarBadgeBg)
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                    ) {
-                        Text(
-                            text = languageCount.toString(),
-                            color = colors.activityBarBadgeFg,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
             }
         }
 
@@ -974,13 +947,7 @@ private fun SideBar(
     state: WorkbenchUiState,
     touch: Boolean,
     coreClient: ValCodeCoreClient,
-    onOpenFile: (String) -> Unit,
-    onToggleDir: (String) -> Unit,
-    onOpenNewEntryDialog: (isDir: Boolean) -> Unit,
-    onOpenRenameDialog: (path: String, currentName: String, isDir: Boolean) -> Unit,
-    onOpenDeleteDialog: (path: String, name: String, isDir: Boolean) -> Unit,
-    onOpenSdcard: () -> Unit,
-    onOpenFolder: () -> Unit,
+    explorer: ExplorerActions,
     onSelectTheme: (String) -> Unit,
     onSelectIconTheme: (String) -> Unit,
     onImportVsix: () -> Unit,
@@ -992,7 +959,6 @@ private fun SideBar(
     onOpenKeybindings: () -> Unit,
     onAdjustFontSize: (Int) -> Unit,
     onOpenSettingsFile: () -> Unit,
-    onOpenTermuxHome: () -> Unit,
     onFocusTaken: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onToggleSearchCaseSensitive: () -> Unit,
@@ -1034,7 +1000,7 @@ private fun SideBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(35.dp)
-                .padding(horizontal = 12.dp),
+                .padding(start = 20.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1042,153 +1008,12 @@ private fun SideBar(
                 text = state.activeActivity.title,
                 color = colors.sideBarTitleFg,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.6.sp,
             )
-            if (state.activeActivity == ActivitySection.EXPLORER) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "+Archivo",
-                        color = colors.tabActiveBorderTop,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .clickable { onOpenNewEntryDialog(false) }
-                            .padding(horizontal = 2.dp, vertical = if (touch) 9.dp else 2.dp),
-                    )
-                    Text(
-                        text = "+Dir",
-                        color = colors.tabActiveBorderTop,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .clickable { onOpenNewEntryDialog(true) }
-                            .padding(horizontal = 2.dp, vertical = if (touch) 9.dp else 2.dp),
-                    )
-                }
-            }
+            if (state.activeActivity == ActivitySection.EXPLORER) ExplorerMoreButton(touch, explorer)
         }
 
         when (state.activeActivity) {
-            ActivitySection.EXPLORER -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = state.workspaceRoot.substringAfterLast('/').uppercase(),
-                        color = colors.sideBarTitleFg,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (state.agentStatus.connected) {
-                        Text(
-                            text = "Termux",
-                            color = colors.statusBarRemoteBg,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(3.dp))
-                                .clickable(onClick = onOpenTermuxHome)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                    val linkPadding = Modifier.padding(horizontal = 6.dp, vertical = if (touch) 8.dp else 2.dp)
-                    Text(
-                        text = "Abrir carpeta",
-                        color = colors.tabActiveBorderTop,
-                        fontSize = 10.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(3.dp))
-                            .clickable(onClick = onOpenFolder)
-                            .then(linkPadding),
-                    )
-                    Text(
-                        text = "/sdcard",
-                        color = colors.tabActiveBorderTop,
-                        fontSize = 10.sp,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(3.dp))
-                            .clickable(onClick = onOpenSdcard)
-                            .then(linkPadding),
-                    )
-                }
-
-                val activePath = state.activeTab()?.path
-                val rowPadding = if (touch) 2.dp else 5.dp
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(state.fileTree, key = { it.entry.path }) { node ->
-                        val isActive = node.entry.path == activePath
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(if (isActive) colors.listActiveSelectionBg else colors.sideBarBg)
-                                .clickable {
-                                    if (node.entry.isDir) onToggleDir(node.entry.path)
-                                    else onOpenFile(node.entry.path)
-                                }
-                                .padding(
-                                    start = (10 + node.depth * 14).dp,
-                                    end = if (touch) 4.dp else 10.dp,
-                                    top = rowPadding,
-                                    bottom = rowPadding,
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (node.entry.isDir) {
-                                CodiconGlyph(
-                                    glyph = if (node.isExpanded) Codicons.CHEVRON_DOWN else Codicons.CHEVRON_RIGHT,
-                                    tint = colors.sideBarFg,
-                                    size = 13.sp,
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                FileOrFolderIcon(
-                                    name = node.entry.name,
-                                    isDir = true,
-                                    isExpanded = node.isExpanded,
-                                    languageId = "",
-                                    iconThemeName = state.settings.iconTheme,
-                                    coreClient = coreClient,
-                                    fallbackGlyph = Codicons.FILES,
-                                    tint = colors.sideBarFg,
-                                    size = 13.dp,
-                                )
-                            } else {
-                                FileOrFolderIcon(
-                                    name = node.entry.name,
-                                    isDir = false,
-                                    isExpanded = false,
-                                    languageId = node.entry.languageId,
-                                    iconThemeName = state.settings.iconTheme,
-                                    coreClient = coreClient,
-                                    fallbackGlyph = Codicons.FILES,
-                                    tint = colors.activityBarInactiveFg,
-                                    size = 14.dp,
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = node.entry.name,
-                                color = if (isActive) colors.listActiveSelectionFg else colors.sideBarFg,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TreeRowAction("✎", "Renombrar ${node.entry.name}", colors.tabInactiveFg, touch) {
-                                onOpenRenameDialog(node.entry.path, node.entry.name, node.entry.isDir)
-                            }
-                            TreeRowAction("×", "Eliminar ${node.entry.name}", colors.errorFg.copy(alpha = 0.85f), touch) {
-                                onOpenDeleteDialog(node.entry.path, node.entry.name, node.entry.isDir)
-                            }
-                        }
-                    }
-                }
-            }
+            ActivitySection.EXPLORER -> ExplorerView(state, touch, explorer)
 
             ActivitySection.LANGUAGES -> {
                 ExtensionsAndLanguagesSideBar(
@@ -1260,8 +1085,8 @@ private fun SideBar(
                         onClick = onCycleInputMode,
                     )
                     SettingToggleRow(
-                        label = "Iconos (.vsix)",
-                        value = state.settings.iconTheme,
+                        label = "Tema de icono de archivo",
+                        value = iconThemeLabel(state.settings.iconTheme),
                         onClick = {
                             val list = state.iconThemesList
                             if (list.size > 1) {
@@ -1317,7 +1142,7 @@ private fun SideBar(
                     onUnstageFile = onGitUnstageFile,
                     onDiscardFile = onGitDiscardFile,
                     onCommit = onGitCommit,
-                    onOpenFile = onOpenFile,
+                    onOpenFile = { explorer.openFile(it, true) },
                 )
             }
             ActivitySection.RUN_DEBUG -> {
@@ -1339,48 +1164,6 @@ private fun SideBar(
 }
 
 /** Con el dedo hacen falta objetivos grandes: borrar y renombrar están uno junto al otro. */
-@Composable
-private fun TreeRowAction(symbol: String, description: String, tint: Color, touch: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .then(if (touch) Modifier.size(width = 40.dp, height = 38.dp) else Modifier.width(20.dp))
-            .clip(RoundedCornerShape(4.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(symbol, color = tint, fontSize = if (touch) 15.sp else 12.sp)
-    }
-}
-
-@Composable
-private fun FileOrFolderIcon(
-    name: String,
-    isDir: Boolean,
-    isExpanded: Boolean,
-    languageId: String,
-    iconThemeName: String,
-    coreClient: ValCodeCoreClient,
-    fallbackGlyph: String,
-    tint: Color,
-    size: Dp = 14.dp,
-) {
-    val iconPath = remember(name, isDir, isExpanded, languageId, iconThemeName) {
-        if (iconThemeName == "codicons-default") null
-        else coreClient.resolveFileIcon(name, isDir, isExpanded, languageId)
-    }
-    val bmp = remember(iconPath) { SvgIconCache.loadOrNull(iconPath) }
-    if (bmp != null) {
-        Image(
-            bitmap = bmp,
-            contentDescription = null,
-            modifier = Modifier.size(size),
-        )
-    } else {
-        CodiconGlyph(fallbackGlyph, tint, size = size.value.sp)
-    }
-}
-
 @Composable
 private fun ExtensionsAndLanguagesSideBar(
     state: WorkbenchUiState,
@@ -1656,7 +1439,7 @@ private fun ExtensionsAndLanguagesSideBar(
                                     Spacer(Modifier.width(6.dp))
                                 }
                                 Text(
-                                    text = iName,
+                                    text = iconThemeLabel(iName),
                                     color = if (active) colors.listActiveSelectionFg else colors.sideBarFg,
                                     fontSize = 12.sp,
                                 )
@@ -1955,6 +1738,8 @@ private fun EditorPaneColumn(
             pane.tabs.forEach { tab ->
                 val isSelected = tab.docId == pane.activeDocId
                 val tabPosition = remember(tab.docId) { BringIntoViewRequester() }
+                val hover = remember(tab.docId) { MutableInteractionSource() }
+                val isHovered by hover.collectIsHoveredAsState()
                 LaunchedEffect(tab.docId, isSelected) {
                     if (isSelected) tabPosition.bringIntoView()
                 }
@@ -1963,6 +1748,7 @@ private fun EditorPaneColumn(
                         .bringIntoViewRequester(tabPosition)
                         .fillMaxHeight()
                         .background(if (isSelected) colors.tabActiveBg else colors.tabInactiveBg)
+                        .hoverable(hover)
                         .clickable { onSelectTab(tab.docId) },
                 ) {
                     if (isSelected) {
@@ -1977,36 +1763,25 @@ private fun EditorPaneColumn(
                     Row(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .padding(start = 10.dp, end = if (touch) 2.dp else 10.dp),
+                            .padding(start = 10.dp, end = if (touch) 2.dp else 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        FileOrFolderIcon(
-                            name = tab.title,
-                            isDir = false,
-                            isExpanded = false,
-                            languageId = tab.languageId,
-                            iconThemeName = state.settings.iconTheme,
-                            coreClient = coreClient,
-                            fallbackGlyph = Codicons.FILES,
-                            tint = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
-                            size = 13.dp,
-                        )
+                        FileIcon(tab.title, languageId = tab.languageId)
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (tab.isDirty) "${tab.title} ●" else tab.title,
+                            text = tab.title,
                             color = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                         )
-                        Spacer(Modifier.width(if (touch) 2.dp else 8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(if (touch) 32.dp else 18.dp)
-                                .clickable(role = Role.Button) { onCloseTab(tab.docId) }
-                                .semantics { contentDescription = "Cerrar ${tab.title}" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CodiconGlyph(Codicons.CLOSE, colors.tabInactiveFg, size = 12.sp)
-                        }
+                        Spacer(Modifier.width(if (touch) 2.dp else 6.dp))
+                        TabCloseButton(
+                            title = tab.title,
+                            isDirty = tab.isDirty,
+                            isHovered = isHovered,
+                            isAlwaysVisible = isSelected || touch,
+                            size = if (touch) 32.dp else 20.dp,
+                            onClose = { onCloseTab(tab.docId) },
+                        )
                     }
                 }
                 VerticalDividerLine()
@@ -2026,26 +1801,17 @@ private fun EditorPaneColumn(
         }
         HorizontalDividerLine()
 
-        // Breadcrumbs
-        if (layout.showBreadcrumbs) Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(22.dp)
-                .background(colors.breadcrumbBg)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val rel = activeTab?.path?.removePrefix(state.workspaceRoot)?.trimStart('/') ?: activeTab?.title.orEmpty()
-            val crumb = if (pane.breadcrumbSymbol.isNullOrEmpty()) rel else "$rel  >  ${pane.breadcrumbSymbol}"
-            Text(
-                text = crumb,
-                color = colors.breadcrumbFg,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        if (layout.showBreadcrumbs && activeTab != null) {
+            Breadcrumbs(
+                path = activeTab.path?.removePrefix(state.workspaceRoot)?.trimStart('/') ?: activeTab.title,
+                languageId = activeTab.languageId,
+                symbol = pane.breadcrumbSymbol,
+                onOpenSymbols = {
+                    onFocusPane()
+                    onKeyCommand(KeyCommand.GOTO_SYMBOL)
+                },
             )
         }
-        if (layout.showBreadcrumbs) HorizontalDividerLine()
 
         BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // En un panel angosto el cuadro va encima del código, no sobre él: taparía varias líneas.
@@ -2126,6 +1892,68 @@ private fun EditorPaneColumn(
 }
 
 /** Editor vacío: con teclado bastan los atajos; con el dedo hacen falta botones. */
+/** Cierra la pestaña. Con cambios sin guardar es un punto, y al pasar por encima vuelve a ser una ✕. */
+@Composable
+private fun TabCloseButton(
+    title: String,
+    isDirty: Boolean,
+    isHovered: Boolean,
+    isAlwaysVisible: Boolean,
+    size: Dp,
+    onClose: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(5.dp))
+            .clickable(role = Role.Button, onClick = onClose)
+            .semantics { contentDescription = if (isDirty) "Cerrar $title, sin guardar" else "Cerrar $title" },
+        contentAlignment = Alignment.Center,
+    ) {
+        when {
+            isDirty && !isHovered -> CodiconGlyph(Codicons.CIRCLE_FILLED, colors.tabActiveFg, size = 14.sp)
+            isHovered || isAlwaysVisible -> CodiconGlyph(Codicons.CLOSE, colors.tabActiveFg, size = 15.sp)
+        }
+    }
+}
+
+/** Ruta del archivo y símbolo donde está el cursor. Tocar el símbolo abre la lista de símbolos. */
+@Composable
+private fun Breadcrumbs(path: String, languageId: String, symbol: String?, onOpenSymbols: () -> Unit) {
+    val colors = ValCodeTheme.colors
+    val segments = path.split('/')
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(22.dp)
+            .background(colors.breadcrumbBg)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        segments.forEachIndexed { index, segment ->
+            if (index > 0) CodiconGlyph(Codicons.CHEVRON_RIGHT, colors.breadcrumbFg, size = 14.sp)
+            if (index == segments.lastIndex) {
+                FileIcon(segment, languageId = languageId)
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(segment, color = colors.breadcrumbFg, fontSize = 12.sp, maxLines = 1)
+        }
+        if (!symbol.isNullOrEmpty()) {
+            CodiconGlyph(Codicons.CHEVRON_RIGHT, colors.breadcrumbFg, size = 14.sp)
+            Row(
+                modifier = Modifier.clickable(onClickLabel = "Ir a símbolo", onClick = onOpenSymbols),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CodiconGlyph(Codicons.SYMBOL_STRUCTURE, colors.breadcrumbFg, size = 14.sp)
+                Spacer(Modifier.width(4.dp))
+                Text(symbol, color = colors.breadcrumbFg, fontSize = 12.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
 @Composable
 private fun EmptyEditorHints(touch: Boolean, onKeyCommand: (KeyCommand) -> Unit) {
     val colors = ValCodeTheme.colors
@@ -2660,17 +2488,7 @@ private fun SearchSideBar(
         Spacer(Modifier.height(4.dp))
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             state.searchResults.forEach { fileRes ->
-                item(key = "hdr:${fileRes.path}") {
-                    Text(
-                        text = fileRes.relativePath,
-                        color = colors.sideBarTitleFg,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-                    )
-                }
+                item(key = "hdr:${fileRes.path}") { FileNameAndFolder(fileRes.relativePath, Modifier.padding(top = 6.dp)) }
                 items(fileRes.matches, key = { "${fileRes.path}:${it.lineNumber}:${it.lineText.hashCode()}" }) { hit ->
                     Row(
                         modifier = Modifier
@@ -2836,15 +2654,8 @@ private fun GitChangeRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(code, color = colors.tabActiveBorderTop, fontSize = 10.sp, fontFamily = JetBrainsMonoFamily)
-        Text(
-            text = relPath.substringAfterLast('/'),
-            color = colors.sideBarFg,
-            fontSize = 11.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        FileNameAndFolder(relPath, Modifier.weight(1f))
+        Text(code, color = colors.tabActiveBorderTop, fontSize = 11.sp)
         if (secondaryActionLabel != null && onSecondaryAction != null) {
             Text(
                 text = secondaryActionLabel,
@@ -3279,7 +3090,6 @@ private fun DebugConsolePanel(
 private fun StatusBar(
     state: WorkbenchUiState,
     compact: Boolean,
-    onToggleTheme: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenProblems: () -> Unit,
     onOpenSourceControl: () -> Unit,
@@ -3292,10 +3102,9 @@ private fun StatusBar(
     val tab = state.activeTab()
     val remoteLabel = when {
         state.isConnectingAgent -> "Conectando..."
-        state.agentStatus.connected -> if (compact) "Termux" else "Termux ${state.agentStatus.arch}"
-        else -> if (compact) "Local" else "Local Offline"
+        state.agentStatus.connected -> if (compact) "Termux" else "Termux: ${state.agentStatus.arch}"
+        else -> null
     }
-    val branchLabel = if (state.gitStatus.isRepo) state.gitStatus.branch else "no-git"
     val errorCount = state.diagnostics.count { it.severity == 1 }
     val warnCount = state.diagnostics.count { it.severity == 2 }
 
@@ -3310,129 +3119,97 @@ private fun StatusBar(
             modifier = Modifier
                 .fillMaxHeight()
                 .background(colors.statusBarRemoteBg)
-                .clickable(onClick = onOpenTerminal)
-                .padding(horizontal = 10.dp),
+                .clickable(onClickLabel = "Abrir la terminal", onClick = onOpenTerminal)
+                .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            CodiconGlyph(Codicons.REMOTE, colors.statusBarRemoteFg, size = 13.sp)
-            Spacer(Modifier.width(5.dp))
-            Text(remoteLabel, color = colors.statusBarRemoteFg, fontSize = 11.sp)
+            CodiconGlyph(Codicons.REMOTE, colors.statusBarRemoteFg, size = 14.sp)
+            if (remoteLabel != null) Text(remoteLabel, color = colors.statusBarRemoteFg, fontSize = 12.sp)
         }
 
-        Spacer(Modifier.width(8.dp))
+        if (state.gitStatus.isRepo) {
+            StatusItem(
+                text = state.gitStatus.branch,
+                glyph = Codicons.GIT_BRANCH,
+                maxTextWidth = if (compact) 90.dp else 220.dp,
+                onClick = onOpenSourceControl,
+            )
+        }
         Row(
-            modifier = Modifier.clickable(onClick = onOpenSourceControl).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CodiconGlyph(Codicons.GIT_BRANCH, colors.statusBarFg, size = 13.sp)
-            Spacer(Modifier.width(4.dp))
-            Text(
-                branchLabel,
-                color = colors.statusBarFg,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = if (compact) 90.dp else 220.dp),
-            )
-        }
-
-        Spacer(Modifier.width(10.dp))
-        Row(
-            modifier = Modifier.clickable(onClick = onOpenProblems).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            CodiconGlyph(Codicons.ERROR, if (errorCount > 0) colors.errorFg else colors.statusBarFg, size = 12.sp)
-            Text("$errorCount", color = colors.statusBarFg, fontSize = 11.sp)
-            Spacer(Modifier.width(2.dp))
-            CodiconGlyph(Codicons.WARNING, if (warnCount > 0) colors.warningFg else colors.statusBarFg, size = 12.sp)
-            Text("$warnCount", color = colors.statusBarFg, fontSize = 11.sp)
-        }
-
-        // En compacto no cabe: lo muestra StatusToast.
-        if (!compact && !state.statusMessage.isNullOrEmpty()) {
-            Spacer(Modifier.width(12.dp))
-            Text(
-                text = state.statusMessage,
-                color = colors.tabActiveBorderTop,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-        }
-
-        Spacer(Modifier.weight(1f))
-
-        if (compact) {
-            Text(
-                text = "Ln ${state.cursorLine}, Col ${state.cursorCol}",
-                color = colors.statusBarFg,
-                fontSize = 11.sp,
-                maxLines = 1,
-                modifier = Modifier.clickable(onClick = onOpenGoToLine).padding(horizontal = 6.dp),
-            )
-            Text(
-                text = tab?.languageId ?: "plaintext",
-                color = colors.tabActiveBorderTop,
-                fontSize = 11.sp,
-                maxLines = 1,
-                modifier = Modifier.clickable(onClick = onOpenLanguagePicker).padding(start = 4.dp, end = 10.dp),
-            )
-            return@Row
-        }
-        if (state.dapSnapshot.state != "idle") {
-            Text(
-                text = "DAP:${state.dapSnapshot.state}  |  ",
-                color = if (state.dapSnapshot.state == "stopped") colors.warningFg else colors.tabActiveBorderTop,
-                fontSize = 11.sp,
-                modifier = Modifier.clickable(onClick = onOpenRunDebug),
-            )
-        }
-        if (state.lspServers.isNotEmpty()) {
-            Text(
-                text = "LSP:${state.lspServers.size}  |  ",
-                color = colors.editorGutterAddedBg,
-                fontSize = 11.sp,
-            )
-        }
-        Text(
-            text = if (state.effectiveInputMode == InputMode.TOUCH) "Táctil" else "Desktop",
-            color = colors.tabActiveBorderTop,
-            fontSize = 11.sp,
-            modifier = Modifier.clickable(onClick = onCycleInputMode).padding(horizontal = 4.dp),
-        )
-        Text("  |  ", color = colors.statusBarFg, fontSize = 11.sp)
-        Text(
-            text = "Ln ${state.cursorLine}, Col ${state.cursorCol}",
-            color = colors.statusBarFg,
-            fontSize = 11.sp,
-            maxLines = 1,
-            modifier = Modifier.clickable(onClick = onOpenGoToLine).padding(horizontal = 3.dp),
-        )
-        Text(
-            text = "  |  Spaces: ${state.settings.tabSize}  |  UTF-8  |  ${tab?.lineEnding ?: "LF"}  |  ",
-            color = colors.statusBarFg,
-            fontSize = 11.sp,
-            maxLines = 1,
-        )
-        Text(
-            text = tab?.languageId ?: "plaintext",
-            color = colors.tabActiveBorderTop,
-            fontSize = 11.sp,
-            modifier = Modifier.clickable(onClick = onOpenLanguagePicker).padding(horizontal = 4.dp),
-        )
-        Text("  |  ", color = colors.statusBarFg, fontSize = 11.sp)
-        Text(
-            text = state.theme.name,
-            color = colors.statusBarFg,
-            fontSize = 11.sp,
             modifier = Modifier
-                .clickable(onClick = onToggleTheme)
-                .padding(horizontal = 6.dp),
+                .fillMaxHeight()
+                .clickable(onClickLabel = "Ver problemas", onClick = onOpenProblems)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            CodiconGlyph(Codicons.ERROR, if (errorCount > 0) colors.errorFg else colors.statusBarFg, size = 14.sp)
+            Text("$errorCount", color = colors.statusBarFg, fontSize = 12.sp)
+            CodiconGlyph(Codicons.WARNING, if (warnCount > 0) colors.warningFg else colors.statusBarFg, size = 14.sp)
+            Text("$warnCount", color = colors.statusBarFg, fontSize = 12.sp)
+        }
+
+        // El aviso ocupa lo que sobra: así nada se corre de sitio cuando aparece. En compacto no
+        // cabe y lo muestra StatusToast.
+        Text(
+            text = state.statusMessage?.takeIf { !compact }.orEmpty(),
+            color = colors.statusBarFg,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
         )
-        CodiconGlyph(Codicons.BELL, colors.statusBarFg, size = 13.sp)
-        Spacer(Modifier.width(10.dp))
+
+        if (!compact && state.dapSnapshot.state != "idle") {
+            StatusItem("DAP: ${state.dapSnapshot.state}", glyph = Codicons.DEBUG_ALT, onClick = onOpenRunDebug)
+        }
+        if (!compact && state.lspServers.isNotEmpty()) StatusItem("LSP: ${state.lspServers.size}")
+        if (tab != null) {
+            StatusItem("Lín. ${state.cursorLine}, col. ${state.cursorCol}", onClick = onOpenGoToLine)
+            if (!compact) {
+                StatusItem("Espacios: ${state.settings.tabSize}")
+                StatusItem("UTF-8")
+                StatusItem(tab.lineEnding)
+            }
+            val language = state.languages.find { it.id == tab.languageId }?.name ?: "Texto sin formato"
+            StatusItem(language, onClick = onOpenLanguagePicker)
+        }
+        if (!compact) {
+            StatusItem(
+                if (state.effectiveInputMode == InputMode.TOUCH) "Táctil" else "Escritorio",
+                onClick = onCycleInputMode,
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+    }
+}
+
+@Composable
+private fun StatusItem(
+    text: String,
+    glyph: String? = null,
+    maxTextWidth: Dp = Dp.Unspecified,
+    onClick: (() -> Unit)? = null,
+) {
+    val colors = ValCodeTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxHeight()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (glyph != null) CodiconGlyph(glyph, colors.statusBarFg, size = 14.sp)
+        Text(
+            text = text,
+            color = colors.statusBarFg,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = maxTextWidth),
+        )
     }
 }
 

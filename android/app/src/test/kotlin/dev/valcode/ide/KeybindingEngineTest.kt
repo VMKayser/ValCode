@@ -160,7 +160,7 @@ class KeybindingEngineTest {
         assertTrue(step1 is KeyMatchResult.PendingChord)
 
         val step2 = engine.match(KeyStroke(KeyEvent.KEYCODE_S, ctrl = true), 1400L)
-        assertEquals(KeyMatchResult.Matched(KeyCommand.OPEN_SETTINGS), step2)
+        assertEquals(KeyMatchResult.Matched(KeyCommand.OPEN_KEYBINDINGS), step2)
 
         assertTrue(engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 1450L) is KeyMatchResult.PendingChord)
         assertEquals(
@@ -192,7 +192,7 @@ class KeybindingEngineTest {
             engine.match(KeyStroke(KeyEvent.KEYCODE_M), 1800L),
         )
 
-        // Timeout expires after > 1500ms: clears pending Ctrl+K so Ctrl+S runs normal SAVE instead of OPEN_SETTINGS
+        // Timeout expires after > 1500ms: clears pending Ctrl+K so Ctrl+S runs normal SAVE instead of OPEN_KEYBINDINGS
         val step1b = engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 2000L)
         assertTrue(step1b is KeyMatchResult.PendingChord)
         val afterTimeout = engine.match(KeyStroke(KeyEvent.KEYCODE_S, ctrl = true), 4000L)

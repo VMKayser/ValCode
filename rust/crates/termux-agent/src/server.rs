@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use core_protocol::{
-    decode_msgpack, encode_msgpack, read_frame, server_handshake, write_frame, DirEntryMeta,
+    decode_msgpack, encode_msgpack, read_frame, rename_without_replacing, server_handshake, write_frame, DirEntryMeta,
     FileChunk, FileStatInfo, Frame, FrameType, GrepFileMatch, GrepLineMatch, GrepSearchReq,
     OneshotOutput, ProcessSpawnResult, PtyInfo, PtySpawnResult, PtySpawnSpec, RpcEvent, RpcMethod,
     RpcOutcome, RpcRequest, RpcResponse, RpcResult, SysEnvInfo,
@@ -573,7 +573,7 @@ async fn dispatch_rpc(
             Ok(()) => RpcOutcome::Ok(RpcResult::Ack),
             Err((code, detail)) => RpcOutcome::Err { code, detail },
         },
-        RpcMethod::FsRename { from, to } => match fs::rename(&from, &to).await {
+        RpcMethod::FsRename { from, to } => match rename_without_replacing(Path::new(&from), Path::new(&to)) {
             Ok(()) => RpcOutcome::Ok(RpcResult::Ack),
             Err(e) => RpcOutcome::Err {
                 code: 500,

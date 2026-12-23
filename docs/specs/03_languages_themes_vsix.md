@@ -192,7 +192,7 @@ ValCode respeta la precedencia estándar de VS Code:
 ```json
 {
   "workbench.colorTheme": "Dark Modern",
-  "workbench.iconTheme": "codicons-default",
+  "workbench.iconTheme": "vs-seti",
   "workbench.activityBar.location": "side",
   "workbench.sideBar.location": "left",
   "workbench.editor.enablePreview": true,

@@ -101,7 +101,7 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 ### Entregables Implementados
 - **Menú Superior VS Code (`TopMenuBarStrip` + `TopMenuDropdownOverlay`):** Menús **Archivo**, **Editar**, **Selección**, **Ver**, **Ir**, **Ejecutar**, **Terminal** y **Ayuda** integrados en el `TitleBar`, con conmutación al pasar el ratón con menú abierto y badges de atajo en monoespaciado.
 - **Atajos de Teclado y Acciones VS Code (`KeybindingEngine` + `KeybindingCatalog`):**
-  - 71 comandos con acordes de 1 y 2 pasos (`Ctrl+N`, `Ctrl+K S`, `Ctrl+Shift+T`, `Ctrl+Shift+K`, `Ctrl+Enter`/`Ctrl+Shift+Enter`, `Shift+Alt+↑/↓`, `Ctrl+L`, `Ctrl+Shift+L`, `Ctrl+Alt+↑/↓`, `Ctrl+G`, `Ctrl+Shift+O`, `Ctrl+Shift+\`, `Alt+←/→`, `F1`, `F8`/`Shift+F8`, `Alt+Z`, `Ctrl+K Z` Modo Zen, `Ctrl+]`/`Ctrl+[`, ``Ctrl+Shift+` ``, `Ctrl+0`, `Ctrl+K Ctrl+R`).
+  - 71 comandos con acordes de 1 y 2 pasos (`Ctrl+N`, `Ctrl+K S`, `Ctrl+Shift+T`, `Ctrl+Shift+K`, `Ctrl+Enter`/`Ctrl+Shift+Enter`, `Shift+Alt+↑/↓`, `Ctrl+L`, `Ctrl+Shift+L`, `Ctrl+Alt+↑/↓`, `Ctrl+G`, `Ctrl+Shift+O`, `Ctrl+Shift+\`, `Alt+←/→`, `F1`, `F8`/`Shift+F8`, `Alt+Z`, `Ctrl+K Z` Modo Zen, `Ctrl+]`/`Ctrl+[`, ``Ctrl+Shift+` ``, `Ctrl+0`, `Ctrl+K Ctrl+S`).
   - Modal buscable de Atajos de Teclado, Go to Line (`Ctrl+G`), Go to Symbol AST (`Ctrl+Shift+O`), Acerca de ValCode, historial de navegación y CRUD renombrar/eliminar en el Explorador.
 - **Optimizaciones Core & Canvas:**
   - Perfil Rust optimizado para dependencias en desarrollo (`[profile.dev.package."*"] opt-level = 2`, reduciendo `libvalcode_core.so` en disco de `175 MB` a `60 MB` y dentro del APK de `38.1 MB` a `28.5 MB`).
@@ -204,3 +204,7 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 
 ### Entregables Implementados
 - **Plegado de bloques:** la flecha del margen, `Ctrl+Shift+[` y `Ctrl+K Ctrl+0` ocultan las líneas de verdad. Los bloques salen de la sangría, así que vale para cualquier lenguaje. Los pliegues siguen al texto al editar, y se abren solos si el cursor, una búsqueda o un salto caen dentro.
+- **Explorador:** iconos Seti, acciones en la cabecera, nombres escritos en el propio árbol, menú contextual (pulsación larga o clic derecho), teclado (`↑↓←→`, `F2`, `Supr`) y colores de Git que llegan hasta las carpetas.
+- **Renombrar y borrar sin perder nada:** la pestaña abierta se muda con su archivo o carpeta, con sus cambios, su historial y sus puntos de interrupción. Un nombre ocupado se rechaza en vez de pisar el otro archivo. Al borrar se cierran las pestañas, salvo las que tienen cambios sin guardar.
+- **Un solo cuadro de búsqueda:** archivos, comandos (`>`), símbolos (`@`), línea (`:`), lenguajes y temas comparten cuadro, con flechas, coincidencias resaltadas y atajos. El tema de color se ve al recorrer la lista y no cambia si se cancela.
+- **Pestañas, ruta y barra de estado:** iconos por archivo, punto de «sin guardar» en el lugar de la ✕, ruta con el símbolo actual y una barra de estado con solo lo que muestra VS Code.

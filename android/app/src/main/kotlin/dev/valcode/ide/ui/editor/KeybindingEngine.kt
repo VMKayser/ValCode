@@ -76,6 +76,7 @@ enum class KeyCommand {
     OPEN_SETTINGS,
     OPEN_KEYBINDINGS,
     OPEN_THEME_PICKER,
+    OPEN_ICON_THEME_PICKER,
     OPEN_ABOUT,
     CLOSE_ALL_TABS,
     GLOBAL_SEARCH,
@@ -160,7 +161,7 @@ object KeybindingCatalog {
         ShortcutDescriptor("Ver", "Aumentar fuente", "Ctrl++", KeyCommand.ZOOM_IN),
         ShortcutDescriptor("Ver", "Reducir fuente", "Ctrl+-", KeyCommand.ZOOM_OUT),
         ShortcutDescriptor("Ver", "Restablecer fuente", "Ctrl+0", KeyCommand.ZOOM_RESET),
-        ShortcutDescriptor("Ver", "Elegir tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
+        ShortcutDescriptor("Ver", "Tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
         ShortcutDescriptor("Ver", "Cambiar lenguaje", "Ctrl+K M", KeyCommand.CHANGE_LANGUAGE_MODE),
 
         ShortcutDescriptor("Ir", "Atrás", "Alt+←", KeyCommand.NAVIGATE_BACK),
@@ -184,7 +185,7 @@ object KeybindingCatalog {
         ShortcutDescriptor("Depurar", "Salir de función (Step Out)", "Shift+F11", KeyCommand.DEBUG_STEP_OUT),
 
         ShortcutDescriptor("Terminal", "Nueva terminal integrada", "Ctrl+Shift+`", KeyCommand.NEW_TERMINAL),
-        ShortcutDescriptor("Ayuda", "Referencia de atajos de teclado", "Ctrl+K Ctrl+R", KeyCommand.OPEN_KEYBINDINGS),
+        ShortcutDescriptor("Ayuda", "Métodos abreviados de teclado", "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
     )
 }
 
@@ -223,7 +224,7 @@ class KeybindingEngine(
             pendingPrefix = null
             if (first.ctrl && first.keyCode == KeyEvent.KEYCODE_K) {
                 val secondCmd = when {
-                    stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.OPEN_SETTINGS
+                    stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.OPEN_KEYBINDINGS
                     !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE_ALL
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_R -> KeyCommand.OPEN_KEYBINDINGS
                     !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_Z -> KeyCommand.TOGGLE_ZEN_MODE

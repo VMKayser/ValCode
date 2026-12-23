@@ -16,13 +16,13 @@ use core_languages::LanguageRegistry;
 use core_lsp::{LspManager, LspTextEdit};
 use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
-    decode_hex, generate_session_token, AgentClient, GrepSearchReq, OneshotOutput, OneshotSpec,
-    OutputSignal,
+    decode_hex, generate_session_token, rename_without_replacing, AgentClient, GrepSearchReq, OneshotOutput,
+    OneshotSpec, OutputSignal,
     ProcessSpawnSpec, ProtocolError, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
 use core_syntax::{
     import_vsix_file, scan_installed_extensions, uninstall_extension_dir, ByteStyleSpan,
-    DocumentSymbol, EditorSettings, IconThemeRegistry, TextMateDocCache, TextMateEngine,
+    DocumentSymbol, EditorSettings, FileIcon, IconThemeRegistry, TextMateDocCache, TextMateEngine,
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors, STYLE_BOLD,
 };
 use ignore::WalkBuilder;
@@ -139,12 +139,23 @@ pub struct ThemeTokens {
     pub list_hover_bg: u32,
     pub list_active_selection_bg: u32,
     pub list_active_selection_fg: u32,
+    pub list_inactive_selection_bg: u32,
+    pub tree_indent_guide_fg: u32,
     pub input_bg: u32,
     pub input_fg: u32,
     pub input_border: u32,
     pub focus_border: u32,
     pub error_fg: u32,
     pub warning_fg: u32,
+    pub git_added_fg: u32,
+    pub git_modified_fg: u32,
+    pub git_deleted_fg: u32,
+    pub git_untracked_fg: u32,
+    pub quick_input_bg: u32,
+    pub list_highlight_fg: u32,
+    pub symbol_function_fg: u32,
+    pub symbol_class_fg: u32,
+    pub symbol_type_fg: u32,
     pub button_bg: u32,
     pub button_fg: u32,
 }
@@ -201,12 +212,23 @@ impl From<&WorkbenchThemeColors> for ThemeTokens {
             list_hover_bg: c.list_hover_bg,
             list_active_selection_bg: c.list_active_selection_bg,
             list_active_selection_fg: c.list_active_selection_fg,
+            list_inactive_selection_bg: c.list_inactive_selection_bg,
+            tree_indent_guide_fg: c.tree_indent_guide_fg,
             input_bg: c.input_bg,
             input_fg: c.input_fg,
             input_border: c.input_border,
             focus_border: c.focus_border,
             error_fg: c.error_fg,
             warning_fg: c.warning_fg,
+            git_added_fg: c.git_added_fg,
+            git_modified_fg: c.git_modified_fg,
+            git_deleted_fg: c.git_deleted_fg,
+            git_untracked_fg: c.git_untracked_fg,
+            quick_input_bg: c.quick_input_bg,
+            list_highlight_fg: c.list_highlight_fg,
+            symbol_function_fg: c.symbol_function_fg,
+            symbol_class_fg: c.symbol_class_fg,
+            symbol_type_fg: c.symbol_type_fg,
             button_bg: c.button_bg,
             button_fg: c.button_fg,
         }
@@ -429,6 +451,15 @@ pub struct GitFileChangeDto {
     pub rel_path: String,
     pub full_path: String,
     pub status_code: String,
+}
+
+/// Dibujo de un icono de archivo.
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum FileIconDto {
+    /// Imagen SVG o PNG de una extensión.
+    Image { path: String },
+    /// Carácter de la fuente de Seti, que viaja con la app.
+    Seti { glyph: String, argb: u32 },
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -990,6 +1021,16 @@ impl ValCodeEngine {
         Ok(ThemeTokens::from(&colors))
     }
 
+    /// Pinta con otro tema sin elegirlo: la configuración guardada no cambia.
+    pub fn preview_theme(&self, name: String) -> Result<ThemeTokens, ValCodeError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let colors = guard.themes.get(&name).map_err(|e| ValCodeError::ThemeError {
+            detail: e.to_string(),
+        })?;
+        guard.active_theme = colors.clone();
+        Ok(ThemeTokens::from(&colors))
+    }
+
     pub fn import_vsix_file(
         &self,
         vsix_path: String,
@@ -1070,6 +1111,7 @@ impl ValCodeEngine {
         let infos = scan_installed_extensions(dest);
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.themes = ThemeRegistry::new_with_builtins();
+        let icon_theme = guard.icon_themes.active_name().to_owned();
         guard.icon_themes = IconThemeRegistry::new_with_builtins();
         guard.tm_engine = TextMateEngine::new();
 
@@ -1096,7 +1138,8 @@ impl ValCodeEngine {
                 guard.settings.color_theme = "Dark Modern".to_owned();
             }
         }
-        guard.icon_themes.ensure_active_valid();
+        // Si la extensión quitada era la de los iconos, quedan los de fábrica.
+        let _ = guard.icon_themes.set_active(&icon_theme);
         guard.settings.icon_theme = guard.icon_themes.active_name().to_owned();
 
         Ok(infos
@@ -1133,11 +1176,18 @@ impl ValCodeEngine {
         is_dir: bool,
         is_expanded: bool,
         language_id: String,
-    ) -> Option<String> {
+    ) -> Option<FileIconDto> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard
-            .icon_themes
-            .resolve_icon_path(&name, is_dir, is_expanded, &language_id)
+        let light = !guard.active_theme.is_dark;
+        let language_id = if language_id.is_empty() && !is_dir {
+            guard.languages.detect(&name, None).to_owned()
+        } else {
+            language_id
+        };
+        Some(match guard.icon_themes.resolve(&name, is_dir, is_expanded, &language_id, light)? {
+            FileIcon::Image { path } => FileIconDto::Image { path },
+            FileIcon::Seti { glyph, argb } => FileIconDto::Seti { glyph, argb },
+        })
     }
 
     pub fn load_wasm_plugins(&self, storage_dir: String) -> Vec<WasmPluginDto> {
@@ -2389,10 +2439,13 @@ impl ValCodeEngine {
         })
     }
 
-    pub fn rename_path(&self, from: String, to: String) -> Result<(), ValCodeError> {
-        fs::rename(&from, &to).map_err(|e| ValCodeError::IoError {
+    /// Renombra en disco y muda lo que haya abierto de ahí, sin perder sus cambios ni su historial.
+    /// Devuelve los documentos mudados.
+    pub fn rename_path(&self, from: String, to: String) -> Result<Vec<DocumentMeta>, ValCodeError> {
+        rename_without_replacing(Path::new(&from), Path::new(&to)).map_err(|e| ValCodeError::IoError {
             detail: format!("failed to rename '{from}' -> '{to}': {e}"),
-        })
+        })?;
+        Ok(self.move_open_documents(&from, &to))
     }
 
     pub fn delete_path(&self, path: String) -> Result<(), ValCodeError> {
@@ -2909,14 +2962,18 @@ impl ValCodeEngine {
         Ok(())
     }
 
-    pub fn termux_rename_path(&self, from: String, to: String) -> Result<(), ValCodeError> {
+    /// Como [`Self::rename_path`], por el agente.
+    pub fn termux_rename_path(&self, from: String, to: String) -> Result<Vec<DocumentMeta>, ValCodeError> {
         let (runtime, client) = self.require_agent()?;
         runtime
-            .block_on(client.call(RpcMethod::FsRename { from, to }))
+            .block_on(client.call(RpcMethod::FsRename {
+                from: from.clone(),
+                to: to.clone(),
+            }))
             .map_err(|e| ValCodeError::AgentError {
                 detail: e.to_string(),
             })?;
-        Ok(())
+        Ok(self.move_open_documents(&from, &to))
     }
 
     pub fn termux_delete_path(&self, remote_path: String, recursive: bool) -> Result<(), ValCodeError> {
@@ -3899,6 +3956,29 @@ impl ValCodeEngine {
 }
 
 impl ValCodeEngine {
+    /// Tras renombrar `from` en disco, lo que haya abierto de ahí pasa a llamarse como toca.
+    fn move_open_documents(&self, from: &str, to: &str) -> Vec<DocumentMeta> {
+        let moves: Vec<(u64, String)> = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let docs = guard.docs.iter();
+            docs.filter_map(|(id, e)| Some((*id, moved_path(e.doc.file_path()?, from, to)?))).collect()
+        };
+        // Con el nombre viejo todavía puesto: para el servidor de lenguaje es otro archivo.
+        for (doc_id, _) in &moves {
+            self.lsp_close_document(*doc_id);
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let breakpoints = std::mem::take(&mut guard.breakpoints);
+        guard.breakpoints = breakpoints
+            .into_iter()
+            .map(|(path, lines)| (moved_path(&path, from, to).unwrap_or(path), lines))
+            .collect();
+        moves
+            .into_iter()
+            .filter_map(|(doc_id, path)| set_document_path(&mut guard, doc_id, path).ok().map(|e| meta_from_entry(e)))
+            .collect()
+    }
+
     fn with_rows<T>(
         &self,
         doc_id: u64,
@@ -4312,6 +4392,33 @@ fn write_file_safely(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Enlaza un documento abierto con la ruta donde se acaba de guardar y recalcula su lenguaje.
+/// Dónde queda `path` cuando `from` (él mismo o una carpeta que lo contiene) pasa a ser `to`.
+fn moved_path(path: &str, from: &str, to: &str) -> Option<String> {
+    let rest = path.strip_prefix(from)?;
+    (rest.is_empty() || rest.starts_with('/')).then(|| format!("{to}{rest}"))
+}
+
+/// Cambia el nombre de un documento abierto; con otra extensión puede ser otro lenguaje.
+fn set_document_path(state: &mut EngineState, doc_id: u64, path: String) -> Result<&mut OpenDocumentEntry, ValCodeError> {
+    let entry = state.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+        detail: doc_id.to_string(),
+    })?;
+    let text = entry.doc.full_text();
+    let language = state.languages.detect(&path, text.lines().next());
+    if language != entry.language_id {
+        entry.ts_doc = state.ts_registry.parse_document(language, &text);
+        entry.tm_cache = TextMateDocCache::default();
+        entry.language_id = language.to_owned();
+    }
+    entry.title = Path::new(&path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&path)
+        .to_owned();
+    entry.doc.set_file_path(Some(path));
+    Ok(entry)
+}
+
 fn rebind_document_path(
     state: &mut EngineState,
     doc_id: u64,
@@ -4320,27 +4427,7 @@ fn rebind_document_path(
     is_remote: bool,
     disk_mtime_ns: Option<u64>,
 ) -> Result<DocumentMeta, ValCodeError> {
-    let text = state
-        .docs
-        .get(&doc_id)
-        .map(|e| e.doc.full_text())
-        .ok_or_else(|| ValCodeError::DocumentNotFound {
-            detail: doc_id.to_string(),
-        })?;
-    let new_lang = state.languages.detect(&path, text.lines().next()).to_owned();
-    let ts_doc = state.ts_registry.parse_document(&new_lang, &text);
-    let entry = state.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-        detail: doc_id.to_string(),
-    })?;
-    entry.title = Path::new(&path)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&path)
-        .to_owned();
-    entry.doc.set_file_path(Some(path));
-    entry.language_id = new_lang;
-    entry.ts_doc = ts_doc;
-    entry.tm_cache = TextMateDocCache::default();
+    let entry = set_document_path(state, doc_id, path)?;
     entry.is_remote = is_remote;
     entry.disk_mtime_ns = disk_mtime_ns;
     entry.doc.mark_saved_at(saved_revision);
@@ -4991,6 +5078,37 @@ mod tests {
     }
 
     #[test]
+    fn renaming_moves_open_documents_without_losing_their_changes() {
+        let dir = tempdir().unwrap();
+        let at = |rel: &str| dir.path().join(rel).to_string_lossy().into_owned();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::write(at("src/a.txt"), "fn alpha() {}\n").unwrap();
+        fs::write(at("src2.txt"), "otro\n").unwrap();
+        let engine = ValCodeEngine::new().unwrap();
+        let doc_id = engine.open_file(at("src/a.txt")).unwrap().doc_id;
+        engine.open_file(at("src2.txt")).unwrap();
+        engine.toggle_breakpoint(at("src/a.txt"), 0);
+        let insert = EditorAction::InsertText { text: "// mio\n".to_owned(), timestamp_ms: 100 };
+        engine.apply_action(doc_id, insert).unwrap();
+
+        let moved = engine.rename_path(at("src/a.txt"), at("src/a.rs")).unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!((moved[0].title.as_str(), moved[0].language_id.as_str()), ("a.rs", "rust"));
+        assert!(moved[0].is_dirty);
+
+        // Con la carpeta va lo de dentro, pero no lo que solo empieza igual.
+        let moved = engine.rename_path(at("src"), at("lib")).unwrap();
+        assert_eq!(moved.iter().map(|m| m.path.clone()).collect::<Vec<_>>(), [Some(at("lib/a.rs"))]);
+        assert_eq!(engine.list_all_breakpoints()[0].path, at("lib/a.rs"));
+
+        assert!(!engine.save_document(doc_id).unwrap().is_dirty);
+        assert_eq!(fs::read_to_string(at("lib/a.rs")).unwrap(), "// mio\nfn alpha() {}\n");
+        assert!(!dir.path().join("src").exists(), "guardar no recrea el nombre viejo");
+        engine.apply_action(doc_id, EditorAction::Undo).unwrap();
+        assert!(engine.get_document_meta(doc_id).unwrap().is_dirty, "se puede deshacer lo de antes");
+    }
+
+    #[test]
     fn saving_replaces_the_file_atomically_and_leaves_no_temporaries() {
         let dir = tempdir().unwrap();
         let file = dir.path().join("script.sh");
@@ -5357,7 +5475,7 @@ mod tests {
         assert_eq!(engine.dap_snapshot().state, "idle");
 
         // Phase 4B: WASM sandbox execution, icon themes, and touch selection range
-        assert!(engine.list_icon_themes().contains(&"codicons-default".to_owned()));
+        assert!(engine.list_icon_themes().contains(&"vs-seti".to_owned()));
         let wasm_doc = engine
             .open_scratch("ws.txt".to_owned(), "hello   \nworld\t \n".to_owned(), None)
             .unwrap();

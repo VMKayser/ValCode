@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
+use crate::icons::DEFAULT_ICON_THEME;
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EditorSettings {
     #[serde(rename = "workbench.colorTheme")]
@@ -38,7 +40,7 @@ impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             color_theme: "Dark Modern".to_owned(),
-            icon_theme: "codicons-default".to_owned(),
+            icon_theme: DEFAULT_ICON_THEME.to_owned(),
             font_size: 14,
             tab_size: 4,
             insert_spaces: true,
@@ -101,7 +103,8 @@ impl EditorSettings {
     pub fn apply_json_str(&mut self, json: &str) {
         if let Ok(p) = serde_json::from_str::<PartialSettings>(json) {
             if let Some(v) = p.color_theme { self.color_theme = v; }
-            if let Some(v) = p.icon_theme { self.icon_theme = v; }
+            // El primer tema de iconos de ValCode, el mismo dibujo para todo, dejó su sitio a Seti.
+            if let Some(v) = p.icon_theme.filter(|v| v != "codicons-default") { self.icon_theme = v; }
             if let Some(v) = p.font_size { self.font_size = v.clamp(8, 36); }
             if let Some(v) = p.tab_size { self.tab_size = v.clamp(1, 16); }
             if let Some(v) = p.insert_spaces { self.insert_spaces = v; }

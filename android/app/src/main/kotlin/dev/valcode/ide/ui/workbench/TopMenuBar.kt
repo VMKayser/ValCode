@@ -219,55 +219,7 @@ fun TopMenuDropdownOverlay(
                 Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(1.dp).background(colors.panelBorder))
             }
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                entries.forEach { entry ->
-                    when (entry) {
-                        TopMenuEntry.Divider -> {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                                    .height(1.dp)
-                                    .background(colors.panelBorder),
-                            )
-                        }
-                        is TopMenuEntry.Action -> {
-                            val fg = if (entry.enabled) colors.sideBarFg else colors.tabInactiveFg
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = entry.enabled) {
-                                        onDismiss()
-                                        entry.onClick()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = if (touch) 12.dp else 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(modifier = Modifier.width(18.dp), contentAlignment = Alignment.CenterStart) {
-                                    if (entry.checked == true) {
-                                        CodiconGlyph(Codicons.CHECK, colors.tabActiveBorderTop, size = 12.sp)
-                                    }
-                                }
-                                Text(
-                                    text = entry.label,
-                                    color = fg,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (entry.shortcut.isNotEmpty() && !compact) {
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        text = entry.shortcut,
-                                        color = colors.tabInactiveFg,
-                                        fontSize = 10.5.sp,
-                                        fontFamily = JetBrainsMonoFamily,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                MenuEntries(entries, touch, showShortcuts = !compact, onDismiss = onDismiss)
             }
         }
     }
@@ -390,7 +342,8 @@ private fun buildMenuEntries(
             cmd("Aumentar zoom", "Ctrl++", KeyCommand.ZOOM_IN),
             cmd("Reducir zoom", "Ctrl+-", KeyCommand.ZOOM_OUT),
             cmd("Restablecer zoom", "Ctrl+0", KeyCommand.ZOOM_RESET),
-            cmd("Elegir tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
+            cmd("Tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
+            cmd("Tema de icono de archivo", "", KeyCommand.OPEN_ICON_THEME_PICKER),
             cmd("Cambiar modo de lenguaje", "Ctrl+K M", KeyCommand.CHANGE_LANGUAGE_MODE, enabled = hasDoc),
         )
 
@@ -438,7 +391,7 @@ private fun buildMenuEntries(
 
         TopMenuCategory.HELP -> listOf(
             cmd("Paleta de comandos", "F1", KeyCommand.COMMAND_PALETTE),
-            cmd("Referencia de atajos de teclado", "Ctrl+K Ctrl+R", KeyCommand.OPEN_KEYBINDINGS),
+            cmd("Métodos abreviados de teclado", "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
             TopMenuEntry.Divider,
             cmd("Acerca de ValCode", "", KeyCommand.OPEN_ABOUT),
         )

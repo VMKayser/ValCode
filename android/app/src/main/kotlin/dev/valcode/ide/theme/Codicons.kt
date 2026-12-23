@@ -47,6 +47,17 @@ object Codicons {
     const val GIT_BRANCH = "\uEC6F"
     const val CHECK = "\uEAB2"
     const val ELLIPSIS = "\uEA7C"
+    const val CIRCLE_FILLED = "\uEA71"
+    const val SYMBOL_METHOD = "\uEA8C"
+    const val SYMBOL_CLASS = "\uEB5B"
+    const val SYMBOL_ENUM = "\uEA95"
+    const val SYMBOL_INTERFACE = "\uEB61"
+    const val SYMBOL_NAMESPACE = "\uEA8B"
+    const val SYMBOL_STRUCTURE = "\uEA91"
+    const val NEW_FILE = "\uEA7F"
+    const val NEW_FOLDER = "\uEA80"
+    const val REFRESH = "\uEB37"
+    const val COLLAPSE_ALL = "\uEAC5"
 }
 
 @Composable

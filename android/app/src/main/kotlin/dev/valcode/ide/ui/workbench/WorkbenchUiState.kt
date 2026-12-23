@@ -36,12 +36,12 @@ import dev.valcode.ide.ui.editor.KeyCommand
 import java.io.File
 
 enum class ActivitySection(val title: String) {
-    EXPLORER("EXPLORER"),
-    SEARCH("SEARCH"),
-    SOURCE_CONTROL("SOURCE CONTROL"),
-    RUN_DEBUG("RUN AND DEBUG"),
-    LANGUAGES("EXTENSIONS"),
-    SETTINGS("SETTINGS"),
+    EXPLORER("EXPLORADOR"),
+    SEARCH("BUSCAR"),
+    SOURCE_CONTROL("CONTROL DE CÓDIGO FUENTE"),
+    RUN_DEBUG("EJECUTAR Y DEPURAR"),
+    LANGUAGES("EXTENSIONES"),
+    SETTINGS("CONFIGURACIÓN"),
 }
 
 enum class ExtensionsSubTab(val label: String) {
@@ -52,9 +52,9 @@ enum class ExtensionsSubTab(val label: String) {
 }
 
 enum class BottomPanelTab(val label: String) {
-    PROBLEMS("PROBLEMS"),
-    OUTPUT("OUTPUT"),
-    DEBUG_CONSOLE("DEBUG CONSOLE"),
+    PROBLEMS("PROBLEMAS"),
+    OUTPUT("SALIDA"),
+    DEBUG_CONSOLE("CONSOLA DE DEPURACIÓN"),
     TERMINAL("TERMINAL"),
 }
 
@@ -99,6 +99,8 @@ data class TerminalTabState(
     val isLocal: Boolean = false,
 )
 
+data class ThemeChoice(val name: String, val isDark: Boolean)
+
 data class NavigationPoint(
     val path: String?,
     val docId: Long,
@@ -114,18 +116,38 @@ sealed interface WorkbenchOverlay {
         /** Se está leyendo la lista de archivos del proyecto. */
         val isLoading: Boolean = false,
         val error: String? = null,
-    ) : WorkbenchOverlay
-    data class CommandPalette(val query: String) : WorkbenchOverlay
-    data class LanguagePicker(val query: String) : WorkbenchOverlay
+    ) : QuickInput {
+        override val input get() = query
+    }
+    data class CommandPalette(val query: String) : QuickInput {
+        override val input get() = ">$query"
+    }
+    data class GoToLine(val query: String = "") : QuickInput {
+        override val input get() = ":$query"
+    }
+    data class GoToSymbol(val query: String = "", val symbols: List<CoreDocumentSymbol> = emptyList()) : QuickInput {
+        override val input get() = "@$query"
+    }
+    data class LanguagePicker(val query: String) : QuickInput {
+        override val input get() = query
+    }
+    data class ThemePicker(val query: String, val themes: List<ThemeChoice>) : QuickInput {
+        override val input get() = query
+    }
+    data class IconThemePicker(val query: String) : QuickInput {
+        override val input get() = query
+    }
+
+    /** Lo que se escribe en el cuadro de arriba; su primer signo dice qué se busca, como en VS Code. */
+    sealed interface QuickInput : WorkbenchOverlay {
+        val input: String
+    }
+
     data class CompletionPopup(val items: List<CoreLspCompletionItem>) : WorkbenchOverlay
     data class HoverCard(val markdown: String) : WorkbenchOverlay
     data class ContextMenu(val xPx: Float, val yPx: Float) : WorkbenchOverlay
-    data class NewEntryDialog(val isDir: Boolean, val parentDir: String) : WorkbenchOverlay
-    data class GoToLine(val input: String = "") : WorkbenchOverlay
-    data class GoToSymbol(val query: String = "", val symbols: List<CoreDocumentSymbol> = emptyList()) : WorkbenchOverlay
     data class KeyboardShortcuts(val query: String = "") : WorkbenchOverlay
     data object AboutValCode : WorkbenchOverlay
-    data class RenameEntryDialog(val path: String, val currentName: String, val isDir: Boolean) : WorkbenchOverlay
     data class ConfirmDeleteDialog(val path: String, val name: String, val isDir: Boolean) : WorkbenchOverlay
 
     /** Cerrar pestañas con cambios sin guardar: guardar, descartar o seguir editando. */
@@ -206,7 +228,7 @@ data class WorkbenchUiState(
     val isLoadingMarketplace: Boolean = false,
     val installingExtensionId: String? = null,
     val installedExtensions: List<CoreInstalledExtension> = emptyList(),
-    val iconThemesList: List<String> = listOf("codicons-default"),
+    val iconThemesList: List<String> = listOf("vs-seti"),
     val wasmPlugins: List<CoreWasmPlugin> = emptyList(),
     val dapSnapshot: CoreDapSnapshot = CoreDapSnapshot.IDLE,
     val breakpoints: List<CoreDapBreakpoint> = emptyList(),
@@ -264,7 +286,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         var state = WorkbenchUiState(
             theme = themeTokens,
             themesList = coreClient.listThemes(),
-            iconThemesList = runCatching { coreClient.listIconThemes() }.getOrDefault(listOf("codicons-default")),
+            iconThemesList = runCatching { coreClient.listIconThemes() }.getOrDefault(listOf("vs-seti")),
             wasmPlugins = runCatching { coreClient.loadWasmPlugins("") }.getOrDefault(emptyList()),
             effectiveInputMode = resolveEffectiveInputMode(settings.inputMode, hardwareKeyboardAttached = true),
             settings = settings,
@@ -381,13 +403,13 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     }
 
     /** Pone un documento ya abierto en el motor como pestaña activa del editor enfocado. */
-    fun showDocument(state: WorkbenchUiState, meta: CoreDocumentMeta): WorkbenchUiState =
-        updatePane(state, attachMetaToPane(state.focusedPane(), meta)).withDrawerClosed().copy(
-            overlay = WorkbenchOverlay.None,
-            cursorLine = 1,
-            cursorCol = 1,
-            statusMessage = null,
-        )
+    fun showDocument(state: WorkbenchUiState, meta: CoreDocumentMeta): WorkbenchUiState {
+        val shown = updatePane(state, attachMetaToPane(state.focusedPane(), meta)).withDrawerClosed()
+            .copy(overlay = WorkbenchOverlay.None, statusMessage = null)
+        // Si ya era el activo, el cursor no se ha movido y nadie va a volver a decir dónde está.
+        val wasActive = state.focusedPane().activeDocId == meta.docId
+        return if (wasActive) shown else shown.copy(cursorLine = 1, cursorCol = 1)
+    }
 
     fun selectTab(state: WorkbenchUiState, paneId: Int, docId: Long): WorkbenchUiState {
         val pane = paneById(state, paneId) ?: return state
@@ -705,11 +727,14 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.OPEN_SETTINGS -> openSettingsFile(state)
             KeyCommand.OPEN_KEYBINDINGS -> state.copy(overlay = WorkbenchOverlay.KeyboardShortcuts(""))
             KeyCommand.OPEN_ABOUT -> state.copy(overlay = WorkbenchOverlay.AboutValCode)
-            KeyCommand.OPEN_THEME_PICKER -> state.copy(
-                activeActivity = ActivitySection.LANGUAGES,
-                isSidebarVisible = true,
-                overlay = WorkbenchOverlay.None,
-            )
+            KeyCommand.OPEN_THEME_PICKER -> {
+                val themes = state.themesList.mapNotNull { name ->
+                    runCatching { ThemeChoice(name, coreClient.loadTheme(name).isDark) }.getOrNull()
+                }
+                state.copy(overlay = WorkbenchOverlay.ThemePicker("", themes.sortedBy { it.isDark }), activeTopMenu = null)
+            }
+            KeyCommand.OPEN_ICON_THEME_PICKER ->
+                state.copy(overlay = WorkbenchOverlay.IconThemePicker(""), activeTopMenu = null)
             KeyCommand.CLOSE_ALL_TABS -> requestCloseTabs(state, pane.paneId, pane.tabs.map { it.docId })
             KeyCommand.GLOBAL_SEARCH -> state.copy(
                 activeActivity = ActivitySection.SEARCH,
@@ -795,46 +820,54 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         return if (replaceAll) next.copy(statusMessage = "Reemplazadas: $replaced") else next
     }
 
-    fun toggleDirectory(state: WorkbenchUiState, dirPath: String): WorkbenchUiState {
-        val nextExpanded = state.expandedDirs.toMutableSet()
-        if (!nextExpanded.add(dirPath)) {
-            nextExpanded.remove(dirPath)
-        }
-        return state.copy(
-            expandedDirs = nextExpanded,
-            fileTree = buildFileTree(state.workspaceRoot, nextExpanded, useTermux = state.isTermuxWorkspace),
-        )
-    }
+    fun toggleDirectory(state: WorkbenchUiState, dirPath: String): WorkbenchUiState =
+        showExpandedDirs(state, if (dirPath in state.expandedDirs) state.expandedDirs - dirPath else state.expandedDirs + dirPath)
 
+    fun showExpandedDirs(state: WorkbenchUiState, expandedDirs: Set<String>): WorkbenchUiState = state.copy(
+        expandedDirs = expandedDirs,
+        fileTree = buildFileTree(state.workspaceRoot, expandedDirs, useTermux = state.isTermuxWorkspace),
+    )
+
+    /**
+     * Crea en disco y devuelve cómo reflejarlo. Va aparte porque en Termux tarda, y mientras tanto
+     * la pantalla puede haber cambiado. Igual en [renameWorkspaceEntry] y [deleteWorkspaceEntry].
+     */
     fun createWorkspaceEntry(
         state: WorkbenchUiState,
         parentDir: String,
         rawName: String,
         isDir: Boolean,
-    ): WorkbenchUiState {
+    ): (WorkbenchUiState) -> WorkbenchUiState {
         val clean = rawName.trim().trim('/')
-        if (clean.isEmpty() || clean.contains("..")) {
-            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Nombre inválido")
-        }
+        if (clean.isEmpty() || clean.contains("..")) return { setStatusMessage(it, "Nombre inválido") }
         val target = "${parentDir.trimEnd('/')}/$clean"
+        val remote = isInTermux(state, target)
         runCatching {
-            val remote = state.isTermuxWorkspace || target.startsWith("/data/data/com.termux/")
             if (remote) {
                 if (isDir) coreClient.termuxCreateDir(target) else coreClient.termuxCreateFile(target)
             } else {
                 if (isDir) coreClient.createDir(target) else coreClient.createFile(target)
             }
-        }.onFailure { err ->
-            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Error: ${err.reason}")
+        }.onFailure { err -> return { setStatusMessage(it, "Error: ${err.reason}") } }
+        // Ya abierto, mostrarlo no espera a Termux.
+        if (remote && !isDir) runCatching { coreClient.termuxOpenFile(target) }
+        val showTree = readTree(state, state.expandedDirs + parentDir)
+        return { cur ->
+            val shown = showTree(cur).copy(statusMessage = "Creado $clean")
+            if (isDir) shown else openFile(shown, target)
         }
-        val expanded = state.expandedDirs + parentDir
-        val refreshed = state.copy(
-            expandedDirs = expanded,
-            fileTree = buildFileTree(state.workspaceRoot, expanded, useTermux = state.isTermuxWorkspace),
-            overlay = WorkbenchOverlay.None,
-            statusMessage = "Creado $clean",
-        )
-        return if (!isDir) openFile(refreshed, target) else refreshed
+    }
+
+    private fun isInTermux(state: WorkbenchUiState, path: String): Boolean =
+        state.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")
+
+    /** Lee el árbol; al mostrarlo se descarta si entretanto se abrió otra carpeta. */
+    private fun readTree(state: WorkbenchUiState, expanded: Set<String>): (WorkbenchUiState) -> WorkbenchUiState {
+        val tree = buildFileTree(state.workspaceRoot, expanded, useTermux = state.isTermuxWorkspace)
+        return { cur ->
+            val isCurrent = cur.workspaceRoot == state.workspaceRoot && cur.expandedDirs == state.expandedDirs
+            if (isCurrent) cur.copy(expandedDirs = expanded, fileTree = tree) else cur
+        }
     }
 
     /** Abre el buscador vacío; los archivos llegan con [quickOpenLoaded] tras leerlos aparte. */
@@ -857,8 +890,30 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun openCommandPalette(state: WorkbenchUiState): WorkbenchUiState =
         state.copy(overlay = WorkbenchOverlay.CommandPalette(""))
 
-    fun updateCommandPaletteQuery(state: WorkbenchUiState, query: String): WorkbenchUiState =
-        state.copy(overlay = WorkbenchOverlay.CommandPalette(query))
+    /** Al pasar a buscar archivos la lista queda por leer ([WorkbenchOverlay.QuickOpen.isLoading]). */
+    fun updateQuickInput(state: WorkbenchUiState, input: String): WorkbenchUiState {
+        val current = state.overlay as? WorkbenchOverlay.QuickInput ?: return state
+        when (current) {
+            is WorkbenchOverlay.LanguagePicker -> return state.copy(overlay = current.copy(query = input))
+            is WorkbenchOverlay.ThemePicker -> return state.copy(overlay = current.copy(query = input))
+            is WorkbenchOverlay.IconThemePicker -> return state.copy(overlay = current.copy(query = input))
+            else -> Unit
+        }
+        val query = input.drop(1)
+        return when (input.firstOrNull()) {
+            '>' -> state.copy(overlay = WorkbenchOverlay.CommandPalette(query))
+            ':' -> state.copy(overlay = WorkbenchOverlay.GoToLine(query))
+            '@' -> {
+                val symbols = (current as? WorkbenchOverlay.GoToSymbol)?.symbols ?: documentSymbols(state)
+                state.copy(overlay = WorkbenchOverlay.GoToSymbol(query, symbols))
+            }
+            else -> if (current is WorkbenchOverlay.QuickOpen) {
+                updateQuickOpenQuery(state, input)
+            } else {
+                state.copy(overlay = WorkbenchOverlay.QuickOpen(input, isLoading = true))
+            }
+        }
+    }
 
     fun setThemeByName(state: WorkbenchUiState, name: String): WorkbenchUiState {
         val tokens = ValCodeThemeTokens.fromCoreTheme(coreClient.setTheme(name))
@@ -868,8 +923,15 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             theme = tokens,
             settings = updatedSettings,
             overlay = WorkbenchOverlay.None,
-            statusMessage = "Tema aplicado: ${tokens.name}",
         )
+    }
+
+    /** Pinta con [name] sin elegirlo; sin nombre, vuelve al tema elegido. */
+    fun previewTheme(state: WorkbenchUiState, name: String?): WorkbenchUiState {
+        val wanted = name ?: state.settings.colorTheme
+        if (state.theme.name == wanted) return state
+        val theme = runCatching { coreClient.previewTheme(wanted) }.getOrElse { return state }
+        return state.copy(theme = ValCodeThemeTokens.fromCoreTheme(theme))
     }
 
     fun toggleTheme(state: WorkbenchUiState): WorkbenchUiState {
@@ -1123,67 +1185,48 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     }
 
     fun openGoToSymbol(state: WorkbenchUiState): WorkbenchUiState {
-        val docId = state.activeTab()?.docId ?: return state
-        val syms = runCatching { coreClient.listDocumentSymbols(docId) }.getOrDefault(emptyList())
+        if (state.activeTab() == null) return state
         return state.copy(
-            overlay = WorkbenchOverlay.GoToSymbol("", syms),
+            overlay = WorkbenchOverlay.GoToSymbol("", documentSymbols(state)),
             activeTopMenu = null,
         )
     }
+
+    private fun documentSymbols(state: WorkbenchUiState): List<CoreDocumentSymbol> =
+        state.activeTab()?.let { tab -> runCatching { coreClient.listDocumentSymbols(tab.docId) }.getOrNull() }.orEmpty()
 
     fun renameWorkspaceEntry(
         state: WorkbenchUiState,
         oldPath: String,
         newName: String,
-        isDir: Boolean,
-    ): WorkbenchUiState {
+    ): (WorkbenchUiState) -> WorkbenchUiState {
         val clean = newName.trim().trim('/')
         if (clean.isEmpty() || clean.contains("..") || clean.contains('/')) {
-            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Nombre inválido")
+            return { setStatusMessage(it, "Nombre inválido") }
         }
-        val parent = oldPath.substringBeforeLast('/', "")
-        val newPath = if (parent.isEmpty()) clean else "$parent/$clean"
-        if (newPath == oldPath) {
-            return state.copy(overlay = WorkbenchOverlay.None)
-        }
-        runCatching {
-            val remote = state.isTermuxWorkspace || oldPath.startsWith("/data/data/com.termux/")
-            if (remote) {
+        val newPath = "${oldPath.substringBeforeLast('/')}/$clean"
+        if (newPath == oldPath) return { it }
+        val moved = runCatching {
+            if (isInTermux(state, oldPath)) {
                 coreClient.termuxRenamePath(oldPath, newPath)
             } else {
                 coreClient.renamePath(oldPath, newPath)
             }
-        }.onFailure { err ->
-            return state.copy(overlay = WorkbenchOverlay.None, statusMessage = "Error renombrando: ${err.reason}")
-        }
+        }.getOrElse { err -> return { setStatusMessage(it, "Error renombrando: ${err.reason}") } }
 
-        val updatedExpanded = if (isDir) {
-            state.expandedDirs.map { dir ->
-                when {
-                    dir == oldPath -> newPath
-                    dir.startsWith("$oldPath/") -> "$newPath/${dir.removePrefix("$oldPath/")}"
-                    else -> dir
-                }
-            }.toSet()
-        } else {
-            state.expandedDirs
-        }
+        fun follow(path: String): String =
+            if (path == oldPath || path.startsWith("$oldPath/")) newPath + path.removePrefix(oldPath) else path
+        fun follow(point: NavigationPoint): NavigationPoint = point.copy(path = point.path?.let(::follow))
 
-        var next = state.copy(
-            expandedDirs = updatedExpanded,
-            fileTree = buildFileTree(state.workspaceRoot, updatedExpanded, useTermux = state.isTermuxWorkspace),
-            overlay = WorkbenchOverlay.None,
-            statusMessage = "Renombrado a $clean",
-        )
-        if (!isDir) {
-            val openMatch = (next.primaryPane.tabs + next.secondaryPane?.tabs.orEmpty())
-                .find { it.path == oldPath && !it.isDirty }
-            if (openMatch != null) {
-                next = closeTab(next, next.focusedPaneId, openMatch.docId)
-                next = openFile(next, newPath)
-            }
+        val showTree = readTree(state, state.expandedDirs.map(::follow).toSet())
+        return { cur ->
+            moved.fold(showTree(cur), ::syncMetaAcrossPanes).copy(
+                navBackStack = cur.navBackStack.map(::follow),
+                navForwardStack = cur.navForwardStack.map(::follow),
+                closedTabPaths = cur.closedTabPaths.map(::follow),
+                statusMessage = "Renombrado a $clean",
+            )
         }
-        return next
     }
 
     fun openSettingsFile(state: WorkbenchUiState): WorkbenchUiState {
@@ -1499,21 +1542,27 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         state: WorkbenchUiState,
         path: String,
         isDir: Boolean,
-    ): WorkbenchUiState {
+    ): (WorkbenchUiState) -> WorkbenchUiState {
         runCatching {
-            val remote = state.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")
-            if (remote) {
+            if (isInTermux(state, path)) {
                 coreClient.termuxDeletePath(path, recursive = isDir)
             } else {
                 coreClient.deletePath(path)
             }
-        }.onFailure { err ->
-            return state.copy(statusMessage = "Error eliminando: ${err.reason}")
+        }.onFailure { err -> return { setStatusMessage(it, "Error eliminando: ${err.reason}") } }
+        fun isGone(other: String?): Boolean = other != null && (other == path || other.startsWith("$path/"))
+
+        val showTree = readTree(state, state.expandedDirs.filterNot(::isGone).toSet())
+        return { cur ->
+            // Lo que tenía cambios sin guardar sigue abierto: es la única copia que queda.
+            val closed = listOfNotNull(cur.primaryPane, cur.secondaryPane).fold(showTree(cur)) { acc, pane ->
+                pane.tabs.filter { isGone(it.path) && !it.isDirty }.fold(acc) { s, tab -> closeTab(s, pane.paneId, tab.docId) }
+            }
+            closed.copy(
+                closedTabPaths = closed.closedTabPaths.filterNot(::isGone),
+                statusMessage = "Eliminado ${path.substringAfterLast('/')}",
+            )
         }
-        return state.copy(
-            fileTree = buildFileTree(state.workspaceRoot, state.expandedDirs, useTermux = state.isTermuxWorkspace),
-            statusMessage = "Eliminado ${path.substringAfterLast('/')}",
-        )
     }
 
     fun updateSearchState(
@@ -1632,7 +1681,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         return state.copy(
             settings = updatedSettings,
             mutationTick = state.mutationTick + 1,
-            statusMessage = "Iconos aplicados: $resolved",
+            overlay = WorkbenchOverlay.None,
         )
     }
 
