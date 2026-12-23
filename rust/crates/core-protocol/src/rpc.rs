@@ -133,6 +133,16 @@ pub struct PtySpawnResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PtyInfo {
+    pub channel_id: u32,
+    pub pid: u32,
+    /// `Some` si el proceso ya terminó pero aún queda salida o el aviso de salida por entregar.
+    pub exit_code: Option<i32>,
+    /// Total de bytes que el PTY ha producido desde que se creó.
+    pub end_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProcessSpawnSpec {
     pub cmd: String,
     pub args: Vec<String>,
@@ -232,6 +242,18 @@ pub enum RpcMethod {
     ProcWhich {
         binaries: Vec<String>,
     },
+    /// Lista los PTYs vivos o terminados sin entregar (para reanudar tras reconectar).
+    PtyList,
+    /// Reengancha un PTY existente a esta conexión reenviando la salida desde `from_seq`.
+    PtyAttach {
+        channel_id: u32,
+        from_seq: u64,
+    },
+    /// Rutas de los archivos bajo `root`, relativas a él y sin lo que excluye `.gitignore`.
+    FsListFiles {
+        root: String,
+        max_files: u32,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -268,6 +290,15 @@ pub enum RpcResult {
     LspSpawned(ProcessSpawnResult),
     Oneshot(OneshotOutput),
     WhichMap(BTreeMap<String, Option<String>>),
+    PtyList(Vec<PtyInfo>),
+    PtyAttached {
+        channel_id: u32,
+        /// Secuencia (bytes totales emitidos por el PTY) desde la que se reanuda el envío.
+        resumed_from_seq: u64,
+        /// `true` si parte de la salida pedida ya salió del búfer circular y se perdió.
+        gap: bool,
+    },
+    FileList(Vec<String>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

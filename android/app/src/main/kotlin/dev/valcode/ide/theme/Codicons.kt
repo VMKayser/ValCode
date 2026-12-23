@@ -33,12 +33,20 @@ object Codicons {
     const val MENU = "\uEB94"
     const val ARROW_LEFT = "\uEA9B"
     const val ARROW_RIGHT = "\uEA9C"
+    const val ARROW_UP = "\uEAA1"
+    const val ARROW_DOWN = "\uEA9A"
+    const val CASE_SENSITIVE = "\uEAB1"
+    const val WHOLE_WORD = "\uEB7E"
+    const val REGEX = "\uEB38"
+    const val REPLACE = "\uEB3D"
+    const val REPLACE_ALL = "\uEB3C"
     const val LAYOUT_SIDEBAR_LEFT = "\uEBF3"
     const val LAYOUT_PANEL = "\uEBF2"
     const val ERROR = "\uEA87"
     const val WARNING = "\uEA6C"
     const val GIT_BRANCH = "\uEC6F"
     const val CHECK = "\uEAB2"
+    const val ELLIPSIS = "\uEA7C"
 }
 
 @Composable

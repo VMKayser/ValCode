@@ -6,9 +6,10 @@
 use core_buffer::{
     encoding::{
         line_byte_to_utf16, line_content_char_len, line_has_complex_scripts,
-        line_utf16_to_visual_col, Utf16Col,
+        line_visual_col_to_utf16, utf16_to_line_byte, Utf16Col,
     },
-    Document, MoveDirection,
+    wrap::{LineRows, RowLayout, RowMetrics},
+    find, Document, MoveDirection,
 };
 use core_dap::{DapClient, DapSnapshot};
 use core_languages::LanguageRegistry;
@@ -16,7 +17,8 @@ use core_lsp::{LspManager, LspTextEdit};
 use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
     decode_hex, generate_session_token, AgentClient, GrepSearchReq, OneshotOutput, OneshotSpec,
-    ProcessSpawnSpec, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
+    OutputSignal,
+    ProcessSpawnSpec, ProtocolError, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
 use core_syntax::{
     import_vsix_file, scan_installed_extensions, uninstall_extension_dir, ByteStyleSpan,
@@ -30,12 +32,26 @@ use nucleo_matcher::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Write as _;
+use std::ops::Range;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// `mtime` esperado que ningún archivo real tiene: el agente responde 409 si el destino existe y
+/// lo crea si no. Evita vaciar un archivo de Termux al "crear" otro con el mismo nombre.
+const MUST_NOT_EXIST: Option<u64> = Some(0);
+
+const QUICK_OPEN_MAX_FILES: u32 = 20_000;
+
+/// Distingue los temporales de guardados simultáneos dentro del mismo proceso.
+static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 mod git;
+mod terminals;
 use git::{parse_git_status_porcelain_v2, parse_unified_diff_markers};
+use terminals::{LocalShellSpec, TerminalHub, TerminalSession};
 
 uniffi::setup_scaffolding!();
 
@@ -46,12 +62,17 @@ pub enum ValCodeError {
     LanguageRegistry { detail: String },
     #[error("theme error: {detail}")]
     ThemeError { detail: String },
+    #[error("terminal error: {detail}")]
+    TerminalError { detail: String },
     #[error("buffer error: {detail}")]
     BufferError { detail: String },
     #[error("document not found: {detail}")]
     DocumentNotFound { detail: String },
     #[error("io error: {detail}")]
     IoError { detail: String },
+    /// El archivo cambió en el disco desde que se abrió: guardar pisaría ese cambio.
+    #[error("file changed on disk: {detail}")]
+    FileChanged { detail: String },
     #[error("vsix error: {detail}")]
     VsixError { detail: String },
     #[error("termux agent error: {detail}")]
@@ -217,11 +238,52 @@ pub struct BufferProbeResult {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ViewportQuery {
     pub doc_id: u64,
-    pub first_line: u32,
-    pub visible_lines: u32,
+    pub first_row: u32,
+    pub visible_rows: u32,
     pub first_visual_col: u32,
     pub max_visual_cols: u32,
+    /// Celdas por fila con el ajuste de línea; `0` = desactivado, una fila por línea.
+    pub wrap_cols: u32,
     pub include_minimap: bool,
+    /// Lo que se está buscando, para resaltarlo; `None` con la búsqueda cerrada.
+    pub find: Option<FindQueryDto>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FindQueryDto {
+    pub text: String,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+}
+
+impl From<FindQueryDto> for find::FindQuery {
+    fn from(q: FindQueryDto) -> Self {
+        Self { text: q.text, case_sensitive: q.case_sensitive, whole_word: q.whole_word, regex: q.regex }
+    }
+}
+
+/// A qué coincidencia ir: la más cercana (al escribir), la siguiente o la anterior.
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum FindMove {
+    Nearest,
+    Next,
+    Previous,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, uniffi::Record)]
+pub struct FindStatusDto {
+    /// Qué coincidencia está seleccionada, desde 1; 0 = ninguna.
+    pub current: u32,
+    pub total: u32,
+    /// La expresión regular no se entiende.
+    pub invalid: bool,
+}
+
+impl From<find::FindStatus> for FindStatusDto {
+    fn from(s: find::FindStatus) -> Self {
+        Self { current: s.current, total: s.total, invalid: s.invalid }
+    }
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -233,11 +295,20 @@ pub struct StyledSpan {
     pub style_flags: u8,
 }
 
+/// Una fila de la pantalla: una línea entera o, con el ajuste de línea, uno de sus tramos.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct RenderedLine {
+    pub row: u32,
     pub line_number: u32,
+    /// La línea empezó en una fila anterior.
+    pub is_continuation: bool,
     pub text: String,
-    pub horizontal_offset_utf16: u32,
+    /// Columna de la línea donde empieza `text`.
+    pub start_col_utf16: u32,
+    /// Celda donde empieza `text`.
+    pub text_cell: u32,
+    /// Celda donde caería la columna 0 de la línea: desde ahí se cuentan los tabuladores.
+    pub origin_cell: i32,
     pub has_complex_scripts: bool,
     pub spans: Vec<StyledSpan>,
     pub git_marker: u8,
@@ -248,24 +319,38 @@ pub struct RenderedLine {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct CursorVisual {
+    pub row: u32,
+    pub cell: u32,
+}
+
+/// Tramo de una fila de la pantalla, en celdas (tabuladores y caracteres anchos ya contados).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CellRect {
+    pub row: u32,
+    pub start_cell: u32,
+    pub end_cell: u32,
+}
+
+/// Un extremo de la selección: dónde está en el texto y dónde se ve.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SelectionEnd {
     pub line: u32,
     pub col_utf16: u32,
+    pub row: u32,
+    pub cell: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SelectionEnds {
+    pub start: SelectionEnd,
+    pub end: SelectionEnd,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TextPosition {
+    pub line: u32,
     pub visual_col: u32,
-    pub is_primary: bool,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct SelectionRect {
-    pub line: u32,
-    pub start_col_utf16: u32,
-    pub end_col_utf16: u32,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct FindMatchRect {
-    pub line: u32,
-    pub start_col_utf16: u32,
-    pub end_col_utf16: u32,
+    pub col_utf16: u32,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -278,9 +363,7 @@ pub struct MinimapRow {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct DiagnosticSpanDto {
-    pub line: u32,
-    pub start_col_utf16: u32,
-    pub end_col_utf16: u32,
+    pub rect: CellRect,
     pub severity: u8,
 }
 
@@ -409,14 +492,6 @@ pub enum DapControlAction {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct MatchingBracketDto {
-    pub open_line: u32,
-    pub open_col_utf16: u32,
-    pub close_line: u32,
-    pub close_col_utf16: u32,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
 pub struct StickyLineDto {
     pub line_number: u32,
     pub text: String,
@@ -435,18 +510,24 @@ pub struct DocumentSymbolDto {
 pub struct ViewportFrame {
     pub doc_version: u64,
     pub total_lines: u32,
+    pub total_rows: u32,
     pub max_line_cols: u32,
     pub primary_line: u32,
     pub primary_visual_col: u32,
+    pub primary_row: u32,
+    pub primary_cell: u32,
     pub breadcrumb_symbol: Option<String>,
     pub lines: Vec<RenderedLine>,
     pub cursors: Vec<CursorVisual>,
-    pub selections: Vec<SelectionRect>,
-    pub find_matches: Vec<FindMatchRect>,
+    pub selections: Vec<CellRect>,
+    /// Extremos de la selección principal, estén o no a la vista.
+    pub primary_selection: Option<SelectionEnds>,
+    pub find_matches: Vec<CellRect>,
+    pub find_status: FindStatusDto,
     pub minimap_rows: Vec<MinimapRow>,
     pub diagnostics: Vec<DiagnosticSpanDto>,
     pub debug_active_line: Option<u32>,
-    pub matching_bracket: Option<MatchingBracketDto>,
+    pub matching_brackets: Vec<CellRect>,
     pub sticky_lines: Vec<StickyLineDto>,
 }
 
@@ -459,6 +540,29 @@ pub struct DocumentMeta {
     pub is_dirty: bool,
     pub total_lines: u32,
     pub line_ending: String,
+}
+
+/// Datos para volver a enlazar una copia de seguridad con su archivo de origen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RefreshOutcome {
+    Unchanged,
+    /// Se cargó la versión del disco.
+    Reloaded,
+    /// El archivo cambió y el documento también: tiene que decidir el usuario.
+    Conflict,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DocumentRefresh {
+    pub meta: DocumentMeta,
+    pub outcome: RefreshOutcome,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DocumentBackupInfo {
+    pub text_revision: u64,
+    pub is_remote: bool,
+    pub disk_mtime_ns: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
@@ -482,7 +586,14 @@ pub enum EditorAction {
     FinishComposing,
     Backspace { timestamp_ms: u64 },
     DeleteForward { timestamp_ms: u64 },
-    MoveCursor { dir: MoveDir, extend: bool, by_word: bool, page_lines: u32 },
+    MoveCursor {
+        dir: MoveDir,
+        extend: bool,
+        by_word: bool,
+        page_lines: u32,
+        /// Igual que en [`ViewportQuery`]: arriba y abajo van por filas de la pantalla.
+        wrap_cols: u32,
+    },
     Undo,
     Redo,
     SelectAll,
@@ -591,10 +702,93 @@ pub struct PtySessionDto {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct PtyOutputChunkDto {
-    pub bytes: Vec<u8>,
+pub struct TerminalStatusDto {
+    /// Cambia con cada modificación de la pantalla.
+    pub revision: u64,
+    /// `true` solo si la shell terminó de verdad (no por perder la conexión con Termux).
     pub closed: bool,
     pub exit_code: Option<i32>,
+}
+
+/// Tramo de una línea de terminal con el mismo estilo (`style`: ver `core_terminal::style`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TerminalSpanDto {
+    pub text: String,
+    pub fg_argb: u32,
+    pub bg_argb: u32,
+    pub style: u8,
+    pub columns: u32,
+    pub is_cluster: bool,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TerminalLineDto {
+    pub index: u64,
+    pub spans: Vec<TerminalSpanDto>,
+}
+
+/// Cambios de una terminal desde la revisión que ya tenía la interfaz.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct TerminalFrameDto {
+    pub revision: u64,
+    pub reset: bool,
+    pub first_index: u64,
+    pub line_count: u32,
+    pub lines: Vec<TerminalLineDto>,
+    pub cursor_index: u64,
+    pub cursor_col: u32,
+    pub cursor_visible: bool,
+    pub alternate_screen: bool,
+    pub application_cursor_keys: bool,
+    pub bracketed_paste: bool,
+    pub title: String,
+    pub cols: u32,
+    pub rows: u32,
+}
+
+impl From<core_terminal::Frame> for TerminalFrameDto {
+    fn from(frame: core_terminal::Frame) -> Self {
+        let span = |s: core_terminal::Span| TerminalSpanDto {
+            text: s.text,
+            fg_argb: s.fg,
+            bg_argb: s.bg,
+            style: s.style,
+            columns: s.columns as u32,
+            is_cluster: s.is_cluster,
+        };
+        TerminalFrameDto {
+            revision: frame.revision,
+            reset: frame.reset,
+            first_index: frame.first_index,
+            line_count: frame.line_count as u32,
+            lines: frame
+                .lines
+                .into_iter()
+                .map(|l| TerminalLineDto { index: l.index, spans: l.spans.into_iter().map(span).collect() })
+                .collect(),
+            cursor_index: frame.cursor_index,
+            cursor_col: frame.cursor_col as u32,
+            cursor_visible: frame.cursor_visible,
+            alternate_screen: frame.alternate_screen,
+            application_cursor_keys: frame.application_cursor_keys,
+            bracketed_paste: frame.bracketed_paste,
+            title: frame.title,
+            cols: frame.cols as u32,
+            rows: frame.rows as u32,
+        }
+    }
+}
+
+/// Resultado de reanudar una sesión con el mismo `valcode-agent` tras perder la conexión.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AgentReconnectDto {
+    pub status: AgentStatusDto,
+    /// PTYs reenganchados; su salida pendiente llega por `terminal_poll` como siempre.
+    pub resumed_channels: Vec<u32>,
+    /// PTYs reenganchados con salida perdida (salió del búfer circular del agente).
+    pub channels_with_gap: Vec<u32>,
+    /// PTYs que el agente ya no conserva (p. ej. se reinició): la pestaña debe darse por cerrada.
+    pub lost_channels: Vec<u32>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -616,6 +810,7 @@ pub struct EditorSettingsDto {
     pub bracket_pair_colorization: bool,
     pub auto_save: String,
     pub input_mode: String,
+    pub keyboard_suggestions: bool,
 }
 
 impl From<&EditorSettings> for EditorSettingsDto {
@@ -632,6 +827,7 @@ impl From<&EditorSettings> for EditorSettingsDto {
             bracket_pair_colorization: s.bracket_pair_colorization,
             auto_save: s.auto_save.clone(),
             input_mode: s.input_mode.clone(),
+            keyboard_suggestions: s.keyboard_suggestions,
         }
     }
 }
@@ -643,7 +839,8 @@ struct OpenDocumentEntry {
     ts_doc: Option<TreeSitterDoc>,
     tm_cache: TextMateDocCache,
     is_remote: bool,
-    remote_mtime_ns: Option<u64>,
+    /// Fecha del archivo al leerlo o guardarlo por última vez, para no pisar cambios ajenos.
+    disk_mtime_ns: Option<u64>,
     git_markers: HashMap<u32, u8>,
     lsp_opened: bool,
     lsp_synced_doc_version: u64,
@@ -661,15 +858,29 @@ struct EngineState {
     tm_engine: TextMateEngine,
     plugins: PluginRegistry,
     docs: HashMap<u64, OpenDocumentEntry>,
+    /// Antes que `runtime`: al soltarse termina las shells locales que el runtime espera.
+    terminals: Arc<TerminalHub>,
     runtime: Arc<tokio::runtime::Runtime>,
     agent: Option<Arc<AgentClient>>,
     agent_port: u16,
+    /// Clave de la sesión vigente: permite reconectar al mismo agente (y a sus PTYs) sin
+    /// relanzarlo vía Termux. Solo vive en memoria.
+    agent_session_key: Option<Vec<u8>>,
+    pty_output_signal: Arc<OutputSignal>,
     agent_env: Option<SysEnvInfo>,
     agent_last_rtt_ms: u64,
     lsp_manager: Arc<LspManager>,
     missing_lsp_commands: HashSet<String>,
     breakpoints: HashMap<String, BTreeSet<u32>>,
     dap_client: Option<Arc<DapClient>>,
+    quick_open: Arc<QuickOpenIndex>,
+}
+
+#[derive(Default)]
+struct QuickOpenIndex {
+    root: String,
+    /// Rutas relativas a `root`, ordenadas.
+    files: Vec<String>,
 }
 
 /// Thread-safe primary Rust engine exposed to Kotlin/Compose.
@@ -696,6 +907,7 @@ impl ValCodeEngine {
             .map_err(|e| ValCodeError::AgentError {
                 detail: format!("failed to build tokio runtime: {e}"),
             })?;
+        let pty_output_signal = OutputSignal::new();
         Ok(Arc::new(Self {
             state: Mutex::new(EngineState {
                 next_doc_id: 1,
@@ -709,12 +921,16 @@ impl ValCodeEngine {
                 tm_engine: TextMateEngine::new(),
                 plugins: PluginRegistry::new_with_builtins(),
                 docs: HashMap::new(),
+                terminals: Arc::new(TerminalHub::new(Arc::clone(&pty_output_signal))),
                 runtime: Arc::new(runtime),
                 agent: None,
                 agent_port: 0,
+                agent_session_key: None,
+                pty_output_signal,
                 agent_env: None,
                 agent_last_rtt_ms: 0,
                 lsp_manager: Arc::new(LspManager::new(2)),
+                quick_open: Arc::default(),
                 missing_lsp_commands: HashSet::new(),
                 breakpoints: HashMap::new(),
                 dap_client: None,
@@ -963,10 +1179,7 @@ impl ValCodeEngine {
         plugin_id: String,
         command_id: String,
     ) -> Result<WasmExecResultDto, ValCodeError> {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        let now_ms = now_unix_ms();
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let (input_text, s_line, s_u16, e_line, e_u16) = {
@@ -1067,6 +1280,8 @@ impl ValCodeEngine {
     }
 
     pub fn open_file(&self, path: String) -> Result<DocumentMeta, ValCodeError> {
+        // Antes de leer: si cambia entretanto, se notará al comparar.
+        let disk_mtime_ns = local_mtime_ns(&path);
         let content = fs::read_to_string(&path).map_err(|e| ValCodeError::IoError {
             detail: format!("failed to read '{path}': {e}"),
         })?;
@@ -1075,7 +1290,7 @@ impl ValCodeEngine {
             .and_then(|s| s.to_str())
             .unwrap_or(&path)
             .to_owned();
-        self.open_internal(title, Some(path), content, None)
+        self.open_internal(title, Some(path), content, None, disk_mtime_ns)
     }
 
     pub fn open_scratch(
@@ -1084,7 +1299,7 @@ impl ValCodeEngine {
         content: String,
         language_hint: Option<String>,
     ) -> Result<DocumentMeta, ValCodeError> {
-        self.open_internal(name, None, content, language_hint)
+        self.open_internal(name, None, content, language_hint, None)
     }
 
     pub fn get_document_meta(&self, doc_id: u64) -> Result<DocumentMeta, ValCodeError> {
@@ -1096,7 +1311,7 @@ impl ValCodeEngine {
     }
 
     pub fn save_document(&self, doc_id: u64) -> Result<DocumentMeta, ValCodeError> {
-        let (path, text, is_remote, expected_mtime_ns, runtime, agent) = {
+        let (path, text, saved_revision, is_remote, expected_mtime_ns, runtime, agent) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
                 detail: doc_id.to_string(),
@@ -1111,39 +1326,129 @@ impl ValCodeEngine {
             (
                 path,
                 entry.doc.full_text(),
+                entry.doc.text_revision(),
                 entry.is_remote,
-                entry.remote_mtime_ns,
+                entry.disk_mtime_ns,
                 Arc::clone(&guard.runtime),
                 guard.agent.clone(),
             )
         };
 
-        let new_remote_mtime = if is_remote {
+        let new_mtime = if is_remote {
             let client = agent.ok_or_else(|| ValCodeError::AgentError {
                 detail: "no hay conexión activa con valcode-agent para guardar archivo de Termux".into(),
             })?;
             let mtime = runtime
                 .block_on(client.fs_write_atomic(&path, expected_mtime_ns, text.into_bytes()))
-                .map_err(|e| ValCodeError::AgentError {
-                    detail: format!("error guardando '{path}' en Termux: {e}"),
+                .map_err(|e| match e {
+                    ProtocolError::RpcRemote { code: 409, .. } => file_changed(&path),
+                    e => ValCodeError::AgentError {
+                        detail: format!("error guardando '{path}' en Termux: {e}"),
+                    },
                 })?;
             Some(mtime)
         } else {
-            fs::write(&path, text.as_bytes()).map_err(|e| ValCodeError::IoError {
+            // Si lo borraron, guardar lo vuelve a crear.
+            let current = local_mtime_ns(&path);
+            if expected_mtime_ns.is_some() && current.is_some() && current != expected_mtime_ns {
+                return Err(file_changed(&path));
+            }
+            write_file_safely(Path::new(&path), text.as_bytes()).map_err(|e| ValCodeError::IoError {
                 detail: format!("failed to save '{path}': {e}"),
             })?;
-            None
+            local_mtime_ns(&path)
         };
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        if new_remote_mtime.is_some() {
-            entry.remote_mtime_ns = new_remote_mtime;
-        }
-        entry.doc.mark_saved();
+        entry.disk_mtime_ns = new_mtime;
+        // Guardar en Termux tarda: lo que se escribió mientras tanto sigue sin guardar.
+        entry.doc.mark_saved_at(saved_revision);
         Ok(meta_from_entry(entry))
+    }
+
+    /// Guarda aunque el archivo haya cambiado en el disco: gana lo que hay en el editor.
+    pub fn overwrite_document(&self, doc_id: u64) -> Result<DocumentMeta, ValCodeError> {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(entry) = guard.docs.get_mut(&doc_id) {
+                entry.disk_mtime_ns = None;
+            }
+        }
+        self.save_document(doc_id)
+    }
+
+    /// Pone al día un documento si su archivo cambió por fuera (la terminal, `git`, otra app).
+    ///
+    /// Con cambios sin guardar no toca nada y devuelve `Conflict`, salvo que `discard_changes` pida
+    /// quedarse con la versión del disco. La recarga se puede deshacer.
+    pub fn refresh_document(
+        &self,
+        doc_id: u64,
+        discard_changes: bool,
+    ) -> Result<DocumentRefresh, ValCodeError> {
+        let not_found = || ValCodeError::DocumentNotFound { detail: doc_id.to_string() };
+        let (path, known_mtime, is_remote, meta) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.docs.get(&doc_id).ok_or_else(not_found)?;
+            let meta = meta_from_entry(entry);
+            (entry.doc.file_path().map(str::to_owned), entry.disk_mtime_ns, entry.is_remote, meta)
+        };
+        let unchanged = |meta| Ok(DocumentRefresh { meta, outcome: RefreshOutcome::Unchanged });
+        let Some(path) = path else { return unchanged(meta) };
+
+        let agent_error = |e: ProtocolError| ValCodeError::AgentError { detail: e.to_string() };
+        let remote = if is_remote { Some(self.require_agent()?) } else { None };
+        let mtime = match &remote {
+            Some((runtime, client)) => match runtime.block_on(client.fs_stat(&path)) {
+                Ok(stat) => Some(stat.mtime_ns),
+                // Borrado: se conserva abierto lo que había.
+                Err(ProtocolError::RpcRemote { .. }) => None,
+                Err(e) => return Err(agent_error(e)),
+            },
+            None => local_mtime_ns(&path),
+        };
+        if mtime.is_none() || (mtime == known_mtime && !discard_changes) {
+            return unchanged(meta);
+        }
+        let (bytes, mtime) = match &remote {
+            Some((runtime, client)) => {
+                let snap = runtime.block_on(client.fs_read_all(&path)).map_err(agent_error)?;
+                (snap.bytes, Some(snap.mtime_ns))
+            }
+            None => {
+                let bytes = fs::read(&path).map_err(|e| ValCodeError::IoError {
+                    detail: format!("failed to read '{path}': {e}"),
+                })?;
+                (bytes, mtime)
+            }
+        };
+        let text = String::from_utf8(bytes).map_err(|_| ValCodeError::IoError {
+            detail: format!("'{path}' ya no es un archivo de texto UTF-8"),
+        })?;
+
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let EngineState { ref ts_registry, ref mut docs, .. } = *guard;
+        let entry = docs.get_mut(&doc_id).ok_or_else(not_found)?;
+        if entry.disk_mtime_ns != known_mtime {
+            // Se guardó mientras se leía: lo leído ya es viejo.
+            return unchanged(meta_from_entry(entry));
+        }
+        let outcome = if entry.doc.full_text() == text {
+            RefreshOutcome::Unchanged
+        } else if entry.doc.is_dirty() && !discard_changes {
+            // Se conserva la fecha antigua: guardar seguirá avisando hasta que alguien decida.
+            return Ok(DocumentRefresh { meta: meta_from_entry(entry), outcome: RefreshOutcome::Conflict });
+        } else {
+            entry.doc.replace_content(&text, now_unix_ms());
+            sync_syntax_incremental(ts_registry, entry);
+            RefreshOutcome::Reloaded
+        };
+        entry.doc.mark_saved();
+        entry.disk_mtime_ns = mtime;
+        Ok(DocumentRefresh { meta: meta_from_entry(entry), outcome })
     }
 
     pub fn save_document_as(&self, doc_id: u64, path: String) -> Result<DocumentMeta, ValCodeError> {
@@ -1157,27 +1462,102 @@ impl ValCodeEngine {
         if let Some(parent) = Path::new(&path).parent() {
             let _ = fs::create_dir_all(parent);
         }
-        fs::write(&path, text.as_bytes()).map_err(|e| ValCodeError::IoError {
+        write_file_safely(Path::new(&path), text.as_bytes()).map_err(|e| ValCodeError::IoError {
             detail: format!("failed to save '{path}': {e}"),
         })?;
-        let new_lang = {
-            let first = text.lines().next();
-            guard.languages.detect(&path, first).to_owned()
+        let saved_revision = guard.docs.get(&doc_id).map_or(0, |e| e.doc.text_revision());
+        let disk_mtime_ns = local_mtime_ns(&path);
+        rebind_document_path(&mut guard, doc_id, path, saved_revision, false, disk_mtime_ns)
+    }
+
+    /// "Guardar como" dentro de Termux: escribe por el agente y el documento pasa a ser remoto.
+    /// Falla si ya existe algo en `remote_path`, para no pisar un archivo sin preguntar.
+    pub fn termux_save_document_as(
+        &self,
+        doc_id: u64,
+        remote_path: String,
+    ) -> Result<DocumentMeta, ValCodeError> {
+        let (runtime, client) = self.require_agent()?;
+        let (text, saved_revision) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+                detail: doc_id.to_string(),
+            })?;
+            (entry.doc.full_text(), entry.doc.text_revision())
         };
-        let ts_doc = guard.ts_registry.parse_document(&new_lang, &text);
+        self.termux_create_file(remote_path.clone())?;
+        let mtime = runtime
+            .block_on(client.fs_write_atomic(&remote_path, None, text.into_bytes()))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: format!("error guardando '{remote_path}' en Termux: {e}"),
+            })?;
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        rebind_document_path(&mut guard, doc_id, remote_path, saved_revision, true, Some(mtime))
+    }
+
+    /// Vuelca el texto actual (guardado o no) en `target_path` sin tocar el estado del documento.
+    /// Lo usa la copia de seguridad de cambios sin guardar; el texto no cruza a la JVM.
+    pub fn backup_document(
+        &self,
+        doc_id: u64,
+        target_path: String,
+    ) -> Result<DocumentBackupInfo, ValCodeError> {
+        let (text, info) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+                detail: doc_id.to_string(),
+            })?;
+            let info = DocumentBackupInfo {
+                text_revision: entry.doc.text_revision(),
+                is_remote: entry.is_remote,
+                disk_mtime_ns: entry.disk_mtime_ns,
+            };
+            (entry.doc.full_text(), info)
+        };
+        write_file_safely(Path::new(&target_path), text.as_bytes()).map_err(|e| {
+            ValCodeError::IoError {
+                detail: format!("failed to back up document to '{target_path}': {e}"),
+            }
+        })?;
+        Ok(info)
+    }
+
+    /// Reabre un documento con los cambios sin guardar de `backup_path`. Queda marcado como
+    /// modificado, y si era de Termux conserva su `mtime` para detectar conflictos al guardar.
+    pub fn restore_document(
+        &self,
+        title: String,
+        path: Option<String>,
+        backup_path: String,
+        language_id: Option<String>,
+        is_remote: bool,
+        disk_mtime_ns: Option<u64>,
+    ) -> Result<DocumentMeta, ValCodeError> {
+        let content = fs::read_to_string(&backup_path).map_err(|e| ValCodeError::IoError {
+            detail: format!("failed to read backup '{backup_path}': {e}"),
+        })?;
+        let meta = self.open_internal(title, path, content, language_id, disk_mtime_ns)?;
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = guard.docs.get_mut(&meta.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: meta.doc_id.to_string(),
+        })?;
+        entry.is_remote = is_remote;
+        entry.doc.mark_unsaved();
+        Ok(meta_from_entry(entry))
+    }
+
+    /// Marca como guardada la revisión `text_revision`, escrita por fuera del núcleo (por ejemplo a
+    /// través de un `ContentResolver` de Android).
+    pub fn mark_document_saved(
+        &self,
+        doc_id: u64,
+        text_revision: u64,
+    ) -> Result<DocumentMeta, ValCodeError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        entry.doc.set_file_path(Some(path.clone()));
-        entry.title = Path::new(&path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&path)
-            .to_owned();
-        entry.language_id = new_lang;
-        entry.ts_doc = ts_doc;
-        entry.tm_cache = TextMateDocCache::default();
-        entry.doc.mark_saved();
+        entry.doc.mark_saved_at(text_revision);
         Ok(meta_from_entry(entry))
     }
 
@@ -1233,6 +1613,7 @@ impl ValCodeEngine {
                     extend,
                     by_word,
                     page_lines,
+                    wrap_cols,
                 } => {
                     let mapped = match dir {
                         MoveDir::Left => MoveDirection::Left,
@@ -1246,7 +1627,8 @@ impl ValCodeEngine {
                         MoveDir::PageUp => MoveDirection::PageUp(page_lines),
                         MoveDir::PageDown => MoveDirection::PageDown(page_lines),
                     };
-                    entry.doc.move_cursors(mapped, extend, by_word);
+                    let metrics = RowMetrics { tab_size: tab_size.into(), wrap_cols };
+                    entry.doc.move_cursors(mapped, extend, by_word, metrics);
                 }
                 EditorAction::Undo => {
                     if entry.doc.undo() {
@@ -1326,7 +1708,9 @@ impl ValCodeEngine {
                 }
                 EditorAction::SelectLine => entry.doc.select_current_line(),
                 EditorAction::SelectAllOccurrences => entry.doc.select_all_occurrences(),
-                EditorAction::AddCursorVertical { delta } => entry.doc.add_cursor_vertical(delta),
+                EditorAction::AddCursorVertical { delta } => {
+                    entry.doc.add_cursor_vertical(delta, tab_size.into());
+                }
                 EditorAction::JumpToMatchingBracket => {
                     let _ = entry.doc.jump_to_matching_bracket();
                 }
@@ -1444,8 +1828,24 @@ impl ValCodeEngine {
             )
         };
 
-        let first_line = query.first_line.min(total_lines.saturating_sub(1));
-        let end_line = (first_line + query.visible_lines.max(1)).min(total_lines);
+        let metrics = RowMetrics { tab_size, wrap_cols: query.wrap_cols };
+        let is_finding = query.find.is_some();
+        let mut find_status = FindStatusDto::default();
+        if let Some(entry) = guard.docs.get_mut(&query.doc_id) {
+            entry.doc.prepare_rows(metrics);
+            if let Some(query) = query.find {
+                find_status = entry.doc.find(&query.into()).into();
+            }
+        }
+        let entry = guard.docs.get(&query.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: query.doc_id.to_string(),
+        })?;
+        let layout = entry.doc.rows(metrics);
+        let total_rows = layout.total_rows();
+        let first_row = query.first_row.min(total_rows.saturating_sub(1));
+        let end_row = first_row.saturating_add(query.visible_rows.max(1)).min(total_rows);
+        let first_line = layout.line_at_row(first_row).0 as u32;
+        let end_line = layout.line_at_row(end_row.saturating_sub(1)).0 as u32 + 1;
 
         // Compute TextMate lines upfront via checkpoint-sliced incremental feeder (O(viewport))
         let tm_spans_by_line: Option<Vec<Vec<ByteStyleSpan>>> = if use_textmate {
@@ -1525,11 +1925,14 @@ impl ValCodeEngine {
             })
         });
 
-        let mut rendered_lines = Vec::with_capacity((end_line - first_line) as usize);
+        let layout = entry.doc.rows(metrics);
+        let visible = VisibleRows::new(layout, rope, first_line, first_row..end_row);
+        let mut rendered_lines = Vec::with_capacity((end_row - first_row) as usize);
         let mut max_line_cols = 0u32;
 
-        for line_num in first_line..end_line {
-            let l_idx = line_num as usize;
+        for vl in &visible.lines {
+            let l_idx = vl.line;
+            let line_num = l_idx as u32;
             let line_slice = rope.line(l_idx);
             let content_chars = line_content_char_len(line_slice);
             let full_line_text = line_slice.slice(..content_chars).to_string();
@@ -1539,21 +1942,19 @@ impl ValCodeEngine {
             max_line_cols = max_line_cols.max(content_chars as u32);
             let complex = line_has_complex_scripts(&full_line_text);
 
-            // Slice huge single lines (> 4096 chars) horizontally to avoid huge JNI transfers.
-            let (display_text, horiz_utf16, byte_window_start, byte_window_end) =
-                if full_line_text.len() > 4096 {
-                    let approx_char_start = (query.first_visual_col as usize).saturating_sub(64);
-                    let approx_char_end = (approx_char_start + query.max_visual_cols as usize + 256)
-                        .min(content_chars);
-                    let safe_start = approx_char_start.min(approx_char_end);
-                    let sub = line_slice.slice(safe_start..approx_char_end).to_string();
-                    let u16_off = line_slice.char_to_utf16_cu(safe_start) as u32;
-                    let b_start = line_slice.char_to_byte(safe_start);
-                    let b_end = line_slice.char_to_byte(approx_char_end);
-                    (sub, u16_off, b_start, b_end)
-                } else {
-                    (full_line_text.clone(), 0u32, 0usize, full_line_text.len())
-                };
+            // De una línea enorme (> 4096 bytes) solo se prepara lo que se ve.
+            let window = if full_line_text.len() <= 4096 {
+                0..full_line_text.len()
+            } else if query.wrap_cols > 0 {
+                vl.row_bytes(vl.shown.start).start..vl.row_bytes(vl.shown.end - 1).end
+            } else {
+                let approx_char_start = (query.first_visual_col as usize).saturating_sub(64);
+                let approx_char_end = (approx_char_start + query.max_visual_cols as usize + 256)
+                    .min(content_chars);
+                let safe_start = approx_char_start.min(approx_char_end);
+                line_slice.char_to_byte(safe_start)..line_slice.char_to_byte(approx_char_end)
+            };
+            let to_utf16 = |byte: usize| line_byte_to_utf16(line_slice, byte).map_or(0, |u| u.0);
 
             let line_byte_spans: Vec<ByteStyleSpan> = if let Some(ref tm_lines) = tm_spans_by_line {
                 tm_lines
@@ -1573,19 +1974,16 @@ impl ValCodeEngine {
                     .collect()
             };
 
+            let window_u16 = to_utf16(window.start);
             let mut styled_spans = Vec::with_capacity(line_byte_spans.len());
             for bs in line_byte_spans {
-                let s_b = bs.start_byte.max(byte_window_start);
-                let e_b = bs.end_byte.min(byte_window_end);
+                let s_b = bs.start_byte.max(window.start);
+                let e_b = bs.end_byte.min(window.end);
                 if s_b >= e_b {
                     continue;
                 }
-                let s_u16 = line_byte_to_utf16(line_slice, s_b)
-                    .map(|u| u.0.saturating_sub(horiz_utf16))
-                    .unwrap_or(0);
-                let e_u16 = line_byte_to_utf16(line_slice, e_b)
-                    .map(|u| u.0.saturating_sub(horiz_utf16))
-                    .unwrap_or(s_u16);
+                let s_u16 = to_utf16(s_b).saturating_sub(window_u16);
+                let e_u16 = to_utf16(e_b).saturating_sub(window_u16);
                 if s_u16 < e_u16 {
                     styled_spans.push(StyledSpan {
                         start_col_utf16: s_u16,
@@ -1597,8 +1995,8 @@ impl ValCodeEngine {
                 }
             }
 
-            if bracket_colors_enabled && display_text.len() <= 1024 {
-                apply_bracket_highlights(&display_text, &mut styled_spans);
+            if bracket_colors_enabled && window.len() <= 1024 {
+                apply_bracket_highlights(&full_line_text[window.clone()], &mut styled_spans);
             }
 
             let indent_guides_cols = compute_indent_guides(&full_line_text, tab_size);
@@ -1609,87 +2007,98 @@ impl ValCodeEngine {
             } else {
                 0
             };
+            let git_marker = entry.git_markers.get(&line_num).copied().unwrap_or(0);
+            let has_breakpoint = doc_bp_lines.contains(&line_num);
 
-            rendered_lines.push(RenderedLine {
-                line_number: line_num,
-                text: display_text,
-                horizontal_offset_utf16: horiz_utf16,
-                has_complex_scripts: complex,
-                spans: styled_spans,
-                git_marker: entry.git_markers.get(&line_num).copied().unwrap_or(0),
-                fold_state,
-                has_breakpoint: doc_bp_lines.contains(&line_num),
-                indent_guides_cols,
-            });
+            for row in vl.shown.clone() {
+                let row_bytes = vl.row_bytes(row);
+                let bytes = row_bytes.start.max(window.start)..row_bytes.end.min(window.end);
+                let start_u16 = to_utf16(bytes.start) - window_u16;
+                let end_u16 = to_utf16(bytes.end) - window_u16;
+                let is_first = row == 0;
+                let is_last = row + 1 == vl.rows.starts.len();
+                rendered_lines.push(RenderedLine {
+                    row: vl.first_row + row as u32,
+                    line_number: line_num,
+                    is_continuation: !is_first,
+                    start_col_utf16: window_u16 + start_u16,
+                    text_cell: if complex || !is_first {
+                        layout.cell_at_byte(l_idx, &vl.rows, row, bytes.start)
+                    } else {
+                        bytes.start as u32
+                    },
+                    origin_cell: vl.rows.origin_cell(row),
+                    text: full_line_text[bytes].to_owned(),
+                    has_complex_scripts: complex,
+                    spans: styled_spans
+                        .iter()
+                        .filter(|s| s.end_col_utf16 > start_u16 && s.start_col_utf16 < end_u16)
+                        .map(|s| StyledSpan {
+                            start_col_utf16: s.start_col_utf16.max(start_u16) - start_u16,
+                            end_col_utf16: s.end_col_utf16.min(end_u16) - start_u16,
+                            ..s.clone()
+                        })
+                        .collect(),
+                    // La marca de «aquí se borró» va al pie de la línea; las otras, en toda ella.
+                    git_marker: if git_marker == 3 && !is_last { 0 } else { git_marker },
+                    fold_state: if is_first { fold_state } else { 0 },
+                    has_breakpoint: has_breakpoint && is_first,
+                    indent_guides_cols: indent_guides_cols
+                        .iter()
+                        .copied()
+                        .filter(|&col| is_first || u32::from(col) < vl.rows.indent_of(row))
+                        .collect(),
+                });
+            }
         }
 
-        // Cursors & Selections inside or relevant to viewport
+        // Cursores y selecciones a la vista
         let sels = entry.doc.selections();
         let mut cursors = Vec::with_capacity(sels.ranges.len());
         let mut selection_rects = Vec::new();
+        let (primary_head_line, primary_head_byte) = entry.doc.byte_to_line_col(primary_head);
+        let (primary_row, primary_cell) = layout.position_of(primary_head_line, primary_head_byte);
 
-        for (idx, sel) in sels.ranges.iter().enumerate() {
-            let (head_l, head_b) = entry.doc.byte_to_line_col(sel.head.0);
-            let h_slice = rope.line(head_l);
-            let h_utf16 = line_byte_to_utf16(h_slice, head_b).map(|u| u.0).unwrap_or(0);
-            let h_vis = line_utf16_to_visual_col(h_slice, Utf16Col(h_utf16), tab_size)
-                .map(|v| v.0)
-                .unwrap_or(h_utf16);
-            cursors.push(CursorVisual {
-                line: head_l as u32,
-                col_utf16: h_utf16,
-                visual_col: h_vis,
-                is_primary: idx == sels.primary_index,
-            });
-
-            if !sel.is_empty() {
-                let (s_line, s_b) = entry.doc.byte_to_line_col(sel.start());
-                let (e_line, e_b) = entry.doc.byte_to_line_col(sel.end());
-                let vis_s = s_line.max(first_line as usize);
-                let vis_e = e_line.min(end_line.saturating_sub(1) as usize);
-                for l in vis_s..=vis_e {
-                    let l_slice = rope.line(l);
-                    let content_len_b =
-                        l_slice.char_to_byte(line_content_char_len(l_slice));
-                    let start_col_b = if l == s_line { s_b } else { 0 };
-                    let end_col_b = if l == e_line { e_b } else { content_len_b };
-                    let start_u16 = line_byte_to_utf16(l_slice, start_col_b).map(|u| u.0).unwrap_or(0);
-                    let end_u16 = line_byte_to_utf16(l_slice, end_col_b).map(|u| u.0).unwrap_or(start_u16);
-                    let end_visual_rect = if l < e_line && start_u16 == end_u16 {
-                        end_u16 + 1
-                    } else {
-                        end_u16
-                    };
-                    if end_visual_rect > start_u16 {
-                        selection_rects.push(SelectionRect {
-                            line: l as u32,
-                            start_col_utf16: start_u16,
-                            end_col_utf16: end_visual_rect,
-                        });
-                    }
-                }
-            }
-        }
-
-        // Find match rects in viewport
-        let mut find_match_rects = Vec::new();
-        for &(ms, me) in entry.doc.find_matches() {
-            if me < start_byte || ms > end_byte {
-                continue;
-            }
-            let (ml, sb) = entry.doc.byte_to_line_col(ms);
-            let (el, eb) = entry.doc.byte_to_line_col(me);
-            if ml == el && ml >= first_line as usize && (ml as u32) < end_line {
-                let l_slice = rope.line(ml);
-                let s_u16 = line_byte_to_utf16(l_slice, sb).map(|u| u.0).unwrap_or(0);
-                let e_u16 = line_byte_to_utf16(l_slice, eb).map(|u| u.0).unwrap_or(s_u16);
-                if e_u16 > s_u16 {
-                    find_match_rects.push(FindMatchRect {
-                        line: ml as u32,
-                        start_col_utf16: s_u16,
-                        end_col_utf16: e_u16,
+        for sel in &sels.ranges {
+            let (head_line, head_byte) = entry.doc.byte_to_line_col(sel.head.0);
+            if let Some(vl) = visible.line(head_line) {
+                let row = vl.rows.row_at_byte(head_byte);
+                if vl.shown.contains(&row) {
+                    cursors.push(CursorVisual {
+                        row: vl.first_row + row as u32,
+                        cell: layout.cell_at_byte(head_line, &vl.rows, row, head_byte),
                     });
                 }
+            }
+
+            if !sel.is_empty() {
+                visible.push_range(&entry.doc, sel.start()..sel.end(), &mut selection_rects);
+            }
+        }
+        let primary_sel = sels.primary();
+        let selection_end = |byte: usize, back: usize| {
+            let (line, byte_in_line) = entry.doc.byte_to_line_col(byte);
+            let rows = layout.line_rows(line);
+            let row = rows.row_at_byte(byte_in_line.saturating_sub(back));
+            SelectionEnd {
+                line: line as u32,
+                col_utf16: line_byte_to_utf16(rope.line(line), byte_in_line).map_or(0, |u| u.0),
+                row: layout.row_of_line(line) + row as u32,
+                cell: layout.cell_at_byte(line, &rows, row, byte_in_line),
+            }
+        };
+        let primary_selection = (!primary_sel.is_empty()).then(|| SelectionEnds {
+            start: selection_end(primary_sel.start(), 0),
+            // Si acaba justo donde se parte la línea, se ve al final de esa fila y no en la otra.
+            end: selection_end(primary_sel.end(), 1),
+        });
+
+        let mut find_match_rects = Vec::new();
+        if is_finding {
+            let matches = entry.doc.find_matches();
+            let first = matches.partition_point(|m| m.1 <= start_byte);
+            for &(start, end) in matches[first..].iter().take_while(|m| m.0 < end_byte) {
+                visible.push_range(&entry.doc, start..end, &mut find_match_rects);
             }
         }
 
@@ -1708,7 +2117,8 @@ impl ValCodeEngine {
                     }
                 }
                 let dominant = rendered_lines
-                    .get((line_num - first_line) as usize)
+                    .iter()
+                    .find(|rl| rl.line_number == line_num)
                     .and_then(|rl| rl.spans.first().map(|s| s.fg_argb))
                     .unwrap_or(theme.editor_fg);
                 minimap_rows.push(MinimapRow {
@@ -1720,37 +2130,34 @@ impl ValCodeEngine {
             }
         }
 
-        let viewport_diags = entry
-            .doc
-            .file_path()
-            .map(|fp| {
-                guard
-                    .lsp_manager
-                    .diagnostics_for_path(fp)
-                    .into_iter()
-                    .filter(|d| d.line >= first_line && d.line < end_line)
-                    .map(|d| DiagnosticSpanDto {
-                        line: d.line,
-                        start_col_utf16: d.start_col_utf16,
-                        end_col_utf16: if d.end_line == d.line {
-                            d.end_col_utf16.max(d.start_col_utf16 + 1)
-                        } else {
-                            d.start_col_utf16 + 8
-                        },
-                        severity: d.severity,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let matching_bracket = entry.doc.find_matching_bracket().map(|((ol, oc), (cl, cc))| {
-            MatchingBracketDto {
-                open_line: ol,
-                open_col_utf16: oc,
-                close_line: cl,
-                close_col_utf16: cc,
+        let mut viewport_diags = Vec::new();
+        let file_diags =
+            entry.doc.file_path().map(|fp| guard.lsp_manager.diagnostics_for_path(fp)).unwrap_or_default();
+        for d in file_diags {
+            let Some(vl) = visible.line(d.line as usize) else { continue };
+            let end_col = if d.end_line == d.line { d.end_col_utf16 } else { d.start_col_utf16 + 8 };
+            let to_byte = |col: u32| {
+                utf16_to_line_byte(rope.line(vl.line), Utf16Col(col))
+                    .map_or(vl.content_len, |byte| byte.min(vl.content_len))
+            };
+            let mut rects = Vec::new();
+            visible.push_rects(vl, to_byte(d.start_col_utf16)..to_byte(end_col), &mut rects);
+            if rects.is_empty() {
+                rects.extend(visible.one_cell_at(vl, to_byte(d.start_col_utf16)));
             }
-        });
+            viewport_diags
+                .extend(rects.into_iter().map(|rect| DiagnosticSpanDto { rect, severity: d.severity }));
+        }
+
+        let mut matching_brackets = Vec::new();
+        if let Some((open, close)) = entry.doc.find_matching_bracket() {
+            for (line, col) in [open, close] {
+                let Some(vl) = visible.line(line as usize) else { continue };
+                if let Ok(byte) = utf16_to_line_byte(rope.line(vl.line), Utf16Col(col)) {
+                    visible.push_rects(vl, byte..byte + 1, &mut matching_brackets);
+                }
+            }
+        }
 
         let sticky_lines = if sticky_scroll_enabled && first_line > 0 {
             entry
@@ -1775,19 +2182,54 @@ impl ValCodeEngine {
         Ok(ViewportFrame {
             doc_version: entry.doc.version(),
             total_lines,
+            total_rows,
             max_line_cols: max_line_cols.max(80),
             primary_line,
             primary_visual_col,
+            primary_row,
+            primary_cell,
             breadcrumb_symbol,
             lines: rendered_lines,
             cursors,
             selections: selection_rects,
+            primary_selection,
             find_matches: find_match_rects,
+            find_status,
             minimap_rows,
             diagnostics: viewport_diags,
             debug_active_line,
-            matching_bracket,
+            matching_brackets,
             sticky_lines,
+        })
+    }
+
+    /// Posición del texto que se ve en una celda de la pantalla (para tocar y arrastrar).
+    pub fn text_position_at(
+        &self,
+        doc_id: u64,
+        row: u32,
+        cell: u32,
+        wrap_cols: u32,
+    ) -> Result<TextPosition, ValCodeError> {
+        self.with_rows(doc_id, wrap_cols, |doc, layout, tab_size| {
+            let (line, visual_col) = layout.line_col_at(row, cell);
+            let col = line_visual_col_to_utf16(doc.rope().line(line), visual_col, tab_size);
+            TextPosition { line: line as u32, visual_col, col_utf16: col.0 }
+        })
+    }
+
+    /// Fila de la pantalla donde se ve una posición del texto.
+    pub fn row_of_position(
+        &self,
+        doc_id: u64,
+        line: u32,
+        col_utf16: u32,
+        wrap_cols: u32,
+    ) -> Result<u32, ValCodeError> {
+        self.with_rows(doc_id, wrap_cols, |doc, layout, _| {
+            let line = (line as usize).min(doc.line_count() - 1);
+            let byte = utf16_to_line_byte(doc.rope().line(line), Utf16Col(col_utf16)).unwrap_or(0);
+            layout.position_of(line, byte).0
         })
     }
 
@@ -1797,6 +2239,15 @@ impl ValCodeEngine {
             detail: doc_id.to_string(),
         })?;
         Ok(entry.doc.selected_text())
+    }
+
+    /// Lo seleccionado, si sirve para buscarlo; así un bloque enorme no cruza a la JVM.
+    pub fn get_search_seed(&self, doc_id: u64) -> Result<Option<String>, ValCodeError> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+        Ok(entry.doc.search_seed())
     }
 
     pub fn get_text_around_cursor(
@@ -1815,22 +2266,26 @@ impl ValCodeEngine {
     pub fn find_in_document(
         &self,
         doc_id: u64,
-        query: String,
-        case_sensitive: bool,
-    ) -> Result<u32, ValCodeError> {
+        query: FindQueryDto,
+        go_to: FindMove,
+    ) -> Result<FindStatusDto, ValCodeError> {
+        let step = match go_to {
+            FindMove::Nearest => find::FindStep::Nearest,
+            FindMove::Next => find::FindStep::Next,
+            FindMove::Previous => find::FindStep::Previous,
+        };
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        Ok(entry.doc.find_all(&query, case_sensitive))
+        Ok(entry.doc.find_step(&query.into(), step).into())
     }
 
     pub fn replace_in_document(
         &self,
         doc_id: u64,
-        query: String,
+        query: FindQueryDto,
         replacement: String,
-        case_sensitive: bool,
         replace_all: bool,
         timestamp_ms: u64,
     ) -> Result<u32, ValCodeError> {
@@ -1844,9 +2299,8 @@ impl ValCodeEngine {
             detail: doc_id.to_string(),
         })?;
         let replaced = entry.doc.replace_matches(
-            &query,
+            &query.into(),
             &replacement,
-            case_sensitive,
             replace_all,
             timestamp_ms,
         );
@@ -1938,73 +2392,50 @@ impl ValCodeEngine {
         })
     }
 
-    pub fn quick_open_search(
-        &self,
-        workspace_root: String,
-        query: String,
-        max_results: u32,
-    ) -> Result<Vec<QuickOpenMatch>, ValCodeError> {
-        let root = Path::new(&workspace_root);
-        if !root.is_dir() {
-            return Err(ValCodeError::IoError {
-                detail: format!("workspace root not a directory: '{workspace_root}'"),
-            });
-        }
+    /// Lee la lista de archivos del proyecto para «Ir a archivo» y devuelve cuántos hay. Recorrer
+    /// el proyecto es lo lento: se hace una vez al abrir el buscador y no en cada tecla.
+    pub fn quick_open_load(&self, workspace_root: String, use_termux: bool) -> Result<u32, ValCodeError> {
+        let mut files = if use_termux {
+            let (runtime, client) = self.require_agent()?;
+            runtime
+                .block_on(client.fs_list_files(&workspace_root, QUICK_OPEN_MAX_FILES))
+                .map_err(|e| ValCodeError::AgentError { detail: e.to_string() })?
+        } else {
+            list_local_files(&workspace_root)?
+        };
+        files.sort_unstable();
+        let count = files.len() as u32;
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.quick_open = Arc::new(QuickOpenIndex { root: workspace_root, files });
+        Ok(count)
+    }
 
-        let mut files = Vec::new();
-        for dent in WalkBuilder::new(root).hidden(false).max_depth(Some(8)).build() {
-            let Ok(entry) = dent else { continue };
-            if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
-                continue;
-            }
-            let full = entry.path();
-            if full.components().any(|c| c.as_os_str() == ".git") {
-                continue;
-            }
-            let rel = full
-                .strip_prefix(root)
-                .unwrap_or(full)
-                .to_string_lossy()
-                .into_owned();
-            files.push((rel, full.to_string_lossy().into_owned()));
-            if files.len() >= 10_000 {
-                break;
-            }
-        }
-
+    /// Busca en la última lista leída con [`Self::quick_open_load`].
+    pub fn quick_open_search(&self, query: String, max_results: u32) -> Vec<QuickOpenMatch> {
+        let index = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(&guard.quick_open)
+        };
+        let to_match = |rel: &String, score| QuickOpenMatch {
+            relative_path: rel.clone(),
+            full_path: format!("{}/{rel}", index.root.trim_end_matches('/')),
+            score,
+        };
         let cap = max_results.max(1) as usize;
         if query.trim().is_empty() {
-            files.sort_by(|a, b| a.0.cmp(&b.0));
-            return Ok(files
-                .into_iter()
-                .take(cap)
-                .map(|(relative_path, full_path)| QuickOpenMatch {
-                    relative_path,
-                    full_path,
-                    score: 1,
-                })
-                .collect());
+            return index.files.iter().take(cap).map(|rel| to_match(rel, 1)).collect();
         }
 
         let mut matcher = Matcher::new(NucleoConfig::DEFAULT.match_paths());
         let pattern = Pattern::parse(&query, CaseMatching::Smart, Normalization::Smart);
         let mut buf = Vec::new();
-        let mut scored = Vec::new();
-
-        for (rel, full) in files {
-            let haystack = Utf32Str::new(&rel, &mut buf);
-            if let Some(score) = pattern.score(haystack, &mut matcher) {
-                scored.push(QuickOpenMatch {
-                    relative_path: rel,
-                    full_path: full,
-                    score,
-                });
-            }
-        }
-
-        scored.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.relative_path.cmp(&b.relative_path)));
-        scored.truncate(cap);
-        Ok(scored)
+        let mut scored: Vec<(u32, &String)> = index
+            .files
+            .iter()
+            .filter_map(|rel| Some((pattern.score(Utf32Str::new(rel, &mut buf), &mut matcher)?, rel)))
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        scored.into_iter().take(cap).map(|(score, rel)| to_match(rel, score)).collect()
     }
 
     pub fn load_settings(
@@ -2043,6 +2474,7 @@ impl ValCodeEngine {
             bracket_pair_colorization: dto.bracket_pair_colorization,
             auto_save: dto.auto_save,
             input_mode: dto.input_mode,
+            keyboard_suggestions: dto.keyboard_suggestions,
         };
         persist_global_settings(&guard);
     }
@@ -2053,6 +2485,7 @@ impl ValCodeEngine {
         path: Option<String>,
         content: String,
         language_hint: Option<String>,
+        disk_mtime_ns: Option<u64>,
     ) -> Result<DocumentMeta, ValCodeError> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(ref p) = path {
@@ -2087,7 +2520,7 @@ impl ValCodeEngine {
             ts_doc,
             tm_cache: TextMateDocCache::default(),
             is_remote: false,
-            remote_mtime_ns: None,
+            disk_mtime_ns,
             git_markers: HashMap::new(),
             lsp_opened: false,
             lsp_synced_doc_version: 0,
@@ -2112,16 +2545,17 @@ impl ValCodeEngine {
         let key = decode_hex(&session_hex).map_err(|e| ValCodeError::AgentError {
             detail: e.to_string(),
         })?;
-        let runtime = {
+        let (runtime, signal) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            Arc::clone(&guard.runtime)
+            (Arc::clone(&guard.runtime), Arc::clone(&guard.pty_output_signal))
         };
 
         let addr = format!("127.0.0.1:{port}");
+        let conn_key = key.clone();
         let (client, env, rtt) = runtime
             .block_on(async move {
-                let client = AgentClient::connect(&addr, &key).await?;
-                let rtt = client.ping().await?;
+                let client = AgentClient::connect_with_signal(&addr, &conn_key, signal).await?;
+                let rtt = client.ping_with_timeout(Duration::from_secs(5)).await?;
                 let env = client.env_info().await?;
                 Ok::<_, core_protocol::ProtocolError>((client, env, rtt))
             })
@@ -2145,17 +2579,123 @@ impl ValCodeEngine {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.agent = Some(client);
         guard.agent_port = port;
+        guard.agent_session_key = Some(key);
         guard.agent_env = Some(env);
         guard.agent_last_rtt_ms = rtt;
         guard.missing_lsp_commands.clear();
         Ok(dto)
     }
 
+    /// Vuelve a conectar con el mismo agente (mismo puerto y clave) y reengancha sus PTYs
+    /// reenviando la salida que se produjo mientras no había conexión.
+    ///
+    /// Falla si no hay sesión previa o si el agente ya no existe; en ese caso hay que
+    /// relanzarlo vía Termux con `termux_connect_agent`.
+    pub fn termux_reconnect_agent(&self) -> Result<AgentReconnectDto, ValCodeError> {
+        let (runtime, signal, port, key, known_seqs) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let key = guard.agent_session_key.clone().ok_or_else(|| ValCodeError::AgentError {
+                detail: "No hay una sesión previa de valcode-agent para reanudar".into(),
+            })?;
+            if guard.agent_port == 0 {
+                return Err(ValCodeError::AgentError {
+                    detail: "Puerto de la sesión previa desconocido".into(),
+                });
+            }
+            // El cliente anterior se conserva hasta que la reconexión funcione: si falla, un
+            // nuevo intento necesita sus secuencias de PTY para reanudar sin repetir salida.
+            let seqs = guard
+                .agent
+                .as_ref()
+                .map(|c| c.pty_received_seqs())
+                .unwrap_or_default();
+            (
+                Arc::clone(&guard.runtime),
+                Arc::clone(&guard.pty_output_signal),
+                guard.agent_port,
+                key,
+                seqs,
+            )
+        };
+
+        let addr = format!("127.0.0.1:{port}");
+        let result = runtime.block_on(async move {
+            let client = AgentClient::connect_with_signal(&addr, &key, signal).await?;
+            let rtt = client.ping_with_timeout(Duration::from_secs(3)).await?;
+            let env = client.env_info().await?;
+            let alive = client.list_ptys().await?;
+            let mut resumed = Vec::new();
+            let mut with_gap = Vec::new();
+            let mut lost = Vec::new();
+            for (channel_id, seq) in known_seqs {
+                if !alive.iter().any(|p| p.channel_id == channel_id) {
+                    lost.push(channel_id);
+                    continue;
+                }
+                match client.attach_pty(channel_id, seq).await {
+                    Ok((_, gap)) => {
+                        resumed.push(channel_id);
+                        if gap {
+                            with_gap.push(channel_id);
+                        }
+                    }
+                    Err(_) => lost.push(channel_id),
+                }
+            }
+            Ok::<_, core_protocol::ProtocolError>((client, env, rtt, resumed, with_gap, lost))
+        });
+        let (client, env, rtt, resumed, with_gap, lost) =
+            result.map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })?;
+
+        let status = AgentStatusDto {
+            connected: true,
+            port,
+            agent_version: env.agent_version.clone(),
+            pid: env.pid,
+            home: env.home.clone(),
+            prefix: env.prefix.clone(),
+            shell: env.shell.clone(),
+            arch: env.arch.clone(),
+            ram_mb: env.ram_mb,
+            last_rtt_ms: rtt,
+        };
+        let (old_client, lsp_manager) = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            // Los LSP vivían en la conexión anterior y el agente ya los cerró.
+            for doc in guard.docs.values_mut() {
+                doc.lsp_opened = false;
+            }
+            let old = guard.agent.replace(client);
+            guard.agent_env = Some(env);
+            guard.agent_last_rtt_ms = rtt;
+            guard.missing_lsp_commands.clear();
+            (old, Arc::clone(&guard.lsp_manager))
+        };
+        drop(old_client);
+        runtime.block_on(lsp_manager.shutdown_all());
+        Ok(AgentReconnectDto {
+            status,
+            resumed_channels: resumed,
+            channels_with_gap: with_gap,
+            lost_channels: lost,
+        })
+    }
+
+    /// `true` si hay una sesión (puerto + clave) que `termux_reconnect_agent` puede reanudar.
+    pub fn termux_has_resumable_session(&self) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.agent_session_key.is_some() && guard.agent_port != 0
+    }
+
     pub fn termux_disconnect_agent(&self, shutdown_remote: bool) {
         let (runtime, client, lsp_manager) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             guard.agent_port = 0;
+            guard.agent_session_key = None;
             guard.agent_env = None;
+            guard.terminals.forget_remote();
             guard.agent_last_rtt_ms = 0;
             guard.missing_lsp_commands.clear();
             for doc in guard.docs.values_mut() {
@@ -2212,9 +2752,15 @@ impl ValCodeEngine {
     }
 
     pub fn termux_ping_agent(&self) -> Result<AgentStatusDto, ValCodeError> {
+        self.termux_ping_agent_timeout(15_000)
+    }
+
+    /// Ping con plazo propio: detecta en pocos segundos un agente congelado por el sistema.
+    pub fn termux_ping_agent_timeout(&self, timeout_ms: u32) -> Result<AgentStatusDto, ValCodeError> {
         let (runtime, client) = self.require_agent()?;
+        let max_wait = Duration::from_millis(u64::from(timeout_ms.max(100)));
         let rtt = runtime
-            .block_on(client.ping())
+            .block_on(client.ping_with_timeout(max_wait))
             .map_err(|e| ValCodeError::AgentError {
                 detail: e.to_string(),
             })?;
@@ -2288,11 +2834,10 @@ impl ValCodeEngine {
             .and_then(|s| s.to_str())
             .unwrap_or(&remote_path)
             .to_owned();
-        let meta = self.open_internal(title, Some(remote_path), content, None)?;
+        let meta = self.open_internal(title, Some(remote_path), content, None, Some(snap.mtime_ns))?;
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entry) = guard.docs.get_mut(&meta.doc_id) {
             entry.is_remote = true;
-            entry.remote_mtime_ns = Some(snap.mtime_ns);
         }
         Ok(meta)
     }
@@ -2324,9 +2869,14 @@ impl ValCodeEngine {
     pub fn termux_create_file(&self, remote_path: String) -> Result<(), ValCodeError> {
         let (runtime, client) = self.require_agent()?;
         runtime
-            .block_on(client.fs_write_atomic(&remote_path, None, Vec::new()))
+            .block_on(client.fs_write_atomic(&remote_path, MUST_NOT_EXIST, Vec::new()))
             .map_err(|e| ValCodeError::AgentError {
-                detail: e.to_string(),
+                detail: match e {
+                    ProtocolError::RpcRemote { code: 409, .. } => {
+                        format!("ya existe '{remote_path}'")
+                    }
+                    other => other.to_string(),
+                },
             })?;
         Ok(())
     }
@@ -2875,10 +3425,7 @@ impl ValCodeEngine {
                 )
             })
             .collect();
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        let now_ms = now_unix_ms();
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let EngineState {
@@ -2931,27 +3478,47 @@ impl ValCodeEngine {
         runtime.block_on(lsp_mgr.shutdown_all());
     }
 
+    /// Abre la shell de Android dentro de la app, sin Termux.
+    pub fn terminal_open_local(
+        &self,
+        home: String,
+        tmp_dir: String,
+        cwd: Option<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<PtySessionDto, ValCodeError> {
+        let (runtime, terminals) = self.terminal_context();
+        let spec = LocalShellSpec {
+            home: &home,
+            tmp_dir: &tmp_dir,
+            cwd: cwd.as_deref(),
+            cols: cols.max(10),
+            rows: rows.max(4),
+        };
+        let (channel_id, pid, cwd) = terminals.open_local(&runtime, &spec).map_err(|e| {
+            ValCodeError::TerminalError { detail: e.to_string() }
+        })?;
+        Ok(PtySessionDto { channel_id, pid, cwd })
+    }
+
+    /// Abre una shell en Termux a través de `valcode-agent`.
     pub fn pty_spawn_shell(
         &self,
         cwd: Option<String>,
         cols: u16,
         rows: u16,
     ) -> Result<PtySessionDto, ValCodeError> {
-        let (runtime, client, default_home) = {
+        let (runtime, client) = self.require_agent()?;
+        let (terminals, default_home) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let client = guard.agent.as_ref().filter(|c| c.is_connected()).cloned().ok_or_else(|| {
-                ValCodeError::AgentError {
-                    detail: "Termux agent no conectado".into(),
-                }
-            })?;
             let home = guard
                 .agent_env
                 .as_ref()
                 .map(|e| e.home.clone())
                 .unwrap_or_else(|| "/data/data/com.termux/files/home".into());
-            (Arc::clone(&guard.runtime), client, home)
+            (Arc::clone(&guard.terminals), home)
         };
-
+        let (cols, rows) = (cols.max(10), rows.max(4));
         let effective_cwd = cwd.unwrap_or(default_home);
         let spawned = runtime
             .block_on(client.spawn_buffered_pty(PtySpawnSpec {
@@ -2959,12 +3526,13 @@ impl ValCodeEngine {
                 args: Vec::new(),
                 cwd: effective_cwd.clone(),
                 env: Default::default(),
-                cols: cols.max(10),
-                rows: rows.max(4),
+                cols,
+                rows,
             }))
             .map_err(|e| ValCodeError::AgentError {
                 detail: e.to_string(),
             })?;
+        terminals.add_remote(spawned.channel_id, cols, rows);
 
         Ok(PtySessionDto {
             channel_id: spawned.channel_id,
@@ -2974,6 +3542,10 @@ impl ValCodeEngine {
     }
 
     pub fn pty_write(&self, channel_id: u32, data: Vec<u8>) -> Result<(), ValCodeError> {
+        let session = self.terminal(channel_id)?;
+        if session.is_local() {
+            return session.write(data).map_err(|e| ValCodeError::TerminalError { detail: e.into() });
+        }
         let (runtime, client) = self.require_agent()?;
         runtime
             .block_on(client.write_stream(channel_id, data))
@@ -2983,51 +3555,110 @@ impl ValCodeEngine {
     }
 
     pub fn pty_resize(&self, channel_id: u32, cols: u16, rows: u16) -> Result<(), ValCodeError> {
-        let (runtime, client) = self.require_agent()?;
-        runtime
-            .block_on(client.resize_pty(channel_id, cols.max(10), rows.max(4)))
-            .map_err(|e| ValCodeError::AgentError {
-                detail: e.to_string(),
-            })
-    }
-
-    pub fn pty_signal(&self, channel_id: u32, signal: i32) -> Result<(), ValCodeError> {
-        let (runtime, client) = self.require_agent()?;
-        runtime
-            .block_on(client.signal_pty(channel_id, signal))
-            .map_err(|e| ValCodeError::AgentError {
-                detail: e.to_string(),
-            })
-    }
-
-    pub fn pty_poll_output(&self, channel_id: u32) -> PtyOutputChunkDto {
-        let client = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.agent.clone()
-        };
-        match client {
-            Some(c) => {
-                let poll = c.poll_pty_output(channel_id);
-                PtyOutputChunkDto {
-                    bytes: poll.bytes,
-                    closed: poll.closed,
-                    exit_code: poll.exit_code,
-                }
-            }
-            None => PtyOutputChunkDto {
-                bytes: Vec::new(),
-                closed: true,
-                exit_code: None,
-            },
+        let session = self.terminal(channel_id)?;
+        let (cols, rows) = (cols.max(10), rows.max(4));
+        let resized = session.resize(cols, rows);
+        self.pty_wake_waiters();
+        if session.is_local() {
+            return resized.map_err(|e| ValCodeError::TerminalError { detail: e.to_string() });
         }
+        let (runtime, client) = self.require_agent()?;
+        runtime
+            .block_on(client.resize_pty(channel_id, cols, rows))
+            .map_err(|e| ValCodeError::AgentError {
+                detail: e.to_string(),
+            })
+    }
+
+    /// Procesa la salida pendiente de una terminal y dice si cambió o terminó.
+    pub fn terminal_poll(&self, channel_id: u32) -> TerminalStatusDto {
+        let Ok(session) = self.terminal(channel_id) else {
+            return TerminalStatusDto { revision: 0, closed: true, exit_code: None };
+        };
+        let mut closed = session.exit_code().is_some();
+        let mut exit_code = session.exit_code();
+        if !session.is_local() {
+            // Sin conexión no se sabe si la shell terminó: no se marca cerrada (puede reanudarse).
+            let agent = {
+                let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                guard.agent.clone().map(|c| (Arc::clone(&guard.runtime), c))
+            };
+            if let Some((runtime, client)) = agent {
+                let poll = client.poll_pty_output(channel_id);
+                let reply = session.feed(&poll.bytes);
+                if !reply.is_empty() {
+                    runtime.spawn(async move { client.write_stream(channel_id, reply).await });
+                }
+                closed = poll.closed;
+                exit_code = poll.exit_code;
+            }
+        }
+        let revision = session.screen().revision();
+        TerminalStatusDto { revision, closed, exit_code }
+    }
+
+    /// Lo que cambió en la pantalla desde `seen_revision` (0 para recibirla entera).
+    pub fn terminal_frame(
+        &self,
+        channel_id: u32,
+        seen_revision: u64,
+    ) -> Result<TerminalFrameDto, ValCodeError> {
+        let session = self.terminal(channel_id)?;
+        let frame = session.screen().frame(seen_revision);
+        Ok(frame.into())
+    }
+
+    /// Escribe un aviso de ValCode en la pantalla, sin pasar por la shell.
+    pub fn terminal_print(&self, channel_id: u32, text: String) -> Result<(), ValCodeError> {
+        self.terminal(channel_id)?.feed(text.as_bytes());
+        self.pty_wake_waiters();
+        Ok(())
+    }
+
+    /// Borra la pantalla y el historial de una terminal.
+    pub fn terminal_clear(&self, channel_id: u32) -> Result<(), ValCodeError> {
+        self.terminal(channel_id)?.screen().clear();
+        self.pty_wake_waiters();
+        Ok(())
+    }
+
+    /// Generación actual de la señal de salida (para pasarla a `pty_wait_output`).
+    pub fn pty_output_generation(&self) -> u64 {
+        let signal = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(&guard.pty_output_signal)
+        };
+        signal.generation()
+    }
+
+    /// Bloquea el hilo llamador (nunca el de UI) hasta que llegue salida de algún PTY, se cierre
+    /// uno, cambie la conexión o venza `timeout_ms`. Devuelve la nueva generación. Sustituye
+    /// el sondeo periódico: en reposo no hay ningún despertar.
+    pub fn pty_wait_output(&self, seen_generation: u64, timeout_ms: u32) -> u64 {
+        let signal = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(&guard.pty_output_signal)
+        };
+        signal.wait(seen_generation, Duration::from_millis(u64::from(timeout_ms)))
+    }
+
+    /// Despierta a quien esté en `pty_wait_output` (al pausar la app o cambiar de sesión).
+    pub fn pty_wake_waiters(&self) {
+        let signal = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            Arc::clone(&guard.pty_output_signal)
+        };
+        signal.notify();
     }
 
     pub fn pty_close(&self, channel_id: u32) {
-        let client_pair = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.agent.clone().map(|c| (Arc::clone(&guard.runtime), c))
-        };
-        if let Some((runtime, client)) = client_pair {
+        let is_local = self.terminal(channel_id).is_ok_and(|s| s.is_local());
+        let (runtime, terminals) = self.terminal_context();
+        terminals.close(&runtime, channel_id);
+        if is_local {
+            return;
+        }
+        if let Ok((runtime, client)) = self.require_agent() {
             let _ = runtime.block_on(client.close_stream(channel_id));
         }
     }
@@ -3253,6 +3884,34 @@ impl ValCodeEngine {
 }
 
 impl ValCodeEngine {
+    fn with_rows<T>(
+        &self,
+        doc_id: u64,
+        wrap_cols: u32,
+        read: impl FnOnce(&Document, RowLayout<'_>, u32) -> T,
+    ) -> Result<T, ValCodeError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let tab_size = guard.settings.tab_size.max(1);
+        let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+        let metrics = RowMetrics { tab_size, wrap_cols };
+        entry.doc.prepare_rows(metrics);
+        Ok(read(&entry.doc, entry.doc.rows(metrics), tab_size))
+    }
+
+    fn terminal_context(&self) -> (Arc<tokio::runtime::Runtime>, Arc<TerminalHub>) {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        (Arc::clone(&guard.runtime), Arc::clone(&guard.terminals))
+    }
+
+    fn terminal(&self, channel_id: u32) -> Result<Arc<TerminalSession>, ValCodeError> {
+        let (_, terminals) = self.terminal_context();
+        terminals.get(channel_id).ok_or_else(|| ValCodeError::TerminalError {
+            detail: "esa terminal ya se cerró".into(),
+        })
+    }
+
     fn require_agent(&self) -> Result<(Arc<tokio::runtime::Runtime>, Arc<AgentClient>), ValCodeError> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let client = guard
@@ -3565,6 +4224,114 @@ fn sync_syntax_incremental(ts_registry: &TreeSitterRegistry, entry: &mut OpenDoc
     }
 }
 
+fn list_local_files(root: &str) -> Result<Vec<String>, ValCodeError> {
+    if !Path::new(root).is_dir() {
+        return Err(ValCodeError::IoError {
+            detail: format!("workspace root not a directory: '{root}'"),
+        });
+    }
+    Ok(WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(|e| e.file_name() != ".git")
+        .build()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter_map(|e| Some(e.path().strip_prefix(root).ok()?.to_string_lossy().into_owned()))
+        .take(QUICK_OPEN_MAX_FILES as usize)
+        .collect())
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn local_mtime_ns(path: &str) -> Option<u64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    let since_epoch = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some(since_epoch.as_nanos() as u64)
+}
+
+fn file_changed(path: &str) -> ValCodeError {
+    ValCodeError::FileChanged {
+        detail: format!("'{path}' cambió en el disco"),
+    }
+}
+
+/// Escribe en un archivo temporal del mismo directorio y lo renombra encima del destino: un
+/// cierre a mitad de la escritura deja intacto el archivo anterior en vez de truncado.
+///
+/// Si el directorio no admite archivos nuevos pero el destino sí es escribible, escribe directo.
+fn write_file_safely(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // Renombrar encima de un enlace simbólico lo reemplazaría: se escribe en el archivo real.
+    let real = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
+        return fs::write(&real, bytes);
+    };
+    let seq = SAVE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".{}.valcode.tmp.{}.{seq}",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+        Ok(file) => file,
+        Err(_) => return fs::write(&real, bytes),
+    };
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            if let Ok(meta) = fs::metadata(&real) {
+                // En /sdcard (FUSE) los permisos son fijos y esto falla: no es un problema.
+                let _ = fs::set_permissions(&tmp, meta.permissions());
+            }
+            fs::rename(&tmp, &real)
+        });
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Enlaza un documento abierto con la ruta donde se acaba de guardar y recalcula su lenguaje.
+fn rebind_document_path(
+    state: &mut EngineState,
+    doc_id: u64,
+    path: String,
+    saved_revision: u64,
+    is_remote: bool,
+    disk_mtime_ns: Option<u64>,
+) -> Result<DocumentMeta, ValCodeError> {
+    let text = state
+        .docs
+        .get(&doc_id)
+        .map(|e| e.doc.full_text())
+        .ok_or_else(|| ValCodeError::DocumentNotFound {
+            detail: doc_id.to_string(),
+        })?;
+    let new_lang = state.languages.detect(&path, text.lines().next()).to_owned();
+    let ts_doc = state.ts_registry.parse_document(&new_lang, &text);
+    let entry = state.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+        detail: doc_id.to_string(),
+    })?;
+    entry.title = Path::new(&path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&path)
+        .to_owned();
+    entry.doc.set_file_path(Some(path));
+    entry.language_id = new_lang;
+    entry.ts_doc = ts_doc;
+    entry.tm_cache = TextMateDocCache::default();
+    entry.is_remote = is_remote;
+    entry.disk_mtime_ns = disk_mtime_ns;
+    entry.doc.mark_saved_at(saved_revision);
+    Ok(meta_from_entry(entry))
+}
+
 fn meta_from_entry(entry: &OpenDocumentEntry) -> DocumentMeta {
     DocumentMeta {
         doc_id: entry.doc.id(),
@@ -3683,6 +4450,101 @@ fn apply_bracket_highlights(text: &str, spans: &mut Vec<StyledSpan>) {
     spans.sort_by_key(|s| s.start_col_utf16);
 }
 
+/// Una línea del documento con alguna fila a la vista.
+struct VisibleLine {
+    line: usize,
+    rows: LineRows,
+    /// Fila de la pantalla donde empieza la línea.
+    first_row: u32,
+    /// Cuáles de sus filas se ven.
+    shown: Range<usize>,
+    content_len: usize,
+}
+
+impl VisibleLine {
+    fn row_bytes(&self, row: usize) -> Range<usize> {
+        let end = self.rows.starts.get(row + 1).map_or(self.content_len, |next| next.byte);
+        self.rows.starts[row].byte..end
+    }
+}
+
+struct VisibleRows<'a> {
+    layout: RowLayout<'a>,
+    lines: Vec<VisibleLine>,
+}
+
+impl<'a> VisibleRows<'a> {
+    fn new(layout: RowLayout<'a>, rope: &ropey::Rope, first_line: u32, shown_rows: Range<u32>) -> Self {
+        let mut lines = Vec::new();
+        let mut first_row = layout.row_of_line(first_line as usize);
+        for line in first_line as usize..rope.len_lines() {
+            if first_row >= shown_rows.end {
+                break;
+            }
+            let rows = layout.line_rows(line);
+            let count = rows.starts.len() as u32;
+            let slice = rope.line(line);
+            lines.push(VisibleLine {
+                line,
+                rows,
+                first_row,
+                shown: shown_rows.start.saturating_sub(first_row) as usize
+                    ..count.min(shown_rows.end - first_row) as usize,
+                content_len: slice.char_to_byte(line_content_char_len(slice)),
+            });
+            first_row += count;
+        }
+        Self { layout, lines }
+    }
+
+    fn line(&self, line: usize) -> Option<&VisibleLine> {
+        let first = self.lines.first()?.line;
+        self.lines.get(line.checked_sub(first)?)
+    }
+
+    /// Añade un rectángulo por cada fila a la vista que toque `bytes`.
+    fn push_rects(&self, vl: &VisibleLine, bytes: Range<usize>, out: &mut Vec<CellRect>) {
+        for row in vl.shown.clone() {
+            let row_bytes = vl.row_bytes(row);
+            if bytes.start >= row_bytes.end || bytes.end <= row_bytes.start {
+                continue;
+            }
+            let cell = |byte| self.layout.cell_at_byte(vl.line, &vl.rows, row, byte);
+            out.push(CellRect {
+                row: vl.first_row + row as u32,
+                start_cell: cell(bytes.start.max(row_bytes.start)),
+                end_cell: cell(bytes.end.min(row_bytes.end)),
+            });
+        }
+    }
+
+    /// Lo mismo para un tramo del documento, que puede abarcar varias líneas.
+    fn push_range(&self, doc: &Document, bytes: Range<usize>, out: &mut Vec<CellRect>) {
+        let (first_line, first_byte) = doc.byte_to_line_col(bytes.start);
+        let (last_line, last_byte) = doc.byte_to_line_col(bytes.end);
+        for vl in self.lines.iter().filter(|vl| (first_line..=last_line).contains(&vl.line)) {
+            let start = if vl.line == first_line { first_byte } else { 0 };
+            let end = if vl.line == last_line { last_byte } else { vl.content_len };
+            if vl.line < last_line && start >= vl.content_len {
+                // De esta línea solo entra el salto: se ve como una celda.
+                out.extend(self.one_cell_at(vl, vl.content_len));
+            } else {
+                self.push_rects(vl, start..end, out);
+            }
+        }
+    }
+
+    fn one_cell_at(&self, vl: &VisibleLine, byte: usize) -> Option<CellRect> {
+        let row = vl.rows.row_at_byte(byte);
+        let cell = self.layout.cell_at_byte(vl.line, &vl.rows, row, byte);
+        vl.shown.contains(&row).then(|| CellRect {
+            row: vl.first_row + row as u32,
+            start_cell: cell,
+            end_cell: cell + 1,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3716,6 +4578,251 @@ mod tests {
         assert_eq!(probe.line_ending, "LF");
     }
 
+    struct LocalTerminal {
+        engine: Arc<ValCodeEngine>,
+        channel: u32,
+        _home: tempfile::TempDir,
+    }
+
+    impl LocalTerminal {
+        fn open(cwd: Option<&str>) -> Self {
+            let home = tempdir().unwrap();
+            let path = home.path().to_str().unwrap().to_owned();
+            let engine = ValCodeEngine::new().unwrap();
+            let opened = engine
+                .terminal_open_local(path.clone(), path, cwd.map(str::to_owned), 80, 24)
+                .expect("abre la shell del sistema");
+            LocalTerminal { engine, channel: opened.channel_id, _home: home }
+        }
+
+        fn type_line(&self, text: &str) {
+            self.engine.pty_write(self.channel, format!("{text}\r").into_bytes()).unwrap();
+        }
+
+        fn text(&self) -> String {
+            let frame = self.engine.terminal_frame(self.channel, 0).unwrap();
+            let line = |l: &TerminalLineDto| l.spans.iter().map(|s| s.text.as_str()).collect::<String>();
+            frame.lines.iter().map(line).collect::<Vec<_>>().join("\n")
+        }
+
+        fn wait_until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+            let limit = std::time::Instant::now() + Duration::from_secs(10);
+            while !done(self) {
+                assert!(std::time::Instant::now() < limit, "no llegó: {what}\n{}", self.text());
+                let seen = self.engine.pty_output_generation();
+                self.engine.pty_wait_output(seen, 50);
+            }
+        }
+    }
+
+    fn frame_with_wrap(engine: &ValCodeEngine, doc_id: u64, first_row: u32, wrap_cols: u32) -> ViewportFrame {
+        frame_with_find(engine, doc_id, first_row, wrap_cols, None)
+    }
+
+    fn find_query(text: &str) -> FindQueryDto {
+        FindQueryDto { text: text.to_owned(), case_sensitive: false, whole_word: false, regex: false }
+    }
+
+    fn frame_with_find(
+        engine: &ValCodeEngine,
+        doc_id: u64,
+        first_row: u32,
+        wrap_cols: u32,
+        find: Option<&str>,
+    ) -> ViewportFrame {
+        engine
+            .get_viewport_frame(ViewportQuery {
+                doc_id,
+                first_row,
+                visible_rows: 20,
+                first_visual_col: 0,
+                max_visual_cols: 80,
+                wrap_cols,
+                include_minimap: true,
+                find: find.map(find_query),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn wrapped_frame_splits_lines_into_rows() {
+        let engine = ValCodeEngine::new().unwrap();
+        let text = "    let suma = primero + segundo;\n\nfn fin() {}\n";
+        let doc = engine.open_scratch("a.rs".to_owned(), text.to_owned(), None).unwrap().doc_id;
+        let frame = frame_with_wrap(&engine, doc, 0, 20);
+        let rows: Vec<_> = frame
+            .lines
+            .iter()
+            .map(|l| (l.row, l.line_number, l.is_continuation, l.text_cell, l.origin_cell, l.text.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (0, 0, false, 0, 0, "    let suma = "),
+                (1, 0, true, 4, -11, "primero + "),
+                (2, 0, true, 4, -21, "segundo;"),
+                (3, 1, false, 0, 0, ""),
+                (4, 2, false, 0, 0, "fn fin() {}"),
+                (5, 3, false, 0, 0, ""),
+            ],
+        );
+        assert_eq!((frame.total_lines, frame.total_rows), (4, 6));
+        assert_eq!((frame.lines[4].fold_state, frame.lines[1].indent_guides_cols.as_slice()), (0, &[0u16][..]));
+
+        // Los colores de cada fila son los mismos que sin ajuste, corridos a su sitio.
+        let whole = &frame_with_wrap(&engine, doc, 0, 0).lines[0];
+        let color_at = |spans: &[StyledSpan], col: u32| {
+            spans.iter().find(|s| (s.start_col_utf16..s.end_col_utf16).contains(&col)).map(|s| s.fg_argb)
+        };
+        for (row, start, len) in [(0, 0, 15), (1, 15, 10), (2, 25, 8)] {
+            for col in 0..len {
+                assert_eq!(color_at(&frame.lines[row].spans, col), color_at(&whole.spans, start + col));
+            }
+        }
+
+        // A partir de la segunda fila de una línea, solo lo que se ve.
+        let scrolled = frame_with_wrap(&engine, doc, 2, 20);
+        assert_eq!((scrolled.lines[0].row, scrolled.lines[0].text.as_str()), (2, "segundo;"));
+        assert_eq!(scrolled.lines[0].start_col_utf16, 25);
+        assert_eq!(scrolled.lines[1].line_number, 1);
+    }
+
+    #[test]
+    fn wrapped_frame_places_cursor_selection_and_matches_by_cell() {
+        let engine = ValCodeEngine::new().unwrap();
+        let text = "\tuno dos tres cuatro\n\nfin (a)";
+        let doc = engine.open_scratch("a.txt".to_owned(), text.to_owned(), None).unwrap().doc_id;
+        let rect = |row, start_cell, end_cell| CellRect { row, start_cell, end_cell };
+        engine
+            .apply_action(
+                doc,
+                EditorAction::SetSelectionRange {
+                    anchor_line: 0,
+                    anchor_col_utf16: 5,
+                    active_line: 2,
+                    active_col_utf16: 3,
+                },
+            )
+            .unwrap();
+        // Filas: «→uno dos |tres |cuatro», vacía, «fin (a)».
+        let frame = frame_with_find(&engine, doc, 0, 12, Some("s tres c"));
+        assert_eq!(
+            frame.selections,
+            [rect(0, 8, 12), rect(1, 4, 9), rect(2, 4, 10), rect(3, 0, 1), rect(4, 0, 3)],
+        );
+        assert_eq!(frame.find_matches, [rect(0, 10, 12), rect(1, 4, 9), rect(2, 4, 5)]);
+        assert_eq!((frame.primary_row, frame.primary_cell, frame.primary_line), (4, 3, 2));
+        let ends = frame.primary_selection.unwrap();
+        assert_eq!(ends.start, SelectionEnd { line: 0, col_utf16: 5, row: 0, cell: 8 });
+        assert_eq!(ends.end, SelectionEnd { line: 2, col_utf16: 3, row: 4, cell: 3 });
+        // Sin ajuste, el tabulador también cuenta sus celdas.
+        assert_eq!(frame_with_wrap(&engine, doc, 0, 0).selections, [rect(0, 8, 23), rect(1, 0, 1), rect(2, 0, 3)]);
+
+        engine.jump_to_location(doc, 2, 4).unwrap();
+        assert_eq!(frame_with_wrap(&engine, doc, 0, 12).matching_brackets, [rect(4, 4, 5), rect(4, 6, 7)]);
+
+        let position = |line, visual_col, col_utf16| TextPosition { line, visual_col, col_utf16 };
+        assert_eq!(engine.text_position_at(doc, 1, 6, 12).unwrap(), position(0, 14, 11));
+        assert_eq!(engine.text_position_at(doc, 1, 99, 12).unwrap(), position(0, 16, 13));
+        assert_eq!(engine.text_position_at(doc, 0, 2, 0).unwrap(), position(0, 2, 0));
+        assert_eq!(engine.row_of_position(doc, 0, 14, 12).unwrap(), 2);
+        assert_eq!(engine.row_of_position(doc, 2, 0, 12).unwrap(), 4);
+        assert_eq!(engine.row_of_position(doc, 99, 99, 0).unwrap(), 2);
+    }
+
+    #[test]
+    fn frame_highlights_and_counts_what_is_being_searched() {
+        let engine = ValCodeEngine::new().unwrap();
+        let text = "uno\n".repeat(500);
+        let doc = engine.open_scratch("a.txt".to_owned(), text, None).unwrap().doc_id;
+        let rect = |row, start_cell, end_cell| CellRect { row, start_cell, end_cell };
+        let status = |current, total| FindStatusDto { current, total, invalid: false };
+
+        assert_eq!(engine.find_in_document(doc, find_query("NO"), FindMove::Next).unwrap(), status(1, 500));
+        assert_eq!(engine.find_in_document(doc, find_query("NO"), FindMove::Previous).unwrap(), status(500, 500));
+        let frame = frame_with_find(&engine, doc, 480, 0, Some("no"));
+        assert_eq!((frame.primary_line, frame.find_status), (499, status(500, 500)));
+        assert_eq!((frame.find_matches.len(), &frame.find_matches[0]), (20, &rect(480, 1, 3)));
+
+        // Al escribir, la cuenta y el resaltado siguen al texto sin volver a pedir la búsqueda.
+        engine.jump_to_location(doc, 0, 0).unwrap();
+        let insert = EditorAction::InsertText { text: "no ".to_owned(), timestamp_ms: 1 };
+        engine.apply_action(doc, insert).unwrap();
+        let frame = frame_with_find(&engine, doc, 0, 0, Some("no"));
+        assert_eq!((frame.find_status, &frame.find_matches[1]), (status(0, 501), &rect(0, 4, 6)));
+        assert!(frame_with_wrap(&engine, doc, 0, 0).find_matches.is_empty());
+
+        // Una coincidencia de varias líneas se resalta en todas.
+        let query = FindQueryDto { regex: true, ..find_query("^uno\\nuno$") };
+        engine.jump_to_location(doc, 1, 0).unwrap();
+        engine.find_in_document(doc, query.clone(), FindMove::Nearest).unwrap();
+        assert_eq!(frame_with_wrap(&engine, doc, 0, 0).selections, [rect(1, 0, 3), rect(2, 0, 3)]);
+        assert_eq!(engine.replace_in_document(doc, query, "x".to_owned(), true, 2).unwrap(), 249);
+    }
+
+    #[test]
+    fn huge_single_line_wraps_without_sending_it_whole() {
+        let engine = ValCodeEngine::new().unwrap();
+        let text = "{\"clave\": [1, 2, 3]}, ".repeat(20_000);
+        let doc = engine.open_scratch("a.json".to_owned(), text, None).unwrap().doc_id;
+        let rows = frame_with_wrap(&engine, doc, 0, 40).total_rows;
+        let frame = frame_with_wrap(&engine, doc, rows / 2, 40);
+        assert!(rows > 10_000);
+        assert_eq!((frame.lines.len(), frame.lines[0].row), (20, rows / 2));
+        assert!(frame.lines.iter().all(|l| l.text.trim_end().len() <= 40 && l.is_continuation));
+    }
+
+    #[test]
+    fn local_shell_runs_commands_without_termux() {
+        let project = tempdir().unwrap();
+        let term = LocalTerminal::open(project.path().to_str());
+        term.type_line("echo \"suma: $((40 + 2)) ñ🦀\"; pwd; echo $HOME");
+        let cwd = project.path().to_str().unwrap().to_owned();
+        let home = term._home.path().to_str().unwrap().to_owned();
+        term.wait_until("salida", |t| {
+            let text = t.text();
+            text.contains("suma: 42 ñ🦀") && text.contains(&cwd) && text.contains(&home)
+        });
+        assert!(term._home.path().join(".mkshrc").is_file());
+
+        term.type_line("exit 3");
+        term.wait_until("cierre", |t| t.engine.terminal_poll(t.channel).closed);
+        assert_eq!(term.engine.terminal_poll(term.channel).exit_code, Some(3));
+        assert!(term.text().contains("suma: 42"), "lo escrito sigue a la vista");
+    }
+
+    #[test]
+    fn local_shell_interrupts_the_running_program_and_resizes() {
+        let term = LocalTerminal::open(Some("/carpeta/que/no/existe"));
+        term.type_line("sleep 60; echo termino=$?");
+        std::thread::sleep(Duration::from_millis(300));
+        term.engine.pty_write(term.channel, vec![0x03]).unwrap();
+        term.engine.pty_resize(term.channel, 101, 33).unwrap();
+        term.type_line("stty size");
+        term.wait_until("tamaño nuevo", |t| t.text().contains("33 101"));
+        assert!(!term.engine.terminal_poll(term.channel).closed);
+    }
+
+    #[test]
+    fn closing_a_local_terminal_ends_its_programs() {
+        let term = LocalTerminal::open(None);
+        term.type_line("echo pid=$$; sleep 77");
+        let pid = std::cell::Cell::new(0i32);
+        term.wait_until("pid", |t| {
+            let text = t.text();
+            let found = text.lines().find_map(|l| l.split_once("pid=")?.1.trim().parse().ok());
+            found.map(|p| pid.set(p)).is_some()
+        });
+        term.engine.pty_close(term.channel);
+        let limit = std::time::Instant::now() + Duration::from_secs(8);
+        while unsafe { libc::kill(pid.get(), 0) } == 0 {
+            assert!(std::time::Instant::now() < limit, "la shell sigue viva");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(term.engine.terminal_frame(term.channel, 0).is_err());
+        assert!(term.engine.terminal_poll(term.channel).closed);
+    }
+
     #[test]
     fn viewport_frame_highlights_tier1_rust_python_and_tier2_lua() {
         let engine = ValCodeEngine::new().unwrap();
@@ -3730,11 +4837,13 @@ mod tests {
         let frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: rust_meta.doc_id,
-                first_line: 0,
-                visible_lines: 10,
+                first_row: 0,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 120,
+                wrap_cols: 0,
                 include_minimap: true,
+                find: None,
             })
             .unwrap();
         assert!(!frame.lines[0].spans.is_empty());
@@ -3751,11 +4860,13 @@ mod tests {
         let py_frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: py_meta.doc_id,
-                first_line: 0,
-                visible_lines: 10,
+                first_row: 0,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 120,
+                wrap_cols: 0,
                 include_minimap: false,
+                find: None,
             })
             .unwrap();
         assert!(!py_frame.lines[0].spans.is_empty());
@@ -3770,11 +4881,13 @@ mod tests {
         let lua_frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: lua_meta.doc_id,
-                first_line: 0,
-                visible_lines: 10,
+                first_row: 0,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 120,
+                wrap_cols: 0,
                 include_minimap: false,
+                find: None,
             })
             .unwrap();
         assert!(!lua_frame.lines[0].spans.is_empty());
@@ -3788,16 +4901,19 @@ mod tests {
         fs::write(dir.path().join("README.md"), "# Demo\n").unwrap();
 
         let engine = ValCodeEngine::new().unwrap();
-        let matches = engine
-            .quick_open_search(dir.path().to_string_lossy().into_owned(), "mainrs".to_owned(), 10)
-            .unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        assert!(engine.quick_open_search("mainrs".to_owned(), 10).is_empty());
+        assert_eq!(engine.quick_open_load(root.clone(), false).unwrap(), 2);
+        let matches = engine.quick_open_search("mainrs".to_owned(), 10);
         assert_eq!(matches.len(), 1);
-        assert!(matches[0].relative_path.ends_with("main.rs"));
+        assert_eq!(matches[0].relative_path, "src/main.rs");
+        assert_eq!(matches[0].full_path, format!("{root}/src/main.rs"));
+        assert_eq!(engine.quick_open_search(String::new(), 10).len(), 2);
 
         let meta = engine
             .open_file(dir.path().join("src/main.rs").to_string_lossy().into_owned())
             .unwrap();
-        assert_eq!(engine.find_in_document(meta.doc_id, "fn".to_owned(), true).unwrap(), 2);
+        assert_eq!(engine.find_in_document(meta.doc_id, find_query("fn"), FindMove::Nearest).unwrap().total, 2);
         engine
             .apply_action(
                 meta.doc_id,
@@ -3832,6 +4948,266 @@ mod tests {
     }
 
     #[test]
+    fn saving_replaces_the_file_atomically_and_leaves_no_temporaries() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("script.sh");
+        fs::write(&file, "echo uno\n").unwrap();
+        let link = dir.path().join("enlace.sh");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+        }
+
+        let engine = ValCodeEngine::new().unwrap();
+        let meta = engine.open_file(link.to_string_lossy().into_owned()).unwrap();
+        engine
+            .apply_action(
+                meta.doc_id,
+                EditorAction::InsertText { text: "# ñ\n".to_owned(), timestamp_ms: 1 },
+            )
+            .unwrap();
+        assert!(!engine.save_document(meta.doc_id).unwrap().is_dirty);
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), "# ñ\necho uno\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "conserva los permisos de ejecución");
+            assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn unsaved_changes_survive_a_restart_through_backups() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notas.py");
+        fs::write(&file, "x = 1\n").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let backup = dir.path().join("copia.bak").to_string_lossy().into_owned();
+
+        let engine = ValCodeEngine::new().unwrap();
+        let meta = engine.open_file(path.clone()).unwrap();
+        engine
+            .apply_action(
+                meta.doc_id,
+                EditorAction::InsertText { text: "y = 2\n".to_owned(), timestamp_ms: 1 },
+            )
+            .unwrap();
+        let info = engine.backup_document(meta.doc_id, backup.clone()).unwrap();
+        assert!(!info.is_remote);
+        assert!(engine.get_document_meta(meta.doc_id).unwrap().is_dirty);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "x = 1\n");
+
+        // Otro proceso: motor nuevo, mismo disco.
+        let engine = ValCodeEngine::new().unwrap();
+        let restored = engine
+            .restore_document("notas.py".to_owned(), Some(path), backup, None, false, None)
+            .unwrap();
+        assert!(restored.is_dirty);
+        assert_eq!(restored.language_id, "python");
+        assert!(!engine.save_document(restored.doc_id).unwrap().is_dirty);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "y = 2\nx = 1\n");
+    }
+
+    #[test]
+    fn restored_termux_documents_never_fall_back_to_local_writes() {
+        let dir = tempdir().unwrap();
+        let backup = dir.path().join("copia.bak");
+        fs::write(&backup, "contenido sin guardar").unwrap();
+        let remote = dir.path().join("remoto.txt");
+
+        let engine = ValCodeEngine::new().unwrap();
+        let meta = engine
+            .restore_document(
+                "remoto.txt".to_owned(),
+                Some(remote.to_string_lossy().into_owned()),
+                backup.to_string_lossy().into_owned(),
+                None,
+                true,
+                Some(7),
+            )
+            .unwrap();
+        assert!(matches!(
+            engine.save_document(meta.doc_id),
+            Err(ValCodeError::AgentError { .. })
+        ));
+        assert!(!remote.exists());
+        assert!(engine.get_document_meta(meta.doc_id).unwrap().is_dirty);
+    }
+
+    fn type_text(engine: &ValCodeEngine, doc_id: u64, text: &str) {
+        engine
+            .apply_action(doc_id, EditorAction::InsertText { text: text.to_owned(), timestamp_ms: 1 })
+            .unwrap();
+    }
+
+    fn document_text(engine: &ValCodeEngine, doc_id: u64) -> String {
+        engine.state.lock().unwrap().docs[&doc_id].doc.full_text()
+    }
+
+    /// Escribe como lo haría otro programa; la pausa asegura una fecha distinta.
+    fn write_outside(path: &Path, text: &str) {
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn saving_never_overwrites_a_file_changed_by_someone_else() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("nota.txt");
+        fs::write(&file, "original\n").unwrap();
+        let engine = ValCodeEngine::new().unwrap();
+        let doc = engine.open_file(file.to_string_lossy().into_owned()).unwrap().doc_id;
+
+        type_text(&engine, doc, "mío ");
+        write_outside(&file, "de otro\n");
+        assert!(matches!(engine.save_document(doc), Err(ValCodeError::FileChanged { .. })));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "de otro\n");
+
+        // Comprobar tampoco decide por el usuario, ni olvida el conflicto.
+        for _ in 0..2 {
+            let refreshed = engine.refresh_document(doc, false).unwrap();
+            assert_eq!(refreshed.outcome, RefreshOutcome::Conflict);
+            assert!(refreshed.meta.is_dirty);
+        }
+        assert_eq!(document_text(&engine, doc), "mío original\n");
+        assert!(engine.save_document(doc).is_err());
+
+        // Quedarse con lo del editor.
+        assert!(!engine.overwrite_document(doc).unwrap().is_dirty);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "mío original\n");
+        type_text(&engine, doc, "y ");
+        engine.save_document(doc).expect("tras decidir, se guarda con normalidad");
+
+        // Quedarse con lo del disco; deshacer recupera lo que se había escrito.
+        type_text(&engine, doc, "sin guardar ");
+        write_outside(&file, "de otro otra vez\n");
+        let refreshed = engine.refresh_document(doc, true).unwrap();
+        assert_eq!(refreshed.outcome, RefreshOutcome::Reloaded);
+        assert!(!refreshed.meta.is_dirty);
+        assert_eq!(document_text(&engine, doc), "de otro otra vez\n");
+        engine.apply_action(doc, EditorAction::Undo).unwrap();
+        assert!(document_text(&engine, doc).contains("sin guardar"));
+    }
+
+    #[test]
+    fn documents_without_changes_follow_their_file() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("main.rs");
+        fs::write(&file, "fn a() {}\nfn b() {}\n").unwrap();
+        let engine = ValCodeEngine::new().unwrap();
+        let doc = engine.open_file(file.to_string_lossy().into_owned()).unwrap().doc_id;
+        let outcome = |discard| engine.refresh_document(doc, discard).unwrap().outcome;
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+
+        write_outside(&file, "// nuevo\nfn a() {}\nfn b() {}\nfn c() {}\n");
+        assert_eq!(outcome(false), RefreshOutcome::Reloaded);
+        assert!(!engine.get_document_meta(doc).unwrap().is_dirty);
+        assert_eq!(engine.list_document_symbols(doc).unwrap().len(), 3, "la sintaxis también se actualiza");
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+
+        // Solo cambia la fecha (`touch`): ni recarga ni conflicto al guardar.
+        type_text(&engine, doc, "x");
+        engine.save_document(doc).unwrap();
+        let text = document_text(&engine, doc);
+        write_outside(&file, &text);
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+        type_text(&engine, doc, "y");
+        engine.save_document(doc).unwrap();
+
+        // Borrado: sigue abierto y guardar lo vuelve a crear.
+        fs::remove_file(&file).unwrap();
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+        engine.save_document(doc).unwrap();
+        assert!(file.is_file());
+
+        // Contenido que no se puede mostrar: el documento queda como estaba.
+        let text = document_text(&engine, doc);
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        assert!(engine.refresh_document(doc, false).is_err());
+        assert_eq!(document_text(&engine, doc), text);
+    }
+
+    #[test]
+    fn termux_files_are_protected_and_listed_through_the_agent() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let file = dir.path().join("src/app.py");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git/config"), "").unwrap();
+        fs::write(dir.path().join(".gitignore"), "build/\n").unwrap();
+        fs::create_dir_all(dir.path().join("build")).unwrap();
+        fs::write(dir.path().join("build/salida.py"), "").unwrap();
+        fs::write(&file, "a = 1\n").unwrap();
+
+        let engine = ValCodeEngine::new().unwrap();
+        let key_hex = engine.termux_generate_session_hex().unwrap();
+        let key = decode_hex(&key_hex).unwrap();
+        let (port_tx, port_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async move {
+                let listener = termux_agent::server::bind_loopback_sync(0).unwrap();
+                port_tx.send(listener.local_addr().unwrap().port()).unwrap();
+                let _ = termux_agent::server::serve_listener(listener, key, None, None).await;
+            });
+        });
+        engine.termux_connect_agent(port_rx.recv().unwrap(), key_hex).unwrap();
+
+        assert_eq!(engine.quick_open_load(root.clone(), true).unwrap(), 2, ".gitignore y src/app.py");
+        let found = engine.quick_open_search("app".to_owned(), 10);
+        assert_eq!(found[0].full_path, file.to_string_lossy());
+
+        let doc = engine.termux_open_file(found[0].full_path.clone()).unwrap().doc_id;
+        let outcome = |discard| engine.refresh_document(doc, discard).unwrap().outcome;
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+        write_outside(&file, "a = 2\n");
+        assert_eq!(outcome(false), RefreshOutcome::Reloaded);
+        assert_eq!(document_text(&engine, doc), "a = 2\n");
+
+        type_text(&engine, doc, "# mío\n");
+        write_outside(&file, "a = 3\n");
+        assert!(matches!(engine.save_document(doc), Err(ValCodeError::FileChanged { .. })));
+        assert_eq!(outcome(false), RefreshOutcome::Conflict);
+        engine.overwrite_document(doc).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), document_text(&engine, doc));
+
+        fs::remove_file(&file).unwrap();
+        assert_eq!(outcome(false), RefreshOutcome::Unchanged);
+        engine.save_document(doc).unwrap();
+        assert!(file.is_file());
+    }
+
+    #[test]
+    fn save_as_names_untitled_documents_and_detects_their_language() {
+        let dir = tempdir().unwrap();
+        let engine = ValCodeEngine::new().unwrap();
+        let meta = engine
+            .open_scratch("Untitled-1".to_owned(), String::new(), None)
+            .unwrap();
+        engine
+            .apply_action(
+                meta.doc_id,
+                EditorAction::InsertText { text: "print(1)\n".to_owned(), timestamp_ms: 1 },
+            )
+            .unwrap();
+        assert!(engine.save_document(meta.doc_id).is_err());
+
+        let target = dir.path().join("nuevo/app.py").to_string_lossy().into_owned();
+        let saved = engine.save_document_as(meta.doc_id, target.clone()).unwrap();
+        assert_eq!(saved.title, "app.py");
+        assert_eq!(saved.language_id, "python");
+        assert!(!saved.is_dirty);
+        assert_eq!(fs::read_to_string(target).unwrap(), "print(1)\n");
+    }
+
+    #[test]
     fn phase3_language_switch_jump_and_local_workspace_search_work() {
         let dir = tempdir().unwrap();
         let src_dir = dir.path().join("pkg");
@@ -3859,15 +5235,17 @@ mod tests {
         let frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: meta.doc_id,
-                first_line: 0,
-                visible_lines: 10,
+                first_row: 0,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 80,
+                wrap_cols: 0,
                 include_minimap: false,
+                find: None,
             })
             .unwrap();
         assert_eq!(frame.primary_line, 1);
-        assert_eq!(frame.cursors[0].col_utf16, 4);
+        assert_eq!((frame.cursors[0].row, frame.cursors[0].cell), (1, 4));
         assert!(!frame.lines[1].spans.is_empty());
 
         let search_hits = engine
@@ -3921,11 +5299,13 @@ mod tests {
         let bp_frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: meta.doc_id,
-                first_line: 0,
-                visible_lines: 10,
+                first_row: 0,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 80,
+                wrap_cols: 0,
                 include_minimap: false,
+                find: None,
             })
             .unwrap();
         assert!(bp_frame.lines[1].has_breakpoint);
@@ -3991,19 +5371,21 @@ mod tests {
         let sym_frame = engine
             .get_viewport_frame(ViewportQuery {
                 doc_id: sym_doc.doc_id,
-                first_line: 6,
-                visible_lines: 10,
+                first_row: 6,
+                visible_rows: 10,
                 first_visual_col: 0,
                 max_visual_cols: 80,
+                wrap_cols: 0,
                 include_minimap: false,
+                find: None,
             })
             .unwrap();
         assert!(!sym_frame.sticky_lines.is_empty());
         assert_eq!(sym_frame.sticky_lines[0].line_number, 4);
-        assert!(sym_frame.matching_bracket.is_some());
-        let mb = sym_frame.matching_bracket.unwrap();
-        assert_eq!((mb.open_line, mb.open_col_utf16), (6, 16));
-        assert_eq!((mb.close_line, mb.close_col_utf16), (6, 22));
+        assert_eq!(
+            sym_frame.matching_brackets,
+            [CellRect { row: 6, start_cell: 16, end_cell: 17 }, CellRect { row: 6, start_cell: 22, end_cell: 23 }],
+        );
 
         let cut = engine.cut_selection_or_line(sym_doc.doc_id, 500).unwrap();
         assert!(cut.contains("(1 + 2)"));

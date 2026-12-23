@@ -5,17 +5,21 @@
 //! find/replace, and fast viewport line extraction.
 
 pub mod encoding;
+pub mod find;
 pub mod selection;
 pub mod undo;
+pub mod wrap;
 
 use encoding::{
     line_content_char_len, line_utf16_to_visual_col, line_visual_col_to_utf16,
     next_grapheme_byte, prev_grapheme_byte, utf16_to_line_byte, BufferError, ByteOffset, Utf16Col,
 };
+use find::{FindQuery, FindState, FindStatus, FindStep};
 use ropey::{Rope, RopeSlice};
 use selection::{next_word_boundary, prev_word_boundary, word_bounds_at, Selection, SelectionSet};
 use std::collections::BTreeSet;
 use undo::{TextEdit, Transaction, UndoHistory};
+use wrap::{RowLayout, RowMetrics, WrapMap};
 
 /// Line ending convention detected or configured for a document.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -82,21 +86,32 @@ pub fn detect_line_ending(text: &str) -> LineEnding {
     }
 }
 
+/// Revisión que ningún documento alcanza (empiezan en 1).
+const NEVER_SAVED: u64 = 0;
+
+/// Anchos distintos que se mantienen al día a la vez: el mismo archivo en varios paneles.
+const MAX_WRAP_MAPS: usize = 3;
+
 /// An in-memory text document with multi-cursor selections, composing state, and undo history.
 #[derive(Debug, Clone)]
 pub struct Document {
     id: u64,
     rope: Rope,
+    /// Cambia con cualquier cosa visible (texto, cursores, plegado, búsqueda): invalida el dibujo.
     version: u64,
-    saved_version: u64,
+    /// Cambia solo con el texto: decide si hay algo sin guardar.
+    text_revision: u64,
+    saved_revision: u64,
     line_ending: LineEnding,
     selections: SelectionSet,
     composing: Option<(usize, usize)>,
     history: UndoHistory,
-    find_matches: Vec<(usize, usize)>,
+    find: FindState,
     folded_lines: BTreeSet<u32>,
     file_path: Option<String>,
     pending_edits: Vec<BufferEdit>,
+    /// Del que se usó hace más tiempo al más reciente.
+    wrap_maps: Vec<WrapMap>,
 }
 
 impl Document {
@@ -106,15 +121,17 @@ impl Document {
             id,
             rope: Rope::from_str(text),
             version: 1,
-            saved_version: 1,
+            text_revision: 1,
+            saved_revision: 1,
             line_ending: detect_line_ending(text),
             selections: SelectionSet::single(0),
             composing: None,
             history: UndoHistory::default(),
-            find_matches: Vec::new(),
+            find: FindState::default(),
             folded_lines: BTreeSet::new(),
             file_path: None,
             pending_edits: Vec::new(),
+            wrap_maps: Vec::new(),
         }
     }
 
@@ -126,12 +143,27 @@ impl Document {
         self.version
     }
 
+    /// Hay texto sin guardar. Mover el cursor o seleccionar no cuenta como cambio.
     pub fn is_dirty(&self) -> bool {
-        self.version != self.saved_version
+        self.text_revision != self.saved_revision
+    }
+
+    pub fn text_revision(&self) -> u64 {
+        self.text_revision
     }
 
     pub fn mark_saved(&mut self) {
-        self.saved_version = self.version;
+        self.saved_revision = self.text_revision;
+    }
+
+    /// Marca como guardada una revisión concreta: si el texto cambió después, sigue modificado.
+    pub fn mark_saved_at(&mut self, text_revision: u64) {
+        self.saved_revision = text_revision;
+    }
+
+    /// El contenido no coincide con ningún archivo (p. ej. recuperado de una copia de seguridad).
+    pub fn mark_unsaved(&mut self) {
+        self.saved_revision = NEVER_SAVED;
     }
 
     pub fn line_ending(&self) -> LineEnding {
@@ -175,7 +207,7 @@ impl Document {
     }
 
     pub fn find_matches(&self) -> &[(usize, usize)] {
-        &self.find_matches
+        self.find.matches()
     }
 
     pub fn folded_lines(&self) -> &BTreeSet<u32> {
@@ -288,6 +320,41 @@ impl Document {
             });
         }
         self.apply_edits_as_transaction(text_edits, now_ms, false);
+    }
+
+    /// Cambia el contenido por `text` como una sola edición que se puede deshacer. Solo toca el tramo
+    /// que difiere y deja el cursor junto al mismo texto, o en la misma línea si ese texto cambió.
+    pub fn replace_content(&mut self, text: &str, now_ms: u64) {
+        self.finish_composing_text();
+        let old = self.full_text();
+        let prefix = common_prefix_len(&old, text);
+        let suffix = common_suffix_len(&old[prefix..], &text[prefix..]);
+        let (old_end, new_end) = (old.len() - suffix, text.len() - suffix);
+        if prefix == old_end && prefix == new_end {
+            return;
+        }
+
+        let cursor = self.selections.primary().head.0;
+        let (line, _) = self.byte_to_line_col(cursor);
+        let col_utf16 = old[self.rope.line_to_byte(line)..cursor].encode_utf16().count() as u32;
+        self.apply_edits_as_transaction(
+            vec![TextEdit {
+                start_byte: prefix,
+                deleted: old[prefix..old_end].to_owned(),
+                inserted: text[prefix..new_end].to_owned(),
+            }],
+            now_ms,
+            false,
+        );
+        let target = if cursor <= prefix {
+            cursor
+        } else if cursor >= old_end {
+            cursor - old_end + new_end
+        } else {
+            self.line_col_utf16_to_byte(line, col_utf16)
+        };
+        self.selections = SelectionSet::single(target);
+        self.line_ending = detect_line_ending(text);
     }
 
     fn line_col_utf16_to_byte(&self, line_idx: usize, col_utf16: u32) -> usize {
@@ -477,9 +544,42 @@ impl Document {
         }
     }
 
+    /// Dónde cae el cursor de `sel` al moverse `delta` filas, y la celda a la que quiere volver
+    /// (`None` al llegar a un extremo del documento).
+    fn vertical_target(
+        &self,
+        layout: &RowLayout<'_>,
+        sel: &Selection,
+        delta: i64,
+    ) -> (usize, Option<u32>) {
+        let (line, byte_in_line) = self.byte_to_line_col(sel.head.0);
+        let (row, cell) = layout.position_of(line, byte_in_line);
+        let last_row = layout.total_rows().saturating_sub(1);
+        if delta < 0 && row == 0 {
+            return (0, None);
+        }
+        if delta > 0 && row >= last_row {
+            let end = self.rope.line_to_byte(line) + line_content_byte_len(self.rope.line(line));
+            return (end, None);
+        }
+        let goal_cell = sel.desired_visual_col.unwrap_or(cell);
+        let target_row = (i64::from(row) + delta).clamp(0, i64::from(last_row)) as u32;
+        let (line, visual_col) = layout.line_col_at(target_row, goal_cell);
+        (self.resolve_visual_col_byte(line, visual_col, layout.tab_size()), Some(goal_cell))
+    }
+
     /// Moves all cursors in `dir`, optionally extending selections or jumping by words.
-    pub fn move_cursors(&mut self, dir: MoveDirection, extend: bool, by_word: bool) {
+    /// Up and down go by the screen rows given by `metrics`.
+    pub fn move_cursors(
+        &mut self,
+        dir: MoveDirection,
+        extend: bool,
+        by_word: bool,
+        metrics: RowMetrics,
+    ) {
         self.finish_composing_text();
+        self.prepare_rows(metrics);
+        let layout = self.rows(metrics);
         let total_lines = self.rope.len_lines();
         let mut new_ranges = Vec::with_capacity(self.selections.ranges.len());
 
@@ -495,7 +595,7 @@ impl Document {
                 continue;
             }
 
-            let mut desired_col = sel.desired_visual_col;
+            let desired_col;
             let new_head = match dir {
                 MoveDirection::Left => {
                     desired_col = None;
@@ -536,46 +636,19 @@ impl Document {
                         self.rope.line_to_byte(line_idx) + content_bytes
                     }
                 }
-                MoveDirection::Up | MoveDirection::PageUp(_) => {
-                    let step = match dir {
-                        MoveDirection::PageUp(n) => (n.max(1)) as usize,
+                MoveDirection::Up
+                | MoveDirection::PageUp(_)
+                | MoveDirection::Down
+                | MoveDirection::PageDown(_) => {
+                    let delta = match dir {
+                        MoveDirection::Up => -1,
+                        MoveDirection::PageUp(n) => -i64::from(n.max(1)),
+                        MoveDirection::PageDown(n) => i64::from(n.max(1)),
                         _ => 1,
                     };
-                    let (line_idx, byte_in_line) = self.byte_to_line_col(sel.head.0);
-                    let vis = desired_col.unwrap_or_else(|| {
-                        let l = self.rope.line(line_idx);
-                        let utf16 = Utf16Col(l.char_to_utf16_cu(l.byte_to_char(byte_in_line)) as u32);
-                        line_utf16_to_visual_col(l, utf16, 4).map(|v| v.0).unwrap_or(utf16.0)
-                    });
-                    desired_col = Some(vis);
-                    if line_idx == 0 {
-                        desired_col = None;
-                        0
-                    } else {
-                        let target_line = line_idx.saturating_sub(step);
-                        self.resolve_visual_col_byte(target_line, vis, 4)
-                    }
-                }
-                MoveDirection::Down | MoveDirection::PageDown(_) => {
-                    let step = match dir {
-                        MoveDirection::PageDown(n) => (n.max(1)) as usize,
-                        _ => 1,
-                    };
-                    let (line_idx, byte_in_line) = self.byte_to_line_col(sel.head.0);
-                    let vis = desired_col.unwrap_or_else(|| {
-                        let l = self.rope.line(line_idx);
-                        let utf16 = Utf16Col(l.char_to_utf16_cu(l.byte_to_char(byte_in_line)) as u32);
-                        line_utf16_to_visual_col(l, utf16, 4).map(|v| v.0).unwrap_or(utf16.0)
-                    });
-                    desired_col = Some(vis);
-                    if line_idx + 1 >= total_lines {
-                        desired_col = None;
-                        self.rope.line_to_byte(line_idx)
-                            + line_content_byte_len(self.rope.line(line_idx))
-                    } else {
-                        let target_line = (line_idx + step).min(total_lines - 1);
-                        self.resolve_visual_col_byte(target_line, vis, 4)
-                    }
+                    let (byte, goal_cell) = self.vertical_target(&layout, sel, delta);
+                    desired_col = goal_cell;
+                    byte
                 }
                 MoveDirection::LineStart => {
                     desired_col = None;
@@ -671,6 +744,16 @@ impl Document {
             return self.line_text(line_idx).unwrap_or_default();
         }
         parts.join(self.line_ending.as_str())
+    }
+
+    /// Lo seleccionado, si sirve para buscarlo: corto y de una sola línea.
+    pub fn search_seed(&self) -> Option<String> {
+        const MAX_BYTES: usize = 200;
+        let sel = self.selections.primary();
+        if sel.is_empty() || sel.end() - sel.start() > MAX_BYTES {
+            return None;
+        }
+        Some(self.slice_bytes_to_string(sel.start(), sel.end())).filter(|text| !text.contains(['\n', '\r']))
     }
 
     pub fn select_all(&mut self) {
@@ -918,6 +1001,27 @@ impl Document {
         }
     }
 
+    /// Deja listo el reparto en filas para `metrics`: recorre el texto solo la primera vez.
+    pub fn prepare_rows(&mut self, metrics: RowMetrics) {
+        if metrics.wrap_cols == 0 {
+            return;
+        }
+        let map = match self.wrap_maps.iter().position(|w| w.metrics() == metrics) {
+            Some(idx) => self.wrap_maps.remove(idx),
+            None => WrapMap::new(&self.rope, metrics),
+        };
+        if self.wrap_maps.len() == MAX_WRAP_MAPS {
+            self.wrap_maps.remove(0);
+        }
+        self.wrap_maps.push(map);
+    }
+
+    /// El documento repartido en filas; sin `prepare_rows` antes, una fila por línea.
+    pub fn rows(&self, metrics: RowMetrics) -> RowLayout<'_> {
+        let map = self.wrap_maps.iter().find(|w| w.metrics() == metrics);
+        RowLayout::new(&self.rope, metrics.tab_size, map)
+    }
+
     /// Drains pending rope edit deltas emitted since the last call (for incremental Tree-sitter).
     pub fn take_pending_edits(&mut self) -> Vec<BufferEdit> {
         std::mem::take(&mut self.pending_edits)
@@ -1155,33 +1259,25 @@ impl Document {
     }
 
     /// VS Code `Ctrl+Alt+Up` / `Ctrl+Alt+Down`: adds an extra cursor above or below.
-    pub fn add_cursor_vertical(&mut self, delta: i32) {
+    pub fn add_cursor_vertical(&mut self, delta: i32, tab_size: u32) {
         if delta == 0 {
             return;
         }
         self.finish_composing_text();
-        let total = self.rope.len_lines();
         let source = if delta < 0 {
             self.selections.ranges.first().copied()
         } else {
             self.selections.ranges.last().copied()
         };
         let Some(sel) = source else { return };
-        let (line_idx, byte_in_line) = self.byte_to_line_col(sel.head.0);
-        if (delta < 0 && line_idx == 0) || (delta > 0 && line_idx + 1 >= total) {
+        let layout = self.rows(RowMetrics { tab_size, wrap_cols: 0 });
+        let (byte, Some(goal_cell)) = self.vertical_target(&layout, &sel, i64::from(delta.signum()))
+        else {
             return;
-        }
-        let target_line = if delta < 0 { line_idx - 1 } else { line_idx + 1 };
-        let vis = sel.desired_visual_col.unwrap_or_else(|| {
-            let l = self.rope.line(line_idx);
-            let utf16 = Utf16Col(l.char_to_utf16_cu(l.byte_to_char(byte_in_line)) as u32);
-            line_utf16_to_visual_col(l, utf16, 4).map(|v| v.0).unwrap_or(utf16.0)
-        });
-        let target_byte = self.resolve_visual_col_byte(target_line, vis, 4);
+        };
         self.selections.ranges.push(Selection {
-            anchor: ByteOffset(target_byte),
-            head: ByteOffset(target_byte),
-            desired_visual_col: Some(vis),
+            desired_visual_col: Some(goal_cell),
+            ..Selection::caret(byte)
         });
         self.selections.primary_index = self.selections.ranges.len() - 1;
         self.selections.normalize();
@@ -1296,81 +1392,66 @@ impl Document {
         self.version += 1;
     }
 
-    /// Finds all matches of `query` in the document, storing byte spans and returning match count.
-    pub fn find_all(&mut self, query: &str, case_sensitive: bool) -> u32 {
-        self.find_matches.clear();
-        if query.is_empty() {
-            self.version += 1;
-            return 0;
-        }
-        let haystack = self.rope.to_string();
-        if case_sensitive {
-            let mut idx = 0usize;
-            while let Some(rel) = haystack[idx..].find(query) {
-                let start = idx + rel;
-                let end = start + query.len();
-                self.find_matches.push((start, end));
-                idx = end.max(start + 1);
-            }
-        } else {
-            let needle_lower = query.to_lowercase();
-            let hay_lower = haystack.to_lowercase();
-            if hay_lower.len() == haystack.len() {
-                let mut idx = 0usize;
-                while let Some(rel) = hay_lower[idx..].find(&needle_lower) {
-                    let start = idx + rel;
-                    let end = start + needle_lower.len();
-                    if haystack.is_char_boundary(start) && haystack.is_char_boundary(end) {
-                        self.find_matches.push((start, end));
-                    }
-                    idx = end.max(start + 1);
-                }
-            }
-        }
-        self.version += 1;
-        self.find_matches.len() as u32
+    /// Busca `query` y deja las coincidencias al día; no repite el trabajo si nada cambió.
+    pub fn find(&mut self, query: &FindQuery) -> FindStatus {
+        let rope = &self.rope;
+        self.find.refresh(query, self.text_revision, || rope.to_string());
+        self.find.status(self.primary_range())
     }
 
-    /// Replaces the next match after the primary cursor (or all matches when `replace_all` is true).
+    /// Selecciona la coincidencia a la que lleva `step`, si hay alguna.
+    pub fn find_step(&mut self, query: &FindQuery, step: FindStep) -> FindStatus {
+        self.find(query);
+        if let Some((start, end)) = self.find.target(step, self.primary_range()) {
+            self.finish_composing_text();
+            self.selections = SelectionSet::single_range(start, end);
+            self.version += 1;
+        }
+        self.find.status(self.primary_range())
+    }
+
+    fn primary_range(&self) -> (usize, usize) {
+        let sel = self.selections.primary();
+        (sel.start(), sel.end())
+    }
+
+    /// Reemplaza todas las coincidencias, o solo la seleccionada y pasa a la siguiente. Si no hay
+    /// ninguna seleccionada, la primera vez solo la muestra.
     pub fn replace_matches(
         &mut self,
-        query: &str,
+        query: &FindQuery,
         replacement: &str,
-        case_sensitive: bool,
         replace_all: bool,
         now_ms: u64,
     ) -> u32 {
-        let count = self.find_all(query, case_sensitive);
-        if count == 0 {
-            return 0;
-        }
-
-        let edits: Vec<TextEdit> = if replace_all {
-            self.find_matches
-                .iter()
-                .map(|&(s, e)| TextEdit {
-                    start_byte: s,
-                    deleted: self.slice_bytes_to_string(s, e),
-                    inserted: replacement.to_owned(),
-                })
-                .collect()
+        let status = self.find(query);
+        let targets = if replace_all {
+            self.find.matches().to_vec()
+        } else if status.current > 0 {
+            vec![self.primary_range()]
         } else {
-            let cur = self.selections.primary().start();
-            let &(s, e) = self
-                .find_matches
-                .iter()
-                .find(|&&(s, _)| s >= cur)
-                .unwrap_or(&self.find_matches[0]);
-            vec![TextEdit {
-                start_byte: s,
-                deleted: self.slice_bytes_to_string(s, e),
-                inserted: replacement.to_owned(),
-            }]
+            Vec::new()
         };
-
+        let edits: Vec<TextEdit> = targets
+            .into_iter()
+            .map(|(start, end)| {
+                let deleted = self.slice_bytes_to_string(start, end);
+                TextEdit {
+                    start_byte: start,
+                    inserted: self.find.replacement_for(&deleted, replacement),
+                    deleted,
+                }
+            })
+            .collect();
         let replaced = edits.len() as u32;
-        self.apply_edits_as_transaction(edits, now_ms, false);
-        self.find_all(query, case_sensitive);
+        if replaced > 0 {
+            self.apply_edits_as_transaction(edits, now_ms, false);
+        }
+        if replace_all {
+            self.find(query);
+        } else {
+            self.find_step(query, FindStep::Nearest);
+        }
         replaced
     }
 
@@ -1479,12 +1560,8 @@ impl Document {
             return None;
         }
         let head = self.selections.primary().head.0.min(len);
-        let byte_at = |idx: usize| -> Option<u8> {
-            if idx >= len {
-                return None;
-            }
-            self.rope.byte_slice(idx..idx + 1).bytes().next()
-        };
+        // `byte_slice` entra en pánico si el corte cae dentro de un carácter ("ñ", emojis).
+        let byte_at = |idx: usize| self.rope.get_byte(idx);
         let is_bracket = |b: u8| matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}');
         let origin = if byte_at(head).map(is_bracket).unwrap_or(false) {
             head
@@ -1550,6 +1627,9 @@ impl Document {
         let old_end_point = byte_to_point(&self.rope, e);
         let start_char = self.rope.byte_to_char(s);
         let end_char = self.rope.byte_to_char(e);
+        if start_char < end_char || !inserted.is_empty() {
+            self.text_revision += 1;
+        }
         if start_char < end_char {
             self.rope.remove(start_char..end_char);
         }
@@ -1558,14 +1638,18 @@ impl Document {
         }
         let new_end_byte = s + inserted.len();
         let new_end_point = byte_to_point(&self.rope, new_end_byte);
-        self.pending_edits.push(BufferEdit {
+        let edit = BufferEdit {
             start_byte: s,
             old_end_byte: e,
             new_end_byte,
             start_point,
             old_end_point,
             new_end_point,
-        });
+        };
+        for map in &mut self.wrap_maps {
+            map.apply_edit(&edit, &self.rope);
+        }
+        self.pending_edits.push(edit);
     }
 
     fn apply_edits_as_transaction(
@@ -1638,6 +1722,21 @@ fn byte_to_point(rope: &Rope, byte_idx: usize) -> BufferPoint {
     BufferPoint { row, col_byte }
 }
 
+/// Bytes iniciales iguales, sin partir un carácter.
+fn common_prefix_len(a: &str, b: &str) -> usize {
+    let same = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    (0..=same).rev().find(|&i| a.is_char_boundary(i) && b.is_char_boundary(i)).unwrap_or(0)
+}
+
+/// Bytes finales iguales, sin partir un carácter.
+fn common_suffix_len(a: &str, b: &str) -> usize {
+    let same = a.bytes().rev().zip(b.bytes().rev()).take_while(|(x, y)| x == y).count();
+    (0..=same)
+        .rev()
+        .find(|&i| a.is_char_boundary(a.len() - i) && b.is_char_boundary(b.len() - i))
+        .unwrap_or(0)
+}
+
 fn line_content_byte_len(line: RopeSlice<'_>) -> usize {
     let chars = line_content_char_len(line);
     line.char_to_byte(chars)
@@ -1657,6 +1756,12 @@ mod tests {
     use encoding::{line_byte_to_utf16, line_has_complex_scripts};
     use std::time::Instant;
 
+    const NO_WRAP: RowMetrics = RowMetrics { tab_size: 4, wrap_cols: 0 };
+
+    fn find_query(text: &str) -> FindQuery {
+        FindQuery { text: text.to_owned(), ..FindQuery::default() }
+    }
+
     #[test]
     fn document_preserves_crlf_and_tracks_utf16_inserts() {
         let mut doc = Document::from_str(1, "fn main() {}\r\n// Español ñ 🦀");
@@ -1675,12 +1780,121 @@ mod tests {
     }
 
     #[test]
+    fn replacing_the_content_keeps_the_cursor_next_to_its_text_and_can_be_undone() {
+        let original = "uno\ndos\ntres\ncuatro\n";
+        let at = |doc: &Document| doc.byte_to_line_col(doc.selections().primary().head.0);
+
+        // Líneas nuevas por encima: el cursor sigue en «cuatro».
+        let mut doc = Document::from_str(1, original);
+        doc.jump_to_utf16(3, 2);
+        doc.replace_content("cero\nuno\ndos\ntres\ncuatro\n", 10);
+        assert_eq!(doc.full_text(), "cero\nuno\ndos\ntres\ncuatro\n");
+        assert_eq!(at(&doc), (4, 2));
+        assert!(doc.undo());
+        assert_eq!(doc.full_text(), original);
+
+        // Cambios antes y después: misma línea y columna.
+        let mut doc = Document::from_str(1, original);
+        doc.jump_to_utf16(1, 1);
+        doc.replace_content("UNO\ndos\ntres\nCUATRO\n", 10);
+        assert_eq!(at(&doc), (1, 1));
+
+        // Más corto que la posición del cursor.
+        let mut doc = Document::from_str(1, original);
+        doc.jump_to_utf16(3, 6);
+        doc.replace_content("x", 10);
+        assert_eq!((doc.full_text().as_str(), at(&doc)), ("x", (0, 1)));
+        doc.replace_content("", 11);
+        assert_eq!(doc.full_text(), "");
+    }
+
+    #[test]
+    fn replacing_the_content_never_splits_a_character() {
+        // «é» y «è» comparten el primer byte; «ñ» y «±» el último.
+        for (from, to) in [("aéz", "aèz"), ("ñ", "±"), ("🦀🦀", "🦀"), ("a", "aa"), ("áéí\r\n", "áéí\n")] {
+            let mut doc = Document::from_str(1, from);
+            doc.select_all();
+            doc.replace_content(to, 10);
+            assert_eq!(doc.full_text(), to);
+            assert!(doc.undo());
+            assert_eq!(doc.full_text(), from);
+        }
+        let mut doc = Document::from_str(1, "igual");
+        let version = doc.version();
+        doc.replace_content("igual", 10);
+        assert_eq!(doc.version(), version, "sin diferencias no hay edición");
+    }
+
+    #[test]
+    fn moving_the_cursor_or_searching_does_not_mark_the_document_as_modified() {
+        let mut doc = Document::from_str(1, "uno dos\ntres (cuatro)\n");
+        doc.move_cursors(MoveDirection::Down, false, false, NO_WRAP);
+        doc.click_at(1, 6, 4, false, false, 1);
+        doc.jump_to_utf16(0, 2);
+        doc.select_all();
+        doc.find_step(&find_query("dos"), FindStep::Next);
+        assert!(doc.version() > 1, "el dibujo sí debe invalidarse");
+        assert!(!doc.is_dirty(), "sin tocar el texto no hay nada que guardar");
+
+        doc.jump_to_utf16(0, 0);
+        doc.insert_text("x", 10);
+        assert!(doc.is_dirty());
+        doc.mark_saved();
+        doc.move_cursors(MoveDirection::Right, false, false, NO_WRAP);
+        assert!(!doc.is_dirty());
+        assert!(doc.undo());
+        assert!(doc.is_dirty(), "deshacer después de guardar también es un cambio");
+    }
+
+    #[test]
+    fn edits_made_while_saving_stay_unsaved() {
+        let mut doc = Document::from_str(1, "a");
+        doc.insert_text("b", 1);
+        let being_written = doc.text_revision();
+        doc.insert_text("c", 2);
+        doc.mark_saved_at(being_written);
+        assert!(doc.is_dirty());
+
+        doc.mark_saved();
+        assert!(!doc.is_dirty());
+        doc.mark_unsaved();
+        assert!(doc.is_dirty());
+    }
+
+    #[test]
     fn document_handles_empty_input() {
         let doc = Document::from_str(7, "");
         assert_eq!(doc.line_count(), 1);
         assert_eq!(doc.line_text(0).as_deref(), Some(""));
         assert_eq!(doc.utf8_byte_len(), 0);
         assert_eq!(doc.utf16_len(), 0);
+    }
+
+    #[test]
+    fn up_and_down_follow_the_screen_rows_when_wrapped() {
+        let wrapped = RowMetrics { tab_size: 4, wrap_cols: 10 };
+        let mut doc = Document::from_str(1, "uno dos tres cuatro\nfin de todo");
+        doc.click_at(0, 6, 4, false, false, 1);
+        let mut offsets = Vec::new();
+        for dir in [MoveDirection::Down, MoveDirection::Down, MoveDirection::Down, MoveDirection::Up] {
+            doc.move_cursors(dir, false, false, wrapped);
+            offsets.push(doc.selections().primary().head.0);
+        }
+        // «uno dos |tres |cuatro»: la fila corta no hace olvidar la columna 6.
+        assert_eq!(offsets, [12, 19, 26, 19]);
+        doc.move_cursors(MoveDirection::PageUp(9), false, false, wrapped);
+        assert_eq!(doc.selections().primary().head.0, 6);
+        doc.move_cursors(MoveDirection::Up, false, false, wrapped);
+        assert_eq!(doc.selections().primary().head.0, 0);
+        doc.move_cursors(MoveDirection::PageDown(9), true, false, wrapped);
+        assert_eq!(doc.selections().primary().head.0, 27);
+        doc.move_cursors(MoveDirection::Down, false, false, NO_WRAP);
+        assert_eq!(doc.selections().primary().head.0, doc.utf8_byte_len());
+
+        let mut tabs = Document::from_str(1, "\tab\n  cd");
+        tabs.click_at(0, 2, 2, false, false, 1);
+        tabs.move_cursors(MoveDirection::Down, false, false, RowMetrics { tab_size: 2, wrap_cols: 0 });
+        assert_eq!(tabs.primary_cursor_position(2), (1, 2, 2));
     }
 
     #[test]
@@ -1720,7 +1934,7 @@ mod tests {
     fn toggle_comment_and_move_lines_work() {
         let mut doc = Document::from_str(1, "  alpha\n  beta\ngamma\n");
         doc.click_at(0, 2, 4, false, false, 1);
-        doc.move_cursors(MoveDirection::Down, true, false);
+        doc.move_cursors(MoveDirection::Down, true, false, NO_WRAP);
         doc.toggle_line_comment("//", 100);
         assert_eq!(doc.full_text(), "  // alpha\n  // beta\ngamma\n");
 
@@ -1735,8 +1949,8 @@ mod tests {
     #[test]
     fn find_replace_and_ime_window_work() {
         let mut doc = Document::from_str(1, "Foo bar foo baz FOO");
-        assert_eq!(doc.find_all("foo", false), 3);
-        assert_eq!(doc.replace_matches("foo", "qux", false, true, 100), 3);
+        assert_eq!(doc.find(&find_query("foo")).total, 3);
+        assert_eq!(doc.replace_matches(&find_query("foo"), "qux", true, 100), 3);
         assert_eq!(doc.full_text(), "qux bar qux baz qux");
 
         let (before, after) = doc.text_around_primary_cursor(256);
@@ -1841,8 +2055,8 @@ mod tests {
         // Add cursor above/below (Ctrl+Alt+Up/Down)
         let mut mc_doc = Document::from_str(4, "aaa\nbbb\nccc\n");
         mc_doc.click_at(1, 1, 4, false, false, 1);
-        mc_doc.add_cursor_vertical(-1);
-        mc_doc.add_cursor_vertical(1);
+        mc_doc.add_cursor_vertical(-1, 4);
+        mc_doc.add_cursor_vertical(1, 4);
         assert_eq!(mc_doc.selections().ranges.len(), 3);
         mc_doc.insert_text("X", 210);
         assert_eq!(mc_doc.full_text(), "aXaa\nbXbb\ncXcc\n");
@@ -1855,5 +2069,19 @@ mod tests {
         assert_eq!(pair.1, (0, 15)); // matching ')' at col 15
         assert!(br_doc.jump_to_matching_bracket());
         assert_eq!(br_doc.primary_cursor_position(4).1, 15);
+    }
+
+    #[test]
+    fn bracket_matching_survives_multibyte_characters() {
+        let text = "f(\"ñandú 🦀\") // á\n(ñ)\n🦀";
+        let mut doc = Document::from_str(9, text);
+        for (line, content) in text.lines().enumerate() {
+            for col in 0..=content.chars().count() as u32 + 1 {
+                doc.click_at(line as u32, col, 4, false, false, 1);
+                let _ = doc.find_matching_bracket();
+            }
+        }
+        doc.click_at(1, 0, 4, false, false, 1);
+        assert_eq!(doc.find_matching_bracket(), Some(((1, 0), (1, 2))));
     }
 }

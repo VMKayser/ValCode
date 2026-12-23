@@ -11,6 +11,9 @@ import dev.valcode.ide.bridge.CoreDocumentSymbol
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
+import dev.valcode.ide.bridge.CoreFindMove
+import dev.valcode.ide.bridge.CoreFindQuery
+import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
@@ -19,11 +22,13 @@ import dev.valcode.ide.bridge.CoreLspDiagnostic
 import dev.valcode.ide.bridge.CoreLspHover
 import dev.valcode.ide.bridge.CoreLspLocation
 import dev.valcode.ide.bridge.CoreLspServerStatus
-import dev.valcode.ide.bridge.CorePtyOutputChunk
 import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
+import dev.valcode.ide.bridge.CoreTerminalFrame
+import dev.valcode.ide.bridge.CoreTerminalStatus
 import dev.valcode.ide.bridge.CoreTermuxToolCheck
 import dev.valcode.ide.bridge.CoreTextAroundCursor
+import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.CoreTheme
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
@@ -35,15 +40,17 @@ import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.CoreWorkspaceSearchHit
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.marketplace.MarketplaceExtension
-import dev.valcode.ide.termux.AnsiTerminalBuffer
 import dev.valcode.ide.theme.ValCodeThemeTokens
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
+import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
 import dev.valcode.ide.ui.workbench.ExtensionsSubTab
+import dev.valcode.ide.ui.workbench.FocusTarget
 import dev.valcode.ide.ui.workbench.TopMenuCategory
 import dev.valcode.ide.ui.workbench.WorkbenchController
+import dev.valcode.ide.ui.workbench.WorkbenchUiState
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,12 +61,14 @@ import org.junit.Test
 
 class WorkbenchStateTest {
 
-    private class FakeCoreClient : ValCodeCoreClient {
+    internal class FakeCoreClient : ValCodeCoreClient {
         private var currentTheme = "Dark Modern"
         private val themes = mutableSetOf("Dark Modern", "Light Modern")
         private var settings = CoreEditorSettings()
         private var docSeq = 1L
         private val docs = mutableMapOf<Long, CoreDocumentMeta>()
+        var searchSeed: String? = "selected"
+        val findMoves = mutableListOf<Pair<CoreFindQuery, CoreFindMove>>()
 
         override fun engineInfo() = CoreEngineInfo("0.1.0", "aarch64", 27, 23, 4)
 
@@ -175,21 +184,28 @@ class WorkbenchStateTest {
         )
 
         override fun getViewportFrame(query: CoreViewportQuery) = CoreViewportFrame(
-            docVersion = 1L, totalLines = 10, maxLineCols = 80, primaryLine = 0, primaryVisualCol = 0,
+            docVersion = 1L, totalLines = 10, totalRows = 10, maxLineCols = 80,
+            primaryLine = 0, primaryVisualCol = 0, primaryRow = 0, primaryCell = 0,
             breadcrumbSymbol = null, lines = emptyList(), cursors = emptyList(),
             selections = emptyList(), findMatches = emptyList(), minimapRows = emptyList(),
         )
 
+        override fun textPositionAt(docId: Long, row: Int, cell: Int, wrapCols: Int) =
+            CoreTextPosition(row, cell, cell)
+
+        override fun rowOfPosition(docId: Long, line: Int, colUtf16: Int, wrapCols: Int) = line
         override fun getSelectedText(docId: Long) = "selected"
+        override fun getSearchSeed(docId: Long) = searchSeed
         override fun getTextAroundCursor(docId: Long, maxUtf16: Int) = CoreTextAroundCursor("", "")
-        override fun findInDocument(docId: Long, query: String, caseSensitive: Boolean): Int =
-            if (query.isEmpty()) 0 else 3
+        override fun findInDocument(docId: Long, query: CoreFindQuery, move: CoreFindMove): CoreFindStatus {
+            findMoves += query to move
+            return if (query.text.isEmpty()) CoreFindStatus() else CoreFindStatus(current = 1, total = 3)
+        }
 
         override fun replaceInDocument(
             docId: Long,
-            query: String,
+            query: CoreFindQuery,
             replacement: String,
-            caseSensitive: Boolean,
             replaceAll: Boolean,
             timestampMs: Long,
         ): Int = 3
@@ -208,7 +224,8 @@ class WorkbenchStateTest {
         override fun renamePath(from: String, to: String) {}
         override fun deletePath(path: String) {}
 
-        override fun quickOpenSearch(workspaceRoot: String, query: String, maxResults: Int) =
+        override fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean) = 1
+        override fun quickOpenSearch(query: String, maxResults: Int) =
             listOf(CoreQuickOpenMatch("app.py", "/ws/app.py", 90))
 
         override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings = settings
@@ -256,10 +273,16 @@ class WorkbenchStateTest {
 
         override fun ptyWrite(channelId: Int, data: ByteArray) {}
         override fun ptyResize(channelId: Int, cols: Int, rows: Int) {}
-        override fun ptySignal(channelId: Int, signal: Int) {}
-        override fun ptyPollOutput(channelId: Int): CorePtyOutputChunk =
-            CorePtyOutputChunk(ByteArray(0), closed = false, exitCode = null)
         override fun ptyClose(channelId: Int) {}
+
+        override fun terminalOpenLocal(home: String, tmpDir: String, cwd: String?, cols: Int, rows: Int): CorePtySession =
+            CorePtySession(0x70000000, 4321, cwd ?: home)
+
+        override fun terminalPoll(channelId: Int) = CoreTerminalStatus(revision = 0, closed = false, exitCode = null)
+        override fun terminalFrame(channelId: Int, seenRevision: Long): CoreTerminalFrame =
+            throw UnsupportedOperationException()
+        override fun terminalPrint(channelId: Int, text: String) {}
+        override fun terminalClear(channelId: Int) {}
 
         override fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta {
             val cur = docs[docId]!!
@@ -384,10 +407,18 @@ class WorkbenchStateTest {
         assertEquals(1, closedSplit.focusedPaneId)
 
         // Find/Replace & Quick Open
-        val withFind = controller.updateFind(closedSplit, 1, "fn")
-        assertEquals(3, withFind.primaryPane.findMatchCount)
+        val withFind = controller.updateFind(closedSplit, 1, CoreFindQuery("fn"))
+        assertEquals(3, withFind.primaryPane.findStatus.total)
         val quickOpen = controller.openQuickOpen(withFind)
-        assertTrue(quickOpen.overlay is WorkbenchOverlay.QuickOpen)
+        // Mientras se leen los archivos se puede ir escribiendo; al llegar se busca lo escrito.
+        val typing = controller.updateQuickOpenQuery(quickOpen, "app")
+        assertEquals(WorkbenchOverlay.QuickOpen("app", isLoading = true), typing.overlay)
+        val loaded = controller.quickOpenLoaded(typing).overlay as WorkbenchOverlay.QuickOpen
+        assertEquals("app" to listOf("app.py"), loaded.query to loaded.results.map { it.relativePath })
+        val failed = controller.quickOpenLoaded(typing, "sin conexión").overlay as WorkbenchOverlay.QuickOpen
+        assertEquals("sin conexión" to 0, failed.error to failed.results.size)
+        val closed = controller.setOverlay(typing, WorkbenchOverlay.None)
+        assertEquals("cerrado antes de tiempo, no se reabre", closed, controller.quickOpenLoaded(closed))
 
         // VSIX import registers and applies theme
         val vsixState = controller.importVsix(withFind, "/tmp/demo.vsix", "/tmp/imported")
@@ -400,6 +431,54 @@ class WorkbenchStateTest {
         val panel = controller.selectPanelTab(collapsed, BottomPanelTab.TERMINAL)
         assertTrue(panel.isPanelVisible)
         assertEquals(BottomPanelTab.TERMINAL, panel.activePanelTab)
+    }
+
+    @Test
+    fun opening_the_terminal_moves_the_focus_to_it() {
+        val controller = WorkbenchController(FakeCoreClient())
+        val start = controller.initialState("/ws", null).copy(isPanelVisible = false, activePanelTab = BottomPanelTab.TERMINAL)
+
+        val opened = controller.togglePanel(start)
+        assertEquals(true to FocusTarget.TERMINAL, opened.isPanelVisible to opened.pendingFocus)
+        // Cerrarlo antes de que lo reciba no deja la petición colgada para la próxima vez.
+        val closed = controller.togglePanel(opened)
+        assertEquals(false to null, closed.isPanelVisible to closed.pendingFocus)
+        assertNull(controller.selectPanelTab(opened, BottomPanelTab.PROBLEMS).pendingFocus)
+    }
+
+    @Test
+    fun find_opens_seeded_with_the_selection_and_steps_through_matches() {
+        val core = FakeCoreClient()
+        val controller = WorkbenchController(core)
+        fun WorkbenchUiState.run(cmd: KeyCommand) = controller.executeKeyCommand(this, cmd, { "" }, {})
+        val start = controller.openFile(controller.initialState("/ws", null), "/ws/main.rs")
+
+        // Abre con el foco pedido y lo seleccionado; sin selección conserva la última búsqueda.
+        val opened = start.run(KeyCommand.FIND)
+        assertEquals("selected", opened.primaryPane.find.text)
+        assertEquals(FocusTarget.FIND, opened.pendingFocus)
+        core.searchSeed = null
+        val again = opened.copy(pendingFocus = null).run(KeyCommand.FIND)
+        assertTrue(again.primaryPane.findVisible)
+        assertEquals("selected" to FocusTarget.FIND, again.primaryPane.find.text to again.pendingFocus)
+
+        // F3 sigue con lo último que se buscó aunque el cuadro esté cerrado.
+        val closed = controller.closeFind(again, 1)
+        assertFalse(closed.primaryPane.findVisible)
+        val next = closed.run(KeyCommand.FIND_NEXT)
+        assertTrue(next.primaryPane.findVisible)
+        assertEquals(CoreFindQuery("selected") to CoreFindMove.NEXT, core.findMoves.last())
+        next.run(KeyCommand.FIND_PREVIOUS)
+        assertEquals(CoreFindMove.PREVIOUS, core.findMoves.last().second)
+
+        // La cuenta la trae cada cuadro dibujado, así sigue a lo que se escribe.
+        val docId = next.primaryPane.activeDocId!!
+        val drawn = controller.onViewportUpdated(next, 1, docId, 2, 1, 1, null, CoreFindStatus(2, 5))
+        assertEquals(CoreFindStatus(2, 5), drawn.primaryPane.findStatus)
+
+        // Sin nada que buscar, F3 abre el cuadro.
+        val empty = start.run(KeyCommand.FIND_NEXT)
+        assertEquals(true to FocusTarget.FIND, empty.primaryPane.findVisible to empty.pendingFocus)
     }
 
     @Test
@@ -471,7 +550,7 @@ class WorkbenchStateTest {
         assertEquals(2, addedTab.terminalTabs.size)
         assertEquals(2, addedTab.ptyChannelId)
 
-        val selectedFirst = controller.selectTerminalTab(addedTab, 1, AnsiTerminalBuffer().snapshot())
+        val selectedFirst = controller.selectTerminalTab(addedTab, 1, TerminalSnapshot.EMPTY)
         assertEquals(1, selectedFirst.ptyChannelId)
 
         val exited = controller.markTerminalTabExited(selectedFirst, 1, 0)
@@ -521,8 +600,14 @@ class WorkbenchStateTest {
         val controller = WorkbenchController(fake)
         val s0 = controller.initialState("/ws", null)
 
-        assertEquals(InputMode.DESKTOP, s0.effectiveInputMode)
-        val touchMode = controller.cycleInputMode(s0, hardwareKeyboardAttached = false)
+        // "auto" de fábrica: táctil en un equipo sin teclado, escritorio con teclado.
+        assertEquals("auto", s0.settings.inputMode)
+        assertEquals(InputMode.TOUCH, controller.applyHardwareKeyboardState(s0, false).effectiveInputMode)
+        val desktopMode = controller.cycleInputMode(s0, hardwareKeyboardAttached = false)
+        assertEquals("desktop", desktopMode.settings.inputMode)
+        assertEquals(InputMode.DESKTOP, desktopMode.effectiveInputMode)
+
+        val touchMode = controller.cycleInputMode(desktopMode, hardwareKeyboardAttached = false)
         assertEquals("touch", touchMode.settings.inputMode)
         assertEquals(InputMode.TOUCH, touchMode.effectiveInputMode)
 
@@ -620,6 +705,8 @@ class WorkbenchStateTest {
         assertEquals("on", sWrap.settings.wordWrap)
         val sAutoSave = controller.toggleAutoSave(sWrap)
         assertEquals("off", sAutoSave.settings.autoSave)
+        assertFalse(sAutoSave.settings.keyboardSuggestions)
+        assertTrue(controller.toggleKeyboardSuggestions(sAutoSave).settings.keyboardSuggestions)
     }
 
     @Test
@@ -680,5 +767,107 @@ class WorkbenchStateTest {
 
         val cleanDisconnect = controller.onAgentDisconnected(connected, reason = "Apagado", errorReason = null)
         assertNull(cleanDisconnect.termuxErrorMessage)
+    }
+
+    @Test
+    fun resuming_the_same_agent_keeps_tabs_and_closes_only_lost_ones() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val status = fake.termuxConnectAgent(49100, "a".repeat(64))
+        var st = controller.onAgentConnected(controller.initialState("/ws", null), status, ptyChannelId = 1)
+        st = controller.addTerminalTab(st, 2)
+        st = controller.setConnectingAgent(st, connecting = true, statusMessage = "Reconectando con Termux...")
+
+        val resumed = controller.onAgentResumed(st, status.copy(lastRttMs = 4), lostChannels = listOf(1))
+
+        assertFalse(resumed.isConnectingAgent)
+        assertEquals(listOf(1, 2), resumed.terminalTabs.map { it.channelId })
+        assertEquals(-1, resumed.terminalTabs.first { it.channelId == 1 }.exitCode)
+        assertNull(resumed.terminalTabs.first { it.channelId == 2 }.exitCode)
+        assertTrue(resumed.statusMessage.orEmpty().contains("Reconectado"))
+    }
+
+    @Test
+    fun relaunching_the_agent_keeps_old_tabs_as_history_and_opens_a_new_shell() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val status = fake.termuxConnectAgent(49100, "a".repeat(64))
+        val st = controller.onAgentConnected(controller.initialState("/ws", null), status, ptyChannelId = 7)
+
+        val relaunched = controller.onAgentRelaunched(st, status.copy(pid = 999), newChannelId = 123456)
+
+        assertEquals(listOf(7, 123456), relaunched.terminalTabs.map { it.channelId })
+        assertEquals(-1, relaunched.terminalTabs[0].exitCode)
+        assertNull(relaunched.terminalTabs[1].exitCode)
+        assertEquals(123456, relaunched.ptyChannelId)
+        assertTrue(relaunched.agentStatus.connected)
+        assertFalse(relaunched.isConnectingAgent)
+    }
+
+    @Test
+    fun built_in_terminals_survive_every_termux_connection_change() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val status = fake.termuxConnectAgent(49100, "a".repeat(64))
+        fun labels(st: WorkbenchUiState) = st.terminalTabs.map { it.label to it.exitCode }
+
+        var st = controller.addTerminalTab(controller.initialState("/ws", null), 100, isLocal = true)
+        assertFalse(st.agentStatus.connected)
+        assertEquals(100, st.ptyChannelId)
+
+        st = controller.onAgentConnected(st, status, ptyChannelId = 1)
+        assertEquals(listOf("sh #1" to null, "bash #1" to null), labels(st))
+        assertEquals(1, st.ptyChannelId)
+
+        st = controller.onAgentRelaunched(st, status, newChannelId = 2)
+        assertEquals(listOf("sh #1" to null, "bash #1" to -1, "bash #2" to null), labels(st))
+
+        st = controller.onAgentDisconnected(st, reason = "Apagado", errorReason = null)
+        assertEquals(listOf("sh #1" to null), labels(st))
+        assertEquals(100, st.ptyChannelId)
+        assertNull(st.ptyExitCode)
+        assertFalse(st.showTermuxSetup)
+    }
+
+    @Test
+    fun losing_termux_does_not_move_someone_typing_in_a_built_in_terminal() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val status = fake.termuxConnectAgent(49100, "a".repeat(64))
+        var st = controller.addTerminalTab(controller.initialState("/ws", null), 100, isLocal = true)
+        st = controller.onAgentConnected(st, status, ptyChannelId = 1)
+        st = controller.selectTerminalTab(st, 100, TerminalSnapshot.EMPTY)
+
+        assertEquals(100, controller.onAgentRelaunched(st, status, newChannelId = 2).ptyChannelId)
+
+        val lost = controller.onAgentDisconnected(st, reason = "Termux cerrado", errorReason = "Termux cerrado")
+        assertEquals(100, lost.ptyChannelId)
+        assertFalse("los pasos de Termux no tapan la terminal en uso", lost.showTermuxSetup)
+        assertEquals("Termux cerrado", lost.statusMessage)
+    }
+
+    @Test
+    fun terminal_names_are_not_reused_while_a_later_one_is_open() {
+        val controller = WorkbenchController(FakeCoreClient())
+        var st = controller.addTerminalTab(controller.initialState("/ws", null), 100, isLocal = true)
+        st = controller.addTerminalTab(st, 101, isLocal = true)
+        st = controller.addTerminalTab(controller.removeTerminalTab(st, 100), 102, isLocal = true)
+        assertEquals(listOf("sh #2", "sh #3"), st.terminalTabs.map { it.label })
+    }
+
+    @Test
+    fun termux_steps_appear_when_the_connection_fails_and_leave_once_it_works() {
+        val fake = FakeCoreClient()
+        val controller = WorkbenchController(fake)
+        val s0 = controller.addTerminalTab(controller.initialState("/ws", null), 100, isLocal = true)
+        assertFalse(s0.showTermuxSetup)
+
+        val failed = controller.setConnectingAgent(s0, connecting = false, statusMessage = null, errorMessage = "Sin permiso")
+        assertTrue(failed.showTermuxSetup)
+        assertEquals(1, failed.terminalTabs.size)
+        assertFalse(controller.setTermuxSetupVisible(failed, visible = false).showTermuxSetup)
+
+        val connected = controller.onAgentConnected(failed, fake.termuxConnectAgent(1, "a".repeat(64)), ptyChannelId = 1)
+        assertFalse(connected.showTermuxSetup)
     }
 }

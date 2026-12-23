@@ -4,6 +4,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Mismas ABI que compila :rust-bridge. Sin este filtro el APK incluía JNA para todas las
+// arquitecturas y se instalaba en teléfonos donde el núcleo no existe, que cerraban al abrir.
+val valcodeAbis = (providers.gradleProperty("valcode.abis").orNull ?: "arm64-v8a")
+    .split(',').map(String::trim).filter(String::isNotEmpty)
+
 android {
     namespace = "dev.valcode.ide"
     compileSdk = 35
@@ -15,6 +20,22 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.4.0"
+
+        if (valcodeAbis.size == 1) {
+            ndk { abiFilters += valcodeAbis }
+        }
+    }
+
+    // Con varias ABI se genera un APK por arquitectura y uno universal.
+    if (valcodeAbis.size > 1) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include(*valcodeAbis.toTypedArray())
+                isUniversalApk = true
+            }
+        }
     }
 
     buildFeatures {
@@ -52,5 +73,5 @@ dependencies {
 }
 
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
-    dependsOn(":rust-bridge:buildTermuxAgentArm64")
+    dependsOn(":rust-bridge:buildTermuxAgent")
 }

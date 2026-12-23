@@ -1,12 +1,15 @@
 //! Gestión POSIX pura de PTYs para Linux y Android Bionic (cero `openpty`/`libutil`).
 //!
+//! La usan `valcode-agent` dentro de Termux y la propia app para su terminal integrada.
+//!
 //! Usa exclusivamente syscalls POSIX estándar (`posix_openpt`, `grantpt`, `unlockpt`,
 //! `ptsname`, `setsid`, `TIOCSCTTY`, `TIOCSWINSZ`, `dup2`, `fork`, `execve`) de modo
 //! que enlace estáticamente/bionic en `aarch64-linux-android` sin dependencias GNU.
 
 use std::collections::BTreeMap;
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsString};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -119,7 +122,8 @@ pub fn resolve_effective_cwd(cwd: &str) -> String {
 }
 
 fn build_envp(overrides: &BTreeMap<String, String>) -> Vec<CString> {
-    let mut merged: BTreeMap<String, String> = std::env::vars().collect();
+    // `vars()` entra en pánico si alguna variable no es UTF-8, y aquí cerraría la app.
+    let mut merged: BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     merged
         .entry("TERM".into())
         .or_insert_with(|| "xterm-256color".into());
@@ -129,20 +133,33 @@ fn build_envp(overrides: &BTreeMap<String, String>) -> Vec<CString> {
     merged
         .entry("LANG".into())
         .or_insert_with(|| "en_US.UTF-8".into());
-    if !merged.contains_key("TMPDIR") {
+    if !merged.contains_key(&OsString::from("TMPDIR")) {
         let termux_tmp = "/data/data/com.termux/files/usr/tmp";
         if Path::new(termux_tmp).is_dir() {
             merged.insert("TMPDIR".into(), termux_tmp.into());
         }
     }
     for (k, v) in overrides {
-        merged.insert(k.clone(), v.clone());
+        merged.insert(k.into(), v.into());
     }
 
     merged
         .into_iter()
-        .filter_map(|(k, v)| CString::new(format!("{k}={v}")).ok())
+        .filter_map(|(k, v)| {
+            let mut entry = k.into_vec();
+            entry.push(b'=');
+            entry.extend(v.into_vec());
+            CString::new(entry).ok()
+        })
         .collect()
+}
+
+/// Descriptor abierto más alto. Se calcula antes de `fork`: el hijo no puede reservar memoria.
+fn highest_open_fd() -> RawFd {
+    std::fs::read_dir("/proc/self/fd")
+        .ok()
+        .and_then(|dir| dir.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).max())
+        .unwrap_or(1023)
 }
 
 fn set_fd_cloexec(fd: RawFd) -> std::io::Result<()> {
@@ -247,6 +264,9 @@ pub fn spawn_pty(
     let slave_owned = unsafe { OwnedFd::from_raw_fd(slave_raw) };
     set_winsize_raw(master_owned.as_raw_fd(), cols, rows)?;
 
+    // Con margen: otro hilo puede abrir algún archivo justo antes de `fork`.
+    let last_fd = highest_open_fd().saturating_add(64);
+
     // Toda la memoria está preparada arriba; entre `fork` y `execve` solo se llaman funciones async-signal-safe.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
@@ -266,12 +286,17 @@ pub fn spawn_pty(
             libc::signal(libc::SIGTERM, libc::SIG_DFL);
             libc::signal(libc::SIGCHLD, libc::SIG_DFL);
             libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            // Los hilos de Android bloquean señales y `execve` hereda ese bloqueo.
+            let mut no_signals: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut no_signals);
+            libc::sigprocmask(libc::SIG_SETMASK, &no_signals, std::ptr::null_mut());
 
             libc::dup2(slave_fd, libc::STDIN_FILENO);
             libc::dup2(slave_fd, libc::STDOUT_FILENO);
             libc::dup2(slave_fd, libc::STDERR_FILENO);
-            if slave_fd > libc::STDERR_FILENO {
-                libc::close(slave_fd);
+            // Lo que la app tenga abierto (bases de datos, sockets) no es asunto de la shell.
+            for fd in libc::STDERR_FILENO + 1..=last_fd {
+                libc::close(fd);
             }
             libc::chdir(c_cwd.as_ptr());
             libc::execve(c_prog.as_ptr(), c_argv_ptrs.as_ptr(), c_env_ptrs.as_ptr());

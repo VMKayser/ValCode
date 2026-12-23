@@ -19,9 +19,15 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
 import androidx.compose.ui.graphics.toArgb
 import dev.valcode.ide.R
+import dev.valcode.ide.bridge.CoreCellRect
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreFindQuery
+import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreRenderedLine
+import dev.valcode.ide.bridge.CoreSelectionEnd
+import dev.valcode.ide.bridge.CoreSelectionEnds
 import dev.valcode.ide.bridge.CoreStickyLine
+import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
 import dev.valcode.ide.bridge.ValCodeCoreClient
@@ -32,22 +38,62 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
+/** Por debajo de este ancho (un teléfono en vertical) el minimapa le quita sitio al código. */
+private const val MINIMAP_MIN_WIDTH_DP = 480f
+
+/** Sitio que se deja libre arriba al mostrar una coincidencia: ahí está el cuadro de búsqueda. */
+private const val FIND_WIDGET_CLEARANCE_DP = 96f
+
+/** Lo que se veía de un documento: la posición arriba del todo y cuánto se había bajado de ella. */
+class EditorScrollPosition(
+    val line: Int,
+    val colUtf16: Int,
+    val rowsBelow: Float,
+    val scrollXpx: Float,
+)
+
+/** Recuerda por dónde iba cada archivo al cambiar de pestaña, dividir, girar o cerrar la división. */
+class EditorScrollMemory {
+    private val byPane = mutableMapOf<Pair<Int, Long>, EditorScrollPosition>()
+
+    fun save(paneId: Int, docId: Long, position: EditorScrollPosition) {
+        byPane[paneId to docId] = position
+    }
+
+    /** Un archivo recién llegado a este panel empieza donde estaba en el otro. */
+    fun find(paneId: Int, docId: Long): EditorScrollPosition? =
+        byPane[paneId to docId] ?: byPane.entries.firstOrNull { it.key.second == docId }?.value
+
+    /** Se cerró el panel [from] y sus pestañas pasan a [into]; lo que [into] ya recordaba manda. */
+    fun mergePane(from: Int, into: Int) {
+        for ((key, position) in byPane.filterKeys { it.first == from }) {
+            byPane.remove(key)
+            byPane.putIfAbsent(into to key.second, position)
+        }
+    }
+}
+
 /**
  * Hardware-accelerated 144Hz event-driven code editor view (Rules R-01 to R-04, R-07).
  *
  * - Zero full-document allocations in JVM (`R-01`)
  * - Single `getViewportFrame` FFI call per invalidated frame (`R-02`)
+ * - El núcleo reparte el texto en filas y celdas; aquí solo se pasan a píxeles
  * - Zero heap allocations inside `onDraw()` (`R-03`)
  * - Zero idle GPU/CPU polling: cursor blink & invalidation run strictly on demand (`R-04`)
  */
 class EditorSurfaceView(
     context: Context,
     private val coreClient: ValCodeCoreClient,
+    private val paneId: Int,
+    private val scrollMemory: EditorScrollMemory,
 ) : View(context), EditorSurfaceHost {
 
     var onKeyCommandListener: ((KeyCommand) -> Unit)? = null
     var onChordHintListener: ((String?) -> Unit)? = null
-    var onViewportStateListener: ((docId: Long, version: Long, line: Int, col: Int, symbol: String?) -> Unit)? = null
+    var onViewportStateListener: (
+        (docId: Long, version: Long, line: Int, col: Int, symbol: String?, find: CoreFindStatus) -> Unit
+    )? = null
     var onContextMenuRequested: ((xPx: Float, yPx: Float) -> Unit)? = null
     var onFontZoomDelta: ((deltaSp: Int) -> Unit)? = null
     var onBreakpointToggleListener: ((line0Based: Int) -> Unit)? = null
@@ -63,6 +109,8 @@ class EditorSurfaceView(
     private var docVersion: Long = -1L
     private var minimapEnabled: Boolean = true
     private var stickyScrollEnabled: Boolean = true
+    private var wordWrap: Boolean = false
+    private var keyboardSuggestions: Boolean = false
     private var tabSize: Int = 4
     private var fontSizeSp: Int = 14
     private var themeTokens: ValCodeThemeTokens? = null
@@ -71,6 +119,20 @@ class EditorSurfaceView(
     private var scrollYpx: Float = 0f
     private var frameDirty: Boolean = true
     private var cachedFrame: CoreViewportFrame? = null
+
+    /** Celdas por fila con que se pidió [cachedFrame]; 0 = sin ajuste de línea. */
+    private var frameWrapCols: Int = 0
+
+    /** Línea que hay que mostrar en el próximo cuadro, o -1. */
+    private var pendingRevealLine: Int = -1
+
+    /** Hay que dejar el cursor a la vista en el próximo cuadro. */
+    private var pendingRevealCursor: Boolean = false
+    private var revealCentered: Boolean = false
+    private var revealOnlyIfChanged: Boolean = false
+
+    private var findQuery: CoreFindQuery? = null
+    private var lastReportedFind: CoreFindStatus = CoreFindStatus()
     private var lastStickyLines: List<CoreStickyLine> = emptyList()
     private var lastReportedVersion: Long = -1L
     private var lastReportedLine: Int = -1
@@ -99,6 +161,7 @@ class EditorSurfaceView(
         style = Paint.Style.STROKE
         strokeWidth = 2.2f
     }
+    private val cursorWidthPx = max(2f, 2f * context.resources.displayMetrics.density)
     private val tmpRect = RectF()
     private val squigglePath = Path()
 
@@ -111,7 +174,7 @@ class EditorSurfaceView(
     private var lineHeightPx: Float = 40f
     private var baselineOffsetPx: Float = 28f
     private var gutterWidthPx: Float = 62f * density
-    private val minimapWidthPx: Float get() = if (minimapEnabled && width > 400f * density) 68f * density else 0f
+    private val minimapWidthPx: Float get() = if (minimapEnabled && width > MINIMAP_MIN_WIDTH_DP * density) 68f * density else 0f
 
     private var cursorVisible: Boolean = true
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -130,6 +193,8 @@ class EditorSurfaceView(
     init {
         isFocusable = true
         isFocusableInTouchMode = true
+        // El cursor ya indica el foco; el velo gris del sistema aclararía todo el fondo.
+        defaultFocusHighlightEnabled = false
         applyFontMetrics()
     }
 
@@ -142,6 +207,9 @@ class EditorSurfaceView(
         minimap: Boolean,
         inputMode: InputMode = InputMode.DESKTOP,
         stickyScroll: Boolean = true,
+        wordWrap: Boolean = false,
+        keyboardSuggestions: Boolean = false,
+        find: CoreFindQuery? = null,
     ) {
         val docChanged = docId != newDocId
         val versionChanged = docVersion != newDocVersion
@@ -149,9 +217,12 @@ class EditorSurfaceView(
         val themeChanged = themeTokens != theme
         val layoutChanged = minimapEnabled != minimap ||
             stickyScrollEnabled != stickyScroll ||
+            this.wordWrap != wordWrap ||
+            findQuery != find ||
             this.tabSize != tabSize ||
             currentInputMode != inputMode
 
+        if (docChanged) saveScrollPosition()
         docId = newDocId
         docVersion = newDocVersion
         themeTokens = theme
@@ -159,6 +230,12 @@ class EditorSurfaceView(
         this.tabSize = tabSize.coerceIn(1, 16)
         minimapEnabled = minimap
         stickyScrollEnabled = stickyScroll
+        this.wordWrap = wordWrap
+        findQuery = find
+        if (this.keyboardSuggestions != keyboardSuggestions) {
+            this.keyboardSuggestions = keyboardSuggestions
+            imm?.restartInput(this)
+        }
         currentInputMode = if (inputMode == InputMode.TOUCH) InputMode.TOUCH else InputMode.DESKTOP
         inputStrategy = if (currentInputMode == InputMode.TOUCH) touchStrategy else desktopStrategy
 
@@ -170,7 +247,9 @@ class EditorSurfaceView(
             lastStickyLines = emptyList()
         }
         if (fontChanged) {
+            val oldLineHeight = lineHeightPx
             applyFontMetrics()
+            scrollYpx *= lineHeightPx / oldLineHeight
         }
         if (docChanged || versionChanged || fontChanged || themeChanged || layoutChanged) {
             frameDirty = true
@@ -198,12 +277,31 @@ class EditorSurfaceView(
     }
 
     fun scrollToLine(targetLine: Int) {
-        val targetY = max(0f, targetLine * lineHeightPx - height * 0.3f)
-        val maxY = max(0f, ((cachedFrame?.totalLines ?: (targetLine + 1)) * lineHeightPx) - height * 0.5f)
-        scrollYpx = targetY.coerceIn(0f, maxY)
+        // La fila se busca al dibujar: aquí la vista puede seguir enlazada al documento anterior.
+        pendingRevealLine = targetLine.coerceAtLeast(0)
         frameDirty = true
         resetCursorBlink()
         invalidate()
+    }
+
+    /**
+     * Deja el cursor a la vista tras un cambio hecho fuera de aquí. [centered]: si no se veía, con
+     * contexto alrededor y sin quedar bajo el cuadro de búsqueda. [onlyIfChanged]: solo si el
+     * texto o la selección cambiaron desde el último cuadro.
+     */
+    fun revealCursor(centered: Boolean = false, onlyIfChanged: Boolean = false) {
+        pendingRevealCursor = true
+        revealCentered = centered
+        revealOnlyIfChanged = onlyIfChanged
+        invalidateFrameFromExternalMutation()
+    }
+
+    private fun saveScrollPosition() {
+        val id = docId ?: return
+        val top = cachedFrame?.lines?.firstOrNull() ?: return
+        val rowsBelow = scrollYpx / lineHeightPx - top.row
+        val position = EditorScrollPosition(top.lineNumber, top.startColUtf16, rowsBelow, scrollXpx)
+        scrollMemory.save(paneId, id, position)
     }
 
     private fun applyFontMetrics() {
@@ -259,27 +357,34 @@ class EditorSurfaceView(
 
     override fun onDetachedFromWindow() {
         pauseTimers()
+        saveScrollPosition()
         super.onDetachedFromWindow()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         frameDirty = true
+        val id = docId ?: return
+        val frame = cachedFrame ?: return
+        val cursorY = frame.primaryRow * lineHeightPx
+        val cursorWasVisible = cursorY >= scrollYpx && cursorY < scrollYpx + oldh
+        // Al abrirse el teclado o el cuadro de búsqueda el editor se encoge: que no tapen la línea
+        // que se escribe ni la coincidencia.
+        if (h in 1 until oldh && (isFocused || findQuery != null) && cursorWasVisible) {
+            ensureCursorVisibleAfterAction(id)
+            invalidate()
+        }
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.inputType = editorInputType(keyboardSuggestions)
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
         return ValCodeInputConnection(
             targetView = this,
             coreClient = coreClient,
             docIdProvider = { docId },
-            onAfterMutation = {
-                frameDirty = true
-                resetCursorBlink()
-                invalidate()
+            onAfterMutation = { typed ->
+                if (typed) revealCursor() else invalidateFrameFromExternalMutation()
             },
         )
     }
@@ -338,12 +443,12 @@ class EditorSurfaceView(
 
     override fun visibleLineCount(): Int = max(1, floor((height / lineHeightPx).toDouble()).toInt())
 
-    override fun hitTestLineAndCol(xPx: Float, yPx: Float): Pair<Int, Int> {
-        val total = cachedFrame?.totalLines ?: 1
-        val line = floor(((yPx + scrollYpx) / lineHeightPx).toDouble()).toInt().coerceIn(0, max(0, total - 1))
+    override fun hitTest(xPx: Float, yPx: Float): CoreTextPosition {
+        val id = docId ?: return CoreTextPosition(0, 0, 0)
+        val row = floor((yPx + scrollYpx) / lineHeightPx).toInt().coerceAtLeast(0)
         val codeX = (xPx - gutterWidthPx + scrollXpx).coerceAtLeast(0f)
-        val col = floor((codeX / charAdvancePx + 0.35f).toDouble()).toInt().coerceAtLeast(0)
-        return line to col
+        val cell = floor(codeX / charAdvancePx + 0.35f).toInt()
+        return coreClient.textPositionAt(id, row, cell, frameWrapCols)
     }
 
     override fun isOverGutter(xPx: Float): Boolean = xPx < gutterWidthPx
@@ -360,17 +465,15 @@ class EditorSurfaceView(
     }
 
     override fun flingScroll(velocityX: Float, velocityY: Float) {
-        val maxY = max(0f, ((cachedFrame?.totalLines ?: 1) * lineHeightPx) - height * 0.5f).toInt()
-        val maxX = max(0f, ((cachedFrame?.maxLineCols ?: 80) * charAdvancePx) - (width - gutterWidthPx - minimapWidthPx) * 0.7f).toInt()
         scroller.fling(
             scrollXpx.toInt(),
             scrollYpx.toInt(),
             velocityX.toInt(),
             velocityY.toInt(),
             0,
-            maxX,
+            maxScrollX().toInt(),
             0,
-            maxY,
+            maxScrollY().toInt(),
         )
         postInvalidateOnAnimation()
     }
@@ -386,27 +489,36 @@ class EditorSurfaceView(
         imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
     }
 
-    override fun getSelectionEndpoints(): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
-        val sels = cachedFrame?.selections
-        if (sels.isNullOrEmpty()) return null
-        val first = sels.first()
-        val last = sels.last()
-        return (first.line to first.startColUtf16) to (last.line to last.endColUtf16)
-    }
+    override fun selectionEnds(): CoreSelectionEnds? = cachedFrame?.primarySelection
+
+    override fun rowCenterY(row: Int): Float = (row + 0.5f) * lineHeightPx - scrollYpx
 
     override fun hitTestSelectionHandle(xPx: Float, yPx: Float): Int {
         if (currentInputMode != InputMode.TOUCH) return 0
-        val endpoints = getSelectionEndpoints() ?: return 0
+        val ends = selectionEnds() ?: return 0
         val radius = 22f * density
-        val startCx = gutterWidthPx - scrollXpx + endpoints.first.second * charAdvancePx
-        val startCy = (endpoints.first.first + 1) * lineHeightPx - scrollYpx + 8f * density
-        if (hypot(xPx - startCx, yPx - startCy) <= radius) return 1
-
-        val endCx = gutterWidthPx - scrollXpx + endpoints.second.second * charAdvancePx
-        val endCy = (endpoints.second.first + 1) * lineHeightPx - scrollYpx + 8f * density
-        if (hypot(xPx - endCx, yPx - endCy) <= radius) return 2
-        return 0
+        val dropY = lineHeightPx * 0.5f + 8f * density
+        val startDistance = hypot(xPx - cellX(ends.start.cell), yPx - rowCenterY(ends.start.row) - dropY)
+        val endDistance = hypot(xPx - cellX(ends.end.cell), yPx - rowCenterY(ends.end.row) - dropY)
+        return when {
+            min(startDistance, endDistance) > radius -> 0
+            startDistance < endDistance -> 1
+            else -> 2
+        }
     }
+
+    private fun cellX(cell: Int): Float = gutterWidthPx - scrollXpx + cell * charAdvancePx
+
+    private fun rowTop(row: Int): Float = row * lineHeightPx - scrollYpx
+
+    private fun maxScrollX(): Float {
+        if (frameWrapCols > 0) return 0f
+        val codeWidth = width - gutterWidthPx - minimapWidthPx
+        return max(0f, (cachedFrame?.maxLineCols ?: 80) * charAdvancePx - codeWidth * 0.7f)
+    }
+
+    private fun maxScrollY(): Float =
+        max(0f, (cachedFrame?.totalRows ?: 1) * lineHeightPx - height * 0.5f)
 
     override fun computeScroll() {
         if (scroller.computeScrollOffset()) {
@@ -419,7 +531,8 @@ class EditorSurfaceView(
 
     override fun dispatchCoreAction(action: CoreEditorAction) {
         val id = docId ?: return
-        docVersion = coreClient.applyAction(id, action)
+        val sized = if (action is CoreEditorAction.MoveCursor) action.copy(wrapCols = frameWrapCols) else action
+        docVersion = coreClient.applyAction(id, sized)
         frameDirty = true
         ensureCursorVisibleAfterAction(id)
         resetCursorBlink()
@@ -435,10 +548,8 @@ class EditorSurfaceView(
     }
 
     override fun scrollByPixels(dx: Float, dy: Float) {
-        val maxY = max(0f, ((cachedFrame?.totalLines ?: 1) * lineHeightPx) - height * 0.5f)
-        val maxX = max(0f, ((cachedFrame?.maxLineCols ?: 80) * charAdvancePx) - (width - gutterWidthPx - minimapWidthPx) * 0.7f)
-        val nextX = (scrollXpx + dx).coerceIn(0f, maxX)
-        val nextY = (scrollYpx + dy).coerceIn(0f, maxY)
+        val nextX = (scrollXpx + dx).coerceIn(0f, maxScrollX())
+        val nextY = (scrollYpx + dy).coerceIn(0f, maxScrollY())
         if (nextX != scrollXpx || nextY != scrollYpx) {
             scrollXpx = nextX
             scrollYpx = nextY
@@ -461,44 +572,109 @@ class EditorSurfaceView(
         }
     }
 
-    private fun ensureCursorVisibleAfterAction(id: Long) {
-        val firstLine = max(0, floor((scrollYpx / lineHeightPx).toDouble()).toInt())
-        val visLines = visibleLineCount() + 2
-        val firstVisCol = max(0, floor((scrollXpx / charAdvancePx).toDouble()).toInt())
-        val maxVisCols = max(40, ceil(((width - gutterWidthPx - minimapWidthPx) / charAdvancePx).toDouble()).toInt() + 8)
+    private fun wrapColsForWidth(): Int {
+        if (!wordWrap) return 0
+        val room = width - gutterWidthPx - minimapWidthPx - cursorWidthPx
+        return max(1, floor(room / charAdvancePx).toInt())
+    }
+
+    private fun gutterWidthFor(totalLines: Int): Float {
+        val digits = when {
+            totalLines >= 100_000 -> 6
+            totalLines >= 10_000 -> 5
+            totalLines >= 1_000 -> 4
+            else -> 3
+        }
+        return max(48f * density, (digits + 2.6f) * charAdvancePx)
+    }
+
+    /**
+     * Pide al núcleo lo que se ve ahora. Una sola llamada por cuadro (R-02): solo repite si la
+     * respuesta cambia las medidas (el margen al abrir otro archivo, o un salto más allá del final).
+     */
+    private fun refreshFrame(id: Long): CoreViewportFrame {
+        val wrapCols = wrapColsForWidth()
+        val top = cachedFrame?.lines?.firstOrNull()
+        val saved = if (cachedFrame == null) scrollMemory.find(paneId, id) else null
+        if (pendingRevealLine >= 0) {
+            val row = coreClient.rowOfPosition(id, pendingRevealLine, 0, wrapCols)
+            scrollYpx = max(0f, row * lineHeightPx - height * 0.3f)
+            pendingRevealLine = -1
+        } else if (saved != null) {
+            val row = coreClient.rowOfPosition(id, saved.line, saved.colUtf16, wrapCols)
+            scrollYpx = max(0f, (row + saved.rowsBelow) * lineHeightPx)
+            scrollXpx = saved.scrollXpx
+        } else if (wrapCols != frameWrapCols && top != null) {
+            // Cambió el reparto en filas: lo que estaba arriba sigue arriba.
+            cancelFling()
+            val below = scrollYpx / lineHeightPx - top.row
+            val row = coreClient.rowOfPosition(id, top.lineNumber, top.startColUtf16, wrapCols)
+            scrollYpx = max(0f, (row + below) * lineHeightPx)
+        }
+        if (wrapCols > 0) scrollXpx = 0f
+        frameWrapCols = wrapCols
+
+        val codeWidth = max(80f, width - gutterWidthPx - minimapWidthPx)
         val frame = coreClient.getViewportFrame(
             CoreViewportQuery(
                 docId = id,
-                firstLine = firstLine,
-                visibleLines = visLines,
-                firstVisualCol = firstVisCol,
-                maxVisualCols = maxVisCols,
-                includeMinimap = minimapEnabled,
+                firstRow = floor(scrollYpx / lineHeightPx).toInt(),
+                visibleRows = visibleLineCount() + 2,
+                firstVisualCol = floor(scrollXpx / charAdvancePx).toInt(),
+                maxVisualCols = max(40, ceil(codeWidth / charAdvancePx).toInt() + 12),
+                includeMinimap = minimapWidthPx > 0f,
+                wrapCols = wrapCols,
+                find = findQuery,
             ),
         )
         cachedFrame = frame
         frameDirty = false
 
+        val gutterWidth = gutterWidthFor(frame.totalLines)
+        val gutterChanged = gutterWidth != gutterWidthPx
+        gutterWidthPx = gutterWidth
+        // Al dividir, el panel nuevo lee aquí por dónde iba este.
+        saveScrollPosition()
+        val pastEnd = scrollYpx > maxScrollY()
+        if (pastEnd) scrollYpx = maxScrollY()
+        return if (pastEnd || (gutterChanged && wordWrap)) refreshFrame(id) else frame
+    }
+
+    private fun ensureCursorVisibleAfterAction(id: Long, centered: Boolean = false) {
+        val frame = refreshFrame(id)
+
+        val oldScrollX = scrollXpx
         val oldScrollY = scrollYpx
         val stickyClearance = if (stickyScrollEnabled && scrollYpx > 0f) {
             frame.stickyLines.size * lineHeightPx
         } else {
             0f
         }
-        val cursorY = frame.primaryLine * lineHeightPx
-        if (cursorY < scrollYpx + stickyClearance) {
-            scrollYpx = max(0f, cursorY - stickyClearance)
-        } else if (cursorY + lineHeightPx > scrollYpx + height) {
+        val clearance = if (centered && scrollYpx > 0f) {
+            max(stickyClearance, min(FIND_WIDGET_CLEARANCE_DP * density, height * 0.3f))
+        } else {
+            stickyClearance
+        }
+        val cursorY = frame.primaryRow * lineHeightPx
+        val isAbove = cursorY < scrollYpx + clearance
+        val isBelow = cursorY + lineHeightPx > scrollYpx + height
+        if (centered && (isAbove || isBelow)) {
+            scrollYpx = (cursorY - max(clearance, height * 0.3f)).coerceIn(0f, maxScrollY())
+        } else if (isAbove) {
+            scrollYpx = max(0f, cursorY - clearance)
+        } else if (isBelow) {
             scrollYpx = max(0f, cursorY + lineHeightPx - height)
         }
-        val viewCodeWidth = max(120f, width - gutterWidthPx - minimapWidthPx)
-        val cursorX = frame.primaryVisualCol * charAdvancePx
-        if (cursorX < scrollXpx) {
-            scrollXpx = max(0f, cursorX - charAdvancePx * 4f)
-        } else if (cursorX + charAdvancePx * 2f > scrollXpx + viewCodeWidth) {
-            scrollXpx = max(0f, cursorX + charAdvancePx * 6f - viewCodeWidth)
+        if (frameWrapCols == 0) {
+            val viewCodeWidth = max(120f, width - gutterWidthPx - minimapWidthPx)
+            val cursorX = frame.primaryCell * charAdvancePx
+            if (cursorX < scrollXpx) {
+                scrollXpx = max(0f, cursorX - charAdvancePx * 4f)
+            } else if (cursorX + charAdvancePx * 2f > scrollXpx + viewCodeWidth) {
+                scrollXpx = max(0f, cursorX + charAdvancePx * 6f - viewCodeWidth)
+            }
         }
-        if (scrollYpx != oldScrollY) {
+        if (scrollYpx != oldScrollY || scrollXpx != oldScrollX) {
             frameDirty = true
         }
         reportStateIfNeeded(id, frame)
@@ -507,8 +683,10 @@ class EditorSurfaceView(
     private fun reportStateIfNeeded(id: Long, frame: CoreViewportFrame) {
         if (frame.docVersion != lastReportedVersion ||
             frame.primaryLine != lastReportedLine ||
-            frame.primaryVisualCol != lastReportedCol
+            frame.primaryVisualCol != lastReportedCol ||
+            frame.findStatus != lastReportedFind
         ) {
+            lastReportedFind = frame.findStatus
             lastReportedVersion = frame.docVersion
             lastReportedLine = frame.primaryLine
             lastReportedCol = frame.primaryVisualCol
@@ -518,6 +696,7 @@ class EditorSurfaceView(
                 frame.primaryLine + 1,
                 frame.primaryVisualCol + 1,
                 frame.breadcrumbSymbol,
+                frame.findStatus,
             )
         }
     }
@@ -535,40 +714,16 @@ class EditorSurfaceView(
             return
         }
 
-        val firstLine = max(0, floor((scrollYpx / lineHeightPx).toDouble()).toInt())
-        val visLines = visibleLineCount() + 2
-        val firstVisCol = max(0, floor((scrollXpx / charAdvancePx).toDouble()).toInt())
+        if (pendingRevealCursor) {
+            pendingRevealCursor = false
+            val shownVersion = cachedFrame?.docVersion
+            if (!revealOnlyIfChanged || (shownVersion != null && refreshFrame(id).docVersion != shownVersion)) {
+                ensureCursorVisibleAfterAction(id, revealCentered)
+            }
+        }
+        val fresh = cachedFrame.takeUnless { frameDirty }
+        val frame = fresh ?: refreshFrame(id).also { reportStateIfNeeded(id, it) }
         val mmWidth = minimapWidthPx
-        val codeAreaWidth = max(80f, width - gutterWidthPx - mmWidth)
-        val maxVisCols = max(40, ceil((codeAreaWidth / charAdvancePx).toDouble()).toInt() + 12)
-
-        val frame = if (!frameDirty && cachedFrame != null) {
-            cachedFrame!!
-        } else {
-            val fresh = coreClient.getViewportFrame(
-                CoreViewportQuery(
-                    docId = id,
-                    firstLine = firstLine,
-                    visibleLines = visLines,
-                    firstVisualCol = firstVisCol,
-                    maxVisualCols = maxVisCols,
-                    includeMinimap = mmWidth > 0f,
-                ),
-            )
-            cachedFrame = fresh
-            frameDirty = false
-            reportStateIfNeeded(id, fresh)
-            fresh
-        }
-
-        // Size gutter dynamically to fit total line digits (no allocations)
-        val digits = when {
-            frame.totalLines >= 100_000 -> 6
-            frame.totalLines >= 10_000 -> 5
-            frame.totalLines >= 1_000 -> 4
-            else -> 3
-        }
-        gutterWidthPx = max(48f * density, (digits + 2.6f) * charAdvancePx)
         val codeLeft = gutterWidthPx
         val codeRight = width - mmWidth
 
@@ -576,44 +731,36 @@ class EditorSurfaceView(
         canvas.clipRect(codeLeft, 0f, codeRight, height.toFloat())
 
         // Layer 1b: Active line highlight(s) & active DAP paused line
-        frame.debugActiveLine?.let { dbgLine ->
-            val top = dbgLine * lineHeightPx - scrollYpx
-            if (top + lineHeightPx >= 0f && top <= height) {
-                fillPaint.color = theme.warningFg.toArgb()
-                fillPaint.alpha = 52
+        val debugLine = frame.debugActiveLine ?: -1
+        if (debugLine >= 0) {
+            fillPaint.color = theme.warningFg.toArgb()
+            fillPaint.alpha = 52
+            for (i in frame.lines.indices) {
+                val rl = frame.lines[i]
+                if (rl.lineNumber != debugLine) continue
+                val top = rowTop(rl.row)
                 canvas.drawRect(codeLeft, top, codeRight, top + lineHeightPx, fillPaint)
-                fillPaint.alpha = 255
             }
+            fillPaint.alpha = 255
         }
         fillPaint.color = theme.editorLineHighlightBg.toArgb()
         for (i in frame.cursors.indices) {
-            val cur = frame.cursors[i]
-            val top = cur.line * lineHeightPx - scrollYpx
-            if (top + lineHeightPx >= 0f && top <= height) {
-                canvas.drawRect(codeLeft, top, codeRight, top + lineHeightPx, fillPaint)
-            }
+            val top = rowTop(frame.cursors[i].row)
+            canvas.drawRect(codeLeft, top, codeRight, top + lineHeightPx, fillPaint)
         }
 
         // Layer 2a: Find matches
         fillPaint.color = theme.focusBorder.toArgb()
         fillPaint.alpha = 72
         for (i in frame.findMatches.indices) {
-            val m = frame.findMatches[i]
-            val top = m.line * lineHeightPx - scrollYpx
-            val left = codeLeft - scrollXpx + m.startColUtf16 * charAdvancePx
-            val right = codeLeft - scrollXpx + m.endColUtf16 * charAdvancePx
-            canvas.drawRect(left, top, right, top + lineHeightPx, fillPaint)
+            drawCells(canvas, frame.findMatches[i])
         }
         fillPaint.alpha = 255
 
         // Layer 2b: Selections
         fillPaint.color = theme.editorSelectionBg.toArgb()
         for (i in frame.selections.indices) {
-            val s = frame.selections[i]
-            val top = s.line * lineHeightPx - scrollYpx
-            val left = codeLeft - scrollXpx + s.startColUtf16 * charAdvancePx
-            val right = codeLeft - scrollXpx + s.endColUtf16 * charAdvancePx
-            canvas.drawRect(left, top, right, top + lineHeightPx, fillPaint)
+            drawCells(canvas, frame.selections[i])
         }
 
         // Layer 3: Indent guides
@@ -621,11 +768,11 @@ class EditorSurfaceView(
         linePaint.alpha = 55
         for (i in frame.lines.indices) {
             val rl = frame.lines[i]
-            val top = rl.lineNumber * lineHeightPx - scrollYpx
+            val top = rowTop(rl.row)
             val bottom = top + lineHeightPx
             for (j in rl.indentGuidesCols.indices) {
                 val col = rl.indentGuidesCols[j]
-                val x = codeLeft - scrollXpx + col * charAdvancePx
+                val x = cellX(col)
                 if (x >= codeLeft && x <= codeRight) {
                     canvas.drawLine(x, top, x, bottom, linePaint)
                 }
@@ -637,20 +784,25 @@ class EditorSurfaceView(
         val defaultFg = theme.editorFg.toArgb()
         for (i in frame.lines.indices) {
             val rl = frame.lines[i]
-            val top = rl.lineNumber * lineHeightPx - scrollYpx
+            val top = rowTop(rl.row)
             if (top + lineHeightPx < 0f || top > height) continue
             val baseline = top + baselineOffsetPx
-            drawRenderedLine(canvas, rl, codeLeft - scrollXpx, baseline, defaultFg)
+            drawRenderedLine(canvas, rl, baseline, defaultFg)
         }
 
         // Layer 5a: Matching Bracket Highlight
-        frame.matchingBracket?.let { mb ->
+        if (frame.matchingBrackets.isNotEmpty()) {
             fillPaint.color = theme.focusBorder.toArgb()
             fillPaint.alpha = 46
             bracketStrokePaint.color = theme.focusBorder.toArgb()
             bracketStrokePaint.alpha = 190
-            drawBracketCell(canvas, mb.openLine, mb.openColUtf16, codeLeft, codeRight)
-            drawBracketCell(canvas, mb.closeLine, mb.closeColUtf16, codeLeft, codeRight)
+            for (i in frame.matchingBrackets.indices) {
+                val cells = frame.matchingBrackets[i]
+                val top = rowTop(cells.row)
+                tmpRect.set(cellX(cells.startCell), top + 1f, cellX(cells.endCell), top + lineHeightPx - 1f)
+                canvas.drawRect(tmpRect, fillPaint)
+                canvas.drawRect(tmpRect, bracketStrokePaint)
+            }
             fillPaint.alpha = 255
         }
 
@@ -658,7 +810,7 @@ class EditorSurfaceView(
         diagPaint.strokeWidth = max(1.3f, 1.5f * density)
         for (i in frame.diagnostics.indices) {
             val d = frame.diagnostics[i]
-            val top = d.line * lineHeightPx - scrollYpx
+            val top = rowTop(d.rect.row)
             if (top + lineHeightPx < 0f || top > height) continue
             diagPaint.color = when (d.severity) {
                 1 -> theme.errorFg.toArgb()
@@ -666,8 +818,8 @@ class EditorSurfaceView(
                 else -> theme.focusBorder.toArgb()
             }
             val yBase = top + baselineOffsetPx + 2.5f * density
-            val xStart = max(codeLeft, codeLeft - scrollXpx + d.startColUtf16 * charAdvancePx)
-            val xEnd = min(codeRight, max(xStart + charAdvancePx, codeLeft - scrollXpx + d.endColUtf16 * charAdvancePx))
+            val xStart = max(codeLeft, cellX(d.rect.startCell))
+            val xEnd = min(codeRight, cellX(d.rect.endCell))
             if (xEnd > xStart) {
                 val amp = 1.4f * density
                 val step = 3.2f * density
@@ -689,13 +841,12 @@ class EditorSurfaceView(
         // Layer 6: Cursors
         if (cursorVisible) {
             fillPaint.color = theme.editorCursorFg.toArgb()
-            val cursorWidth = max(2f, 2f * density)
             for (i in frame.cursors.indices) {
                 val cur = frame.cursors[i]
-                val top = cur.line * lineHeightPx - scrollYpx
-                val x = codeLeft - scrollXpx + cur.visualCol * charAdvancePx
-                if (x >= codeLeft - cursorWidth && x <= codeRight) {
-                    canvas.drawRect(x, top + 2f, x + cursorWidth, top + lineHeightPx - 2f, fillPaint)
+                val top = rowTop(cur.row)
+                val x = cellX(cur.cell)
+                if (x >= codeLeft - cursorWidthPx && x <= codeRight) {
+                    canvas.drawRect(x, top + 2f, x + cursorWidthPx, top + lineHeightPx - 2f, fillPaint)
                 }
             }
         }
@@ -703,27 +854,12 @@ class EditorSurfaceView(
         canvas.restore()
 
         // Layer 7b: Touch teardrop selection handles (ONLY in InputMode.TOUCH with active selection)
-        if (currentInputMode == InputMode.TOUCH && frame.selections.isNotEmpty()) {
-            val firstSel = frame.selections.first()
-            val lastSel = frame.selections.last()
-            val handleRadius = 7.5f * density
-            val stemOffset = 8f * density
+        val selection = frame.primarySelection
+        if (currentInputMode == InputMode.TOUCH && selection != null) {
             fillPaint.color = theme.focusBorder.toArgb()
             linePaint.color = theme.focusBorder.toArgb()
-
-            val sx = codeLeft - scrollXpx + firstSel.startColUtf16 * charAdvancePx
-            val sBottomY = (firstSel.line + 1) * lineHeightPx - scrollYpx
-            if (sx in codeLeft..codeRight && sBottomY in 0f..(height + handleRadius * 2f)) {
-                canvas.drawLine(sx, sBottomY, sx, sBottomY + stemOffset, linePaint)
-                canvas.drawCircle(sx, sBottomY + stemOffset, handleRadius, fillPaint)
-            }
-
-            val ex = codeLeft - scrollXpx + lastSel.endColUtf16 * charAdvancePx
-            val eBottomY = (lastSel.line + 1) * lineHeightPx - scrollYpx
-            if (ex in codeLeft..codeRight && eBottomY in 0f..(height + handleRadius * 2f)) {
-                canvas.drawLine(ex, eBottomY, ex, eBottomY + stemOffset, linePaint)
-                canvas.drawCircle(ex, eBottomY + stemOffset, handleRadius, fillPaint)
-            }
+            drawSelectionHandle(canvas, selection.start, codeLeft, codeRight)
+            drawSelectionHandle(canvas, selection.end, codeLeft, codeRight)
         }
 
         // Layer 8: Fixed Left Gutter (Line numbers + breakpoints + active debug marker + fold chevrons)
@@ -737,18 +873,20 @@ class EditorSurfaceView(
         val foldReserve = 14f * density
         for (i in frame.lines.indices) {
             val rl = frame.lines[i]
-            val top = rl.lineNumber * lineHeightPx - scrollYpx
+            val top = rowTop(rl.row)
             if (top + lineHeightPx < 0f || top > height) continue
             val baseline = top + baselineOffsetPx
             val isActiveLine = rl.lineNumber == frame.primaryLine
-            gutterPaint.color = if (isActiveLine) activeGutterFg else inactiveGutterFg
-            drawLineNumberNoAlloc(canvas, rl.lineNumber + 1, codeLeft - foldReserve, baseline)
+            if (!rl.isContinuation) {
+                gutterPaint.color = if (isActiveLine) activeGutterFg else inactiveGutterFg
+                drawLineNumberNoAlloc(canvas, rl.lineNumber + 1, codeLeft - foldReserve, baseline)
+            }
 
             if (rl.hasBreakpoint) {
                 fillPaint.color = 0xFFE51400.toInt()
                 canvas.drawCircle(8f * density, top + lineHeightPx * 0.5f, 4f * density, fillPaint)
             }
-            if (frame.debugActiveLine == rl.lineNumber) {
+            if (rl.lineNumber == debugLine && !rl.isContinuation) {
                 fillPaint.color = theme.warningFg.toArgb()
                 canvas.drawCircle(8f * density, top + lineHeightPx * 0.5f, 2.5f * density, fillPaint)
             }
@@ -864,35 +1002,29 @@ class EditorSurfaceView(
         }
     }
 
-    private fun drawBracketCell(
-        canvas: Canvas,
-        line: Int,
-        colUtf16: Int,
-        codeLeft: Float,
-        codeRight: Float,
-    ) {
-        val top = line * lineHeightPx - scrollYpx
-        if (top + lineHeightPx < 0f || top > height) return
-        val left = codeLeft - scrollXpx + colUtf16 * charAdvancePx
-        val right = left + charAdvancePx
-        if (right < codeLeft || left > codeRight) return
-        tmpRect.set(left, top + 1f, right, top + lineHeightPx - 1f)
-        canvas.drawRect(tmpRect, fillPaint)
-        canvas.drawRect(tmpRect, bracketStrokePaint)
+    private fun drawCells(canvas: Canvas, cells: CoreCellRect) {
+        val top = rowTop(cells.row)
+        canvas.drawRect(cellX(cells.startCell), top, cellX(cells.endCell), top + lineHeightPx, fillPaint)
     }
 
-    private fun drawRenderedLine(
-        canvas: Canvas,
-        line: CoreRenderedLine,
-        lineStartX: Float,
-        baselineY: Float,
-        defaultFg: Int,
-    ) {
+    private fun drawSelectionHandle(canvas: Canvas, end: CoreSelectionEnd, codeLeft: Float, codeRight: Float) {
+        val radius = 7.5f * density
+        val stem = 8f * density
+        val x = cellX(end.cell)
+        val bottom = rowTop(end.row) + lineHeightPx
+        if (x in codeLeft..codeRight && bottom in 0f..(height + radius * 2f)) {
+            canvas.drawLine(x, bottom, x, bottom + stem, linePaint)
+            canvas.drawCircle(x, bottom + stem, radius, fillPaint)
+        }
+    }
+
+    private fun drawRenderedLine(canvas: Canvas, line: CoreRenderedLine, baselineY: Float, defaultFg: Int) {
         val text = line.text
         val len = text.length
         if (len == 0) return
 
-        var x = lineStartX + line.horizontalOffsetUtf16 * charAdvancePx
+        val lineStartX = cellX(line.originCell)
+        var x = cellX(line.textCell)
         var pos = 0
 
         for (i in line.spans.indices) {
@@ -952,7 +1084,7 @@ class EditorSurfaceView(
                 curX += paint.measureText(text, pos, tabIdx)
             }
             val relPx = (curX - lineOriginX).coerceAtLeast(0f)
-            val stopIndex = floor((relPx / tabWidthPx).toDouble()).toInt() + 1
+            val stopIndex = floor(relPx / tabWidthPx + 0.01f).toInt() + 1
             curX = lineOriginX + stopIndex * tabWidthPx
             pos = tabIdx + 1
         }

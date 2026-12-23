@@ -1,24 +1,24 @@
 //! Servidor loopback TCP multiplexado de `valcode-agent`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use core_protocol::{
     decode_msgpack, encode_msgpack, read_frame, server_handshake, write_frame, DirEntryMeta,
     FileChunk, FileStatInfo, Frame, FrameType, GrepFileMatch, GrepLineMatch, GrepSearchReq,
-    OneshotOutput, ProcessSpawnResult, PtySpawnResult, PtySpawnSpec, RpcEvent, RpcMethod,
+    OneshotOutput, ProcessSpawnResult, PtyInfo, PtySpawnResult, PtySpawnSpec, RpcEvent, RpcMethod,
     RpcOutcome, RpcRequest, RpcResponse, RpcResult, SysEnvInfo,
 };
 use ignore::WalkBuilder;
 use tokio::fs::{self, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::{ChildStdin, Command};
-use tokio::sync::{mpsc, watch, Mutex};
+use tokio::process::Command;
+use tokio::sync::{mpsc, watch, Mutex, Notify};
 use tokio::time::{sleep, timeout};
 
 use crate::pty::{
@@ -30,17 +30,92 @@ const MAX_AUTH_BACKOFF_FAILURES: u32 = 16;
 const MAX_READ_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ONESHOT_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const TMP_COUNTER_INIT: u64 = 1;
+/// Salida reciente que cada PTY conserva para reenviarla tras una reconexión (estilo tmux).
+pub const PTY_RING_CAPACITY: usize = 512 * 1024;
+const PTY_PUMP_MAX_FRAME: usize = 64 * 1024;
+/// Tiempo de gracia entre SIGHUP y SIGKILL al cerrar una pestaña de terminal.
+const PTY_KILL_GRACE: Duration = Duration::from_secs(3);
+/// Por defecto, un PTY huérfano (sin cliente) sigue vivo 30 min: deja correr `npm run dev`
+/// o una compilación larga mientras ValCode está en segundo plano o HyperOS lo reinicia.
+pub const DEFAULT_ORPHAN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(TMP_COUNTER_INIT);
 
+/// Búfer circular con numeración absoluta: `start_seq` es la posición del primer byte retenido.
+#[derive(Default)]
+struct PtyOutputRing {
+    data: VecDeque<u8>,
+    start_seq: u64,
+    exit_code: Option<i32>,
+}
+
+impl PtyOutputRing {
+    fn end_seq(&self) -> u64 {
+        self.start_seq + self.data.len() as u64
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        self.data.extend(bytes);
+        let excess = self.data.len().saturating_sub(PTY_RING_CAPACITY);
+        if excess > 0 {
+            self.data.drain(..excess);
+            self.start_seq += excess as u64;
+        }
+    }
+
+    fn read_from(&self, seq: u64, max: usize) -> Vec<u8> {
+        let offset = seq.saturating_sub(self.start_seq) as usize;
+        if offset >= self.data.len() {
+            return Vec::new();
+        }
+        let end = (offset + max).min(self.data.len());
+        self.data.range(offset..end).copied().collect()
+    }
+}
+
 struct ActivePty {
     pid: u32,
+    /// Se marca en cuanto `waitpid` recoge la shell (antes de vaciar la salida restante).
+    reaped: std::sync::atomic::AtomicBool,
     master: Arc<tokio::io::unix::AsyncFd<PtyMasterFd>>,
-    wait_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Entrada del usuario: una tarea dedicada la escribe para no bloquear el multiplexor.
+    input_tx: mpsc::UnboundedSender<Vec<u8>>,
+    output: StdMutex<PtyOutputRing>,
+    output_notify: Notify,
+    /// Conexión que recibe la salida ahora mismo y su tarea de bombeo.
+    pump: StdMutex<Option<(u64, tokio::task::JoinHandle<()>)>>,
+}
+
+impl ActivePty {
+    fn is_running(&self) -> bool {
+        self.output
+            .lock()
+            .map(|ring| ring.exit_code.is_none())
+            .unwrap_or(false)
+    }
+
+    fn detach_if_owned_by(&self, conn_id: u64) {
+        if let Ok(mut slot) = self.pump.lock() {
+            if matches!(slot.as_ref(), Some((owner, _)) if *owner == conn_id) {
+                if let Some((_, handle)) = slot.take() {
+                    handle.abort();
+                }
+            }
+        }
+    }
+
+    fn detach(&self) {
+        if let Ok(mut slot) = self.pump.lock() {
+            if let Some((_, handle)) = slot.take() {
+                handle.abort();
+            }
+        }
+    }
 }
 
 struct ActiveLsp {
-    stdin: Mutex<Option<ChildStdin>>,
+    owner_conn: u64,
+    input_tx: mpsc::UnboundedSender<Vec<u8>>,
     kill_tx: watch::Sender<bool>,
 }
 
@@ -48,13 +123,14 @@ struct AgentServerState {
     session_key: Vec<u8>,
     next_channel_id: AtomicU32,
     next_watch_id: AtomicU64,
+    next_conn_id: AtomicU64,
     active_clients: AtomicU32,
     active_auth_failures: AtomicU32,
     last_activity_ms: AtomicU64,
     shutdown_tx: watch::Sender<bool>,
     ptys: Mutex<HashMap<u32, Arc<ActivePty>>>,
     lsps: Mutex<HashMap<u32, Arc<ActiveLsp>>>,
-    watchers: Mutex<HashMap<u64, watch::Sender<bool>>>,
+    watchers: Mutex<HashMap<u64, (u64, watch::Sender<bool>)>>,
 }
 
 impl AgentServerState {
@@ -63,14 +139,58 @@ impl AgentServerState {
             .store(now_unix_ms(), Ordering::Release);
     }
 
-    async fn has_live_work(&self) -> bool {
-        if self.active_clients.load(Ordering::Acquire) > 0 {
-            return true;
-        }
-        let pty_alive = !self.ptys.lock().await.is_empty();
-        let lsp_alive = !self.lsps.lock().await.is_empty();
-        pty_alive || lsp_alive
+    fn has_connected_client(&self) -> bool {
+        self.active_clients.load(Ordering::Acquire) > 0
     }
+
+    async fn has_running_pty(&self) -> bool {
+        self.ptys.lock().await.values().any(|p| p.is_running())
+    }
+
+    /// Libera lo que pertenecía a una conexión que se cerró: los PTYs quedan vivos y
+    /// desenganchados (su salida sigue acumulándose en el búfer circular); los LSP y
+    /// watchers, que dependen del estado del cliente, se cierran.
+    async fn release_connection(&self, conn_id: u64) {
+        for pty in self.ptys.lock().await.values() {
+            pty.detach_if_owned_by(conn_id);
+        }
+        let owned_lsps: Vec<Arc<ActiveLsp>> = {
+            let mut lsps = self.lsps.lock().await;
+            let ids: Vec<u32> = lsps
+                .iter()
+                .filter(|(_, l)| l.owner_conn == conn_id)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter().filter_map(|id| lsps.remove(&id)).collect()
+        };
+        for lsp in owned_lsps {
+            let _ = lsp.kill_tx.send(true);
+        }
+        let owned_watchers: Vec<watch::Sender<bool>> = {
+            let mut watchers = self.watchers.lock().await;
+            let ids: Vec<u64> = watchers
+                .iter()
+                .filter(|(_, (owner, _))| *owner == conn_id)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| watchers.remove(&id).map(|(_, tx)| tx))
+                .collect()
+        };
+        for tx in owned_watchers {
+            let _ = tx.send(true);
+        }
+    }
+}
+
+/// Base aleatoria para los `channel_id`: si Termux se reinicia y ValCode lanza otro agente,
+/// sus canales no coinciden con los de pestañas antiguas que la app aún muestra.
+fn random_channel_base() -> u32 {
+    let mut bytes = [0u8; 4];
+    if core_protocol::auth::fill_random_bytes(&mut bytes).is_err() {
+        return 1;
+    }
+    (u32::from_le_bytes(bytes) & 0x3FFF_FFFF).max(1)
 }
 
 pub fn now_unix_ms() -> u64 {
@@ -92,11 +212,34 @@ pub async fn serve_listener(
     idle_timeout: Option<Duration>,
     external_shutdown: Option<watch::Receiver<bool>>,
 ) -> std::io::Result<()> {
+    serve_listener_with_orphan_timeout(
+        listener,
+        session_key,
+        idle_timeout,
+        DEFAULT_ORPHAN_TIMEOUT,
+        external_shutdown,
+    )
+    .await
+}
+
+/// Igual que [`serve_listener`], con un plazo distinto para PTYs vivos sin cliente.
+///
+/// Sin clientes conectados, el agente se apaga tras `idle_timeout` sin actividad; si aún
+/// quedan PTYs en ejecución espera hasta `orphan_timeout` (la salida de los PTYs cuenta
+/// como actividad), y al salir cierra procesos huérfanos.
+pub async fn serve_listener_with_orphan_timeout(
+    listener: TcpListener,
+    session_key: Vec<u8>,
+    idle_timeout: Option<Duration>,
+    orphan_timeout: Duration,
+    external_shutdown: Option<watch::Receiver<bool>>,
+) -> std::io::Result<()> {
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let state = Arc::new(AgentServerState {
         session_key,
-        next_channel_id: AtomicU32::new(1),
+        next_channel_id: AtomicU32::new(random_channel_base()),
         next_watch_id: AtomicU64::new(1),
+        next_conn_id: AtomicU64::new(1),
         active_clients: AtomicU32::new(0),
         active_auth_failures: AtomicU32::new(0),
         last_activity_ms: AtomicU64::new(now_unix_ms()),
@@ -127,15 +270,20 @@ pub async fn serve_listener(
                 if *idle_state.shutdown_tx.borrow() {
                     break;
                 }
-                if !idle_state.has_live_work().await {
-                    let last_ms = idle_state.last_activity_ms.load(Ordering::Acquire);
-                    let elapsed_ms = now_unix_ms().saturating_sub(last_ms);
-                    if elapsed_ms >= max_idle.as_millis() as u64 {
-                        let _ = idle_state.shutdown_tx.send(true);
-                        break;
-                    }
-                } else {
+                if idle_state.has_connected_client() {
                     idle_state.touch_activity();
+                    continue;
+                }
+                let limit = if idle_state.has_running_pty().await {
+                    orphan_timeout.max(max_idle)
+                } else {
+                    max_idle
+                };
+                let last_ms = idle_state.last_activity_ms.load(Ordering::Acquire);
+                let elapsed_ms = now_unix_ms().saturating_sub(last_ms);
+                if elapsed_ms >= limit.as_millis() as u64 {
+                    let _ = idle_state.shutdown_tx.send(true);
+                    break;
                 }
             }
         });
@@ -169,10 +317,9 @@ pub async fn serve_listener(
 async fn cleanup_all_children(state: &AgentServerState) {
     let ptys: Vec<Arc<ActivePty>> = state.ptys.lock().await.drain().map(|(_, v)| v).collect();
     for pty in ptys {
-        let _ = signal_pty(pty.pid, libc::SIGTERM);
-        if let Some(handle) = pty.wait_task.lock().await.take() {
-            handle.abort();
-        }
+        pty.detach();
+        // Una bash interactiva ignora SIGTERM; SIGHUP es lo que envía una terminal al cerrarse.
+        let _ = signal_pty(pty.pid, libc::SIGHUP);
     }
     let lsps: Vec<Arc<ActiveLsp>> = state.lsps.lock().await.drain().map(|(_, v)| v).collect();
     for lsp in lsps {
@@ -183,7 +330,7 @@ async fn cleanup_all_children(state: &AgentServerState) {
         .lock()
         .await
         .drain()
-        .map(|(_, tx)| tx)
+        .map(|(_, (_, tx))| tx)
         .collect();
     for tx in watchers {
         let _ = tx.send(true);
@@ -221,12 +368,13 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AgentServerState>) 
     state.active_auth_failures.store(0, Ordering::Release);
     state.active_clients.fetch_add(1, Ordering::AcqRel);
     state.touch_activity();
+    let conn_id = state.next_conn_id.fetch_add(1, Ordering::Relaxed);
 
     let (mut reader, mut writer) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::channel::<Frame>(256);
 
     let mut conn_shutdown_rx = state.shutdown_tx.subscribe();
-    let writer_handle = tokio::spawn(async move {
+    let mut writer_handle = tokio::spawn(async move {
         loop {
             tokio::select! {
                 maybe_frame = out_rx.recv() => {
@@ -288,7 +436,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AgentServerState>) 
                 let task_out = out_tx.clone();
                 tokio::spawn(async move {
                     let req_id = req.req_id;
-                    let outcome = dispatch_rpc(&task_state, &task_out, req.method).await;
+                    let outcome = dispatch_rpc(&task_state, conn_id, &task_out, req.method).await;
                     let res = RpcResponse { req_id, outcome };
                     if let Ok(payload) = encode_msgpack(&res) {
                         let _ = task_out.send(Frame::rpc_res(payload)).await;
@@ -296,19 +444,15 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AgentServerState>) 
                 });
             }
             FrameType::StreamData => {
+                // Nunca se espera aquí a un proceso lento: cada canal tiene su tarea de escritura,
+                // así un programa que no lee stdin no congela las RPC ni las demás terminales.
                 let cid = frame.channel_id;
                 let data = frame.payload;
-                if let Some(pty) = state.ptys.lock().await.get(&cid).cloned() {
-                    let _ = write_pty_all(&pty.master, &data).await;
-                } else if let Some(lsp) = state.lsps.lock().await.get(&cid).cloned() {
-                    let mut stdin_guard = lsp.stdin.lock().await;
-                    if let Some(stdin) = stdin_guard.as_mut() {
-                        if stdin.write_all(&data).await.is_err() {
-                            *stdin_guard = None;
-                        } else {
-                            let _ = stdin.flush().await;
-                        }
-                    }
+                let pty_tx = state.ptys.lock().await.get(&cid).map(|p| p.input_tx.clone());
+                if let Some(tx) = pty_tx {
+                    let _ = tx.send(data);
+                } else if let Some(tx) = state.lsps.lock().await.get(&cid).map(|l| l.input_tx.clone()) {
+                    let _ = tx.send(data);
                 }
             }
             FrameType::StreamClose => {
@@ -318,19 +462,40 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AgentServerState>) 
         }
     }
 
+    // Los PTYs quedan desenganchados (no muertos) para poder reanudarlos al reconectar.
+    state.release_connection(conn_id).await;
     drop(out_tx);
-    let _ = writer_handle.await;
+    // Damos un margen para vaciar respuestas pendientes (p. ej. el Ack de sys.shutdown), pero sin
+    // esperar indefinidamente: si el socket quedó colgado o alguien aún retiene un emisor, el
+    // escritor no terminaría nunca y el cliente seguiría contándose como conectado.
+    if timeout(Duration::from_millis(500), &mut writer_handle).await.is_err() {
+        writer_handle.abort();
+    }
     state.active_clients.fetch_sub(1, Ordering::AcqRel);
     state.touch_activity();
 }
 
 async fn close_channel(state: &AgentServerState, channel_id: u32) {
     if let Some(pty) = state.ptys.lock().await.remove(&channel_id) {
-        let _ = signal_pty(pty.pid, libc::SIGTERM);
+        pty.detach();
+        terminate_pty_process(pty);
     }
     if let Some(lsp) = state.lsps.lock().await.remove(&channel_id) {
         let _ = lsp.kill_tx.send(true);
     }
+}
+
+/// Cierra la shell de un PTY como lo haría un emulador de terminal: SIGHUP al grupo y, si
+/// sigue viva tras un margen, SIGKILL. (SIGTERM no basta: bash interactiva lo ignora.)
+fn terminate_pty_process(pty: Arc<ActivePty>) {
+    let _ = signal_pty(pty.pid, libc::SIGHUP);
+    tokio::spawn(async move {
+        sleep(PTY_KILL_GRACE).await;
+        // Solo si aún no se recogió: tras `waitpid` el PID podría pertenecer a otro proceso.
+        if !pty.reaped.load(Ordering::Acquire) {
+            let _ = signal_pty(pty.pid, libc::SIGKILL);
+        }
+    });
 }
 
 async fn send_event(out_tx: &mpsc::Sender<Frame>, evt: &RpcEvent) {
@@ -341,6 +506,7 @@ async fn send_event(out_tx: &mpsc::Sender<Frame>, evt: &RpcEvent) {
 
 async fn dispatch_rpc(
     state: &Arc<AgentServerState>,
+    conn_id: u64,
     out_tx: &mpsc::Sender<Frame>,
     method: RpcMethod,
 ) -> RpcOutcome {
@@ -415,11 +581,11 @@ async fn dispatch_rpc(
             },
         },
         RpcMethod::FsWatchStart { root_path } => {
-            let watch_id = handle_watch_start(state, out_tx.clone(), root_path).await;
+            let watch_id = handle_watch_start(state, conn_id, out_tx.clone(), root_path).await;
             RpcOutcome::Ok(RpcResult::WatchStarted { watch_id })
         }
         RpcMethod::FsWatchStop { watch_id } => {
-            if let Some(tx) = state.watchers.lock().await.remove(&watch_id) {
+            if let Some((_, tx)) = state.watchers.lock().await.remove(&watch_id) {
                 let _ = tx.send(true);
             }
             RpcOutcome::Ok(RpcResult::Ack)
@@ -428,7 +594,13 @@ async fn dispatch_rpc(
             Ok(matches) => RpcOutcome::Ok(RpcResult::GrepMatches(matches)),
             Err((code, detail)) => RpcOutcome::Err { code, detail },
         },
-        RpcMethod::PtySpawn(spec) => match handle_pty_spawn(state, out_tx.clone(), spec).await {
+        RpcMethod::FsListFiles { root, max_files } => {
+            match tokio::task::spawn_blocking(move || list_files(&root, max_files as usize)).await {
+                Ok(files) => RpcOutcome::Ok(RpcResult::FileList(files)),
+                Err(e) => RpcOutcome::Err { code: 500, detail: format!("Error listando archivos: {e}") },
+            }
+        }
+        RpcMethod::PtySpawn(spec) => match handle_pty_spawn(state, conn_id, out_tx.clone(), spec).await {
             Ok(res) => RpcOutcome::Ok(RpcResult::PtySpawned(res)),
             Err((code, detail)) => RpcOutcome::Err { code, detail },
         },
@@ -468,7 +640,7 @@ async fn dispatch_rpc(
                 }
             }
         }
-        RpcMethod::LspSpawn(spec) => match handle_lsp_spawn(state, out_tx.clone(), spec).await {
+        RpcMethod::LspSpawn(spec) => match handle_lsp_spawn(state, conn_id, out_tx.clone(), spec).await {
             Ok(res) => RpcOutcome::Ok(RpcResult::LspSpawned(res)),
             Err((code, detail)) => RpcOutcome::Err { code, detail },
         },
@@ -485,6 +657,50 @@ async fn dispatch_rpc(
                 map.insert(bin, resolved);
             }
             RpcOutcome::Ok(RpcResult::WhichMap(map))
+        }
+        RpcMethod::PtyList => {
+            let mut list: Vec<PtyInfo> = state
+                .ptys
+                .lock()
+                .await
+                .iter()
+                .map(|(channel_id, pty)| {
+                    let (exit_code, end_seq) = pty
+                        .output
+                        .lock()
+                        .map(|ring| (ring.exit_code, ring.end_seq()))
+                        .unwrap_or((Some(-1), 0));
+                    PtyInfo {
+                        channel_id: *channel_id,
+                        pid: pty.pid,
+                        exit_code,
+                        end_seq,
+                    }
+                })
+                .collect();
+            list.sort_by_key(|p| p.channel_id);
+            RpcOutcome::Ok(RpcResult::PtyList(list))
+        }
+        RpcMethod::PtyAttach {
+            channel_id,
+            from_seq,
+        } => {
+            let pty = state.ptys.lock().await.get(&channel_id).cloned();
+            match pty {
+                Some(pty) => {
+                    let (resumed_from_seq, gap) =
+                        attach_pty_output(state, &pty, channel_id, conn_id, from_seq, out_tx.clone());
+                    RpcOutcome::Ok(RpcResult::PtyAttached {
+                        channel_id,
+                        resumed_from_seq,
+                        gap,
+                    })
+                }
+                None => RpcOutcome::Err {
+                    code: 404,
+                    detail: format!("PTY channel_id={channel_id} no encontrado"),
+                },
+            }
         }
     }
 }
@@ -722,16 +938,23 @@ async fn handle_delete(path: &str, recursive: bool) -> Result<(), (i32, String)>
 
 async fn handle_watch_start(
     state: &Arc<AgentServerState>,
+    conn_id: u64,
     out_tx: mpsc::Sender<Frame>,
     root_path: String,
 ) -> u64 {
     let watch_id = state.next_watch_id.fetch_add(1, Ordering::Relaxed);
     let (stop_tx, mut stop_rx) = watch::channel(false);
-    state.watchers.lock().await.insert(watch_id, stop_tx);
+    state.watchers.lock().await.insert(watch_id, (conn_id, stop_tx));
 
     let state_weak = Arc::downgrade(state);
     tokio::spawn(async move {
-        let mut known = snapshot_dir_mtimes(&root_path);
+        // El recorrido del árbol es E/S bloqueante: fuera de los 2 hilos async del agente.
+        let snapshot = |root: String| async move {
+            tokio::task::spawn_blocking(move || snapshot_dir_mtimes(&root))
+                .await
+                .unwrap_or_default()
+        };
+        let mut known = snapshot(root_path.clone()).await;
         loop {
             tokio::select! {
                 _ = sleep(Duration::from_millis(1500)) => {}
@@ -744,7 +967,7 @@ async fn handle_watch_start(
             if *stop_rx.borrow() {
                 break;
             }
-            let current = snapshot_dir_mtimes(&root_path);
+            let current = snapshot(root_path.clone()).await;
             for (path, mtime) in &current {
                 match known.get(path) {
                     None => {
@@ -813,6 +1036,18 @@ fn snapshot_dir_mtimes(root_path: &str) -> HashMap<String, u64> {
         }
     }
     map
+}
+
+fn list_files(root: &str, max_files: usize) -> Vec<String> {
+    WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(|e| e.file_name() != ".git")
+        .build()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter_map(|e| Some(e.path().strip_prefix(root).ok()?.to_string_lossy().into_owned()))
+        .take(max_files)
+        .collect()
 }
 
 async fn handle_search_grep(req: GrepSearchReq) -> Result<Vec<GrepFileMatch>, (i32, String)> {
@@ -884,6 +1119,7 @@ async fn handle_search_grep(req: GrepSearchReq) -> Result<Vec<GrepFileMatch>, (i
 
 async fn handle_pty_spawn(
     state: &Arc<AgentServerState>,
+    conn_id: u64,
     out_tx: mpsc::Sender<Frame>,
     spec: PtySpawnSpec,
 ) -> Result<PtySpawnResult, (i32, String)> {
@@ -899,60 +1135,154 @@ async fn handle_pty_spawn(
     .map_err(|e| (500, format!("Error iniciando PTY: {e}")))?;
 
     let pid = spawned.pid;
-    let master = spawned.master;
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let pty = Arc::new(ActivePty {
+        pid,
+        reaped: std::sync::atomic::AtomicBool::new(false),
+        master: spawned.master,
+        input_tx,
+        output: StdMutex::new(PtyOutputRing::default()),
+        output_notify: Notify::new(),
+        pump: StdMutex::new(None),
+    });
 
-    let reader_master = Arc::clone(&master);
-    let reader_out = out_tx.clone();
-    let reader_state = Arc::clone(state);
-    let reader_task = tokio::spawn(async move {
-        let mut buf = vec![0u8; 8192];
-        loop {
-            match read_pty_chunk(&reader_master, &mut buf).await {
-                Ok(0) => break,
-                Ok(n) => {
-                    reader_state.touch_activity();
-                    if reader_out
-                        .send(Frame::stream_data(channel_id, buf[..n].to_vec()))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                Err(_) => break,
+    // Escritura de la entrada del usuario (teclas, pegados grandes) en su propia tarea.
+    let writer_master = Arc::clone(&pty.master);
+    tokio::spawn(async move {
+        while let Some(chunk) = input_rx.recv().await {
+            if write_pty_all(&writer_master, &chunk).await.is_err() {
+                break;
             }
         }
     });
 
-    let wait_state = Arc::clone(state);
-    let wait_out = out_tx;
-    let wait_task = tokio::spawn(async move {
-        let exit_code = wait_pty_exit(pid).await;
-        let _ = reader_task.await;
-        wait_state.ptys.lock().await.remove(&channel_id);
-        send_event(
-            &wait_out,
-            &RpcEvent::PtyExited {
-                channel_id,
-                exit_code,
-            },
-        )
-        .await;
-        let _ = wait_out.send(Frame::stream_close(channel_id)).await;
+    // Lectura continua hacia el búfer circular. No depende de ningún cliente: aunque ValCode
+    // esté congelado o desconectado, el proceso nunca se bloquea por escribir en su terminal.
+    let reader_pty = Arc::clone(&pty);
+    let reader_state = Arc::clone(state);
+    let reader_task = tokio::spawn(async move {
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            match read_pty_chunk(&reader_pty.master, &mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    reader_state.touch_activity();
+                    if let Ok(mut ring) = reader_pty.output.lock() {
+                        ring.push(&buf[..n]);
+                    }
+                    reader_pty.output_notify.notify_one();
+                }
+            }
+        }
     });
 
-    let entry = Arc::new(ActivePty {
-        pid,
-        master,
-        wait_task: Mutex::new(Some(wait_task)),
+    let wait_pty = Arc::clone(&pty);
+    tokio::spawn(async move {
+        let exit_code = wait_pty_exit(pid).await;
+        wait_pty.reaped.store(true, Ordering::Release);
+        // Un proceso en segundo plano puede heredar el esclavo y no cerrar nunca el PTY:
+        // esperamos un poco a vaciar la salida pendiente, sin quedarnos colgados.
+        let _ = timeout(Duration::from_secs(2), reader_task).await;
+        if let Ok(mut ring) = wait_pty.output.lock() {
+            ring.exit_code = Some(exit_code);
+        }
+        wait_pty.output_notify.notify_one();
     });
-    state.ptys.lock().await.insert(channel_id, entry);
+
+    state.ptys.lock().await.insert(channel_id, Arc::clone(&pty));
+    attach_pty_output(state, &pty, channel_id, conn_id, 0, out_tx);
 
     Ok(PtySpawnResult { channel_id, pid })
 }
 
+/// Engancha la salida de un PTY a una conexión desde `from_seq`, reemplazando cualquier
+/// enganche previo. Devuelve la secuencia real de reanudación y si hubo pérdida.
+fn attach_pty_output(
+    state: &Arc<AgentServerState>,
+    pty: &Arc<ActivePty>,
+    channel_id: u32,
+    conn_id: u64,
+    from_seq: u64,
+    out_tx: mpsc::Sender<Frame>,
+) -> (u64, bool) {
+    let (resume_seq, gap) = match pty.output.lock() {
+        Ok(ring) => {
+            if from_seq < ring.start_seq {
+                (ring.start_seq, true)
+            } else {
+                (from_seq.min(ring.end_seq()), false)
+            }
+        }
+        Err(_) => (from_seq, false),
+    };
+    let handle = tokio::spawn(pump_pty_output(
+        Arc::clone(state),
+        Arc::clone(pty),
+        channel_id,
+        resume_seq,
+        out_tx,
+    ));
+    if let Ok(mut slot) = pty.pump.lock() {
+        if let Some((_, old)) = slot.replace((conn_id, handle)) {
+            old.abort();
+        }
+    }
+    (resume_seq, gap)
+}
+
+/// Copia la salida del búfer circular a la conexión enganchada. Si el cliente va lento
+/// (o está congelado por HyperOS) solo se frena esta tarea, nunca el lector del PTY.
+async fn pump_pty_output(
+    state: Arc<AgentServerState>,
+    pty: Arc<ActivePty>,
+    channel_id: u32,
+    mut next_seq: u64,
+    out_tx: mpsc::Sender<Frame>,
+) {
+    loop {
+        let (chunk, exit_code) = match pty.output.lock() {
+            Ok(ring) => {
+                if next_seq < ring.start_seq {
+                    next_seq = ring.start_seq;
+                }
+                (ring.read_from(next_seq, PTY_PUMP_MAX_FRAME), ring.exit_code)
+            }
+            Err(_) => return,
+        };
+        if !chunk.is_empty() {
+            next_seq += chunk.len() as u64;
+            if out_tx
+                .send(Frame::stream_data(channel_id, chunk))
+                .await
+                .is_err()
+            {
+                return;
+            }
+            continue;
+        }
+        if let Some(exit_code) = exit_code {
+            send_event(
+                &out_tx,
+                &RpcEvent::PtyExited {
+                    channel_id,
+                    exit_code,
+                },
+            )
+            .await;
+            let _ = out_tx.send(Frame::stream_close(channel_id)).await;
+            let mut ptys = state.ptys.lock().await;
+            if ptys.get(&channel_id).is_some_and(|p| Arc::ptr_eq(p, &pty)) {
+                ptys.remove(&channel_id);
+            }
+            return;
+        }
+        pty.output_notify.notified().await;
+    }
+}
+
 async fn handle_lsp_spawn(
     state: &Arc<AgentServerState>,
+    conn_id: u64,
     out_tx: mpsc::Sender<Frame>,
     spec: core_protocol::ProcessSpawnSpec,
 ) -> Result<ProcessSpawnResult, (i32, String)> {
@@ -969,15 +1299,25 @@ async fn handle_lsp_spawn(
         .spawn()
         .map_err(|e| (500, format!("Error lanzando LSP '{}': {e}", spec.cmd)))?;
     let pid = child.id().unwrap_or(0);
-    let stdin = child.stdin.take();
+    let mut stdin = child.stdin.take();
     let mut stdout = child
         .stdout
         .take()
         .ok_or_else(|| (500, "No se pudo capturar stdout del servidor LSP".into()))?;
 
     let (kill_tx, mut kill_rx) = watch::channel(false);
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        while let Some(chunk) = input_rx.recv().await {
+            let Some(pipe) = stdin.as_mut() else { break };
+            if pipe.write_all(&chunk).await.is_err() || pipe.flush().await.is_err() {
+                break;
+            }
+        }
+    });
     let entry = Arc::new(ActiveLsp {
-        stdin: Mutex::new(stdin),
+        owner_conn: conn_id,
+        input_tx,
         kill_tx,
     });
     state.lsps.lock().await.insert(channel_id, entry);

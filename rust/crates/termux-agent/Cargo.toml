@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 core-protocol = { path = "../core-protocol" }
+core-pty = { path = "../core-pty" }
 ignore.workspace = true
 libc.workspace = true
 serde.workspace = true

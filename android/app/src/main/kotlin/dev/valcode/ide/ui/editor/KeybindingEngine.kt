@@ -13,6 +13,7 @@ data class KeyStroke(
 
 enum class KeyCommand {
     SAVE,
+    SAVE_AS,
     SAVE_ALL,
     NEW_UNTITLED_FILE,
     REOPEN_CLOSED_TAB,
@@ -36,6 +37,8 @@ enum class KeyCommand {
     INSERT_LINE_BELOW,
     INSERT_LINE_ABOVE,
     FIND,
+    FIND_NEXT,
+    FIND_PREVIOUS,
     REPLACE,
     QUICK_OPEN,
     COMMAND_PALETTE,
@@ -97,6 +100,7 @@ object KeybindingCatalog {
         ShortcutDescriptor("Archivo", "Nuevo archivo sin título", "Ctrl+N", KeyCommand.NEW_UNTITLED_FILE),
         ShortcutDescriptor("Archivo", "Abrir archivo (Quick Open)", "Ctrl+P", KeyCommand.QUICK_OPEN),
         ShortcutDescriptor("Archivo", "Guardar", "Ctrl+S", KeyCommand.SAVE),
+        ShortcutDescriptor("Archivo", "Guardar como...", "Ctrl+Shift+S", KeyCommand.SAVE_AS),
         ShortcutDescriptor("Archivo", "Guardar todo", "Ctrl+K S", KeyCommand.SAVE_ALL),
         ShortcutDescriptor("Archivo", "Reabrir pestaña cerrada", "Ctrl+Shift+T", KeyCommand.REOPEN_CLOSED_TAB),
         ShortcutDescriptor("Archivo", "Cerrar pestaña", "Ctrl+W", KeyCommand.CLOSE_TAB),
@@ -109,6 +113,8 @@ object KeybindingCatalog {
         ShortcutDescriptor("Editar", "Copiar selección o línea", "Ctrl+C", KeyCommand.COPY),
         ShortcutDescriptor("Editar", "Pegar", "Ctrl+V", KeyCommand.PASTE),
         ShortcutDescriptor("Editar", "Buscar en archivo", "Ctrl+F", KeyCommand.FIND),
+        ShortcutDescriptor("Editar", "Coincidencia siguiente", "F3", KeyCommand.FIND_NEXT),
+        ShortcutDescriptor("Editar", "Coincidencia anterior", "Shift+F3", KeyCommand.FIND_PREVIOUS),
         ShortcutDescriptor("Editar", "Reemplazar en archivo", "Ctrl+H", KeyCommand.REPLACE),
         ShortcutDescriptor("Editar", "Buscar en archivos", "Ctrl+Shift+F", KeyCommand.GLOBAL_SEARCH),
         ShortcutDescriptor("Editar", "Comentar / Descomentar línea", "Ctrl+/", KeyCommand.TOGGLE_COMMENT),
@@ -263,6 +269,8 @@ class KeybindingEngine(
             !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F1 -> KeyCommand.COMMAND_PALETTE
             !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F5 -> KeyCommand.DEBUG_START_OR_CONTINUE
             !stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F5 -> KeyCommand.DEBUG_STOP
+            !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F3 -> KeyCommand.FIND_NEXT
+            !stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F3 -> KeyCommand.FIND_PREVIOUS
             !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F8 -> KeyCommand.NEXT_PROBLEM
             !stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F8 -> KeyCommand.PREV_PROBLEM
             !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F9 -> KeyCommand.TOGGLE_BREAKPOINT
@@ -276,6 +284,7 @@ class KeybindingEngine(
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_SPACE -> KeyCommand.TRIGGER_COMPLETION
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_N -> KeyCommand.NEW_UNTITLED_FILE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE
+            stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE_AS
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_Z -> KeyCommand.UNDO
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_Y -> KeyCommand.REDO
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_C -> KeyCommand.COPY

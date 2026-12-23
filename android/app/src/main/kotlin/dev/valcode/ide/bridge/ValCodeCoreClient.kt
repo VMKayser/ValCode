@@ -10,13 +10,16 @@ import dev.valcode.ide.rust.DapSnapshotDto
 import dev.valcode.ide.rust.DapStackFrameDto
 import dev.valcode.ide.rust.DapVariableDto
 import dev.valcode.ide.rust.DiagnosticSpanDto
+import dev.valcode.ide.rust.RefreshOutcome
 import dev.valcode.ide.rust.DirEntry
 import dev.valcode.ide.rust.DocumentMeta
 import dev.valcode.ide.rust.DocumentSymbolDto
 import dev.valcode.ide.rust.EditorAction
 import dev.valcode.ide.rust.EditorSettingsDto
 import dev.valcode.ide.rust.EngineInfo
-import dev.valcode.ide.rust.FindMatchRect
+import dev.valcode.ide.rust.FindMove
+import dev.valcode.ide.rust.FindQueryDto
+import dev.valcode.ide.rust.FindStatusDto
 import dev.valcode.ide.rust.GitFileChangeDto
 import dev.valcode.ide.rust.GitStatusDto
 import dev.valcode.ide.rust.InstalledExtensionDto
@@ -26,14 +29,16 @@ import dev.valcode.ide.rust.LspDiagnosticDto
 import dev.valcode.ide.rust.LspHoverDto
 import dev.valcode.ide.rust.LspLocationDto
 import dev.valcode.ide.rust.LspServerStatusDto
-import dev.valcode.ide.rust.MatchingBracketDto
 import dev.valcode.ide.rust.MinimapRow
 import dev.valcode.ide.rust.MoveDir
-import dev.valcode.ide.rust.PtyOutputChunkDto
 import dev.valcode.ide.rust.PtySessionDto
+import dev.valcode.ide.rust.TerminalFrameDto
+import dev.valcode.ide.rust.TerminalLineDto
 import dev.valcode.ide.rust.QuickOpenMatch
 import dev.valcode.ide.rust.RenderedLine
-import dev.valcode.ide.rust.SelectionRect
+import dev.valcode.ide.rust.CellRect
+import dev.valcode.ide.rust.SelectionEnd
+import dev.valcode.ide.rust.TextPosition
 import dev.valcode.ide.rust.StickyLineDto
 import dev.valcode.ide.rust.StyledSpan
 import dev.valcode.ide.rust.TermuxToolCheckDto
@@ -77,6 +82,17 @@ data class CoreBufferProbe(
     val lineEnding: String,
 )
 
+/** Lo necesario para volver a enlazar una copia de seguridad con su archivo de origen. */
+data class CoreDocumentBackup(
+    val textRevision: Long,
+    val isRemote: Boolean,
+    val diskMtimeNs: Long?,
+)
+
+enum class CoreRefreshOutcome { UNCHANGED, RELOADED, CONFLICT }
+
+data class CoreDocumentRefresh(val meta: CoreDocumentMeta, val outcome: CoreRefreshOutcome)
+
 data class CoreDocumentMeta(
     val docId: Long,
     val title: String,
@@ -89,11 +105,33 @@ data class CoreDocumentMeta(
 
 data class CoreViewportQuery(
     val docId: Long,
-    val firstLine: Int,
-    val visibleLines: Int,
+    val firstRow: Int,
+    val visibleRows: Int,
     val firstVisualCol: Int,
     val maxVisualCols: Int,
     val includeMinimap: Boolean,
+    /** Celdas por fila con el ajuste de línea; 0 = desactivado, una fila por línea. */
+    val wrapCols: Int = 0,
+    /** Lo que se está buscando, para resaltarlo; null con la búsqueda cerrada. */
+    val find: CoreFindQuery? = null,
+)
+
+data class CoreFindQuery(
+    val text: String = "",
+    val caseSensitive: Boolean = false,
+    val wholeWord: Boolean = false,
+    val regex: Boolean = false,
+)
+
+/** A qué coincidencia ir: la más cercana (al escribir), la siguiente o la anterior. */
+enum class CoreFindMove { NEAREST, NEXT, PREVIOUS }
+
+data class CoreFindStatus(
+    /** Qué coincidencia está seleccionada, desde 1; 0 = ninguna. */
+    val current: Int = 0,
+    val total: Int = 0,
+    /** La expresión regular no se entiende. */
+    val invalid: Boolean = false,
 )
 
 data class CoreStyledSpan(
@@ -104,10 +142,19 @@ data class CoreStyledSpan(
     val styleFlags: Int,
 )
 
+/** Una fila de la pantalla: una línea entera o, con el ajuste de línea, uno de sus tramos. */
 data class CoreRenderedLine(
+    val row: Int,
     val lineNumber: Int,
+    /** La línea empezó en una fila anterior. */
+    val isContinuation: Boolean,
     val text: String,
-    val horizontalOffsetUtf16: Int,
+    /** Columna de la línea donde empieza [text]. */
+    val startColUtf16: Int,
+    /** Celda donde empieza [text]. */
+    val textCell: Int,
+    /** Celda donde caería la columna 0 de la línea: desde ahí se cuentan los tabuladores. */
+    val originCell: Int,
     val hasComplexScripts: Boolean,
     val spans: List<CoreStyledSpan>,
     val gitMarker: Int,
@@ -117,22 +164,34 @@ data class CoreRenderedLine(
 )
 
 data class CoreCursorVisual(
+    val row: Int,
+    val cell: Int,
+)
+
+/** Tramo de una fila de la pantalla, en celdas (tabuladores y caracteres anchos ya contados). */
+data class CoreCellRect(
+    val row: Int,
+    val startCell: Int,
+    val endCell: Int,
+)
+
+/** Un extremo de la selección: dónde está en el texto y dónde se ve. */
+data class CoreSelectionEnd(
     val line: Int,
     val colUtf16: Int,
+    val row: Int,
+    val cell: Int,
+)
+
+data class CoreSelectionEnds(
+    val start: CoreSelectionEnd,
+    val end: CoreSelectionEnd,
+)
+
+data class CoreTextPosition(
+    val line: Int,
     val visualCol: Int,
-    val isPrimary: Boolean,
-)
-
-data class CoreSelectionRect(
-    val line: Int,
-    val startColUtf16: Int,
-    val endColUtf16: Int,
-)
-
-data class CoreFindMatchRect(
-    val line: Int,
-    val startColUtf16: Int,
-    val endColUtf16: Int,
+    val colUtf16: Int,
 )
 
 data class CoreMinimapRow(
@@ -143,17 +202,8 @@ data class CoreMinimapRow(
 )
 
 data class CoreDiagnosticSpan(
-    val line: Int,
-    val startColUtf16: Int,
-    val endColUtf16: Int,
+    val rect: CoreCellRect,
     val severity: Int,
-)
-
-data class CoreMatchingBracket(
-    val openLine: Int,
-    val openColUtf16: Int,
-    val closeLine: Int,
-    val closeColUtf16: Int,
 )
 
 data class CoreStickyLine(
@@ -172,18 +222,24 @@ data class CoreDocumentSymbol(
 data class CoreViewportFrame(
     val docVersion: Long,
     val totalLines: Int,
+    val totalRows: Int,
     val maxLineCols: Int,
     val primaryLine: Int,
     val primaryVisualCol: Int,
+    val primaryRow: Int,
+    val primaryCell: Int,
     val breadcrumbSymbol: String?,
     val lines: List<CoreRenderedLine>,
     val cursors: List<CoreCursorVisual>,
-    val selections: List<CoreSelectionRect>,
-    val findMatches: List<CoreFindMatchRect>,
+    val selections: List<CoreCellRect>,
+    /** Extremos de la selección principal, estén o no a la vista. */
+    val primarySelection: CoreSelectionEnds? = null,
+    val findMatches: List<CoreCellRect>,
+    val findStatus: CoreFindStatus = CoreFindStatus(),
     val minimapRows: List<CoreMinimapRow>,
     val diagnostics: List<CoreDiagnosticSpan> = emptyList(),
     val debugActiveLine: Int? = null,
-    val matchingBracket: CoreMatchingBracket? = null,
+    val matchingBrackets: List<CoreCellRect> = emptyList(),
     val stickyLines: List<CoreStickyLine> = emptyList(),
 )
 
@@ -360,6 +416,8 @@ sealed interface CoreEditorAction {
         val extend: Boolean,
         val byWord: Boolean,
         val pageLines: Int = 20,
+        /** Igual que en [CoreViewportQuery]: arriba y abajo van por filas de la pantalla. */
+        val wrapCols: Int = 0,
     ) : CoreEditorAction
     data object Undo : CoreEditorAction
     data object Redo : CoreEditorAction
@@ -448,16 +506,70 @@ data class CoreAgentStatus(
     }
 }
 
+/** Resultado de reanudar la sesión con el mismo `valcode-agent` tras perder la conexión. */
+data class CoreAgentReconnect(
+    val status: CoreAgentStatus,
+    val resumedChannels: List<Int>,
+    val channelsWithGap: List<Int>,
+    val lostChannels: List<Int>,
+)
+
 data class CorePtySession(
     val channelId: Int,
     val pid: Int,
     val cwd: String,
 )
 
-data class CorePtyOutputChunk(
-    val bytes: ByteArray,
+data class CoreTerminalStatus(
+    /** Cambia con cada modificación de la pantalla. */
+    val revision: Long,
     val closed: Boolean,
     val exitCode: Int?,
+)
+
+/** Tramo de una línea de terminal con el mismo estilo. */
+data class CoreTerminalSpan(
+    val text: String,
+    val fgArgb: Int,
+    val bgArgb: Int,
+    private val style: Int = 0,
+    /** Columnas que ocupa en pantalla. */
+    val columns: Int = text.length,
+    /**
+     * `true` si es una sola celda especial (emoji, ideograma, letra con marcas combinantes): se
+     * dibuja entera y ocupa justo [columns]. Si no, cada `Char` de [text] es una columna.
+     */
+    val isCluster: Boolean = false,
+) {
+    // Mismos bits que `core_terminal::style`.
+    val bold: Boolean get() = style and 1 != 0
+    val dim: Boolean get() = style and 2 != 0
+    val italic: Boolean get() = style and 4 != 0
+    val underline: Boolean get() = style and 8 != 0
+    val strikethrough: Boolean get() = style and 16 != 0
+}
+
+data class CoreTerminalLine(
+    /** Posición desde que se abrió la terminal: no cambia al desplazarse la pantalla. */
+    val index: Long,
+    val spans: List<CoreTerminalSpan>,
+)
+
+/** Cambios de una terminal desde la revisión que ya se tenía. */
+data class CoreTerminalFrame(
+    val revision: Long,
+    /** Nada de lo anterior sirve: [lines] trae todo el contenido. */
+    val reset: Boolean,
+    val firstIndex: Long,
+    /** Líneas que hay que mostrar desde [firstIndex]; las desconocidas están vacías. */
+    val lineCount: Int,
+    val lines: List<CoreTerminalLine>,
+    val cursorIndex: Long,
+    val cursorCol: Int,
+    val cursorVisible: Boolean = true,
+    val alternateScreen: Boolean = false,
+    val applicationCursorKeys: Boolean = false,
+    val bracketedPaste: Boolean = false,
 )
 
 data class CoreTermuxToolCheck(
@@ -476,7 +588,8 @@ data class CoreEditorSettings(
     val stickyScrollEnabled: Boolean = true,
     val bracketPairColorization: Boolean = true,
     val autoSave: String = "afterDelay",
-    val inputMode: String = "desktop",
+    val inputMode: String = "auto",
+    val keyboardSuggestions: Boolean = false,
 )
 
 data class CoreTheme(
@@ -560,21 +673,63 @@ interface ValCodeCoreClient {
     fun getDocumentMeta(docId: Long): CoreDocumentMeta
     fun saveDocument(docId: Long): CoreDocumentMeta
     fun saveDocumentAs(docId: Long, path: String): CoreDocumentMeta
+
+    /** Guarda aunque el archivo haya cambiado en el disco. */
+    fun overwriteDocument(docId: Long): CoreDocumentMeta = saveDocument(docId)
+
+    /**
+     * Carga lo que haya cambiado en el disco. Con cambios sin guardar no toca nada y avisa del
+     * conflicto, salvo que [discardChanges] pida quedarse con la versión del disco.
+     */
+    fun refreshDocument(docId: Long, discardChanges: Boolean): CoreDocumentRefresh =
+        CoreDocumentRefresh(getDocumentMeta(docId), CoreRefreshOutcome.UNCHANGED)
+
+    /** "Guardar como" dentro de Termux; falla si [remotePath] ya existe. */
+    fun termuxSaveDocumentAs(docId: Long, remotePath: String): CoreDocumentMeta =
+        throw UnsupportedOperationException("Guardar en Termux no disponible")
+
+    /** Escribe el texto actual en [targetPath] sin marcar el documento como guardado. */
+    fun backupDocument(docId: Long, targetPath: String): CoreDocumentBackup =
+        throw UnsupportedOperationException("Copias de seguridad no disponibles")
+
+    /** Reabre con los cambios sin guardar de [backupPath]; el documento queda modificado. */
+    fun restoreDocument(
+        title: String,
+        path: String?,
+        backupPath: String,
+        languageId: String?,
+        isRemote: Boolean,
+        diskMtimeNs: Long?,
+    ): CoreDocumentMeta = throw UnsupportedOperationException("Copias de seguridad no disponibles")
+
+    /** Marca como guardada una revisión escrita por fuera del núcleo. */
+    fun markDocumentSaved(docId: Long, textRevision: Long): CoreDocumentMeta = getDocumentMeta(docId)
     fun closeDocument(docId: Long): Boolean
 
     fun applyAction(docId: Long, action: CoreEditorAction): Long
     fun cutSelectionOrLine(docId: Long, timestampMs: Long): String
     fun listDocumentSymbols(docId: Long): List<CoreDocumentSymbol>
     fun getViewportFrame(query: CoreViewportQuery): CoreViewportFrame
+
+    /** Posición del texto que se ve en una celda de la pantalla (para tocar y arrastrar). */
+    fun textPositionAt(docId: Long, row: Int, cell: Int, wrapCols: Int): CoreTextPosition
+
+    /** Fila de la pantalla donde se ve una posición del texto. */
+    fun rowOfPosition(docId: Long, line: Int, colUtf16: Int, wrapCols: Int): Int
     fun getSelectedText(docId: Long): String
+
+    /** Lo seleccionado, si es corto y de una sola línea; null si no sirve para buscarlo. */
+    fun getSearchSeed(docId: Long): String?
     fun getTextAroundCursor(docId: Long, maxUtf16: Int = 256): CoreTextAroundCursor
 
-    fun findInDocument(docId: Long, query: String, caseSensitive: Boolean): Int
+    /** Selecciona una coincidencia de [query]. */
+    fun findInDocument(docId: Long, query: CoreFindQuery, move: CoreFindMove): CoreFindStatus
+
+    /** Todas, o solo la seleccionada; si no hay ninguna, la muestra y devuelve 0. */
     fun replaceInDocument(
         docId: Long,
-        query: String,
+        query: CoreFindQuery,
         replacement: String,
-        caseSensitive: Boolean,
         replaceAll: Boolean,
         timestampMs: Long,
     ): Int
@@ -584,7 +739,10 @@ interface ValCodeCoreClient {
     fun createDir(path: String)
     fun renamePath(from: String, to: String)
     fun deletePath(path: String)
-    fun quickOpenSearch(workspaceRoot: String, query: String, maxResults: Int = 40): List<CoreQuickOpenMatch>
+
+    /** Lee la lista de archivos del proyecto donde busca [quickOpenSearch]; devuelve cuántos hay. */
+    fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean): Int
+    fun quickOpenSearch(query: String, maxResults: Int = 40): List<CoreQuickOpenMatch>
 
     fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings
     fun updateSettings(settings: CoreEditorSettings)
@@ -594,16 +752,54 @@ interface ValCodeCoreClient {
     fun termuxDisconnectAgent(shutdownRemote: Boolean)
     fun termuxGetStatus(): CoreAgentStatus
     fun termuxPingAgent(): CoreAgentStatus
+
+    /** Ping con plazo corto para detectar un agente congelado sin esperar 15 s. */
+    fun termuxPingAgentTimeout(timeoutMs: Int): CoreAgentStatus = termuxPingAgent()
+
+    /** Reconecta al mismo agente (puerto y clave en memoria) y reengancha sus PTYs. */
+    fun termuxReconnectAgent(): CoreAgentReconnect =
+        throw UnsupportedOperationException("Reconexión no disponible")
+
+    fun termuxHasResumableSession(): Boolean = false
     fun termuxListDirectory(path: String, showHidden: Boolean = false): List<CoreDirEntry>
     fun termuxOpenFile(remotePath: String): CoreDocumentMeta
     fun termuxWhichTools(binaries: List<String>): List<CoreTermuxToolCheck>
 
+    /** Abre la shell de Android dentro de la app, sin Termux. */
+    fun terminalOpenLocal(home: String, tmpDir: String, cwd: String?, cols: Int, rows: Int): CorePtySession
+
+    /** Abre una shell en Termux. */
     fun ptySpawnShell(cwd: String? = null, cols: Int = 100, rows: Int = 28): CorePtySession
     fun ptyWrite(channelId: Int, data: ByteArray)
     fun ptyResize(channelId: Int, cols: Int, rows: Int)
-    fun ptySignal(channelId: Int, signal: Int)
-    fun ptyPollOutput(channelId: Int): CorePtyOutputChunk
     fun ptyClose(channelId: Int)
+
+    /** Procesa la salida pendiente y dice si la terminal cambió o terminó. */
+    fun terminalPoll(channelId: Int): CoreTerminalStatus
+
+    /** Lo que cambió en la pantalla desde [seenRevision] (0 para recibirla entera). */
+    fun terminalFrame(channelId: Int, seenRevision: Long): CoreTerminalFrame
+
+    /** Escribe un aviso de ValCode en la pantalla, sin pasar por la shell. */
+    fun terminalPrint(channelId: Int, text: String)
+
+    /** Borra la pantalla y el historial. */
+    fun terminalClear(channelId: Int)
+
+    /** Generación de la señal de salida de PTY; ver [ptyWaitOutput]. */
+    fun ptyOutputGeneration(): Long = 0L
+
+    /**
+     * Bloquea el hilo llamador hasta que haya salida nueva de algún PTY, un cierre, un cambio de
+     * conexión o venza [timeoutMs]. Nunca llamar desde el hilo de UI.
+     */
+    fun ptyWaitOutput(seenGeneration: Long, timeoutMs: Int): Long {
+        Thread.sleep(timeoutMs.toLong().coerceIn(0L, 50L))
+        return seenGeneration + 1
+    }
+
+    /** Despierta a quien esté esperando en [ptyWaitOutput]. */
+    fun ptyWakeWaiters() = Unit
 
     fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta
     fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long
@@ -696,6 +892,52 @@ class NativeValCodeCoreClient(
     override fun saveDocumentAs(docId: Long, path: String): CoreDocumentMeta =
         engine.saveDocumentAs(docId.toULong(), path).toCore()
 
+    override fun overwriteDocument(docId: Long): CoreDocumentMeta =
+        engine.overwriteDocument(docId.toULong()).toCore()
+
+    override fun refreshDocument(docId: Long, discardChanges: Boolean): CoreDocumentRefresh =
+        engine.refreshDocument(docId.toULong(), discardChanges).let {
+            CoreDocumentRefresh(
+                meta = it.meta.toCore(),
+                outcome = when (it.outcome) {
+                    RefreshOutcome.UNCHANGED -> CoreRefreshOutcome.UNCHANGED
+                    RefreshOutcome.RELOADED -> CoreRefreshOutcome.RELOADED
+                    RefreshOutcome.CONFLICT -> CoreRefreshOutcome.CONFLICT
+                },
+            )
+        }
+
+    override fun termuxSaveDocumentAs(docId: Long, remotePath: String): CoreDocumentMeta =
+        engine.termuxSaveDocumentAs(docId.toULong(), remotePath).toCore()
+
+    override fun backupDocument(docId: Long, targetPath: String): CoreDocumentBackup =
+        engine.backupDocument(docId.toULong(), targetPath).let {
+            CoreDocumentBackup(
+                textRevision = it.textRevision.toLong(),
+                isRemote = it.isRemote,
+                diskMtimeNs = it.diskMtimeNs?.toLong(),
+            )
+        }
+
+    override fun restoreDocument(
+        title: String,
+        path: String?,
+        backupPath: String,
+        languageId: String?,
+        isRemote: Boolean,
+        diskMtimeNs: Long?,
+    ): CoreDocumentMeta = engine.restoreDocument(
+        title,
+        path,
+        backupPath,
+        languageId,
+        isRemote,
+        diskMtimeNs?.toULong(),
+    ).toCore()
+
+    override fun markDocumentSaved(docId: Long, textRevision: Long): CoreDocumentMeta =
+        engine.markDocumentSaved(docId.toULong(), textRevision.toULong()).toCore()
+
     override fun closeDocument(docId: Long): Boolean = engine.closeDocument(docId.toULong())
 
     override fun applyAction(docId: Long, action: CoreEditorAction): Long =
@@ -710,26 +952,32 @@ class NativeValCodeCoreClient(
     override fun getViewportFrame(query: CoreViewportQuery): CoreViewportFrame =
         engine.getViewportFrame(query.toRust()).toCore()
 
+    override fun textPositionAt(docId: Long, row: Int, cell: Int, wrapCols: Int): CoreTextPosition =
+        engine.textPositionAt(docId.toULong(), row.toUInt(), cell.toUInt(), wrapCols.toUInt()).toCore()
+
+    override fun rowOfPosition(docId: Long, line: Int, colUtf16: Int, wrapCols: Int): Int =
+        engine.rowOfPosition(docId.toULong(), line.toUInt(), colUtf16.toUInt(), wrapCols.toUInt()).toInt()
+
     override fun getSelectedText(docId: Long): String = engine.getSelectedText(docId.toULong())
+
+    override fun getSearchSeed(docId: Long): String? = engine.getSearchSeed(docId.toULong())
 
     override fun getTextAroundCursor(docId: Long, maxUtf16: Int): CoreTextAroundCursor =
         engine.getTextAroundCursor(docId.toULong(), maxUtf16.toUInt()).toCore()
 
-    override fun findInDocument(docId: Long, query: String, caseSensitive: Boolean): Int =
-        engine.findInDocument(docId.toULong(), query, caseSensitive).toInt()
+    override fun findInDocument(docId: Long, query: CoreFindQuery, move: CoreFindMove): CoreFindStatus =
+        engine.findInDocument(docId.toULong(), query.toRust(), move.toRust()).toCore()
 
     override fun replaceInDocument(
         docId: Long,
-        query: String,
+        query: CoreFindQuery,
         replacement: String,
-        caseSensitive: Boolean,
         replaceAll: Boolean,
         timestampMs: Long,
     ): Int = engine.replaceInDocument(
         docId.toULong(),
-        query,
+        query.toRust(),
         replacement,
-        caseSensitive,
         replaceAll,
         timestampMs.toULong(),
     ).toInt()
@@ -742,12 +990,11 @@ class NativeValCodeCoreClient(
     override fun renamePath(from: String, to: String) = engine.renamePath(from, to)
     override fun deletePath(path: String) = engine.deletePath(path)
 
-    override fun quickOpenSearch(
-        workspaceRoot: String,
-        query: String,
-        maxResults: Int,
-    ): List<CoreQuickOpenMatch> =
-        engine.quickOpenSearch(workspaceRoot, query, maxResults.toUInt()).map { it.toCore() }
+    override fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean): Int =
+        engine.quickOpenLoad(workspaceRoot, useTermux).toInt()
+
+    override fun quickOpenSearch(query: String, maxResults: Int): List<CoreQuickOpenMatch> =
+        engine.quickOpenSearch(query, maxResults.toUInt()).map { it.toCore() }
 
     override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings =
         engine.loadSettings(globalPath, workspaceRoot).toCore()
@@ -767,6 +1014,21 @@ class NativeValCodeCoreClient(
 
     override fun termuxPingAgent(): CoreAgentStatus = engine.termuxPingAgent().toCore()
 
+    override fun termuxPingAgentTimeout(timeoutMs: Int): CoreAgentStatus =
+        engine.termuxPingAgentTimeout(timeoutMs.coerceAtLeast(100).toUInt()).toCore()
+
+    override fun termuxReconnectAgent(): CoreAgentReconnect {
+        val dto = engine.termuxReconnectAgent()
+        return CoreAgentReconnect(
+            status = dto.status.toCore(),
+            resumedChannels = dto.resumedChannels.map { it.toInt() },
+            channelsWithGap = dto.channelsWithGap.map { it.toInt() },
+            lostChannels = dto.lostChannels.map { it.toInt() },
+        )
+    }
+
+    override fun termuxHasResumableSession(): Boolean = engine.termuxHasResumableSession()
+
     override fun termuxListDirectory(path: String, showHidden: Boolean): List<CoreDirEntry> =
         engine.termuxListDirectory(path, showHidden).map { it.toCore() }
 
@@ -775,6 +1037,9 @@ class NativeValCodeCoreClient(
 
     override fun termuxWhichTools(binaries: List<String>): List<CoreTermuxToolCheck> =
         engine.termuxWhichTools(binaries).map { it.toCore() }
+
+    override fun terminalOpenLocal(home: String, tmpDir: String, cwd: String?, cols: Int, rows: Int): CorePtySession =
+        engine.terminalOpenLocal(home, tmpDir, cwd, cols.toUShort(), rows.toUShort()).toCore()
 
     override fun ptySpawnShell(cwd: String?, cols: Int, rows: Int): CorePtySession =
         engine.ptySpawnShell(cwd, cols.toUShort(), rows.toUShort()).toCore()
@@ -785,14 +1050,27 @@ class NativeValCodeCoreClient(
     override fun ptyResize(channelId: Int, cols: Int, rows: Int) =
         engine.ptyResize(channelId.toUInt(), cols.toUShort(), rows.toUShort())
 
-    override fun ptySignal(channelId: Int, signal: Int) =
-        engine.ptySignal(channelId.toUInt(), signal)
-
-    override fun ptyPollOutput(channelId: Int): CorePtyOutputChunk =
-        engine.ptyPollOutput(channelId.toUInt()).toCore()
-
     override fun ptyClose(channelId: Int) =
         engine.ptyClose(channelId.toUInt())
+
+    override fun terminalPoll(channelId: Int): CoreTerminalStatus =
+        engine.terminalPoll(channelId.toUInt()).let { CoreTerminalStatus(it.revision.toLong(), it.closed, it.exitCode) }
+
+    override fun terminalFrame(channelId: Int, seenRevision: Long): CoreTerminalFrame =
+        engine.terminalFrame(channelId.toUInt(), seenRevision.toULong()).toCore()
+
+    override fun terminalPrint(channelId: Int, text: String) =
+        engine.terminalPrint(channelId.toUInt(), text)
+
+    override fun terminalClear(channelId: Int) =
+        engine.terminalClear(channelId.toUInt())
+
+    override fun ptyOutputGeneration(): Long = engine.ptyOutputGeneration().toLong()
+
+    override fun ptyWaitOutput(seenGeneration: Long, timeoutMs: Int): Long =
+        engine.ptyWaitOutput(seenGeneration.toULong(), timeoutMs.coerceAtLeast(0).toUInt()).toLong()
+
+    override fun ptyWakeWaiters() = engine.ptyWakeWaiters()
 
     override fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta =
         engine.setDocumentLanguage(docId.toULong(), languageId).toCore()
@@ -941,10 +1219,32 @@ private fun PtySessionDto.toCore(): CorePtySession = CorePtySession(
     cwd = cwd,
 )
 
-private fun PtyOutputChunkDto.toCore(): CorePtyOutputChunk = CorePtyOutputChunk(
-    bytes = bytes,
-    closed = closed,
-    exitCode = exitCode,
+private fun TerminalFrameDto.toCore(): CoreTerminalFrame = CoreTerminalFrame(
+    revision = revision.toLong(),
+    reset = reset,
+    firstIndex = firstIndex.toLong(),
+    lineCount = lineCount.toInt(),
+    lines = lines.map { it.toCore() },
+    cursorIndex = cursorIndex.toLong(),
+    cursorCol = cursorCol.toInt(),
+    cursorVisible = cursorVisible,
+    alternateScreen = alternateScreen,
+    applicationCursorKeys = applicationCursorKeys,
+    bracketedPaste = bracketedPaste,
+)
+
+private fun TerminalLineDto.toCore(): CoreTerminalLine = CoreTerminalLine(
+    index = index.toLong(),
+    spans = spans.map { span ->
+        CoreTerminalSpan(
+            text = span.text,
+            fgArgb = span.fgArgb.toInt(),
+            bgArgb = span.bgArgb.toInt(),
+            style = span.style.toInt(),
+            columns = span.columns.toInt(),
+            isCluster = span.isCluster,
+        )
+    },
 )
 
 private fun TermuxToolCheckDto.toCore(): CoreTermuxToolCheck = CoreTermuxToolCheck(
@@ -992,11 +1292,32 @@ private fun DocumentMeta.toCore(): CoreDocumentMeta = CoreDocumentMeta(
 
 private fun CoreViewportQuery.toRust(): ViewportQuery = ViewportQuery(
     docId = docId.toULong(),
-    firstLine = firstLine.coerceAtLeast(0).toUInt(),
-    visibleLines = visibleLines.coerceAtLeast(1).toUInt(),
+    firstRow = firstRow.coerceAtLeast(0).toUInt(),
+    visibleRows = visibleRows.coerceAtLeast(1).toUInt(),
     firstVisualCol = firstVisualCol.coerceAtLeast(0).toUInt(),
     maxVisualCols = maxVisualCols.coerceAtLeast(1).toUInt(),
+    wrapCols = wrapCols.coerceAtLeast(0).toUInt(),
     includeMinimap = includeMinimap,
+    find = find?.toRust(),
+)
+
+private fun CoreFindQuery.toRust(): FindQueryDto = FindQueryDto(
+    text = text,
+    caseSensitive = caseSensitive,
+    wholeWord = wholeWord,
+    regex = regex,
+)
+
+private fun CoreFindMove.toRust(): FindMove = when (this) {
+    CoreFindMove.NEAREST -> FindMove.NEAREST
+    CoreFindMove.NEXT -> FindMove.NEXT
+    CoreFindMove.PREVIOUS -> FindMove.PREVIOUS
+}
+
+private fun FindStatusDto.toCore(): CoreFindStatus = CoreFindStatus(
+    current = current.toInt(),
+    total = total.toInt(),
+    invalid = invalid,
 )
 
 private fun StyledSpan.toCore(): CoreStyledSpan = CoreStyledSpan(
@@ -1008,9 +1329,13 @@ private fun StyledSpan.toCore(): CoreStyledSpan = CoreStyledSpan(
 )
 
 private fun RenderedLine.toCore(): CoreRenderedLine = CoreRenderedLine(
+    row = row.toInt(),
     lineNumber = lineNumber.toInt(),
+    isContinuation = isContinuation,
     text = text,
-    horizontalOffsetUtf16 = horizontalOffsetUtf16.toInt(),
+    startColUtf16 = startColUtf16.toInt(),
+    textCell = textCell.toInt(),
+    originCell = originCell,
     hasComplexScripts = hasComplexScripts,
     spans = spans.map { it.toCore() },
     gitMarker = gitMarker.toInt(),
@@ -1020,22 +1345,27 @@ private fun RenderedLine.toCore(): CoreRenderedLine = CoreRenderedLine(
 )
 
 private fun CursorVisual.toCore(): CoreCursorVisual = CoreCursorVisual(
+    row = row.toInt(),
+    cell = cell.toInt(),
+)
+
+private fun CellRect.toCore(): CoreCellRect = CoreCellRect(
+    row = row.toInt(),
+    startCell = startCell.toInt(),
+    endCell = endCell.toInt(),
+)
+
+private fun SelectionEnd.toCore(): CoreSelectionEnd = CoreSelectionEnd(
     line = line.toInt(),
     colUtf16 = colUtf16.toInt(),
+    row = row.toInt(),
+    cell = cell.toInt(),
+)
+
+private fun TextPosition.toCore(): CoreTextPosition = CoreTextPosition(
+    line = line.toInt(),
     visualCol = visualCol.toInt(),
-    isPrimary = isPrimary,
-)
-
-private fun SelectionRect.toCore(): CoreSelectionRect = CoreSelectionRect(
-    line = line.toInt(),
-    startColUtf16 = startColUtf16.toInt(),
-    endColUtf16 = endColUtf16.toInt(),
-)
-
-private fun FindMatchRect.toCore(): CoreFindMatchRect = CoreFindMatchRect(
-    line = line.toInt(),
-    startColUtf16 = startColUtf16.toInt(),
-    endColUtf16 = endColUtf16.toInt(),
+    colUtf16 = colUtf16.toInt(),
 )
 
 private fun MinimapRow.toCore(): CoreMinimapRow = CoreMinimapRow(
@@ -1046,9 +1376,7 @@ private fun MinimapRow.toCore(): CoreMinimapRow = CoreMinimapRow(
 )
 
 private fun DiagnosticSpanDto.toCore(): CoreDiagnosticSpan = CoreDiagnosticSpan(
-    line = line.toInt(),
-    startColUtf16 = startColUtf16.toInt(),
-    endColUtf16 = endColUtf16.toInt(),
+    rect = rect.toCore(),
     severity = severity.toInt(),
 )
 
@@ -1114,13 +1442,6 @@ private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
     untracked = untracked.map { it.toCore() },
 )
 
-private fun MatchingBracketDto.toCore(): CoreMatchingBracket = CoreMatchingBracket(
-    openLine = openLine.toInt(),
-    openColUtf16 = openColUtf16.toInt(),
-    closeLine = closeLine.toInt(),
-    closeColUtf16 = closeColUtf16.toInt(),
-)
-
 private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
     lineNumber = lineNumber.toInt(),
     text = text,
@@ -1137,18 +1458,23 @@ private fun DocumentSymbolDto.toCore(): CoreDocumentSymbol = CoreDocumentSymbol(
 private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     docVersion = docVersion.toLong(),
     totalLines = totalLines.toInt(),
+    totalRows = totalRows.toInt(),
     maxLineCols = maxLineCols.toInt(),
     primaryLine = primaryLine.toInt(),
     primaryVisualCol = primaryVisualCol.toInt(),
+    primaryRow = primaryRow.toInt(),
+    primaryCell = primaryCell.toInt(),
     breadcrumbSymbol = breadcrumbSymbol,
     lines = lines.map { it.toCore() },
     cursors = cursors.map { it.toCore() },
     selections = selections.map { it.toCore() },
+    primarySelection = primarySelection?.let { CoreSelectionEnds(it.start.toCore(), it.end.toCore()) },
     findMatches = findMatches.map { it.toCore() },
+    findStatus = findStatus.toCore(),
     minimapRows = minimapRows.map { it.toCore() },
     diagnostics = diagnostics.map { it.toCore() },
     debugActiveLine = debugActiveLine?.toInt(),
-    matchingBracket = matchingBracket?.toCore(),
+    matchingBrackets = matchingBrackets.map { it.toCore() },
     stickyLines = stickyLines.map { it.toCore() },
 )
 
@@ -1176,6 +1502,7 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
         extend = extend,
         byWord = byWord,
         pageLines = pageLines.coerceAtLeast(1).toUInt(),
+        wrapCols = wrapCols.coerceAtLeast(0).toUInt(),
     )
     CoreEditorAction.Undo -> EditorAction.Undo
     CoreEditorAction.Redo -> EditorAction.Redo
@@ -1323,6 +1650,7 @@ private fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
     bracketPairColorization = bracketPairColorization,
     autoSave = autoSave,
     inputMode = inputMode,
+    keyboardSuggestions = keyboardSuggestions,
 )
 
 private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
@@ -1337,6 +1665,7 @@ private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
     bracketPairColorization = bracketPairColorization,
     autoSave = autoSave,
     inputMode = inputMode,
+    keyboardSuggestions = keyboardSuggestions,
 )
 
 private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(

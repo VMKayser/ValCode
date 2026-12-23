@@ -4,6 +4,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreSelectionEnds
+import dev.valcode.ide.bridge.CoreTextPosition
 
 enum class InputMode {
     DESKTOP,
@@ -18,7 +20,7 @@ enum class InputMode {
 interface EditorSurfaceHost {
     fun currentDocId(): Long?
     fun visibleLineCount(): Int
-    fun hitTestLineAndCol(xPx: Float, yPx: Float): Pair<Int, Int>
+    fun hitTest(xPx: Float, yPx: Float): CoreTextPosition
     fun isOverGutter(xPx: Float): Boolean
     fun isOverBreakpointGutter(xPx: Float): Boolean
     fun isOverMinimap(xPx: Float): Boolean
@@ -30,8 +32,13 @@ interface EditorSurfaceHost {
     fun flingScroll(velocityX: Float, velocityY: Float)
     fun cancelFling()
     fun showSoftKeyboard()
-    fun getSelectionEndpoints(): Pair<Pair<Int, Int>, Pair<Int, Int>>?
+    fun selectionEnds(): CoreSelectionEnds?
+
+    /** 0 = ninguno, 1 = inicio, 2 = fin. */
     fun hitTestSelectionHandle(xPx: Float, yPx: Float): Int
+
+    /** Centro vertical de una fila de la pantalla. */
+    fun rowCenterY(row: Int): Float
     fun adjustFontSize(deltaSp: Int)
     fun requestContextMenu(xPx: Float, yPx: Float)
     fun requestEditorFocus()

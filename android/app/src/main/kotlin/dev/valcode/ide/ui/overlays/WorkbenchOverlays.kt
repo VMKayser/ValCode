@@ -7,21 +7,25 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,11 +40,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreDocumentSymbol
@@ -94,6 +100,10 @@ fun WorkbenchOverlayHost(
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit = { _, _ -> },
     onGoToLine: (line1Based: Int, col1Based: Int) -> Unit = { _, _ -> },
     onGoToSymbolJump: (line0Based: Int, colUtf16: Int) -> Unit = { _, _ -> },
+    onSaveAndClose: (WorkbenchOverlay.ConfirmCloseDialog) -> Unit = {},
+    onDiscardAndClose: (WorkbenchOverlay.ConfirmCloseDialog) -> Unit = {},
+    onSaveAs: (WorkbenchOverlay.SaveAsDialog, name: String) -> Unit = { _, _ -> },
+    onResolveConflict: (docId: Long, keepMine: Boolean) -> Unit = { _, _ -> },
 ) {
     if (overlay is WorkbenchOverlay.None) return
 
@@ -113,6 +123,11 @@ fun WorkbenchOverlayHost(
             is WorkbenchOverlay.QuickOpen -> QuickOpenModal(
                 query = overlay.query,
                 results = overlay.results,
+                emptyText = when {
+                    overlay.isLoading -> "Leyendo los archivos del proyecto…"
+                    overlay.error != null -> "No se pudieron leer los archivos: ${overlay.error}"
+                    else -> "Sin coincidencias en el proyecto"
+                },
                 onQueryChange = onQuickOpenQueryChange,
                 onSelectFile = onOpenFile,
                 onDismiss = onDismiss,
@@ -222,15 +237,42 @@ fun WorkbenchOverlayHost(
                 onDismiss = onDismiss,
             )
 
+            is WorkbenchOverlay.ConfirmCloseDialog -> ConfirmCloseModal(
+                names = overlay.names,
+                onSave = { onSaveAndClose(overlay) },
+                onDiscard = { onDiscardAndClose(overlay) },
+                onDismiss = onDismiss,
+            )
+
+            is WorkbenchOverlay.FileConflictDialog -> FileConflictModal(
+                title = overlay.title,
+                onKeepMine = { onResolveConflict(overlay.docId, true) },
+                onUseDisk = { onResolveConflict(overlay.docId, false) },
+                onDismiss = onDismiss,
+            )
+
+            is WorkbenchOverlay.SaveAsDialog -> SaveAsModal(
+                parentDir = overlay.parentDir,
+                suggestedName = overlay.suggestedName,
+                error = overlay.error,
+                onConfirm = { name -> onSaveAs(overlay, name) },
+                onDismiss = onDismiss,
+            )
+
             WorkbenchOverlay.None -> Unit
         }
     }
 }
 
+/** Ancho cómodo en tablet que se encoge, con margen, en un teléfono. */
+private fun Modifier.modalWidth(max: Dp): Modifier =
+    padding(horizontal = 12.dp).widthIn(max = max).fillMaxWidth()
+
 @Composable
 private fun QuickOpenModal(
     query: String,
     results: List<CoreQuickOpenMatch>,
+    emptyText: String,
     onQueryChange: (String) -> Unit,
     onSelectFile: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -247,7 +289,7 @@ private fun QuickOpenModal(
     ) {
         Column(
             modifier = Modifier
-                .width(560.dp)
+                .modalWidth(560.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
@@ -292,7 +334,7 @@ private fun QuickOpenModal(
             }
             if (results.isEmpty()) {
                 Text(
-                    text = "Sin coincidencias en el workspace",
+                    text = emptyText,
                     color = colors.tabInactiveFg,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(10.dp),
@@ -340,6 +382,7 @@ private fun CommandPaletteModal(
             PaletteActionItem(KeyCommand.NAVIGATE_BACK, "nav_back", "Navegación: Ir atrás", "Alt+←"),
             PaletteActionItem(KeyCommand.NAVIGATE_FORWARD, "nav_fwd", "Navegación: Ir adelante", "Alt+→"),
             PaletteActionItem(KeyCommand.SAVE, "save", "Archivo: Guardar", "Ctrl+S"),
+            PaletteActionItem(KeyCommand.SAVE_AS, "save_as", "Archivo: Guardar como...", "Ctrl+Shift+S"),
             PaletteActionItem(KeyCommand.SAVE_ALL, "save_all", "Archivo: Guardar todo", "Ctrl+K S"),
             PaletteActionItem(KeyCommand.REOPEN_CLOSED_TAB, "reopen_tab", "Archivo: Reabrir pestaña cerrada", "Ctrl+Shift+T"),
             PaletteActionItem(null, "auto_save", "Archivo: Alternar Guardado automático", "", onToggleAutoSave),
@@ -369,6 +412,8 @@ private fun CommandPaletteModal(
             PaletteActionItem(KeyCommand.TOGGLE_SIDEBAR, "sidebar", "Ver: Alternar Barra Lateral", "Ctrl+B"),
             PaletteActionItem(KeyCommand.TOGGLE_PANEL, "panel", "Ver: Alternar Panel Inferior", "Ctrl+J"),
             PaletteActionItem(KeyCommand.FIND, "find", "Editar: Buscar en archivo", "Ctrl+F"),
+            PaletteActionItem(KeyCommand.FIND_NEXT, "find_next", "Editar: Coincidencia siguiente", "F3"),
+            PaletteActionItem(KeyCommand.FIND_PREVIOUS, "find_previous", "Editar: Coincidencia anterior", "Shift+F3"),
             PaletteActionItem(KeyCommand.REPLACE, "replace", "Editar: Reemplazar en archivo", "Ctrl+H"),
             PaletteActionItem(KeyCommand.TOGGLE_COMMENT, "comment", "Editar: Comentar / Descomentar línea", "Ctrl+/"),
             PaletteActionItem(KeyCommand.DELETE_LINE, "del_line", "Editar: Eliminar línea", "Ctrl+Shift+K"),
@@ -419,7 +464,7 @@ private fun CommandPaletteModal(
     ) {
         Column(
             modifier = Modifier
-                .width(580.dp)
+                .modalWidth(580.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
@@ -497,7 +542,7 @@ private fun LanguagePickerModal(
     ) {
         Column(
             modifier = Modifier
-                .width(500.dp)
+                .modalWidth(500.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
@@ -555,7 +600,7 @@ private fun CompletionModal(
     ) {
         Column(
             modifier = Modifier
-                .width(460.dp)
+                .modalWidth(460.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
@@ -624,7 +669,7 @@ private fun HoverCardModal(
     ) {
         Column(
             modifier = Modifier
-                .width(520.dp)
+                .modalWidth(520.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
@@ -673,11 +718,21 @@ private fun EditorContextMenuPopup(
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
-                .offset { IntOffset(xPx.roundToInt().coerceAtLeast(12), yPx.roundToInt().coerceAtLeast(40)) }
+                // Se coloca junto al dedo, pero siempre entero dentro de la ventana.
+                .layout { measurable, constraints ->
+                    val menu = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                    val margin = 8.dp.roundToPx()
+                    val x = xPx.roundToInt()
+                        .coerceIn(margin, (constraints.maxWidth - menu.width - margin).coerceAtLeast(margin))
+                    val y = yPx.roundToInt()
+                        .coerceIn(margin, (constraints.maxHeight - menu.height - margin).coerceAtLeast(margin))
+                    layout(constraints.maxWidth, constraints.maxHeight) { menu.place(x, y) }
+                }
                 .width(240.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.panelBorder, RoundedCornerShape(6.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(vertical = 4.dp),
         ) {
             items.forEach { (label, shortcut, cmd) ->
@@ -717,7 +772,7 @@ private fun NewEntryModal(
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
-                .width(380.dp)
+                .modalWidth(380.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
@@ -801,7 +856,7 @@ private fun OverlaySearchField(
                 fontFamily = JetBrainsMonoFamily,
             ),
             cursorBrush = SolidColor(colors.editorCursorFg),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onSubmit() }),
             modifier = Modifier
                 .fillMaxWidth()
@@ -836,7 +891,7 @@ private fun GoToLineModal(
     ) {
         Column(
             modifier = Modifier
-                .width(420.dp)
+                .modalWidth(420.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
@@ -891,7 +946,7 @@ private fun GoToSymbolModal(
     ) {
         Column(
             modifier = Modifier
-                .width(520.dp)
+                .modalWidth(520.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
@@ -991,7 +1046,7 @@ private fun KeyboardShortcutsModal(
     ) {
         Column(
             modifier = Modifier
-                .width(640.dp)
+                .modalWidth(640.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
@@ -1087,7 +1142,7 @@ private fun AboutValCodeModal(
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
-                .width(460.dp)
+                .modalWidth(460.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
@@ -1106,7 +1161,7 @@ private fun AboutValCodeModal(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "IDE nativo offline para tablet Android (Rust + UniFFI + Compose + Termux ARM64)",
+                text = "IDE nativo y sin conexión para Android (Rust + UniFFI + Compose + Termux)",
                 color = colors.sideBarFg,
                 fontSize = 12.sp,
             )
@@ -1152,7 +1207,7 @@ private fun RenameEntryModal(
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
-                .width(380.dp)
+                .modalWidth(380.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
@@ -1212,7 +1267,7 @@ private fun ConfirmDeleteModal(
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier
-                .width(380.dp)
+                .modalWidth(380.dp)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.errorFg, RoundedCornerShape(6.dp))
@@ -1257,5 +1312,192 @@ private fun ConfirmDeleteModal(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ConfirmCloseModal(
+    names: List<String>,
+    onSave: () -> Unit,
+    onDiscard: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    // Con teclado físico, Enter guarda (Escape ya cancela).
+    val saveFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { saveFocus.requestFocus() } }
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .modalWidth(420.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = if (names.size == 1) {
+                    "¿Guardar los cambios de ${names.first()}?"
+                } else {
+                    "¿Guardar los cambios de ${names.size} archivos?"
+                },
+                color = colors.sideBarTitleFg,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = if (names.size == 1) {
+                    "Si no los guardas, se pierden."
+                } else {
+                    names.take(6).joinToString("\n") + if (names.size > 6) "\n…y ${names.size - 6} más" else ""
+                },
+                color = colors.editorFg,
+                fontSize = 12.sp,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DialogButton("Cancelar", colors.tabInactiveFg, null, onDismiss)
+                DialogButton("No guardar", colors.errorFg, null, onDiscard)
+                DialogButton("Guardar", colors.buttonFg, colors.buttonBg, onSave, Modifier.focusRequester(saveFocus))
+            }
+        }
+    }
+}
+
+/** Sin foco inicial en ningún botón: un Enter que se estaba escribiendo no debe decidir por nadie. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FileConflictModal(
+    title: String,
+    onKeepMine: () -> Unit,
+    onUseDisk: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .modalWidth(440.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "$title cambió fuera del editor",
+                color = colors.sideBarTitleFg,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Lo modificó otro programa y aquí tienes cambios sin guardar. ¿Qué versión se queda?\n" +
+                    "Si eliges la del disco, con Deshacer recuperas la tuya.",
+                color = colors.editorFg,
+                fontSize = 12.sp,
+            )
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                DialogButton("Decidir después", colors.tabInactiveFg, null, onDismiss)
+                DialogButton("La del disco", colors.buttonFg, colors.buttonBg, onUseDisk)
+                DialogButton("La mía", colors.buttonFg, colors.buttonBg, onKeepMine)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SaveAsModal(
+    parentDir: String,
+    suggestedName: String,
+    error: String?,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    var name by remember { mutableStateOf(suggestedName) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .modalWidth(420.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(colors.panelBg)
+                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                )
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Guardar como", color = colors.sideBarTitleFg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "En $parentDir",
+                color = colors.tabInactiveFg,
+                fontSize = 11.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            OverlaySearchField(
+                value = name,
+                placeholder = "carpeta/archivo.py",
+                focusRequester = focusRequester,
+                onValueChange = { name = it },
+                onSubmit = { if (name.isNotBlank()) onConfirm(name) },
+            )
+            if (error != null) {
+                Text(error, color = colors.errorFg, fontSize = 12.sp)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DialogButton("Cancelar", colors.tabInactiveFg, null, onDismiss)
+                DialogButton("Guardar", colors.buttonFg, colors.buttonBg, { if (name.isNotBlank()) onConfirm(name) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun DialogButton(
+    label: String,
+    fg: Color,
+    bg: Color?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .heightIn(min = 40.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .then(if (bg != null) Modifier.background(bg) else Modifier)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }

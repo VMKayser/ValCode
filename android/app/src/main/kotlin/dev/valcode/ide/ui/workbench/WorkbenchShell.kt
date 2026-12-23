@@ -1,6 +1,7 @@
 package dev.valcode.ide.ui.workbench
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,23 +9,34 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -32,6 +44,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,19 +53,40 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.valcode.ide.bridge.CoreDapAction
+import dev.valcode.ide.bridge.CoreFindMove
+import dev.valcode.ide.bridge.CoreFindQuery
+import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.marketplace.MarketplaceExtension
@@ -60,14 +94,17 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.editor.EditorScrollMemory
 import dev.valcode.ide.ui.editor.EditorSurfaceView
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.editor.TouchAccessoryBar
 import dev.valcode.ide.ui.icons.SvgIconCache
+import kotlinx.coroutines.delay
 import dev.valcode.ide.ui.overlays.WorkbenchOverlayHost
 import dev.valcode.ide.ui.terminal.TerminalPanelView
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorkbenchShell(
     state: WorkbenchUiState,
@@ -91,8 +128,10 @@ fun WorkbenchShell(
     onFocusPane: (Int) -> Unit,
     onKeyCommand: (KeyCommand) -> Unit,
     onChordHint: (String?) -> Unit,
-    onViewportUpdated: (docId: Long, version: Long, line: Int, col: Int, symbol: String?) -> Unit,
-    onFindQueryChange: (Int, String) -> Unit,
+    onViewportUpdated: (paneId: Int, docId: Long, version: Long, line: Int, col: Int, symbol: String?, find: CoreFindStatus) -> Unit,
+    onFindQueryChange: (Int, CoreFindQuery) -> Unit,
+    onFindStep: (Int, CoreFindMove) -> Unit,
+    onFocusTaken: () -> Unit,
     onReplaceQueryChange: (Int, String) -> Unit,
     onReplaceAction: (Int, Boolean) -> Unit,
     onCloseFind: (Int) -> Unit,
@@ -116,6 +155,8 @@ fun WorkbenchShell(
     onProbeTermuxTools: () -> Unit,
     onSelectTerminalTab: (Int) -> Unit,
     onNewTerminalTab: () -> Unit,
+    onNewLocalTerminalTab: () -> Unit,
+    onShowTermuxSetup: (Boolean) -> Unit,
     onCloseTerminalTab: (Int) -> Unit,
     onClearTerminal: () -> Unit,
     onSendPtyBytes: (ByteArray) -> Unit,
@@ -172,26 +213,121 @@ fun WorkbenchShell(
     onDeleteEntry: (path: String, isDir: Boolean) -> Unit = { _, _ -> },
     onToggleStickyScroll: () -> Unit = {},
     onToggleWordWrap: () -> Unit = {},
+    onToggleKeyboardSuggestions: () -> Unit = {},
     onToggleAutoSave: () -> Unit = {},
     onOpenKeybindings: () -> Unit = {},
     onResizeBottomPanel: (Float) -> Unit = {},
     onToggleMaximizeBottomPanel: () -> Unit = {},
     onCopyTerminalText: (String) -> Unit = {},
     onReadClipboardText: () -> String = { "" },
+    onWindowLayout: (sidebarAsDrawer: Boolean) -> Unit = {},
+    isTerminalFocused: Boolean = false,
+    onOpenFolder: () -> Unit = {},
+    onSaveAndClose: (WorkbenchOverlay.ConfirmCloseDialog) -> Unit = {},
+    onDiscardAndClose: (WorkbenchOverlay.ConfirmCloseDialog) -> Unit = {},
+    onSaveAs: (WorkbenchOverlay.SaveAsDialog, String) -> Unit = { _, _ -> },
+    onResolveConflict: (docId: Long, keepMine: Boolean) -> Unit = { _, _ -> },
 ) {
     val colors = ValCodeTheme.colors
     val density = LocalDensity.current.density
     val topMenuAnchors = remember { mutableStateMapOf<TopMenuCategory, Float>() }
+    val touch = state.effectiveInputMode == InputMode.TOUCH
 
-    Box(
+    // safeDrawing = barras del sistema + recorte de cámara + teclado en pantalla. Con la app de
+    // borde a borde, adjustResize no encoge la ventana: sin esto el teclado tapaba el código, la
+    // terminal y la barra táctil.
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.titleBarBg)
-            .systemBarsPadding(),
+            .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            TitleBar(
+        val keyboardOpen = WindowInsets.isImeVisible
+        var panelHasFocus by remember { mutableStateOf(false) }
+        val typingInPanel = state.isPanelVisible && !state.isZenMode &&
+            (panelHasFocus || isTerminalFocused || state.pendingFocus == FocusTarget.TERMINAL)
+        val layout = remember(maxWidth, maxHeight, touch, keyboardOpen, typingInPanel) {
+            WorkbenchLayout.resolve(maxWidth.value, maxHeight.value, touch, keyboardOpen, typingInPanel)
+        }
+        LaunchedEffect(layout.sidebarAsDrawer) { onWindowLayout(layout.sidebarAsDrawer) }
+        val scrollMemory = remember { EditorScrollMemory() }
+        val isSplit = state.secondaryPane != null
+        LaunchedEffect(isSplit) { if (!isSplit) scrollMemory.mergePane(from = 2, into = 1) }
+        // Hasta que el estado se entere del cambio de ancho no se dibuja la barra: evita que el
+        // cajón aparezca abierto un instante al girar.
+        val sidebarVisible = state.isSidebarVisible && !state.isZenMode &&
+            state.sidebarIsDrawer == layout.sidebarAsDrawer
+
+        val activityBar = @Composable {
+            ActivityBar(
+                active = state.activeActivity,
+                languageCount = state.languages.size,
+                onSelect = onSelectActivity,
+                onOpenSettings = { onSelectActivity(ActivitySection.SETTINGS) },
+            )
+        }
+        val sideBar = @Composable { modifier: Modifier ->
+            SideBar(
+                modifier = modifier,
                 state = state,
+                touch = touch,
+                coreClient = coreClient,
+                onOpenFile = onOpenFile,
+                onToggleDir = onToggleDir,
+                onOpenNewEntryDialog = onOpenNewEntryDialog,
+                onOpenRenameDialog = onOpenRenameDialog,
+                onOpenDeleteDialog = onOpenDeleteDialog,
+                onOpenSdcard = onOpenSdcard,
+                onOpenFolder = onOpenFolder,
+                onSelectTheme = onSelectTheme,
+                onSelectIconTheme = onSelectIconTheme,
+                onImportVsix = onImportVsix,
+                onToggleMinimap = onToggleMinimap,
+                onToggleStickyScroll = onToggleStickyScroll,
+                onToggleWordWrap = onToggleWordWrap,
+                onToggleKeyboardSuggestions = onToggleKeyboardSuggestions,
+                onToggleAutoSave = onToggleAutoSave,
+                onOpenKeybindings = onOpenKeybindings,
+                onAdjustFontSize = onAdjustFontSize,
+                onOpenSettingsFile = onOpenSettingsFile,
+                onOpenTermuxHome = onOpenTermuxHome,
+                onFocusTaken = onFocusTaken,
+                onSearchQueryChange = onSearchQueryChange,
+                onToggleSearchCaseSensitive = onToggleSearchCaseSensitive,
+                onRunGlobalSearch = onRunGlobalSearch,
+                onJumpToLocation = onJumpToLocation,
+                onRefreshGit = onRefreshGit,
+                onGitCommitMessageChange = onGitCommitMessageChange,
+                onGitStageFile = onGitStageFile,
+                onGitUnstageFile = onGitUnstageFile,
+                onGitDiscardFile = onGitDiscardFile,
+                onGitCommit = onGitCommit,
+                onProbeTools = onProbeTermuxTools,
+                onSelectLanguage = onSelectLanguage,
+                onInstallLanguageTool = onInstallLanguageTool,
+                onSelectExtensionsSubTab = onSelectExtensionsSubTab,
+                onMarketplaceQueryChange = onMarketplaceQueryChange,
+                onRunMarketplaceSearch = onRunMarketplaceSearch,
+                onInstallMarketplaceExtension = onInstallMarketplaceExtension,
+                onUninstallExtension = onUninstallExtension,
+                onStartDebug = onStartDebug,
+                onDapAction = onDapAction,
+                onSelectDapFrame = onSelectDapFrame,
+                onDapArgsChange = onDapArgsChange,
+                onAddWatchExpr = onAddWatchExpr,
+                onRemoveWatchExpr = onRemoveWatchExpr,
+                onClearBreakpoints = onClearBreakpoints,
+                onInstallWasmPlugin = onInstallWasmPlugin,
+                onUninstallWasmPlugin = onUninstallWasmPlugin,
+                onRunWasmPlugin = onRunWasmPlugin,
+                onCycleInputMode = onCycleInputMode,
+            )
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (layout.showTitleBar) TitleBar(
+                state = state,
+                layout = layout,
                 onSelectTopMenu = onSelectTopMenu,
                 onRegisterMenuAnchorX = { cat, x -> topMenuAnchors[cat] = x },
                 onNavigateBack = onNavigateBack,
@@ -204,220 +340,190 @@ fun WorkbenchShell(
                 onTogglePanel = onTogglePanel,
                 onToggleTheme = onToggleTheme,
             )
-            HorizontalDividerLine()
+            if (layout.showTitleBar) HorizontalDividerLine()
 
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                if (!state.isZenMode) {
-                    ActivityBar(
-                        active = state.activeActivity,
-                        languageCount = state.languages.size,
-                        onSelect = onSelectActivity,
-                        onOpenSettings = { onSelectActivity(ActivitySection.SETTINGS) },
-                    )
-                    VerticalDividerLine()
-                }
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (!state.isZenMode && !layout.activityBarInDrawer) {
+                        activityBar()
+                        VerticalDividerLine()
+                    }
 
-                if (state.isSidebarVisible && !state.isZenMode) {
-                    SideBar(
-                        state = state,
-                        coreClient = coreClient,
-                        onOpenFile = onOpenFile,
-                        onToggleDir = onToggleDir,
-                        onOpenNewEntryDialog = onOpenNewEntryDialog,
-                        onOpenRenameDialog = onOpenRenameDialog,
-                        onOpenDeleteDialog = onOpenDeleteDialog,
-                        onOpenSdcard = onOpenSdcard,
-                        onSelectTheme = onSelectTheme,
-                        onSelectIconTheme = onSelectIconTheme,
-                        onImportVsix = onImportVsix,
-                        onToggleMinimap = onToggleMinimap,
-                        onToggleStickyScroll = onToggleStickyScroll,
-                        onToggleWordWrap = onToggleWordWrap,
-                        onToggleAutoSave = onToggleAutoSave,
-                        onOpenKeybindings = onOpenKeybindings,
-                        onAdjustFontSize = onAdjustFontSize,
-                        onOpenSettingsFile = onOpenSettingsFile,
-                        onOpenTermuxHome = onOpenTermuxHome,
-                        onSearchQueryChange = onSearchQueryChange,
-                        onToggleSearchCaseSensitive = onToggleSearchCaseSensitive,
-                        onRunGlobalSearch = onRunGlobalSearch,
-                        onJumpToLocation = onJumpToLocation,
-                        onRefreshGit = onRefreshGit,
-                        onGitCommitMessageChange = onGitCommitMessageChange,
-                        onGitStageFile = onGitStageFile,
-                        onGitUnstageFile = onGitUnstageFile,
-                        onGitDiscardFile = onGitDiscardFile,
-                        onGitCommit = onGitCommit,
-                        onProbeTools = onProbeTermuxTools,
-                        onSelectLanguage = onSelectLanguage,
-                        onInstallLanguageTool = onInstallLanguageTool,
-                        onSelectExtensionsSubTab = onSelectExtensionsSubTab,
-                        onMarketplaceQueryChange = onMarketplaceQueryChange,
-                        onRunMarketplaceSearch = onRunMarketplaceSearch,
-                        onInstallMarketplaceExtension = onInstallMarketplaceExtension,
-                        onUninstallExtension = onUninstallExtension,
-                        onStartDebug = onStartDebug,
-                        onDapAction = onDapAction,
-                        onSelectDapFrame = onSelectDapFrame,
-                        onDapArgsChange = onDapArgsChange,
-                        onAddWatchExpr = onAddWatchExpr,
-                        onRemoveWatchExpr = onRemoveWatchExpr,
-                        onClearBreakpoints = onClearBreakpoints,
-                        onInstallWasmPlugin = onInstallWasmPlugin,
-                        onUninstallWasmPlugin = onUninstallWasmPlugin,
-                        onRunWasmPlugin = onRunWasmPlugin,
-                        onCycleInputMode = onCycleInputMode,
-                    )
-                    // 1dp visual border + 16dp invisible drag sash for comfortable resizing
-                    Box(
-                        modifier = Modifier
-                            .width(8.dp)
-                            .fillMaxHeight()
-                            .draggable(
-                                orientation = Orientation.Horizontal,
-                                state = rememberDraggableState { deltaPx ->
-                                    onResizeSidebar(deltaPx / density)
-                                },
-                            ),
-                    ) {
+                    if (sidebarVisible && !layout.sidebarAsDrawer) {
+                        sideBar(Modifier.width(state.sidebarWidthDp.dp))
+                        // 1dp visual border + 16dp invisible drag sash for comfortable resizing
                         Box(
                             modifier = Modifier
-                                .width(1.dp)
+                                .width(8.dp)
                                 .fillMaxHeight()
-                                .background(colors.sideBarBorder),
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .background(colors.editorBg),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    ) {
-                        EditorPaneColumn(
-                            pane = state.primaryPane,
-                            isFocused = state.focusedPaneId == 1,
-                            hasSecondary = state.secondaryPane != null,
-                            state = state,
-                            coreClient = coreClient,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                            onRegisterSurface = { onRegisterSurface(1, it) },
-                            onSelectTab = { onSelectTab(1, it) },
-                            onCloseTab = { onCloseTab(1, it) },
-                            onToggleSplit = onToggleSplit,
-                            onFocusPane = { onFocusPane(1) },
-                            onKeyCommand = onKeyCommand,
-                            onChordHint = onChordHint,
-                            onViewportUpdated = onViewportUpdated,
-                            onFindQueryChange = { onFindQueryChange(1, it) },
-                            onReplaceQueryChange = { onReplaceQueryChange(1, it) },
-                            onReplaceAction = { onReplaceAction(1, it) },
-                            onCloseFind = { onCloseFind(1) },
-                            onContextMenu = onContextMenu,
-                            onAdjustFontSize = onAdjustFontSize,
-                            onToggleBreakpoint = onToggleBreakpoint,
-                        )
-
-                        state.secondaryPane?.let { secPane ->
-                            VerticalDividerLine()
-                            EditorPaneColumn(
-                                pane = secPane,
-                                isFocused = state.focusedPaneId == 2,
-                                hasSecondary = true,
-                                state = state,
-                                coreClient = coreClient,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                                onRegisterSurface = { onRegisterSurface(2, it) },
-                                onSelectTab = { onSelectTab(2, it) },
-                                onCloseTab = { onCloseTab(2, it) },
-                                onToggleSplit = onToggleSplit,
-                                onFocusPane = { onFocusPane(2) },
-                                onKeyCommand = onKeyCommand,
-                                onChordHint = onChordHint,
-                                onViewportUpdated = onViewportUpdated,
-                                onFindQueryChange = { onFindQueryChange(2, it) },
-                                onReplaceQueryChange = { onReplaceQueryChange(2, it) },
-                                onReplaceAction = { onReplaceAction(2, it) },
-                                onCloseFind = { onCloseFind(2) },
-                                onContextMenu = onContextMenu,
-                                onAdjustFontSize = onAdjustFontSize,
-                                onToggleBreakpoint = onToggleBreakpoint,
-                            )
-                        }
-                    }
-
-                    if (state.isPanelVisible && !state.isZenMode) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
                                 .draggable(
-                                    orientation = Orientation.Vertical,
+                                    orientation = Orientation.Horizontal,
                                     state = rememberDraggableState { deltaPx ->
-                                        onResizeBottomPanel(deltaPx / density)
+                                        onResizeSidebar(deltaPx / density)
                                     },
                                 ),
-                            contentAlignment = Alignment.Center,
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(1.dp)
-                                    .background(colors.panelBorder),
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(36.dp)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(colors.panelBorder),
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(colors.sideBarBorder),
                             )
                         }
-                        BottomPanel(
-                            state = state,
-                            onSelectTab = onSelectPanelTab,
-                            onClose = onTogglePanel,
-                            onToggleMaximize = onToggleMaximizeBottomPanel,
-                            onConnectTermux = onConnectTermux,
-                            onDisconnectTermux = onDisconnectTermux,
-                            onRequestTermuxPermission = onRequestTermuxPermission,
-                            onCopyTermuxSetup = onCopyTermuxSetup,
-                            onOpenTermuxApp = onOpenTermuxApp,
-                            onOpenBatterySettings = onOpenBatterySettings,
-                            onProbeTermuxTools = onProbeTermuxTools,
-                            onSelectTerminalTab = onSelectTerminalTab,
-                            onNewTerminalTab = onNewTerminalTab,
-                            onCloseTerminalTab = onCloseTerminalTab,
-                            onClearTerminal = onClearTerminal,
-                            onSendPtyBytes = onSendPtyBytes,
-                            onSendPtyInterrupt = onSendPtyInterrupt,
-                            onResizePty = onResizePty,
-                            onTerminalFocusChanged = onTerminalFocusChanged,
-                            onCopyTerminalText = onCopyTerminalText,
-                            onReadClipboardText = onReadClipboardText,
-                            onJumpToLocation = onJumpToLocation,
-                            onDebugConsoleInputChange = onDebugConsoleInputChange,
-                            onRunDebugConsoleEval = onRunDebugConsoleEval,
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(colors.editorBg),
+                    ) {
+                        SplitEditorArea(
+                            stacked = layout.stackSplitEditors,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            primary = { paneModifier -> EditorPaneColumn(
+                                pane = state.primaryPane,
+                                isFocused = state.focusedPaneId == 1,
+                                hasSecondary = state.secondaryPane != null,
+                                state = state,
+                                layout = layout,
+                                coreClient = coreClient,
+                                modifier = paneModifier,
+                                onRegisterSurface = { onRegisterSurface(1, it) },
+                                onSelectTab = { onSelectTab(1, it) },
+                                onCloseTab = { onCloseTab(1, it) },
+                                onToggleSplit = onToggleSplit,
+                                onFocusPane = { onFocusPane(1) },
+                                onKeyCommand = onKeyCommand,
+                                onChordHint = onChordHint,
+                                onViewportUpdated = { doc, ver, line, col, symbol, find ->
+                                    onViewportUpdated(1, doc, ver, line, col, symbol, find)
+                                },
+                                onFindQueryChange = { onFindQueryChange(1, it) },
+                                onFindStep = { onFindStep(1, it) },
+                                onFocusTaken = onFocusTaken,
+                                scrollMemory = scrollMemory,
+                                onReplaceQueryChange = { onReplaceQueryChange(1, it) },
+                                onReplaceAction = { onReplaceAction(1, it) },
+                                onCloseFind = { onCloseFind(1) },
+                                onContextMenu = onContextMenu,
+                                onAdjustFontSize = onAdjustFontSize,
+                                onToggleBreakpoint = onToggleBreakpoint,
+                            ) },
+                            secondary = state.secondaryPane?.let { secPane -> { paneModifier ->
+                                EditorPaneColumn(
+                                    pane = secPane,
+                                    isFocused = state.focusedPaneId == 2,
+                                    hasSecondary = true,
+                                    state = state,
+                                    layout = layout,
+                                    coreClient = coreClient,
+                                    modifier = paneModifier,
+                                    onRegisterSurface = { onRegisterSurface(2, it) },
+                                    onSelectTab = { onSelectTab(2, it) },
+                                    onCloseTab = { onCloseTab(2, it) },
+                                    onToggleSplit = onToggleSplit,
+                                    onFocusPane = { onFocusPane(2) },
+                                    onKeyCommand = onKeyCommand,
+                                    onChordHint = onChordHint,
+                                    onViewportUpdated = { doc, ver, line, col, symbol, find ->
+                                        onViewportUpdated(2, doc, ver, line, col, symbol, find)
+                                    },
+                                    onFindQueryChange = { onFindQueryChange(2, it) },
+                                    onFindStep = { onFindStep(2, it) },
+                                    onFocusTaken = onFocusTaken,
+                                    scrollMemory = scrollMemory,
+                                    onReplaceQueryChange = { onReplaceQueryChange(2, it) },
+                                    onReplaceAction = { onReplaceAction(2, it) },
+                                    onCloseFind = { onCloseFind(2) },
+                                    onContextMenu = onContextMenu,
+                                    onAdjustFontSize = onAdjustFontSize,
+                                    onToggleBreakpoint = onToggleBreakpoint,
+                                )
+                            } },
                         )
+
+                        if (state.isPanelVisible && !state.isZenMode && layout.panelSpace != PanelSpace.NONE) {
+                            if (layout.panelSpace != PanelSpace.SHARED) HorizontalDividerLine() else Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .draggable(
+                                        orientation = Orientation.Vertical,
+                                        state = rememberDraggableState { deltaPx ->
+                                            onResizeBottomPanel(deltaPx / density)
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(1.dp)
+                                        .background(colors.panelBorder),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(36.dp)
+                                        .height(3.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(colors.panelBorder),
+                                )
+                            }
+                            BottomPanel(
+                                state = state,
+                                layout = layout,
+                                onFocusChanged = { panelHasFocus = it },
+                                onFocusTaken = onFocusTaken,
+                                onSelectTab = onSelectPanelTab,
+                                onClose = onTogglePanel,
+                                onToggleMaximize = onToggleMaximizeBottomPanel,
+                                onConnectTermux = onConnectTermux,
+                                onDisconnectTermux = onDisconnectTermux,
+                                onRequestTermuxPermission = onRequestTermuxPermission,
+                                onCopyTermuxSetup = onCopyTermuxSetup,
+                                onOpenTermuxApp = onOpenTermuxApp,
+                                onOpenBatterySettings = onOpenBatterySettings,
+                                onProbeTermuxTools = onProbeTermuxTools,
+                                onSelectTerminalTab = onSelectTerminalTab,
+                                onNewTerminalTab = onNewTerminalTab,
+                                onNewLocalTerminalTab = onNewLocalTerminalTab,
+                                onShowTermuxSetup = onShowTermuxSetup,
+                                onCloseTerminalTab = onCloseTerminalTab,
+                                onClearTerminal = onClearTerminal,
+                                onSendPtyBytes = onSendPtyBytes,
+                                onSendPtyInterrupt = onSendPtyInterrupt,
+                                onResizePty = onResizePty,
+                                onTerminalFocusChanged = onTerminalFocusChanged,
+                                onCopyTerminalText = onCopyTerminalText,
+                                onReadClipboardText = onReadClipboardText,
+                                onJumpToLocation = onJumpToLocation,
+                                onDebugConsoleInputChange = onDebugConsoleInputChange,
+                                onRunDebugConsoleEval = onRunDebugConsoleEval,
+                            )
+                        }
                     }
                 }
+                if (sidebarVisible && layout.sidebarAsDrawer) {
+                    SidebarDrawer(
+                        widthDp = layout.drawerWidthDp,
+                        onDismiss = onToggleSidebar,
+                        activityBar = if (layout.activityBarInDrawer) activityBar else null,
+                        sideBar = sideBar,
+                    )
+                }
+                StatusToast(
+                    message = state.statusMessage,
+                    enabled = layout.compactChrome || !layout.showStatusBar,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
             }
 
-            if (state.effectiveInputMode == InputMode.TOUCH && !state.isZenMode) {
+            // La terminal tiene sus propias teclas; esta barra escribe en el editor.
+            val editorTakesKeys = state.activeTab() != null && !isTerminalFocused &&
+                state.overlay == WorkbenchOverlay.None &&
+                !(sidebarVisible && layout.sidebarAsDrawer)
+            if (touch && !state.isZenMode && editorTakesKeys) {
                 TouchAccessoryBar(
                     onInsertText = onTouchInsertText,
                     onMoveCursor = onTouchMoveCursor,
@@ -427,10 +533,11 @@ fun WorkbenchShell(
                 )
             }
 
-            if (!state.isZenMode) {
+            if (!state.isZenMode && layout.showStatusBar) {
                 HorizontalDividerLine()
                 StatusBar(
                     state = state,
+                    compact = layout.compactChrome,
                     onToggleTheme = onToggleTheme,
                     onOpenTerminal = { onSelectPanelTab(BottomPanelTab.TERMINAL) },
                     onOpenProblems = { onSelectPanelTab(BottomPanelTab.PROBLEMS) },
@@ -447,7 +554,12 @@ fun WorkbenchShell(
             TopMenuDropdownOverlay(
                 category = openCategory,
                 anchorRootX = topMenuAnchors[openCategory] ?: 0f,
+                topOffsetDp = if (layout.showTitleBar) layout.titleBarHeightDp else 0,
+                compact = layout.compactChrome,
+                touch = touch,
                 state = state,
+                onSelectCategory = onSelectTopMenu,
+                onOpenFolder = onOpenFolder,
                 onDismiss = { onSelectTopMenu(null) },
                 onExecuteCommand = onKeyCommand,
                 onOpenSdcard = onOpenSdcard,
@@ -489,13 +601,114 @@ fun WorkbenchShell(
             onRunWasmPlugin = onRunWasmPlugin,
             onGoToLine = onGoToLine,
             onGoToSymbolJump = onGoToSymbolJump,
+            onSaveAndClose = onSaveAndClose,
+            onDiscardAndClose = onDiscardAndClose,
+            onSaveAs = onSaveAs,
+            onResolveConflict = onResolveConflict,
         )
+    }
+}
+
+/** Dos editores uno al lado del otro, o uno sobre otro cuando a lo ancho no entran. */
+@Composable
+private fun SplitEditorArea(
+    stacked: Boolean,
+    modifier: Modifier,
+    primary: @Composable (Modifier) -> Unit,
+    secondary: (@Composable (Modifier) -> Unit)?,
+) {
+    if (stacked) {
+        Column(modifier) {
+            primary(Modifier.weight(1f).fillMaxWidth())
+            if (secondary != null) {
+                HorizontalDividerLine()
+                secondary(Modifier.weight(1f).fillMaxWidth())
+            }
+        }
+    } else {
+        Row(modifier) {
+            primary(Modifier.weight(1f).fillMaxHeight())
+            if (secondary != null) {
+                VerticalDividerLine()
+                secondary(Modifier.weight(1f).fillMaxHeight())
+            }
+        }
+    }
+}
+
+/** Mensajes de estado cuando la barra inferior no tiene sitio para ellos. Se va solo. */
+@Composable
+private fun StatusToast(message: String?, enabled: Boolean, modifier: Modifier) {
+    val colors = ValCodeTheme.colors
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(message) {
+        visible = !message.isNullOrBlank()
+        delay(4_000)
+        visible = false
+    }
+    // El plazo corre aunque se vea en la barra de estado: al abrir el teclado no reaparece un aviso viejo.
+    if (!enabled || !visible || message == null) return
+    Text(
+        text = message,
+        color = colors.editorFg,
+        fontSize = 12.5.sp,
+        maxLines = 4,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .padding(12.dp)
+            .widthIn(max = 480.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(colors.panelBg)
+            .border(1.dp, colors.panelBorder, RoundedCornerShape(6.dp))
+            .clickable(onClickLabel = "Cerrar aviso") { visible = false }
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    )
+}
+
+/** Barra lateral por encima del editor; tocar fuera la cierra. */
+@Composable
+private fun SidebarDrawer(
+    widthDp: Float,
+    onDismiss: () -> Unit,
+    activityBar: (@Composable () -> Unit)?,
+    sideBar: @Composable (Modifier) -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(widthDp.dp)
+                // Los huecos del cajón no deben contar como tocar fuera.
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+        ) {
+            if (activityBar != null) {
+                activityBar()
+                VerticalDividerLine()
+            }
+            sideBar(Modifier.weight(1f))
+            VerticalDividerLine()
+        }
     }
 }
 
 @Composable
 private fun TitleBar(
     state: WorkbenchUiState,
+    layout: WorkbenchLayout,
     onSelectTopMenu: (TopMenuCategory?) -> Unit,
     onRegisterMenuAnchorX: (TopMenuCategory, Float) -> Unit,
     onNavigateBack: () -> Unit,
@@ -513,15 +726,43 @@ private fun TitleBar(
     val canBack = state.navBackStack.isNotEmpty()
     val canForward = state.navForwardStack.isNotEmpty()
 
+    val iconSize = if (layout.titleBarHeightDp >= 44) 38.dp else 26.dp
+    if (layout.compactChrome) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(layout.titleBarHeightDp.dp)
+                .background(colors.titleBarBg)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!state.isZenMode) {
+                TitleActionIcon(Codicons.MENU, "Barra lateral", iconSize, onToggleSidebar)
+            }
+            CommandCenterBox(
+                label = workspaceName,
+                onClick = onOpenQuickOpen,
+                modifier = Modifier.weight(1f).height(30.dp).padding(horizontal = 4.dp),
+            )
+            if (state.isZenMode) {
+                ExitZenButton(onExitZenMode)
+            } else {
+                TitleActionIcon(Codicons.LAYOUT_PANEL, "Panel inferior", iconSize, onTogglePanel)
+                TitleActionIcon(Codicons.ELLIPSIS, "Menú", iconSize) { onSelectTopMenu(TopMenuCategory.FILE) }
+            }
+        }
+        return
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(layout.titleBarHeightDp.dp)
             .background(colors.titleBarBg)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TitleActionIcon(Codicons.MENU, onClick = onOpenCommandPalette)
+        TitleActionIcon(Codicons.MENU, "Paleta de comandos", iconSize, onOpenCommandPalette)
         Spacer(Modifier.width(4.dp))
         TopMenuBarStrip(
             activeCategory = state.activeTopMenu,
@@ -558,61 +799,76 @@ private fun TitleBar(
         }
         Spacer(Modifier.width(6.dp))
 
-        Row(
-            modifier = Modifier
-                .widthIn(min = 140.dp, max = 230.dp)
-                .height(24.dp)
-                .clip(RoundedCornerShape(5.dp))
-                .background(colors.inputBg)
-                .border(1.dp, colors.inputBorder, RoundedCornerShape(5.dp))
-                .clickable(onClick = onOpenQuickOpen)
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-        ) {
-            CodiconGlyph(Codicons.SEARCH, colors.activityBarInactiveFg, size = 12.sp)
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "$workspaceName (Ctrl+P)",
-                color = colors.titleBarFg,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        CommandCenterBox(
+            label = "$workspaceName (Ctrl+P)",
+            onClick = onOpenQuickOpen,
+            modifier = Modifier.widthIn(min = 140.dp, max = 230.dp).height(24.dp),
+        )
 
         Spacer(Modifier.width(8.dp))
         if (state.isZenMode) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(colors.buttonBg)
-                    .clickable(onClick = onExitZenMode)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            ) {
-                Text("Salir Zen", color = colors.buttonFg, fontSize = 10.5.sp)
-            }
+            ExitZenButton(onExitZenMode)
             Spacer(Modifier.width(6.dp))
         }
 
-        TitleActionIcon(Codicons.SPLIT_HORIZONTAL, onClick = onToggleSplit)
+        TitleActionIcon(Codicons.SPLIT_HORIZONTAL, "Dividir editor", iconSize, onToggleSplit)
         Spacer(Modifier.width(4.dp))
-        TitleActionIcon(Codicons.LAYOUT_SIDEBAR_LEFT, onClick = onToggleSidebar)
+        TitleActionIcon(Codicons.LAYOUT_SIDEBAR_LEFT, "Barra lateral", iconSize, onToggleSidebar)
         Spacer(Modifier.width(4.dp))
-        TitleActionIcon(Codicons.LAYOUT_PANEL, onClick = onTogglePanel)
+        TitleActionIcon(Codicons.LAYOUT_PANEL, "Panel inferior", iconSize, onTogglePanel)
         Spacer(Modifier.width(4.dp))
-        TitleActionIcon(Codicons.COLOR_MODE, onClick = onToggleTheme)
+        TitleActionIcon(Codicons.COLOR_MODE, "Cambiar tema claro u oscuro", iconSize, onToggleTheme)
     }
 }
 
 @Composable
-private fun TitleActionIcon(glyph: String, onClick: () -> Unit) {
+private fun CommandCenterBox(label: String, onClick: () -> Unit, modifier: Modifier) {
+    val colors = ValCodeTheme.colors
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(colors.inputBg)
+            .border(1.dp, colors.inputBorder, RoundedCornerShape(5.dp))
+            .clickable(onClickLabel = "Buscar archivo", onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        CodiconGlyph(Codicons.SEARCH, colors.activityBarInactiveFg, size = 12.sp)
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            color = colors.titleBarFg,
+            fontSize = 11.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ExitZenButton(onExitZenMode: () -> Unit) {
     val colors = ValCodeTheme.colors
     Box(
         modifier = Modifier
-            .size(26.dp)
             .clip(RoundedCornerShape(4.dp))
-            .clickable(onClick = onClick),
+            .background(colors.buttonBg)
+            .clickable(onClick = onExitZenMode)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text("Salir Zen", color = colors.buttonFg, fontSize = 10.5.sp)
+    }
+}
+
+@Composable
+private fun TitleActionIcon(glyph: String, description: String, size: Dp = 26.dp, onClick: () -> Unit) {
+    val colors = ValCodeTheme.colors
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         CodiconGlyph(glyph, colors.titleBarFg, size = 15.sp)
@@ -714,7 +970,9 @@ private fun ActivityBar(
 
 @Composable
 private fun SideBar(
+    modifier: Modifier,
     state: WorkbenchUiState,
+    touch: Boolean,
     coreClient: ValCodeCoreClient,
     onOpenFile: (String) -> Unit,
     onToggleDir: (String) -> Unit,
@@ -722,17 +980,20 @@ private fun SideBar(
     onOpenRenameDialog: (path: String, currentName: String, isDir: Boolean) -> Unit,
     onOpenDeleteDialog: (path: String, name: String, isDir: Boolean) -> Unit,
     onOpenSdcard: () -> Unit,
+    onOpenFolder: () -> Unit,
     onSelectTheme: (String) -> Unit,
     onSelectIconTheme: (String) -> Unit,
     onImportVsix: () -> Unit,
     onToggleMinimap: () -> Unit,
     onToggleStickyScroll: () -> Unit,
     onToggleWordWrap: () -> Unit,
+    onToggleKeyboardSuggestions: () -> Unit,
     onToggleAutoSave: () -> Unit,
     onOpenKeybindings: () -> Unit,
     onAdjustFontSize: (Int) -> Unit,
     onOpenSettingsFile: () -> Unit,
     onOpenTermuxHome: () -> Unit,
+    onFocusTaken: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onToggleSearchCaseSensitive: () -> Unit,
     onRunGlobalSearch: () -> Unit,
@@ -765,8 +1026,7 @@ private fun SideBar(
 ) {
     val colors = ValCodeTheme.colors
     Column(
-        modifier = Modifier
-            .width(state.sidebarWidthDp.dp)
+        modifier = modifier
             .fillMaxHeight()
             .background(colors.sideBarBg),
     ) {
@@ -791,13 +1051,17 @@ private fun SideBar(
                         text = "+Archivo",
                         color = colors.tabActiveBorderTop,
                         fontSize = 11.sp,
-                        modifier = Modifier.clickable { onOpenNewEntryDialog(false) },
+                        modifier = Modifier
+                            .clickable { onOpenNewEntryDialog(false) }
+                            .padding(horizontal = 2.dp, vertical = if (touch) 9.dp else 2.dp),
                     )
                     Text(
                         text = "+Dir",
                         color = colors.tabActiveBorderTop,
                         fontSize = 11.sp,
-                        modifier = Modifier.clickable { onOpenNewEntryDialog(true) },
+                        modifier = Modifier
+                            .clickable { onOpenNewEntryDialog(true) }
+                            .padding(horizontal = 2.dp, vertical = if (touch) 9.dp else 2.dp),
                     )
                 }
             }
@@ -833,6 +1097,16 @@ private fun SideBar(
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
+                    val linkPadding = Modifier.padding(horizontal = 6.dp, vertical = if (touch) 8.dp else 2.dp)
+                    Text(
+                        text = "Abrir carpeta",
+                        color = colors.tabActiveBorderTop,
+                        fontSize = 10.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .clickable(onClick = onOpenFolder)
+                            .then(linkPadding),
+                    )
                     Text(
                         text = "/sdcard",
                         color = colors.tabActiveBorderTop,
@@ -840,11 +1114,12 @@ private fun SideBar(
                         modifier = Modifier
                             .clip(RoundedCornerShape(3.dp))
                             .clickable(onClick = onOpenSdcard)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .then(linkPadding),
                     )
                 }
 
                 val activePath = state.activeTab()?.path
+                val rowPadding = if (touch) 2.dp else 5.dp
                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                     items(state.fileTree, key = { it.entry.path }) { node ->
                         val isActive = node.entry.path == activePath
@@ -858,9 +1133,9 @@ private fun SideBar(
                                 }
                                 .padding(
                                     start = (10 + node.depth * 14).dp,
-                                    end = 10.dp,
-                                    top = 5.dp,
-                                    bottom = 5.dp,
+                                    end = if (touch) 4.dp else 10.dp,
+                                    top = rowPadding,
+                                    bottom = rowPadding,
                                 ),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -904,22 +1179,12 @@ private fun SideBar(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text(
-                                text = "✎",
-                                color = colors.tabInactiveFg,
-                                fontSize = 11.sp,
-                                modifier = Modifier
-                                    .clickable { onOpenRenameDialog(node.entry.path, node.entry.name, node.entry.isDir) }
-                                    .padding(horizontal = 4.dp),
-                            )
-                            Text(
-                                text = "×",
-                                color = colors.errorFg.copy(alpha = 0.85f),
-                                fontSize = 12.sp,
-                                modifier = Modifier
-                                    .clickable { onOpenDeleteDialog(node.entry.path, node.entry.name, node.entry.isDir) }
-                                    .padding(horizontal = 3.dp),
-                            )
+                            TreeRowAction("✎", "Renombrar ${node.entry.name}", colors.tabInactiveFg, touch) {
+                                onOpenRenameDialog(node.entry.path, node.entry.name, node.entry.isDir)
+                            }
+                            TreeRowAction("×", "Eliminar ${node.entry.name}", colors.errorFg.copy(alpha = 0.85f), touch) {
+                                onOpenDeleteDialog(node.entry.path, node.entry.name, node.entry.isDir)
+                            }
                         }
                     }
                 }
@@ -956,6 +1221,11 @@ private fun SideBar(
                     SettingToggleRow("Minimap", if (state.settings.minimapEnabled) "Activo" else "Oculto", onToggleMinimap)
                     SettingToggleRow("Sticky Scroll", if (state.settings.stickyScrollEnabled) "Activo" else "Oculto", onToggleStickyScroll)
                     SettingToggleRow("Ajuste de línea (Alt+Z)", state.settings.wordWrap, onToggleWordWrap)
+                    SettingToggleRow(
+                        "Sugerencias del teclado",
+                        if (state.settings.keyboardSuggestions) "Activas" else "Desactivadas",
+                        onToggleKeyboardSuggestions,
+                    )
                     SettingToggleRow(
                         "Auto-guardado",
                         if (state.settings.autoSave == "afterDelay") "Tras pausa" else "Manual",
@@ -1031,6 +1301,7 @@ private fun SideBar(
             ActivitySection.SEARCH -> {
                 SearchSideBar(
                     state = state,
+                    onFocusTaken = onFocusTaken,
                     onQueryChange = onSearchQueryChange,
                     onToggleCase = onToggleSearchCaseSensitive,
                     onRunSearch = onRunGlobalSearch,
@@ -1064,6 +1335,21 @@ private fun SideBar(
                 )
             }
         }
+    }
+}
+
+/** Con el dedo hacen falta objetivos grandes: borrar y renombrar están uno junto al otro. */
+@Composable
+private fun TreeRowAction(symbol: String, description: String, tint: Color, touch: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .then(if (touch) Modifier.size(width = 40.dp, height = 38.dp) else Modifier.width(20.dp))
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(symbol, color = tint, fontSize = if (touch) 15.sp else 12.sp)
     }
 }
 
@@ -1180,7 +1466,7 @@ private fun ExtensionsAndLanguagesSideBar(
                                 singleLine = true,
                                 textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
                                 cursorBrush = SolidColor(colors.editorCursorFg),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(
                                     onSearch = { onRunMarketplaceSearch(state.marketplaceQuery, state.marketplaceCategory) },
                                 ),
@@ -1623,13 +1909,16 @@ private fun SidebarRoadmapNote(msg: String) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EditorPaneColumn(
     pane: EditorPaneState,
     isFocused: Boolean,
     hasSecondary: Boolean,
     state: WorkbenchUiState,
+    layout: WorkbenchLayout,
     coreClient: ValCodeCoreClient,
+    scrollMemory: EditorScrollMemory,
     modifier: Modifier,
     onRegisterSurface: (EditorSurfaceView) -> Unit,
     onSelectTab: (Long) -> Unit,
@@ -1638,8 +1927,10 @@ private fun EditorPaneColumn(
     onFocusPane: () -> Unit,
     onKeyCommand: (KeyCommand) -> Unit,
     onChordHint: (String?) -> Unit,
-    onViewportUpdated: (docId: Long, version: Long, line: Int, col: Int, symbol: String?) -> Unit,
-    onFindQueryChange: (String) -> Unit,
+    onViewportUpdated: (docId: Long, version: Long, line: Int, col: Int, symbol: String?, find: CoreFindStatus) -> Unit,
+    onFindQueryChange: (CoreFindQuery) -> Unit,
+    onFindStep: (CoreFindMove) -> Unit,
+    onFocusTaken: () -> Unit,
     onReplaceQueryChange: (String) -> Unit,
     onReplaceAction: (Boolean) -> Unit,
     onCloseFind: () -> Unit,
@@ -1649,21 +1940,27 @@ private fun EditorPaneColumn(
 ) {
     val colors = ValCodeTheme.colors
     val activeTab = pane.activeTab()
+    val touch = state.effectiveInputMode == InputMode.TOUCH
 
     Column(modifier = modifier.background(colors.editorBg)) {
         // Tab bar
-        Row(
+        if (layout.showTabs) Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(35.dp)
+                .height(layout.tabHeightDp.dp)
                 .background(colors.tabsBg)
                 .horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             pane.tabs.forEach { tab ->
                 val isSelected = tab.docId == pane.activeDocId
+                val tabPosition = remember(tab.docId) { BringIntoViewRequester() }
+                LaunchedEffect(tab.docId, isSelected) {
+                    if (isSelected) tabPosition.bringIntoView()
+                }
                 Box(
                     modifier = Modifier
+                        .bringIntoViewRequester(tabPosition)
                         .fillMaxHeight()
                         .background(if (isSelected) colors.tabActiveBg else colors.tabInactiveBg)
                         .clickable { onSelectTab(tab.docId) },
@@ -1680,7 +1977,7 @@ private fun EditorPaneColumn(
                     Row(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .padding(horizontal = 10.dp),
+                            .padding(start = 10.dp, end = if (touch) 2.dp else 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         FileOrFolderIcon(
@@ -1700,11 +1997,12 @@ private fun EditorPaneColumn(
                             color = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
                             fontSize = 12.sp,
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(if (touch) 2.dp else 8.dp))
                         Box(
                             modifier = Modifier
-                                .size(18.dp)
-                                .clickable { onCloseTab(tab.docId) },
+                                .size(if (touch) 32.dp else 18.dp)
+                                .clickable(role = Role.Button) { onCloseTab(tab.docId) }
+                                .semantics { contentDescription = "Cerrar ${tab.title}" },
                             contentAlignment = Alignment.Center,
                         ) {
                             CodiconGlyph(Codicons.CLOSE, colors.tabInactiveFg, size = 12.sp)
@@ -1729,7 +2027,7 @@ private fun EditorPaneColumn(
         HorizontalDividerLine()
 
         // Breadcrumbs
-        Row(
+        if (layout.showBreadcrumbs) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(22.dp)
@@ -1747,67 +2045,121 @@ private fun EditorPaneColumn(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        HorizontalDividerLine()
+        if (layout.showBreadcrumbs) HorizontalDividerLine()
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (activeTab == null) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "ValCode — Ctrl+P para abrir un archivo o Ctrl+Shift+P para comandos",
-                        color = colors.tabInactiveFg,
-                        fontSize = 13.sp,
-                    )
-                }
-            } else {
-                AndroidView(
-                    factory = { ctx ->
-                        EditorSurfaceView(ctx, coreClient).also { view ->
-                            onRegisterSurface(view)
-                        }
-                    },
-                    update = { view ->
-                        view.onKeyCommandListener = { cmd ->
-                            onFocusPane()
-                            onKeyCommand(cmd)
-                        }
-                        view.onChordHintListener = onChordHint
-                        view.onViewportStateListener = onViewportUpdated
-                        view.onContextMenuRequested = { x, y ->
-                            onFocusPane()
-                            onContextMenu(x, y)
-                        }
-                        view.onFontZoomDelta = onAdjustFontSize
-                        view.onBreakpointToggleListener = { line0 ->
-                            val targetKey = activeTab.path ?: activeTab.title
-                            onToggleBreakpoint(targetKey, line0)
-                        }
-                        view.bindState(
-                            newDocId = activeTab.docId,
-                            newDocVersion = activeTab.version + state.mutationTick,
-                            theme = state.theme,
-                            fontSize = state.settings.fontSize,
-                            tabSize = state.settings.tabSize,
-                            minimap = state.settings.minimapEnabled,
-                            inputMode = state.effectiveInputMode,
-                            stickyScroll = state.settings.stickyScrollEnabled,
-                        )
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-
-            if (pane.findVisible) {
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // En un panel angosto el cuadro va encima del código, no sobre él: taparía varias líneas.
+            val findDocked = maxWidth < 420.dp
+            val findWidget = @Composable { modifier: Modifier ->
                 FindReplaceWidget(
                     pane = pane,
+                    touch = touch,
+                    takeFocus = isFocused && state.pendingFocus == FocusTarget.FIND,
+                    onFocusTaken = onFocusTaken,
                     onFindChange = onFindQueryChange,
+                    onStep = onFindStep,
                     onReplaceChange = onReplaceQueryChange,
                     onReplaceNext = { onReplaceAction(false) },
                     onReplaceAll = { onReplaceAction(true) },
                     onClose = onCloseFind,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 6.dp, end = 16.dp),
+                    docked = findDocked,
+                    modifier = modifier,
                 )
+            }
+            Column(Modifier.fillMaxSize()) {
+                if (pane.findVisible && findDocked) findWidget(Modifier.fillMaxWidth())
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (activeTab == null) {
+                        EmptyEditorHints(touch = touch, onKeyCommand = {
+                            onFocusPane()
+                            onKeyCommand(it)
+                        })
+                    } else {
+                        AndroidView(
+                            factory = { ctx ->
+                                EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory).also { view ->
+                                    onRegisterSurface(view)
+                                }
+                            },
+                            update = { view ->
+                                view.onKeyCommandListener = { cmd ->
+                                    onFocusPane()
+                                    onKeyCommand(cmd)
+                                }
+                                view.onChordHintListener = onChordHint
+                                view.onViewportStateListener = onViewportUpdated
+                                view.onContextMenuRequested = { x, y ->
+                                    onFocusPane()
+                                    onContextMenu(x, y)
+                                }
+                                view.onFontZoomDelta = onAdjustFontSize
+                                view.onBreakpointToggleListener = { line0 ->
+                                    val targetKey = activeTab.path ?: activeTab.title
+                                    onToggleBreakpoint(targetKey, line0)
+                                }
+                                view.bindState(
+                                    newDocId = activeTab.docId,
+                                    newDocVersion = activeTab.version + state.mutationTick,
+                                    theme = state.theme,
+                                    fontSize = state.settings.fontSize,
+                                    tabSize = state.settings.tabSize,
+                                    minimap = state.settings.minimapEnabled,
+                                    inputMode = state.effectiveInputMode,
+                                    stickyScroll = state.settings.stickyScrollEnabled,
+                                    wordWrap = state.settings.wordWrap != "off",
+                                    keyboardSuggestions = state.settings.keyboardSuggestions,
+                                    find = pane.find.takeIf { pane.findVisible },
+                                )
+                            },
+                            // Sin alto (la terminal ocupa todo) seguiría pintando encima de lo que tenga al lado.
+                            modifier = Modifier.fillMaxSize().clipToBounds(),
+                        )
+                    }
+
+                    if (pane.findVisible && !findDocked) {
+                        findWidget(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, start = 8.dp, end = 16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Editor vacío: con teclado bastan los atajos; con el dedo hacen falta botones. */
+@Composable
+private fun EmptyEditorHints(touch: Boolean, onKeyCommand: (KeyCommand) -> Unit) {
+    val colors = ValCodeTheme.colors
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (!touch) {
+            Text(
+                text = "ValCode — Ctrl+P para abrir un archivo o Ctrl+Shift+P para comandos",
+                color = colors.tabInactiveFg,
+                fontSize = 13.sp,
+            )
+            return@Column
+        }
+        Text("Ningún archivo abierto", color = colors.tabInactiveFg, fontSize = 13.sp)
+        listOf(
+            "Explorador de archivos" to KeyCommand.SHOW_EXPLORER,
+            "Buscar un archivo" to KeyCommand.QUICK_OPEN,
+            "Archivo nuevo" to KeyCommand.NEW_UNTITLED_FILE,
+        ).forEach { (label, command) ->
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 280.dp)
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(colors.inputBg)
+                    .border(1.dp, colors.inputBorder, RoundedCornerShape(5.dp))
+                    .clickable(role = Role.Button) { onKeyCommand(command) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, color = colors.editorFg, fontSize = 13.sp)
             }
         }
     }
@@ -1816,95 +2168,215 @@ private fun EditorPaneColumn(
 @Composable
 private fun FindReplaceWidget(
     pane: EditorPaneState,
-    onFindChange: (String) -> Unit,
+    touch: Boolean,
+    takeFocus: Boolean,
+    onFocusTaken: () -> Unit,
+    onFindChange: (CoreFindQuery) -> Unit,
+    onStep: (CoreFindMove) -> Unit,
     onReplaceChange: (String) -> Unit,
     onReplaceNext: () -> Unit,
     onReplaceAll: () -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier,
+    docked: Boolean,
+    modifier: Modifier,
 ) {
     val colors = ValCodeTheme.colors
-    Column(
-        modifier = modifier
-            .width(340.dp)
+    val find = pane.find
+    val status = pane.findStatus
+    val buttonSize = if (touch) 36.dp else 24.dp
+    val hasMatches = status.total > 0
+
+    val counter: @Composable (Modifier) -> Unit = { counterModifier ->
+        Text(
+            text = when {
+                status.invalid -> "Expresión inválida"
+                find.text.isEmpty() -> ""
+                status.total == 0 -> "Sin resultados"
+                else -> "${if (status.current > 0) status.current.toString() else "?"} de ${status.total}"
+            },
+            color = if (status.invalid || (status.total == 0 && find.text.isNotEmpty())) colors.errorFg else colors.panelTitleInactiveFg,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = counterModifier,
+        )
+    }
+    val steps: @Composable () -> Unit = {
+        FindButton(Codicons.ARROW_UP, "Coincidencia anterior", buttonSize, enabled = hasMatches) { onStep(CoreFindMove.PREVIOUS) }
+        FindButton(Codicons.ARROW_DOWN, "Coincidencia siguiente", buttonSize, enabled = hasMatches) { onStep(CoreFindMove.NEXT) }
+    }
+
+    val frame = if (docked) {
+        Modifier.background(colors.panelBg)
+    } else {
+        Modifier
+            .widthIn(max = 460.dp)
+            .fillMaxWidth()
             .clip(RoundedCornerShape(5.dp))
             .background(colors.panelBg)
             .border(1.dp, colors.panelBorder, RoundedCornerShape(5.dp))
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    }
+    Column(
+        modifier = modifier.then(frame).padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            CompactInputBox(pane.findQuery, "Buscar...", onFindChange, Modifier.weight(1f))
-            Text(
-                text = "${pane.findMatchCount} res",
-                color = colors.tabInactiveFg,
-                fontSize = 11.sp,
-                fontFamily = JetBrainsMonoFamily,
-            )
-            Box(modifier = Modifier.clickable(onClick = onClose)) {
-                CodiconGlyph(Codicons.CLOSE, colors.panelTitleInactiveFg, size = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SearchField(
+                value = find.text,
+                placeholder = "Buscar",
+                takeFocus = takeFocus,
+                onFocusTaken = onFocusTaken,
+                onValueChange = { onFindChange(find.copy(text = it)) },
+                onEnter = { shift -> onStep(if (shift) CoreFindMove.PREVIOUS else CoreFindMove.NEXT) },
+                modifier = Modifier.weight(1f),
+            ) {
+                FindToggle(Codicons.CASE_SENSITIVE, "Distinguir mayúsculas", find.caseSensitive, buttonSize) {
+                    onFindChange(find.copy(caseSensitive = !find.caseSensitive))
+                }
+                FindToggle(Codicons.WHOLE_WORD, "Palabra completa", find.wholeWord, buttonSize) {
+                    onFindChange(find.copy(wholeWord = !find.wholeWord))
+                }
+                FindToggle(Codicons.REGEX, "Expresión regular", find.regex, buttonSize) {
+                    onFindChange(find.copy(regex = !find.regex))
+                }
             }
+            if (!docked) {
+                counter(Modifier.widthIn(min = 72.dp))
+                steps()
+            }
+            FindButton(Codicons.CLOSE, "Cerrar búsqueda", buttonSize, onClick = onClose)
         }
         if (pane.replaceVisible) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CompactInputBox(pane.replaceQuery, "Reemplazar...", onReplaceChange, Modifier.weight(1f))
-                Text(
-                    text = "1",
-                    color = colors.buttonFg,
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(colors.buttonBg)
-                        .clickable(onClick = onReplaceNext)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SearchField(
+                    value = pane.replaceQuery,
+                    placeholder = "Reemplazar",
+                    onValueChange = onReplaceChange,
+                    onEnter = { onReplaceNext() },
+                    modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = "Todo",
-                    color = colors.buttonFg,
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(colors.buttonBg)
-                        .clickable(onClick = onReplaceAll)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                FindButton(Codicons.REPLACE, "Reemplazar", buttonSize, enabled = hasMatches, onClick = onReplaceNext)
+                FindButton(Codicons.REPLACE_ALL, "Reemplazar todo", buttonSize, enabled = hasMatches, onClick = onReplaceAll)
+            }
+        }
+        if (docked) {
+            // En un teléfono, el contador y las flechas bajan a otra fila: dejan sitio a lo escrito.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                counter(Modifier.weight(1f).padding(start = 4.dp))
+                steps()
             }
         }
     }
 }
 
 @Composable
-private fun CompactInputBox(
+private fun FindButton(
+    glyph: String,
+    description: String,
+    size: Dp,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        CodiconGlyph(glyph, colors.panelTitleActiveFg.copy(alpha = if (enabled) 1f else 0.4f), size = 16.sp)
+    }
+}
+
+@Composable
+private fun FindToggle(glyph: String, description: String, checked: Boolean, size: Dp, onToggle: () -> Unit) {
+    val colors = ValCodeTheme.colors
+    Box(
+        modifier = Modifier
+            .size(size)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onToggle() })
+            .semantics { contentDescription = description }
+            .padding(2.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(if (checked) colors.buttonBg else Color.Transparent),
+        contentAlignment = Alignment.Center,
+    ) {
+        CodiconGlyph(glyph, if (checked) colors.buttonFg else colors.inputFg, size = 16.sp)
+    }
+}
+
+/** Campo de una línea que puede pedir el foco; al recibirlo así, deja todo su texto seleccionado. */
+@Composable
+private fun SearchField(
     value: String,
     placeholder: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier,
+    takeFocus: Boolean = false,
+    onFocusTaken: () -> Unit = {},
+    onEnter: (shift: Boolean) -> Unit,
+    trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = ValCodeTheme.colors
-    Box(
+    var typed by remember { mutableStateOf(TextFieldValue(value)) }
+    val shown = if (typed.text == value) typed else TextFieldValue(value, TextRange(value.length))
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(takeFocus) {
+        if (takeFocus) {
+            typed = TextFieldValue(value, TextRange(0, value.length))
+            focusRequester.requestFocus()
+            onFocusTaken()
+        }
+    }
+    Row(
         modifier = modifier
+            .heightIn(min = 28.dp)
             .clip(RoundedCornerShape(4.dp))
             .background(colors.inputBg)
-            .border(1.dp, colors.inputBorder, RoundedCornerShape(4.dp))
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .border(1.dp, colors.inputBorder, RoundedCornerShape(4.dp)),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (value.isEmpty()) {
-            Text(placeholder, color = colors.tabInactiveFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
+        Box(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 5.dp)) {
+            if (value.isEmpty()) {
+                Text(placeholder, color = colors.tabInactiveFg, fontSize = 13.sp, fontFamily = JetBrainsMonoFamily, maxLines = 1)
+            }
+            BasicTextField(
+                value = shown,
+                onValueChange = {
+                    typed = it
+                    if (it.text != value) onValueChange(it.text)
+                },
+                singleLine = true,
+                textStyle = TextStyle(color = colors.inputFg, fontSize = 13.sp, fontFamily = JetBrainsMonoFamily),
+                cursorBrush = SolidColor(colors.editorCursorFg),
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    capitalization = KeyboardCapitalization.None,
+                    imeAction = ImeAction.Search,
+                ),
+                keyboardActions = KeyboardActions(onSearch = { onEnter(false) }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .onPreviewKeyEvent { event ->
+                        val isEnter = event.key == Key.Enter || event.key == Key.NumPadEnter
+                        if (isEnter && event.type == KeyEventType.KeyDown) onEnter(event.isShiftPressed)
+                        isEnter
+                    },
+            )
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
-            cursorBrush = SolidColor(colors.editorCursorFg),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        trailing()
     }
 }
 
 @Composable
 private fun BottomPanel(
     state: WorkbenchUiState,
+    layout: WorkbenchLayout,
+    onFocusChanged: (Boolean) -> Unit,
+    onFocusTaken: () -> Unit,
     onSelectTab: (BottomPanelTab) -> Unit,
     onClose: () -> Unit,
     onToggleMaximize: () -> Unit,
@@ -1917,6 +2389,8 @@ private fun BottomPanel(
     onProbeTermuxTools: () -> Unit,
     onSelectTerminalTab: (Int) -> Unit,
     onNewTerminalTab: () -> Unit,
+    onNewLocalTerminalTab: () -> Unit,
+    onShowTermuxSetup: (Boolean) -> Unit,
     onCloseTerminalTab: (Int) -> Unit,
     onClearTerminal: () -> Unit,
     onSendPtyBytes: (ByteArray) -> Unit,
@@ -1930,56 +2404,69 @@ private fun BottomPanel(
     onRunDebugConsoleEval: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
-    val panelHeight = if (state.isBottomPanelMaximized) 520.dp else state.bottomPanelHeightDp.dp
+    val touch = state.effectiveInputMode == InputMode.TOUCH
+    val headerHeight = if (touch) 40.dp else 32.dp
+    val panelHeight = when {
+        layout.panelSpace == PanelSpace.HEADER_ONLY -> headerHeight
+        layout.panelSpace == PanelSpace.ALL || state.isBottomPanelMaximized -> layout.maxPanelHeightDp.dp
+        else -> state.bottomPanelHeightDp.coerceAtMost(layout.maxPanelHeightDp).dp
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(panelHeight)
+            .onFocusChanged { onFocusChanged(it.hasFocus) }
             .background(colors.panelBg),
     ) {
-        Row(
+        if (layout.showPanelToolbars) Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(32.dp)
+                .height(headerHeight)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BottomPanelTab.entries.forEach { tab ->
-                val active = tab == state.activePanelTab
-                val label = if (tab == BottomPanelTab.PROBLEMS && state.diagnostics.isNotEmpty()) {
-                    "${tab.label} (${state.diagnostics.size})"
-                } else {
-                    tab.label
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .clickable { onSelectTab(tab) }
-                        .padding(end = 16.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        color = if (active) colors.panelTitleActiveFg else colors.panelTitleInactiveFg,
-                        fontSize = 11.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                    if (active) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .width(48.dp)
-                                .height(1.5.dp)
-                                .background(colors.panelTitleActiveBorder),
+            Row(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                BottomPanelTab.entries.forEach { tab ->
+                    val active = tab == state.activePanelTab
+                    val label = if (tab == BottomPanelTab.PROBLEMS && state.diagnostics.isNotEmpty()) {
+                        "${tab.label} (${state.diagnostics.size})"
+                    } else {
+                        tab.label
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .clickable { onSelectTab(tab) }
+                            .padding(end = 16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) colors.panelTitleActiveFg else colors.panelTitleInactiveFg,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                         )
+                        if (active) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .width(48.dp)
+                                    .height(1.5.dp)
+                                    .background(colors.panelTitleActiveBorder),
+                            )
+                        }
                     }
                 }
             }
-            Spacer(Modifier.weight(1f))
+            val iconSize = if (touch) 38.dp else 24.dp
             Box(
                 modifier = Modifier
-                    .size(24.dp)
-                    .clickable(onClick = onToggleMaximize),
+                    .size(iconSize)
+                    .clickable(role = Role.Button, onClick = onToggleMaximize)
+                    .semantics {
+                        contentDescription =
+                            if (state.isBottomPanelMaximized) "Restaurar panel" else "Maximizar panel"
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 CodiconGlyph(
@@ -1994,26 +2481,31 @@ private fun BottomPanel(
             Spacer(Modifier.width(4.dp))
             Box(
                 modifier = Modifier
-                    .size(24.dp)
-                    .clickable(onClick = onClose),
+                    .size(iconSize)
+                    .clickable(role = Role.Button, onClick = onClose)
+                    .semantics { contentDescription = "Cerrar panel" },
                 contentAlignment = Alignment.Center,
             ) {
                 CodiconGlyph(Codicons.CLOSE, colors.panelTitleInactiveFg, size = 14.sp)
             }
         }
+        if (layout.panelSpace == PanelSpace.HEADER_ONLY) return@Column
         HorizontalDividerLine()
         when (state.activePanelTab) {
             BottomPanelTab.TERMINAL -> {
                 TerminalPanelView(
+                    showToolbar = layout.showPanelToolbars,
+                    takeFocus = state.pendingFocus == FocusTarget.TERMINAL,
+                    onFocusTaken = onFocusTaken,
                     agentStatus = state.agentStatus,
                     termuxEnv = state.termuxEnv,
                     ptyChannelId = state.ptyChannelId,
-                    ptyExitCode = state.ptyExitCode,
                     terminalTabs = state.terminalTabs,
                     snapshot = state.terminalSnapshot,
                     isConnecting = state.isConnectingAgent,
                     setupCommand = state.termuxSetupCommand,
                     errorMessage = state.termuxErrorMessage,
+                    touch = touch,
                     onConnectTermux = onConnectTermux,
                     onDisconnectTermux = onDisconnectTermux,
                     onRequestPermission = onRequestTermuxPermission,
@@ -2023,6 +2515,9 @@ private fun BottomPanel(
                     onProbeTools = onProbeTermuxTools,
                     onSelectTerminalTab = onSelectTerminalTab,
                     onNewTerminalTab = onNewTerminalTab,
+                    onNewLocalTerminalTab = onNewLocalTerminalTab,
+                    showTermuxSetup = state.showTermuxSetup,
+                    onShowTermuxSetup = onShowTermuxSetup,
                     onCloseTerminalTab = onCloseTerminalTab,
                     onClearBuffer = onClearTerminal,
                     onSendPtyBytes = onSendPtyBytes,
@@ -2095,7 +2590,7 @@ private fun BottomPanel(
                         " · LSP activos: " + state.lspServers.joinToString { it.command }
                     } else ""
                     val outputLine = if (state.agentStatus.connected) {
-                        "[ValCode Core v${state.engineInfo.coreVersion}] Termux ARM64 PID ${state.agentStatus.pid} (${state.agentStatus.lastRttMs} ms)$lspNote"
+                        "[ValCode Core v${state.engineInfo.coreVersion}] Termux ${state.agentStatus.arch} PID ${state.agentStatus.pid} (${state.agentStatus.lastRttMs} ms)$lspNote"
                     } else {
                         "[ValCode Core v${state.engineInfo.coreVersion}] Tree-sitter (${state.engineInfo.treeSitterCount}) + Syntect (${state.engineInfo.textmateCount}+) listos"
                     }
@@ -2114,6 +2609,7 @@ private fun BottomPanel(
 @Composable
 private fun SearchSideBar(
     state: WorkbenchUiState,
+    onFocusTaken: () -> Unit,
     onQueryChange: (String) -> Unit,
     onToggleCase: () -> Unit,
     onRunSearch: () -> Unit,
@@ -2126,28 +2622,15 @@ private fun SearchSideBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(colors.inputBg)
-                    .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-            ) {
-                if (state.searchQuery.isEmpty()) {
-                    Text("Buscar en workspace...", color = colors.tabInactiveFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
-                }
-                BasicTextField(
-                    value = state.searchQuery,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
-                    cursorBrush = SolidColor(colors.editorCursorFg),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onRunSearch() }),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            SearchField(
+                value = state.searchQuery,
+                placeholder = "Buscar en el proyecto",
+                takeFocus = state.pendingFocus == FocusTarget.WORKSPACE_SEARCH,
+                onFocusTaken = onFocusTaken,
+                onValueChange = onQueryChange,
+                onEnter = { onRunSearch() },
+                modifier = Modifier.weight(1f),
+            )
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(3.dp))
@@ -2495,6 +2978,7 @@ private fun RunAndDebugSideBar(
                 singleLine = true,
                 textStyle = TextStyle(color = colors.inputFg, fontSize = 10.sp, fontFamily = JetBrainsMonoFamily),
                 cursorBrush = SolidColor(colors.editorCursorFg),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -2558,7 +3042,7 @@ private fun RunAndDebugSideBar(
                             singleLine = true,
                             textStyle = TextStyle(color = colors.inputFg, fontSize = 10.sp, fontFamily = JetBrainsMonoFamily),
                             cursorBrush = SolidColor(colors.editorCursorFg),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(
                                 onDone = {
                                     if (watchDraft.isNotBlank()) {
@@ -2773,7 +3257,7 @@ private fun DebugConsolePanel(
                     singleLine = true,
                     textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
                     cursorBrush = SolidColor(colors.editorCursorFg),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { onEval() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2794,6 +3278,7 @@ private fun DebugConsolePanel(
 @Composable
 private fun StatusBar(
     state: WorkbenchUiState,
+    compact: Boolean,
     onToggleTheme: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenProblems: () -> Unit,
@@ -2807,8 +3292,8 @@ private fun StatusBar(
     val tab = state.activeTab()
     val remoteLabel = when {
         state.isConnectingAgent -> "Conectando..."
-        state.agentStatus.connected -> "Termux ARM64"
-        else -> "Local Offline"
+        state.agentStatus.connected -> if (compact) "Termux" else "Termux ${state.agentStatus.arch}"
+        else -> if (compact) "Local" else "Local Offline"
     }
     val branchLabel = if (state.gitStatus.isRepo) state.gitStatus.branch else "no-git"
     val errorCount = state.diagnostics.count { it.severity == 1 }
@@ -2841,7 +3326,14 @@ private fun StatusBar(
         ) {
             CodiconGlyph(Codicons.GIT_BRANCH, colors.statusBarFg, size = 13.sp)
             Spacer(Modifier.width(4.dp))
-            Text(branchLabel, color = colors.statusBarFg, fontSize = 11.sp)
+            Text(
+                branchLabel,
+                color = colors.statusBarFg,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = if (compact) 90.dp else 220.dp),
+            )
         }
 
         Spacer(Modifier.width(10.dp))
@@ -2857,7 +3349,8 @@ private fun StatusBar(
             Text("$warnCount", color = colors.statusBarFg, fontSize = 11.sp)
         }
 
-        if (!state.statusMessage.isNullOrEmpty()) {
+        // En compacto no cabe: lo muestra StatusToast.
+        if (!compact && !state.statusMessage.isNullOrEmpty()) {
             Spacer(Modifier.width(12.dp))
             Text(
                 text = state.statusMessage,
@@ -2871,6 +3364,23 @@ private fun StatusBar(
 
         Spacer(Modifier.weight(1f))
 
+        if (compact) {
+            Text(
+                text = "Ln ${state.cursorLine}, Col ${state.cursorCol}",
+                color = colors.statusBarFg,
+                fontSize = 11.sp,
+                maxLines = 1,
+                modifier = Modifier.clickable(onClick = onOpenGoToLine).padding(horizontal = 6.dp),
+            )
+            Text(
+                text = tab?.languageId ?: "plaintext",
+                color = colors.tabActiveBorderTop,
+                fontSize = 11.sp,
+                maxLines = 1,
+                modifier = Modifier.clickable(onClick = onOpenLanguagePicker).padding(start = 4.dp, end = 10.dp),
+            )
+            return@Row
+        }
         if (state.dapSnapshot.state != "idle") {
             Text(
                 text = "DAP:${state.dapSnapshot.state}  |  ",

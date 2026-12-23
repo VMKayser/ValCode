@@ -1,6 +1,6 @@
 # Arquitectura del Sistema — ValCode
 
-Este documento define la arquitectura técnica de referencia de **ValCode** (`dev.valcode.ide`), diseñada para ofrecer una experiencia fiel a Visual Studio Code con latencia mínima, máximo ahorro energético y ejecución nativa ARM64 en tablets Android.
+Este documento define la arquitectura técnica de referencia de **ValCode** (`dev.valcode.ide`), diseñada para ofrecer una experiencia fiel a Visual Studio Code con latencia mínima, máximo ahorro energético y ejecución nativa en teléfonos y tablets Android.
 
 ---
 
@@ -11,7 +11,7 @@ flowchart TB
     subgraph AndroidApp["App Android (Kotlin + Jetpack Compose, targetSdk 35)"]
         Workbench["Workbench UI (TitleBar, ActivityBar, Sidebar, Tabs, Split View, Panel, StatusBar)"]
         Surface["EditorSurfaceView (Canvas 144Hz, InputConnection, EditorInputStrategy)"]
-        TerminalUI["Integrated Terminal Panel (Emulador VT100/ANSI Multi-Tab)"]
+        TerminalUI["Panel Terminal multi-pestaña (solo dibuja)"]
         Adapter["Kotlin RustBridge Adapter (ViewModels, StateFlows, ValCodeThemeTokens)"]
         Launcher["TermuxLauncher (Intent com.termux.RUN_COMMAND + Setup Wizard)"]
     end
@@ -24,6 +24,8 @@ flowchart TB
         LSP["core-lsp (Cliente LSP + DAP async en Tokio)"]
         Search["core-search (grep-searcher, ignore, nucleo fuzzy)"]
         Git["core-git (gitoxide / gix)"]
+        Term["core-terminal (Emulador VT100/ANSI, historial)"]
+        LocalPTY["core-pty (Shell de Android, sin Termux)"]
         RPCClient["core-protocol (Multiplexor TCP 127.0.0.1 + Auth Token 256-bit)"]
     end
 
@@ -44,6 +46,9 @@ flowchart TB
     FFI --> LSP
     FFI --> Search
     FFI --> Git
+    FFI --> Term
+    Term --> LocalPTY
+    Term --> RPCClient
     LSP --> RPCClient
     Workbench --> Launcher
     Launcher -. "Arranque inicial en background" .-> Agent
@@ -57,7 +62,7 @@ flowchart TB
 
 ## 2. Hardware de Referencia y Contexto del SO
 
-ValCode se diseña tomando como línea base la **Xiaomi Pad 7 Pro**, manteniendo compatibilidad general con tablets Android modernas (`arm64-v8a`, Android 13–16):
+ValCode se diseña tomando como línea base la **Xiaomi Pad 7 Pro**, manteniendo compatibilidad general con teléfonos y tablets Android (`arm64-v8a`, `armeabi-v7a` y `x86_64`, desde Android 9):
 
 | Componente | Especificación de Referencia | Impacto en la Arquitectura |
 | :--- | :--- | :--- |
@@ -98,6 +103,8 @@ ValCode/
 │       ├── core-search/               # grep-searcher + ignore + nucleo fuzzy matcher
 │       ├── core-git/                  # Diff en gutter + status/stage/commit con gix
 │       ├── core-lsp/                  # Cliente LSP + Semantic Tokens + DAP async (Tokio)
+│       ├── core-terminal/             # Emulador VT100/ANSI: celdas, historial y cambios por línea
+│       ├── core-pty/                  # openpty + fork/exec, compartido por la app y valcode-agent
 │       ├── core-protocol/             # Framing binario multiplexado + Token Auth 256-bit
 │       ├── uniffi-bridge/             # cdylib exportando ViewportFrame y API por lotes a Kotlin
 │       └── termux-agent/              # Binario ejecutable nativo ARM64 (valcode-agent)
@@ -116,8 +123,8 @@ ValCode/
 │           ├── bridge/                # Adaptador Kotlin limpio sobre bindings UniFFI
 │           └── termux/                # TermuxLauncher + Setup Wizard + Reconexión automática
 └── .github/workflows/
-    ├── ci.yml                         # cargo test + gradle unit tests + APK debug ARM64
-    └── release.yml                    # APK ARM64 firmado + binario valcode-agent
+    ├── ci.yml                         # cargo test + gradle unit tests + APK debug ARM64 + revisión de ARMv7 y x86_64
+    └── release.yml                    # APK firmados por ABI + universal + valcode-agent
 ```
 
 ---
@@ -133,11 +140,11 @@ Debido a que la prioridad es el **máximo rendimiento** y la **distribución ope
 | **Rendimiento de CPU puro** | ~90% del nativo | **100% nativo ARM64** |
 | **I/O, Git, `cargo`, `npm`, `pip` y LSP** | **2x a 10x más lento** (penalización severa en `stat`/`openat` sobre miles de archivos) | **100% nativo** sobre UFS 4.0 |
 | **Tamaño del APK** | 50–250+ MB | **~18–28 MB** |
-| **Uso sin Termux** | N/A | **Degradación elegante:** edición, Tree-sitter, TextMate, temas `.vsix` y búsqueda local funcionan 100% offline sin Termux |
+| **Uso sin Termux** | N/A | **Degradación elegante:** edición, Tree-sitter, TextMate, temas `.vsix` y búsqueda local y una terminal con los comandos de Android funcionan 100% offline sin Termux |
 
 Toda la interacción con el entorno de ejecución pasa por el trait `RuntimeBackend` en Rust:
 - **`TermuxAgentBackend`** (principal): puente autenticado hacia `valcode-agent`.
-- **`LocalAndroidBackend`** (siempre disponible): edición, resaltado, búsqueda y git en almacenamiento local sin terminal externa.
+- **`LocalAndroidBackend`** (siempre disponible): edición, resaltado, búsqueda y git en almacenamiento local, más la terminal integrada (§6.3).
 - **Extensible a futuro:** `SshRemoteBackend` (programar conectado a un servidor/PC remoto) o `StandaloneTargetSdk28Backend` (sabiendo que Android 15/16 permite instalar `targetSdk >= 24`) sin cambiar una sola línea de UI o del editor.
 
 ---
@@ -165,8 +172,47 @@ ValCode separa el renderizado del procesamiento de entrada mediante la interfaz 
 - **`InputMode::Desktop` (Prioridad absoluta desde Fase 1):**
   - Diseñado para tablet acoplada a **teclado físico + ratón o trackpad** (Xiaomi Pad 7 Pro Keyboard).
   - Acordes de teclado VS Code (incluyendo secuencias de 2 pasos como `Ctrl+K Ctrl+S`), teclas muertas de teclado físico en español (`á, é, í, ó, ú, ñ`), puntero de ratón dinámico (`PointerIcon`), hover LSP, scroll vertical/horizontal/zoom con rueda, selección por arrastre/doble/triple clic, `Alt+Click` multi-cursor y menú contextual con clic derecho.
-- **`InputMode::Touch` (Opción futura planificada desde la arquitectura):**
+- **`InputMode::Touch` (sin teclado físico; `"auto"`, el valor de fábrica, lo elige solo):**
   - Los puntos de extensión (`TouchSelectionHandles`, `LongPress`, `PinchZoom`, `TouchAccessoryBar`) quedan aislados en `TouchInputStrategy`, conmutable mediante `"valcode.inputMode": "desktop" | "touch" | "auto"`, sin contaminar la ergonomía ni el espacio en pantalla del modo escritorio.
+
+### 6.1 Disposición según el espacio (`WorkbenchLayout`)
+
+La disposición depende del tamaño real de la ventana, ya descontados las barras del sistema y el teclado en pantalla, y no del tipo de equipo. Sirve igual para teléfonos, plegables, tablets y pantalla dividida:
+
+| Espacio disponible | Qué cambia |
+| :--- | :--- |
+| Ancho < 720 dp | La barra lateral pasa a ser un cajón sobre el editor |
+| Ancho < 600 dp | La barra de actividades va dentro del cajón, el menú en **⋯** y los editores divididos se apilan |
+| Alto < 420 dp | Se ocultan la ruta del archivo y la barra de estado |
+| Alto < 260 dp (apaisado con teclado) | Se ocultan también la barra de título y las pestañas |
+
+### 6.2 Sesión y cambios sin guardar (`SessionManager`)
+
+Android cierra procesos en segundo plano sin avisar. Cada 2 s, si algo cambió, y siempre en `onStop()`, se anotan en `noBackupFilesDir/session` el proyecto, las pestañas y una copia de cada documento sin guardar. La copia la escribe Rust, así que el texto no cruza a la JVM (`R-01`).
+
+- Al volver a abrir, todo reaparece como estaba. Lo que vive en Termux se reabre al reconectar el agente.
+- Si otra app cambió el archivo entretanto, la copia reaparece igual, pero no se guarda sola: se pregunta qué versión se queda.
+
+**Archivos que cambian por fuera** (la terminal, `git`, otra app). Rust guarda la fecha del archivo al leerlo y al guardarlo:
+
+- **Guardar nunca pisa un cambio ajeno.** Si la fecha no coincide, `save_document` falla con `FileChanged` y se elige entre la versión del editor y la del disco. Elegir la del disco se puede deshacer.
+- **Sin cambios propios, el documento se recarga solo** (`refresh_document`), con el cursor junto al mismo texto.
+- **No hay sondeo (`R-04`).** Se comprueba al recuperar el foco de la ventana y 600 ms después de que la terminal deje de escribir tras un comando. Si un programa se redibuja solo (`top`), como mucho cada 5 s. A la vez se ponen al día el explorador y git.
+
+### 6.3 Terminal
+
+Hay dos clases de pestaña y comparten emulador, teclado y panel:
+
+| Pestaña | Dónde corre la shell | Qué trae |
+| :--- | :--- | :--- |
+| `sh #n` | Proceso hijo de la propia app (`core-pty`) | `/system/bin/sh` y los comandos de Android (toybox). Abre sin instalar nada |
+| `bash #n` | Termux, a través de `valcode-agent` | Paquetes: `git`, Python, Node, compiladores, servidores LSP |
+
+- **El emulador vive en Rust (`core-terminal`).** Kotlin guarda un espejo (`TerminalMirror`) y pide con `terminal_frame(canal, revisión)` solo las líneas que cambiaron. Nada consulta en bucle: el lector duerme hasta que `OutputSignal` avisa (`R-04`).
+- **La salida de `sh` no pasa por la JVM.** Una tarea de Tokio la lee y la procesa; la interfaz recoge el resultado una vez por fotograma, o diez veces por segundo si pasan más líneas de las que se pueden leer.
+- **Las `sh` no dependen de Termux.** Conectar, perder o apagar el agente no las cierra ni les quita el foco.
+- **Fin de una `sh`:** al cerrar la pestaña recibe `SIGHUP` y, si a los 2 s sigue viva, `SIGKILL`. Si Android cierra la app, se van con ella.
+- **`$HOME` propio:** `files/home`, con un `.mkshrc` que se crea la primera vez y que el usuario puede editar.
 
 ---
 
@@ -178,6 +224,7 @@ ValCode separa el renderizado del procesamiento de entrada mediante la interfaz 
      - Nivel 1 (`Tree-sitter`): enlazado estáticamente dentro de `libvalcode_core.so`.
      - Nivel 2 (`syntect` + `regex-fancy`): archivos de datos `.tmLanguage.json` / `.sublime-syntax` en Rust puro.
      - Nivel 3 (LSP/compiladores): ejecutados nativamente dentro del contexto permitido de Termux vía `valcode-agent`.
+     - La terminal integrada ejecuta `/system/bin/sh`, que ya viene en Android. Un programa copiado en `files/home` no se puede ejecutar; un script sí, con `sh script.sh`.
 2. **Acceso Rápido al Sistema de Archivos (Evitando cuellos de SAF):**
    - **Proyectos en Termux (`$HOME`):** Leídos, buscados y observados directamente por `valcode-agent` sobre POSIX nativo (velocidad UFS 4.0 real, sin copias ni SAF).
    - **Proyectos en almacenamiento compartido (`/sdcard/...`):** Al distribuirse en GitHub / F-Droid, ValCode solicita `MANAGE_EXTERNAL_STORAGE` para acceso POSIX directo desde Rust, manteniendo SAF como respaldo opcional si el usuario prefiere no otorgar dicho permiso.

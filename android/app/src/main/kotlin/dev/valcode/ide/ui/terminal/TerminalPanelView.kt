@@ -7,15 +7,20 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -27,11 +32,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +59,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -60,13 +69,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import dev.valcode.ide.bridge.CoreAgentStatus
-import dev.valcode.ide.termux.AnsiTerminalBuffer
-import dev.valcode.ide.termux.TerminalLineSnapshot
-import dev.valcode.ide.termux.TerminalSnapshot
-import dev.valcode.ide.termux.TerminalSpan
+import dev.valcode.ide.bridge.CoreTerminalLine
+import dev.valcode.ide.bridge.CoreTerminalSpan
 import dev.valcode.ide.termux.TermuxEnvironmentCheck
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
@@ -80,7 +89,6 @@ fun TerminalPanelView(
     agentStatus: CoreAgentStatus,
     termuxEnv: TermuxEnvironmentCheck,
     ptyChannelId: Int?,
-    ptyExitCode: Int?,
     terminalTabs: List<TerminalTabState>,
     snapshot: TerminalSnapshot,
     isConnecting: Boolean,
@@ -95,6 +103,9 @@ fun TerminalPanelView(
     onProbeTools: () -> Unit,
     onSelectTerminalTab: (Int) -> Unit,
     onNewTerminalTab: () -> Unit,
+    onNewLocalTerminalTab: () -> Unit,
+    showTermuxSetup: Boolean,
+    onShowTermuxSetup: (Boolean) -> Unit,
     onCloseTerminalTab: (Int) -> Unit,
     onClearBuffer: () -> Unit,
     onSendPtyBytes: (ByteArray) -> Unit,
@@ -103,11 +114,71 @@ fun TerminalPanelView(
     onTerminalFocusChanged: (Boolean) -> Unit,
     onCopyOutput: ((String) -> Unit)? = null,
     onPasteClipboard: (() -> String)? = null,
+    touch: Boolean = false,
+    showToolbar: Boolean = true,
+    takeFocus: Boolean = false,
+    onFocusTaken: () -> Unit = {},
     modifier: Modifier = Modifier,
+) {
+    if (takeFocus && showTermuxSetup && !agentStatus.connected) {
+        // El asistente no tiene dónde escribir.
+        LaunchedEffect(Unit) { onFocusTaken() }
+    }
+    CompositionLocalProvider(LocalTouchChips provides touch) {
+        TerminalPanelContent(
+            agentStatus, termuxEnv, ptyChannelId, terminalTabs, snapshot, isConnecting,
+            setupCommand, errorMessage, onConnectTermux, onDisconnectTermux, onRequestPermission,
+            onCopySetupCommand, onOpenTermuxApp, onOpenBatterySettings, onProbeTools,
+            onSelectTerminalTab, onNewTerminalTab, onNewLocalTerminalTab, showTermuxSetup, onShowTermuxSetup,
+            onCloseTerminalTab, onClearBuffer,
+            onSendPtyBytes, onSendInterrupt, onResizePty, onTerminalFocusChanged, onCopyOutput,
+            onPasteClipboard, touch, showToolbar, takeFocus, onFocusTaken, modifier,
+        )
+    }
+}
+
+/** Botones de la terminal con tamaño para el dedo. */
+private val LocalTouchChips = staticCompositionLocalOf { false }
+
+@Composable
+private fun TerminalPanelContent(
+    agentStatus: CoreAgentStatus,
+    termuxEnv: TermuxEnvironmentCheck,
+    ptyChannelId: Int?,
+    terminalTabs: List<TerminalTabState>,
+    snapshot: TerminalSnapshot,
+    isConnecting: Boolean,
+    setupCommand: String?,
+    errorMessage: String?,
+    onConnectTermux: () -> Unit,
+    onDisconnectTermux: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onCopySetupCommand: () -> Unit,
+    onOpenTermuxApp: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onProbeTools: () -> Unit,
+    onSelectTerminalTab: (Int) -> Unit,
+    onNewTerminalTab: () -> Unit,
+    onNewLocalTerminalTab: () -> Unit,
+    showTermuxSetup: Boolean,
+    onShowTermuxSetup: (Boolean) -> Unit,
+    onCloseTerminalTab: (Int) -> Unit,
+    onClearBuffer: () -> Unit,
+    onSendPtyBytes: (ByteArray) -> Unit,
+    onSendInterrupt: () -> Unit,
+    onResizePty: (cols: Int, rows: Int) -> Unit,
+    onTerminalFocusChanged: (Boolean) -> Unit,
+    onCopyOutput: ((String) -> Unit)?,
+    onPasteClipboard: (() -> String)?,
+    touch: Boolean,
+    showToolbar: Boolean,
+    takeFocus: Boolean,
+    onFocusTaken: () -> Unit,
+    modifier: Modifier,
 ) {
     val colors = ValCodeTheme.colors
 
-    if (!agentStatus.connected) {
+    if (showTermuxSetup && !agentStatus.connected) {
         TermuxSetupWizardCard(
             termuxEnv = termuxEnv,
             isConnecting = isConnecting,
@@ -118,6 +189,7 @@ fun TerminalPanelView(
             onCopySetupCommand = onCopySetupCommand,
             onOpenTermuxApp = onOpenTermuxApp,
             onOpenBatterySettings = onOpenBatterySettings,
+            onBack = { onShowTermuxSetup(false) },
             modifier = modifier,
         )
         return
@@ -130,6 +202,16 @@ fun TerminalPanelView(
     var lineInput by remember { mutableStateOf("") }
     var viewportFocused by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
+    var ctrlArmed by remember { mutableStateOf(false) }
+    var imeView by remember { mutableStateOf<TerminalImeView?>(null) }
+
+    // Quien abre o cambia de terminal va a escribir en ella. El teclado en pantalla se queda como
+    // estaba: abrirlo taparía la salida a quien solo quiere mirarla.
+    LaunchedEffect(takeFocus, imeView) {
+        if (!takeFocus || (touch && imeView == null)) return@LaunchedEffect
+        if (touch) imeView?.requestFocus() else runCatching { focusRequester.requestFocus() }
+        onFocusTaken()
+    }
 
     val cellMetrics = remember(measurer) {
         measurer.measure(
@@ -138,8 +220,34 @@ fun TerminalPanelView(
         )
     }
 
-    LaunchedEffect(snapshot.revision, snapshot.lines.size) {
-        if (snapshot.lines.isNotEmpty()) {
+    // Emoji, ideogramas e iconos salen de fuentes de respaldo cuyo avance no es múltiplo exacto
+    // de la celda de JetBrains Mono: se mide cada glifo una vez y se corrige con letterSpacing para
+    // que ocupe justo sus columnas y no desalinee el resto de la línea (tablas, htop, prompts).
+    val clusterSpacing: (String, Int) -> TextUnit = remember(measurer, density) {
+        val style = TextStyle(fontFamily = JetBrainsMonoFamily, fontSize = 13.sp)
+        val cellAdvancePx = measurer.measure(AnnotatedString("M".repeat(20)), style)
+            .multiParagraph.maxIntrinsicWidth / 20f
+        val glyphAdvancePx = HashMap<String, Float>()
+        val spacing: (String, Int) -> TextUnit = { glyph, columns ->
+            val advance = glyphAdvancePx.getOrPut(glyph) {
+                measurer.measure(AnnotatedString(glyph), style).multiParagraph.maxIntrinsicWidth
+            }
+            with(density) { (columns * cellAdvancePx - advance).toSp() }
+        }
+        spacing
+    }
+
+    // Igual que VS Code: la salida nueva solo arrastra al final si el usuario ya estaba abajo.
+    // Si subió a leer el historial se queda ahí hasta que vuelva a bajar o escriba algo.
+    var stickToBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to listState.canScrollForward }
+            .collect { (scrolling, canScrollForward) ->
+                if (scrolling) stickToBottom = !canScrollForward
+            }
+    }
+    LaunchedEffect(snapshot.revision, snapshot.lines.size, stickToBottom) {
+        if (stickToBottom && snapshot.lines.isNotEmpty()) {
             listState.scrollToItem((snapshot.lines.size - 1).coerceAtLeast(0))
         }
     }
@@ -150,26 +258,34 @@ fun TerminalPanelView(
             .background(colors.panelBg),
     ) {
         // Barra de herramientas + pestañas multi-sesión PTY con scroll horizontal para pestañas.
-        Row(
+        if (showToolbar) Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(30.dp)
+                .height(if (touch) 42.dp else 30.dp)
                 .background(colors.sideBarBg)
+                .then(if (touch) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             CodiconGlyph(Codicons.TERMINAL, tint = colors.statusBarRemoteBg, size = 13.sp)
-            Text(
-                text = "PID ${agentStatus.pid} · ${agentStatus.lastRttMs}ms",
-                color = colors.sideBarFg,
-                fontSize = 10.sp,
-                maxLines = 1,
-            )
+            if (isConnecting || agentStatus.connected) {
+                Text(
+                    text = if (isConnecting) "Conectando con Termux…" else "Termux · ${agentStatus.lastRttMs} ms",
+                    color = if (isConnecting) colors.statusBarRemoteBg else colors.sideBarFg,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                )
+            }
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
+                // Con el dedo se desplaza la barra entera: en un teléfono no caben las dos partes.
+                modifier = if (touch) {
+                    Modifier
+                } else {
+                    Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -187,9 +303,9 @@ fun TerminalPanelView(
                                 RoundedCornerShape(3.dp),
                             )
                             .clickable { onSelectTerminalTab(tab.channelId) }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(horizontal = if (touch) 10.dp else 6.dp, vertical = if (touch) 8.dp else 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (touch) 10.dp else 4.dp),
                     ) {
                         Text(
                             text = if (tab.exitCode != null) "${tab.label} [${tab.exitCode}]" else tab.label,
@@ -208,19 +324,18 @@ fun TerminalPanelView(
                     }
                 }
                 TerminalChipButton("+", colors.tabActiveBorderTop, colors.panelBorder, onNewTerminalTab)
-                if (ptyExitCode != null || ptyChannelId == null) {
-                    TerminalChipButton(
-                        label = if (ptyExitCode != null) "Shell ($ptyExitCode) · Nueva" else "Nueva shell",
-                        fg = colors.buttonFg,
-                        bg = colors.buttonBg,
-                        onClick = onNewTerminalTab,
-                    )
+                if (agentStatus.connected) {
+                    TerminalChipButton("+ sh", colors.sideBarFg, colors.panelBorder, onNewLocalTerminalTab)
                 }
             }
             TerminalChipButton("Ctrl+C", colors.sideBarFg, colors.panelBorder, onSendInterrupt)
-            TerminalChipButton("Tools", colors.sideBarFg, colors.panelBorder, onProbeTools)
-            TerminalChipButton("Clear", colors.sideBarFg, colors.panelBorder, onClearBuffer)
-            TerminalChipButton("Desconectar", colors.sideBarFg, colors.panelBorder, onDisconnectTermux)
+            TerminalChipButton("Limpiar", colors.sideBarFg, colors.panelBorder, onClearBuffer)
+            if (agentStatus.connected) {
+                TerminalChipButton("Tools", colors.sideBarFg, colors.panelBorder, onProbeTools)
+                TerminalChipButton("Desconectar", colors.sideBarFg, colors.panelBorder, onDisconnectTermux)
+            } else if (!isConnecting) {
+                TerminalChipButton("Usar Termux", colors.sideBarFg, colors.panelBorder) { onShowTermuxSetup(true) }
+            }
         }
 
         // Viewport VT100/ANSI enfocado para teclado físico.
@@ -237,8 +352,36 @@ fun TerminalPanelView(
                     viewportFocused = focusState.hasFocus
                     onTerminalFocusChanged(viewportFocused || inputFocused)
                 }
-                .focusable()
-                .clickable { runCatching { focusRequester.requestFocus() } }
+                // Antes de `focusable`: más adentro no recibe las teclas del nodo con foco.
+                .onPreviewKeyEvent { keyEvent ->
+                    // En modo táctil las teclas las atiende TerminalImeView.
+                    if (keyEvent.type != KeyEventType.KeyDown || inputFocused) return@onPreviewKeyEvent false
+                    when (
+                        val action = mapTerminalKeyEvent(
+                            event = keyEvent,
+                            onCopy = { onCopyOutput?.invoke(snapshotPlainText(snapshot)) },
+                            onPaste = { onPasteClipboard?.invoke() },
+                            applicationCursorKeys = snapshot.applicationCursorKeys,
+                            bracketedPaste = snapshot.bracketedPaste,
+                        )
+                    ) {
+                        TerminalKeyAction.Pass -> false
+                        TerminalKeyAction.Consumed -> true
+                        is TerminalKeyAction.SendBytes -> {
+                            stickToBottom = true
+                            onSendPtyBytes(action.bytes)
+                            true
+                        }
+                    }
+                }
+                .focusable(enabled = !touch)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    val ime = imeView
+                    if (touch && ime != null) ime.showKeyboard() else runCatching { focusRequester.requestFocus() }
+                }
                 .onSizeChanged { size ->
                     val cellW = cellMetrics.size.width.coerceAtLeast(6)
                     val lineH = with(density) { 16.sp.toPx() }.toInt()
@@ -250,31 +393,60 @@ fun TerminalPanelView(
                     val newRows = ((size.height - vertPad) / lineH).coerceIn(4, 120)
                     onResizePty(newCols, newRows)
                 }
-                .onPreviewKeyEvent { keyEvent ->
-                    if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (
-                        val action = mapTerminalKeyEvent(
-                            event = keyEvent,
-                            onCopy = { onCopyOutput?.invoke(snapshotPlainText(snapshot)) },
-                            onPaste = { onPasteClipboard?.invoke() },
-                        )
-                    ) {
-                        TerminalKeyAction.Pass -> false
-                        TerminalKeyAction.Consumed -> true
-                        is TerminalKeyAction.SendBytes -> {
-                            onSendPtyBytes(action.bytes)
-                            true
-                        }
-                    }
-                }
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
+            if (touch) {
+                AndroidView(
+                    factory = { ctx ->
+                        TerminalImeView(ctx).also { view ->
+                            imeView = view
+                            view.setOnFocusChangeListener { _, focused ->
+                                inputFocused = focused
+                                onTerminalFocusChanged(focused || viewportFocused)
+                            }
+                        }
+                    },
+                    update = { view ->
+                        view.onText = { text ->
+                            stickToBottom = true
+                            onSendPtyBytes(softKeyBytes(text, ctrlArmed))
+                            ctrlArmed = false
+                        }
+                        view.onKey = { native ->
+                            val typed = native.unicodeChar
+                            val bytes = if (ctrlArmed && typed > 0) {
+                                softKeyBytes(String(Character.toChars(typed)), ctrl = true)
+                            } else {
+                                val action = mapTerminalKeyEvent(
+                                    event = KeyEvent(native),
+                                    onCopy = { onCopyOutput?.invoke(snapshotPlainText(snapshot)) },
+                                    onPaste = { onPasteClipboard?.invoke() },
+                                    applicationCursorKeys = snapshot.applicationCursorKeys,
+                                    bracketedPaste = snapshot.bracketedPaste,
+                                )
+                                (action as? TerminalKeyAction.SendBytes)?.bytes
+                            }
+                            if (bytes != null) {
+                                stickToBottom = true
+                                ctrlArmed = false
+                                onSendPtyBytes(bytes)
+                            }
+                            bytes != null
+                        }
+                    },
+                    onRelease = {
+                        imeView = null
+                        onTerminalFocusChanged(false)
+                    },
+                    modifier = Modifier.size(1.dp),
+                )
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                items(snapshot.lines, key = { it.rowIndex }) { line ->
-                    val showCursor = snapshot.cursorVisible && line.rowIndex == snapshot.cursorRow
+                items(snapshot.lines, key = { it.index }) { line ->
+                    val showCursor = snapshot.cursorVisible && line.index == snapshot.cursorIndex
                     val annotated = remember(
                         line,
                         showCursor,
@@ -286,6 +458,7 @@ fun TerminalPanelView(
                             cursorCol = snapshot.cursorCol,
                             showCursorOnLine = showCursor,
                             colors = colors,
+                            clusterSpacing = clusterSpacing,
                         )
                     }
                     Text(
@@ -299,7 +472,31 @@ fun TerminalPanelView(
             }
         }
 
-        // Barra rápida para atajos táctiles / entrada por IME cuando no hay teclado físico.
+        if (touch) {
+            // Con el foco en el editor manda su propia barra: dos filas de teclas no caben.
+            if (inputFocused || viewportFocused) TouchKeyRow(
+                snapshot = snapshot,
+                ctrlArmed = ctrlArmed,
+                onToggleCtrl = {
+                    ctrlArmed = !ctrlArmed
+                    imeView?.showKeyboard()
+                },
+                onSend = { bytes ->
+                    stickToBottom = true
+                    ctrlArmed = false
+                    onSendPtyBytes(bytes)
+                },
+                onPaste = {
+                    onPasteClipboard?.invoke()?.takeIf { it.isNotEmpty() }
+                        ?.let { onSendPtyBytes(pasteBytes(it, snapshot.bracketedPaste)) }
+                },
+                onCopy = { onCopyOutput?.invoke(snapshotPlainText(snapshot)) },
+                onShowKeyboard = { imeView?.showKeyboard() },
+            )
+            return@Column
+        }
+
+        // Entrada por líneas, para el modo de escritorio.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -311,8 +508,12 @@ fun TerminalPanelView(
         ) {
             TerminalChipButton("TAB", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x09)) }
             TerminalChipButton("ESC", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x1B)) }
-            TerminalChipButton("↑", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes("\u001b[A".toByteArray()) }
-            TerminalChipButton("↓", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes("\u001b[B".toByteArray()) }
+            TerminalChipButton("↑", colors.sideBarFg, colors.panelBorder) {
+                onSendPtyBytes(cursorKeySequence('A', snapshot.applicationCursorKeys))
+            }
+            TerminalChipButton("↓", colors.sideBarFg, colors.panelBorder) {
+                onSendPtyBytes(cursorKeySequence('B', snapshot.applicationCursorKeys))
+            }
             TerminalChipButton("Ctrl+D", colors.sideBarFg, colors.panelBorder) { onSendPtyBytes(byteArrayOf(0x04)) }
 
             BasicTextField(
@@ -325,7 +526,7 @@ fun TerminalPanelView(
                     fontSize = 12.sp,
                 ),
                 cursorBrush = SolidColor(colors.editorCursorFg),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(
                     onSend = {
                         onSendPtyBytes((lineInput + "\r").toByteArray(Charsets.UTF_8))
@@ -348,11 +549,11 @@ fun TerminalPanelView(
                                 true
                             }
                             lineInput.isEmpty() && keyEvent.key == Key.DirectionUp -> {
-                                onSendPtyBytes("\u001b[A".toByteArray())
+                                onSendPtyBytes(cursorKeySequence('A', snapshot.applicationCursorKeys))
                                 true
                             }
                             lineInput.isEmpty() && keyEvent.key == Key.DirectionDown -> {
-                                onSendPtyBytes("\u001b[B".toByteArray())
+                                onSendPtyBytes(cursorKeySequence('B', snapshot.applicationCursorKeys))
                                 true
                             }
                             lineInput.isEmpty() && keyEvent.key == Key.Tab -> {
@@ -385,6 +586,53 @@ fun TerminalPanelView(
     }
 }
 
+/** Teclas que el teclado en pantalla no tiene. Ctrl queda armado para la siguiente letra. */
+@Composable
+private fun TouchKeyRow(
+    snapshot: TerminalSnapshot,
+    ctrlArmed: Boolean,
+    onToggleCtrl: () -> Unit,
+    onSend: (ByteArray) -> Unit,
+    onPaste: () -> Unit,
+    onCopy: () -> Unit,
+    onShowKeyboard: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    val fg = colors.sideBarFg
+    val bg = colors.panelBorder
+    fun arrow(final: Char) = onSend(cursorKeySequence(final, snapshot.applicationCursorKeys))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .background(colors.titleBarBg)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        TerminalChipButton("ESC", fg, bg) { onSend(byteArrayOf(0x1B)) }
+        TerminalChipButton("TAB", fg, bg) { onSend(byteArrayOf(0x09)) }
+        TerminalChipButton(
+            "CTRL",
+            if (ctrlArmed) colors.buttonFg else fg,
+            if (ctrlArmed) colors.buttonBg else bg,
+            onToggleCtrl,
+        )
+        TerminalChipButton("↑", fg, bg) { arrow('A') }
+        TerminalChipButton("↓", fg, bg) { arrow('B') }
+        TerminalChipButton("←", fg, bg) { arrow('D') }
+        TerminalChipButton("→", fg, bg) { arrow('C') }
+        listOf("/", "-", "|", "~").forEach { symbol ->
+            TerminalChipButton(symbol, fg, bg) { onSend(symbol.toByteArray()) }
+        }
+        TerminalChipButton("Pegar", fg, bg, onPaste)
+        TerminalChipButton("Copiar", fg, bg, onCopy)
+        TerminalChipButton("Teclado", fg, bg, onShowKeyboard)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TermuxSetupWizardCard(
     termuxEnv: TermuxEnvironmentCheck,
@@ -396,6 +644,7 @@ private fun TermuxSetupWizardCard(
     onCopySetupCommand: () -> Unit,
     onOpenTermuxApp: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = ValCodeTheme.colors
@@ -410,12 +659,20 @@ private fun TermuxSetupWizardCard(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CodiconGlyph(Codicons.REMOTE, tint = colors.statusBarRemoteBg, size = 16.sp)
             Text(
-                text = "Asistente Nativo Termux ARM64 (0% PRoot · valcode-agent)",
+                text = "Usar también Termux",
                 color = colors.editorFg,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
             )
+            TerminalChipButton("Volver a la terminal", colors.sideBarFg, colors.panelBorder, onBack)
         }
+        Text(
+            text = "La terminal integrada trae los comandos de Android. Termux añade git, Python, Node, " +
+                "compiladores y servidores de lenguaje.",
+            color = colors.sideBarFg,
+            fontSize = 12.sp,
+        )
 
         if (!errorMessage.isNullOrBlank()) {
             Box(
@@ -454,16 +711,17 @@ private fun TermuxSetupWizardCard(
             fontSize = 12.sp,
         )
         Text(
-            text = "Tip HyperOS: en Batería de Termux elige 'Sin restricciones' para evitar que se congele tras 5 s.",
+            text = "Si Termux se congela en segundo plano, pon su batería en 'Sin restricciones'. " +
+                "En HyperOS, One UI y similares suele hacer falta.",
             color = colors.tabInactiveFg,
             fontSize = 11.sp,
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        // En varias líneas: "Conectar" es el último y no debe quedar escondido a la derecha.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!termuxEnv.hasRunCommandPermission) {
                 TerminalChipButton("Conceder permiso", colors.buttonFg, colors.buttonBg, onRequestPermission)
@@ -472,7 +730,7 @@ private fun TermuxSetupWizardCard(
             if (termuxEnv.termuxInstalled) {
                 TerminalChipButton("Abrir Termux", colors.sideBarFg, colors.panelBorder, onOpenTermuxApp)
             }
-            TerminalChipButton("Batería HyperOS", colors.sideBarFg, colors.panelBorder, onOpenBatterySettings)
+            TerminalChipButton("Ajustes de batería", colors.sideBarFg, colors.panelBorder, onOpenBatterySettings)
             TerminalChipButton(
                 if (isConnecting) "Conectando..." else "Conectar valcode-agent",
                 colors.buttonFg,
@@ -510,15 +768,17 @@ private fun TerminalChipButton(
     bg: Color,
     onClick: () -> Unit,
 ) {
+    val touch = LocalTouchChips.current
     Box(
         modifier = Modifier
+            .then(if (touch) Modifier.height(34.dp).widthIn(min = 40.dp) else Modifier)
             .background(bg.copy(alpha = 0.28f), RoundedCornerShape(3.dp))
             .border(1.dp, bg, RoundedCornerShape(3.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = if (touch) 10.dp else 8.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text = label, color = fg, fontSize = 11.sp, maxLines = 1)
+        Text(text = label, color = fg, fontSize = if (touch) 12.5.sp else 11.sp, maxLines = 1)
     }
 }
 
@@ -533,10 +793,11 @@ private fun snapshotPlainText(snapshot: TerminalSnapshot): String {
 }
 
 private fun buildTerminalLineAnnotatedString(
-    line: TerminalLineSnapshot,
+    line: CoreTerminalLine,
     cursorCol: Int,
     showCursorOnLine: Boolean,
     colors: ValCodeThemeTokens,
+    clusterSpacing: ((String, Int) -> TextUnit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     val defaultFg = colors.editorFg
     val cursorFg = colors.panelBg
@@ -544,20 +805,25 @@ private fun buildTerminalLineAnnotatedString(
 
     fun resolveFg(argb: Int, dim: Boolean): Color {
         val base = when (argb) {
-            AnsiTerminalBuffer.DEFAULT_FG -> defaultFg
-            AnsiTerminalBuffer.DEFAULT_BG -> colors.panelBg
+            TerminalColors.DEFAULT_FG -> defaultFg
+            TerminalColors.DEFAULT_BG -> colors.panelBg
             else -> Color(argb)
         }
         return if (dim) base.copy(alpha = 0.65f) else base
     }
 
     fun resolveBg(argb: Int): Color = when (argb) {
-        AnsiTerminalBuffer.DEFAULT_BG -> Color.Unspecified
-        AnsiTerminalBuffer.DEFAULT_FG -> defaultFg
+        TerminalColors.DEFAULT_BG -> Color.Unspecified
+        TerminalColors.DEFAULT_FG -> defaultFg
         else -> Color(argb)
     }
 
-    fun appendStyledSegment(span: TerminalSpan, text: String, isCursorCell: Boolean) {
+    fun appendStyledSegment(
+        span: CoreTerminalSpan,
+        text: String,
+        isCursorCell: Boolean,
+        letterSpacing: TextUnit = TextUnit.Unspecified,
+    ) {
         val deco = when {
             span.underline && span.strikethrough -> TextDecoration.combine(
                 listOf(TextDecoration.Underline, TextDecoration.LineThrough),
@@ -573,6 +839,7 @@ private fun buildTerminalLineAnnotatedString(
                 fontWeight = if (span.bold) FontWeight.Bold else FontWeight.Normal,
                 fontStyle = if (span.italic) FontStyle.Italic else FontStyle.Normal,
                 textDecoration = deco,
+                letterSpacing = letterSpacing,
             ),
         )
         append(text)
@@ -595,6 +862,20 @@ private fun buildTerminalLineAnnotatedString(
     var colOffset = 0
     var cursorDrawn = false
     for (span in line.spans) {
+        if (span.isCluster) {
+            // Una sola celda (emoji, ideograma…): se dibuja entera y ocupa justo span.columns.
+            val endCol = colOffset + span.columns
+            val isCursorCell = showCursorOnLine && !cursorDrawn && cursorCol in colOffset until endCol
+            appendStyledSegment(
+                span,
+                span.text,
+                isCursorCell,
+                letterSpacing = clusterSpacing?.invoke(span.text, span.columns) ?: TextUnit.Unspecified,
+            )
+            if (isCursorCell) cursorDrawn = true
+            colOffset = endCol
+            continue
+        }
         val text = span.text
         val endCol = colOffset + text.length
         if (showCursorOnLine && !cursorDrawn && cursorCol in colOffset until endCol) {
@@ -628,10 +909,31 @@ private sealed interface TerminalKeyAction {
     data class SendBytes(val bytes: ByteArray) : TerminalKeyAction
 }
 
+/**
+ * Flechas, Inicio y Fin: en modo DECCKM (`CSI ?1h`, lo activan vim, less, htop, nano…) se envían
+ * como `ESC O x`; en modo normal, como `ESC [ x`. Igual que xterm y la terminal de VS Code.
+ */
+internal fun cursorKeySequence(final: Char, applicationCursorKeys: Boolean): ByteArray =
+    (if (applicationCursorKeys) "\u001bO$final" else "\u001b[$final").toByteArray(Charsets.US_ASCII)
+
+/**
+ * Texto pegado. Con bracketed paste (`CSI ?2004h`, lo activan bash 5.1+, zsh, vim) se envuelve
+ * para que la shell no ejecute cada línea al pegar; se quitan los delimitadores internos para
+ * que un texto pegado no pueda cerrar el bloque antes de tiempo.
+ */
+internal fun pasteBytes(text: String, bracketedPaste: Boolean): ByteArray {
+    val normalized = text.replace("\r\n", "\r").replace('\n', '\r')
+    if (!bracketedPaste) return normalized.toByteArray(Charsets.UTF_8)
+    val safe = normalized.replace("\u001b[200~", "").replace("\u001b[201~", "")
+    return ("\u001b[200~" + safe + "\u001b[201~").toByteArray(Charsets.UTF_8)
+}
+
 private fun mapTerminalKeyEvent(
     event: KeyEvent,
     onCopy: () -> Unit,
     onPaste: () -> String?,
+    applicationCursorKeys: Boolean = false,
+    bracketedPaste: Boolean = false,
 ): TerminalKeyAction {
     val native = event.nativeKeyEvent
     if (event.isCtrlPressed && event.isShiftPressed) {
@@ -645,7 +947,7 @@ private fun mapTerminalKeyEvent(
                 return if (clip.isEmpty()) {
                     TerminalKeyAction.Consumed
                 } else {
-                    TerminalKeyAction.SendBytes(clip.toByteArray(Charsets.UTF_8))
+                    TerminalKeyAction.SendBytes(pasteBytes(clip, bracketedPaste))
                 }
             }
             else -> Unit
@@ -687,12 +989,12 @@ private fun mapTerminalKeyEvent(
         Key.Backspace -> byteArrayOf(0x7F)
         Key.Tab -> if (event.isShiftPressed) "\u001b[Z".toByteArray() else byteArrayOf('\t'.code.toByte())
         Key.Escape -> byteArrayOf(0x1B)
-        Key.DirectionUp -> "\u001b[A".toByteArray()
-        Key.DirectionDown -> "\u001b[B".toByteArray()
-        Key.DirectionRight -> "\u001b[C".toByteArray()
-        Key.DirectionLeft -> "\u001b[D".toByteArray()
-        Key.MoveHome -> "\u001b[H".toByteArray()
-        Key.MoveEnd -> "\u001b[F".toByteArray()
+        Key.DirectionUp -> cursorKeySequence('A', applicationCursorKeys)
+        Key.DirectionDown -> cursorKeySequence('B', applicationCursorKeys)
+        Key.DirectionRight -> cursorKeySequence('C', applicationCursorKeys)
+        Key.DirectionLeft -> cursorKeySequence('D', applicationCursorKeys)
+        Key.MoveHome -> cursorKeySequence('H', applicationCursorKeys)
+        Key.MoveEnd -> cursorKeySequence('F', applicationCursorKeys)
         Key.PageUp -> "\u001b[5~".toByteArray()
         Key.PageDown -> "\u001b[6~".toByteArray()
         Key.Delete -> "\u001b[3~".toByteArray()

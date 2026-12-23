@@ -110,3 +110,89 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 
 ### Criterio de Verificación
 - `43/43` tests Rust + `11/11` tests JVM en verde; arranque sin errores en Xiaomi Pad 7 Pro con `~116.8 MB` de memoria total (`119,572 KB PSS`, `25,077 KB Native Heap`, `7,810 KB Dalvik Heap`).
+
+---
+
+## [x] Fase 6 — Android en General: Teléfonos, Sesión Persistente y Más Arquitecturas
+
+**Objetivo:** Que ValCode se use con comodidad en cualquier Android, con o sin teclado físico, y que no se pierda trabajo cuando el sistema cierra la app.
+
+### Entregables Implementados
+- **Disposición adaptable (`WorkbenchLayout`):** cajón lateral, menú **⋯**, editores apilados y barras que ceden su sitio al código cuando falta alto. El teclado en pantalla ya no tapa el editor ni la terminal.
+- **Terminal táctil (`TerminalImeView`):** cada tecla llega a la shell al pulsarla (Tab, `vim`, `[y/n]`), con fila de `ESC`, `TAB`, `CTRL` y flechas.
+- **Sesión persistente (`SessionManager`):** proyecto, pestañas y cambios sin guardar vuelven tras cerrarse el proceso.
+- **Cierre seguro:** aviso al cerrar con cambios sin guardar, **Guardar como** (`Ctrl+Shift+S`) y escritura atómica de archivos locales.
+- **Integración con Android:** «Abrir con» y «Compartir», selector de carpetas, botón Atrás, icono propio y permisos de almacenamiento en Android 9 y 10.
+- **Arquitecturas:** `-Pvalcode.abis=arm64-v8a,armeabi-v7a,x86_64` genera un APK por ABI y uno universal, todos con `valcode-agent` incluido.
+
+---
+
+## [x] Fase 7 — Terminal Propia en Rust
+
+**Objetivo:** Tener una terminal que abra al instante, sin instalar ni configurar nada, y mantener Termux para quien necesite paquetes.
+
+### Entregables Implementados
+- **Terminal integrada (`sh #n`):** la shell de Android corre como proceso de la app. El panel la abre solo; Termux pasa a ser opcional, con el botón **Usar Termux**.
+- **Emulador en Rust (`core-terminal`):** sustituye al de Kotlin, también para las pestañas de Termux. A la JVM solo cruzan las líneas que cambian.
+- **PTY compartido (`core-pty`):** el mismo código abre shells en la app y en `valcode-agent`.
+- **Convivencia:** conectar, perder o apagar Termux no cierra las terminales de la app ni les quita el foco.
+- **Teclado físico:** al tocar la terminal se puede escribir directamente en ella, no solo en el campo inferior.
+
+### Criterio de Verificación
+- Emulador Android 15 x86_64 con APK de release, volcando 8 MB de texto con colores en una pestaña de Termux (4 repeticiones): la app usa ~335 ms de CPU, frente a ~1.760 ms de la versión anterior, y termina con 95 MB de PSS frente a 133 MB. Parte de la mejora viene de refrescar menos durante el volcado.
+- La salida línea a línea cuesta lo mismo que antes: ahí domina el dibujo, no el emulador.
+- Falta medirlo en un dispositivo físico.
+
+### Pendiente conocido
+- La terminal integrada solo tiene los comandos de Android: ni `git`, ni Python, ni gestor de paquetes. Incluir `git` en el APK es el siguiente candidato.
+- Si Android cierra la app, las terminales abiertas se pierden: la sesión recupera el proyecto y los archivos, no las shells.
+
+---
+
+## [x] Fase 8 — Convivir con lo que Cambia Fuera del Editor
+
+**Objetivo:** Usar la terminal, `git` u otras apps sobre los mismos archivos que están abiertos, sin perder cambios ni reabrir nada.
+
+### Entregables Implementados
+- **Guardado protegido:** ni el autoguardado ni `Ctrl+S` pisan un archivo que cambió en el disco; se pregunta qué versión se queda.
+- **Recarga automática** de los archivos abiertos sin cambios propios, locales y de Termux.
+- **Explorador y git al día** cuando termina un comando en la terminal o al volver de otra app.
+- **«Ir a archivo» (`Ctrl+P`) en Termux**, sin lo que excluye `.gitignore`. La lista se lee una vez al abrir el buscador, fuera del hilo de la interfaz.
+
+### Pendiente conocido
+- Los archivos abiertos desde otra app con «Abrir con» (`content://`) no se vigilan: Android no da una fecha fiable para ellos.
+- Con el mismo archivo cambiado en los dos lados hay que elegir una versión; aún no se pueden comparar.
+
+---
+
+## [x] Fase 9 — Leer y Escribir en Pantallas Angostas
+
+**Objetivo:** Que en un teléfono no haya que desplazarse a los lados para leer una línea, ni perseguir el cursor al escribir.
+
+### Entregables Implementados
+- **Ajuste de línea (`Alt+Z`, `editor.wordWrap`):** las líneas largas se reparten en filas entre palabras y con su sangría. Vale para el cursor, la selección, la búsqueda, los errores, los paréntesis y las marcas del margen.
+- **El cursor siempre a la vista** al escribir con el teclado en pantalla o moverse con las flechas de la barra táctil.
+- **Selección táctil exacta:** arrastrar una gota ya no salta a la línea de abajo.
+- **Buscar de verdad en el archivo:** `Ctrl+F` pone el cursor en el cuadro y usa lo seleccionado; `Enter`, `F3` y las flechas saltan de una coincidencia a otra. Admite mayúsculas, palabra completa y expresiones regulares (con `$1` al reemplazar), y la cuenta sigue al texto mientras se escribe.
+- **Cada pestaña recuerda por dónde ibas** al cambiar de archivo, dividir o cerrar la división.
+- **Tabuladores y caracteres anchos:** la selección, la búsqueda y los subrayados caen en su sitio en líneas que los tienen.
+
+### Pendiente conocido
+- El plegado marca la línea, pero todavía no oculta el bloque.
+- El cursor puede verse algo corrido en líneas con kanji: la fuente los dibuja más angostos que las dos celdas que se les reservan.
+
+---
+
+## [x] Fase 10 — Lo que Solo se Ve en un Dispositivo Real
+
+**Objetivo:** Corregir lo que apareció al usar ValCode en una tablet (Xiaomi Pad 7 Pro, HyperOS) y no en el emulador.
+
+### Entregables Implementados
+- **La terminal de Termux sobrevive al segundo plano:** algunos fabricantes congelan Termux a los pocos segundos de salir de la app. Al volver se le despierta y se sigue en la misma sesión.
+- **En pantallas bajas, el alto es para donde se escribe:** con el teclado abierto, la terminal o el editor ocupan todo el sitio.
+- **Abrir o cambiar de terminal lleva el foco a ella:** lo tecleado ya no acaba en el archivo abierto.
+- **El teclado en pantalla no corrige el código** (`valcode.keyboardSuggestions`, apagado de fábrica).
+- **Al dividir, el panel nuevo empieza donde estabas**, y los avisos viejos no reaparecen al abrir el teclado.
+
+### Pendiente conocido
+- Si el sistema llega a cerrar Termux del todo, sus terminales sí se pierden: hay que quitarle el ahorro de batería.

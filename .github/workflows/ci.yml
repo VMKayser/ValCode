@@ -29,6 +29,36 @@ jobs:
       - name: Run cargo test --workspace
         run: cargo test --workspace
 
+  android-other-abis:
+    name: Android ARMv7 & x86_64 Check
+    runs-on: ubuntu-latest
+    needs: rust-workspace
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust stable + Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-linux-androideabi, x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-ndk
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/cargo-ndk" ]; then
+            cargo install cargo-ndk --locked --version 4.1.2 || cargo install cargo-ndk --locked
+          fi
+
+      - name: Setup Android SDK & NDK 28
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'ndk;28.2.13676358'
+
+      - name: Check the core and valcode-agent on the other release ABIs
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+        run: cargo ndk -t armeabi-v7a -t x86_64 -P 28 check -p uniffi-bridge -p termux-agent
+
   android-arm64-build:
     name: Android ARM64 Build & JVM Tests
     runs-on: ubuntu-latest
@@ -73,7 +103,7 @@ jobs:
           cd android
           ./gradlew --no-daemon \
             :rust-bridge:buildRustDebug \
-            :rust-bridge:buildTermuxAgentArm64 \
+            :rust-bridge:buildTermuxAgent \
             :rust-bridge:generateUniFFIBindings \
             :app:testDebugUnitTest \
             :app:assembleDebug
@@ -84,5 +114,5 @@ jobs:
           name: valcode-arm64-debug
           path: |
             android/app/build/outputs/apk/debug/app-debug.apk
-            android/app/src/main/assets/bin/valcode-agent
+            android/app/src/main/assets/bin/arm64-v8a/valcode-agent
           if-no-files-found: error
