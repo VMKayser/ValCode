@@ -27,6 +27,8 @@
 ### Arreglado
 
 - Descartar cambios pide siempre confirmación, y avisa si va a borrar un archivo nuevo.
+- Los colores de un nombre dentro de una expresión dentro de una cadena, como en `f"{a.b}"`, ya no cortan los de alrededor.
+- `Esc` cierra los menús que se abren con un botón o con el clic derecho.
 - Si `settings.json` cambia desde otro programa, ValCode lo aplica sin reabrir el proyecto.
 - Instalar un servidor de lenguaje sin una terminal de Termux abierta ya ejecuta la orden; antes solo abría la terminal.
 
