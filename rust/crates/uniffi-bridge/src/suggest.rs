@@ -881,7 +881,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let play = Play::open("a.ts", "if (a) {\n  b();\n}\n");
         play.engine.load_settings(Some(dir.path().join("settings.json").to_string_lossy().into_owned()), None);
-        let detect = |on| play.engine.change_setting("editor.detectIndentation".to_owned(), Some(crate::SettingValueDto::Toggle { on }), false).unwrap();
+        let detect = |on| play.engine.change_setting("editor.detectIndentation".to_owned(), Some(crate::settings_page::SettingValueDto::Toggle { on }), false).unwrap();
         let size = || play.engine.get_document_meta(play.doc).unwrap().tab_size;
         detect(false);
         assert_eq!(size(), 4);

@@ -9,6 +9,8 @@ import dev.valcode.ide.bridge.CoreDocumentRefresh
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreSettingValue
+import dev.valcode.ide.bridge.CoreSettingsProblem
+import dev.valcode.ide.bridge.CoreSnippetFile
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
@@ -157,6 +159,19 @@ sealed interface WorkbenchOverlay {
     data class IconThemePicker(val query: String, val themes: List<String>) : QuickInput {
         override val input get() = query
     }
+    data class SnippetFilePicker(
+        val query: String,
+        val files: List<CoreSnippetFile>,
+        /** El proyecto puede tener los suyos: los de Termux aún no. */
+        val hasProject: Boolean,
+    ) : QuickInput {
+        override val input get() = query
+    }
+
+    /** Falta el nombre de un archivo de fragmentos nuevo. */
+    data class SnippetFileName(val name: String, val inWorkspace: Boolean) : QuickInput {
+        override val input get() = name
+    }
 
     /** Lo que se escribe en el cuadro de arriba; su primer signo dice qué se busca, como en VS Code. */
     sealed interface QuickInput : WorkbenchOverlay {
@@ -196,6 +211,11 @@ data class WorkbenchUiState(
     val languages: List<CoreLanguage>,
     val workspaceRoot: String,
     val globalSettingsPath: String?,
+    val settingsProblem: CoreSettingsProblem? = null,
+    /** Se cerró el aviso de [settingsProblem]: no vuelve hasta que cambie. */
+    val isSettingsNoticeClosed: Boolean = false,
+    /** Lo que debe buscar la configuración al mostrarse. */
+    val wantedSettings: String? = null,
     val fileTree: List<FileTreeNode>,
     val expandedDirs: Set<String>,
     val activeActivity: ActivitySection = ActivitySection.EXPLORER,
@@ -403,10 +423,13 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         )
     }
 
+    /** Si a [path] solo se llega a través de Termux. Los archivos de la app, como `settings.json`, están aquí. */
+    fun isInTermux(state: WorkbenchUiState, path: String): Boolean =
+        path.startsWith("/data/data/com.termux/") || (state.isTermuxWorkspace && path.startsWith("${state.workspaceRoot}/"))
+
     fun openFile(state: WorkbenchUiState, path: String): WorkbenchUiState {
-        val useTermux = state.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")
         val meta = runCatching {
-            if (useTermux) coreClient.termuxOpenFile(path) else coreClient.openFile(path)
+            if (isInTermux(state, path)) coreClient.termuxOpenFile(path) else coreClient.openFile(path)
         }.getOrElse { err ->
             return state.copy(statusMessage = "Error abriendo archivo: ${err.reason}")
         }
@@ -741,6 +764,13 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 // Al buscador, como en VS Code. En táctil haría salir el teclado sin pedirlo.
                 .copy(pendingFocus = FocusTarget.FIND.takeIf { state.effectiveInputMode != InputMode.TOUCH })
             KeyCommand.OPEN_SETTINGS_JSON -> openSettingsFile(state, inWorkspace = false)
+            KeyCommand.CONFIGURE_SNIPPETS -> state.copy(
+                overlay = WorkbenchOverlay.SnippetFilePicker(
+                    query = "",
+                    files = runCatching { coreClient.listSnippetFiles() }.getOrDefault(emptyList()),
+                    hasProject = !state.isTermuxWorkspace,
+                ),
+            )
             KeyCommand.OPEN_KEYBINDINGS -> state.copy(overlay = WorkbenchOverlay.KeyboardShortcuts(""))
             KeyCommand.OPEN_ABOUT -> state.copy(overlay = WorkbenchOverlay.AboutValCode)
             KeyCommand.OPEN_THEME_PICKER -> pickTheme(state)
@@ -872,9 +902,6 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         }
     }
 
-    private fun isInTermux(state: WorkbenchUiState, path: String): Boolean =
-        state.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")
-
     /** Lee el árbol; al mostrarlo se descarta si entretanto se abrió otra carpeta. */
     private fun readTree(state: WorkbenchUiState, expanded: Set<String>): (WorkbenchUiState) -> WorkbenchUiState {
         val tree = buildFileTree(state.workspaceRoot, expanded, useTermux = state.isTermuxWorkspace)
@@ -912,6 +939,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             is WorkbenchOverlay.IndentationPicker -> return state.copy(overlay = current.copy(query = input))
             is WorkbenchOverlay.ThemePicker -> return state.copy(overlay = current.copy(query = input))
             is WorkbenchOverlay.IconThemePicker -> return state.copy(overlay = current.copy(query = input))
+            is WorkbenchOverlay.SnippetFilePicker -> return state.copy(overlay = current.copy(query = input))
+            is WorkbenchOverlay.SnippetFileName -> return state.copy(overlay = current.copy(name = input))
             else -> Unit
         }
         val query = input.drop(1)
@@ -937,13 +966,17 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     private fun saveSettings(state: WorkbenchUiState, settings: CoreEditorSettings): WorkbenchUiState =
         runCatching { coreClient.updateSettings(settings) }.fold(
             onSuccess = { applySettings(state, it) },
-            onFailure = { setStatusMessage(state, it.reason) },
+            onFailure = { settingsNotSaved(state, it) },
         )
+
+    /** Si es porque el archivo está mal escrito, vuelve el aviso que ayuda a arreglarlo. */
+    private fun settingsNotSaved(state: WorkbenchUiState, error: Throwable): WorkbenchUiState =
+        setStatusMessage(state, error.reason).copy(isSettingsNoticeClosed = false)
 
     fun changeSetting(state: WorkbenchUiState, key: String, value: CoreSettingValue?, inWorkspace: Boolean): WorkbenchUiState =
         runCatching { coreClient.changeSetting(key, value, inWorkspace) }.fold(
             onSuccess = { applySettings(state, it) },
-            onFailure = { setStatusMessage(state, it.reason) },
+            onFailure = { settingsNotSaved(state, it) },
         )
 
     /** Vuelve a leer los `settings.json`: se editaron a mano o cambió el proyecto. */
@@ -955,7 +988,14 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         val metas = state.allTabs().filter { it.page == null }.map { it.docId }.distinct()
             .mapNotNull { runCatching { coreClient.getDocumentMeta(it) }.getOrNull() }
         val synced = metas.fold(state, ::syncMetaAcrossPanes)
-        return previewTheme(synced.copy(settings = settings, mutationTick = state.mutationTick + 1), null)
+        val problem = runCatching { coreClient.settingsProblem() }.getOrNull()
+        val next = synced.copy(
+            settings = settings,
+            mutationTick = state.mutationTick + 1,
+            settingsProblem = problem,
+            isSettingsNoticeClosed = state.isSettingsNoticeClosed && problem == state.settingsProblem,
+        )
+        return previewTheme(next, null)
     }
 
     /** Cambia la sangría del archivo activo. */
@@ -1226,6 +1266,14 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         }
         return openFile(state, path)
     }
+
+    /** La configuración, buscando [query]: `@ext:editor.nombre` deja solo los ajustes de una extensión. */
+    fun openSettings(state: WorkbenchUiState, query: String): WorkbenchUiState =
+        openPage(state, EditorPage.Settings).copy(wantedSettings = query)
+
+    /** El aviso de un `settings.json` mal escrito, si no se está arreglando ya. */
+    fun settingsNotice(state: WorkbenchUiState): CoreSettingsProblem? =
+        state.settingsProblem.takeIf { !state.isSettingsNoticeClosed && it?.path != state.activeTab()?.path }
 
     fun onViewportUpdated(
         state: WorkbenchUiState,

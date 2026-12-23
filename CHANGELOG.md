@@ -1,5 +1,16 @@
 # Registro de cambios
 
+## Sin publicar
+
+- **Esquema:** las funciones, clases y demás del archivo abierto, bajo el árbol de archivos.
+- **Ajustes de cada extensión** en la configuración, y desde el engranaje de la extensión.
+- **Tus propios snippets,** por lenguaje, para todos o para un proyecto: «Configurar fragmentos de código» en el menú Archivo.
+- **`import` automático** al aceptar una sugerencia, también con los servidores que lo mandan aparte.
+- **Aviso cuando `settings.json` está mal escrito,** con la línea del error. Los errores de cualquier JSON se ven también sin servidor de lenguaje.
+- **Terminal con iconos,** como la de VS Code.
+- **«Abrir como proyecto»** en el menú de cada carpeta del explorador.
+- Con un proyecto de Termux abierto, `settings.json` ya se abre y se guarda bien.
+
 ## 0.4.0 — 2026-12-23
 
 Primera versión publicada de ValCode, un editor de código abierto para Android que se parece a VS Code y funciona en teléfonos y tablets.

@@ -393,6 +393,7 @@ data class CoreInstalledExtension(
     val themes: List<String>,
     val grammars: List<String>,
     val iconThemes: List<String> = emptyList(),
+    val hasSettings: Boolean = false,
 )
 
 data class CoreDapBreakpoint(
@@ -747,18 +748,47 @@ data class CoreEditorSettings(
 /** Un ajuste de `settings.json` y lo que vale en cada sitio donde puede estar escrito. */
 data class CoreSetting(
     val key: String,
+    /** Una parte de ValCode, o el nombre de la extensión que lo trae. */
     val group: String,
     val description: String,
     val kind: CoreSettingKind,
-    val defaultValue: CoreSettingValue?,
+    val defaultValue: CoreSettingValue,
     val userValue: CoreSettingValue? = null,
     val workspaceValue: CoreSettingValue? = null,
+    /** Apartado dentro de la extensión, si tiene varios. */
+    val section: String = "",
+    /** `editor.nombre`, o vacío si es de ValCode. */
+    val extensionId: String = "",
+    /** Por qué ya no conviene usarlo, si es el caso. */
+    val deprecation: String = "",
+)
+
+/** El primer error de un `settings.json` mal escrito; [line] cuenta desde 1. */
+data class CoreSettingsProblem(
+    val path: String,
+    val inWorkspace: Boolean,
+    val line: Int,
+    val colUtf16: Int,
+    val message: String,
+)
+
+/** Un archivo de fragmentos de código, o el que tendría un lenguaje que aún no lo tiene ([path] vacía). */
+data class CoreSnippetFile(
+    val label: String,
+    val detail: String,
+    val path: String,
+    /** Como lo llama VS Code; vacío si el archivo vale para varios. */
+    val languageId: String,
 )
 
 sealed interface CoreSettingKind {
     data object Toggle : CoreSettingKind
-    data class Number(val min: Int, val max: Int) : CoreSettingKind
+    data class Number(val min: Double?, val max: Double?, val isInteger: Boolean) : CoreSettingKind
+    data object Text : CoreSettingKind
     data class Choice(val options: List<CoreSettingOption>) : CoreSettingKind
+
+    /** Solo se edita en `settings.json`. */
+    data object Json : CoreSettingKind
 }
 
 data class CoreSettingOption(val value: String, val description: String)
@@ -773,6 +803,11 @@ sealed interface CoreSettingValue {
     }
     data class Text(val value: String) : CoreSettingValue {
         override fun toString(): String = value
+    }
+
+    /** Listas, objetos y `null`, como se escriben. */
+    data class Json(val text: String) : CoreSettingValue {
+        override fun toString(): String = text
     }
 }
 
@@ -960,6 +995,18 @@ interface ValCodeCoreClient {
 
     /** Cambia un ajuste en el `settings.json` del usuario o del proyecto; sin valor, lo quita. */
     fun changeSetting(key: String, value: CoreSettingValue?, inWorkspace: Boolean): CoreEditorSettings
+
+    /** Si alguno de los `settings.json` que valen ahora está mal escrito, dónde. */
+    fun settingsProblem(): CoreSettingsProblem?
+
+    /** Los archivos de fragmentos de código que hay y, detrás, los lenguajes que aún no tienen el suyo. */
+    fun listSnippetFiles(): List<CoreSnippetFile>
+
+    /** Lo crea con un ejemplo si no existe y devuelve su ruta: el de [languageId] o, si es vacío, uno llamado [name]. */
+    fun createSnippetFile(languageId: String, name: String, inWorkspace: Boolean): String
+
+    /** Busca errores en un JSON si no hay un servidor que lo haga. Devuelve si cambió lo que se sabía de él. */
+    fun checkDocument(docId: Long): Boolean
 
     fun termuxGenerateSessionHex(): String
     fun termuxConnectAgent(port: Int, sessionHex: String): CoreAgentStatus
@@ -1266,15 +1313,32 @@ class NativeValCodeCoreClient(
             description = dto.description,
             kind = when (val kind = dto.kind) {
                 SettingKindDto.Toggle -> CoreSettingKind.Toggle
-                is SettingKindDto.Number -> CoreSettingKind.Number(kind.min.toInt(), kind.max.toInt())
+                is SettingKindDto.Number -> CoreSettingKind.Number(kind.min, kind.max, kind.isInteger)
+                SettingKindDto.Text -> CoreSettingKind.Text
+                SettingKindDto.Json -> CoreSettingKind.Json
                 is SettingKindDto.Choice ->
                     CoreSettingKind.Choice(kind.options.map { CoreSettingOption(it.value, it.description) })
             },
-            defaultValue = dto.defaultValue?.toCore(),
+            defaultValue = dto.defaultValue.toCore(),
             userValue = dto.userValue?.toCore(),
             workspaceValue = dto.workspaceValue?.toCore(),
+            section = dto.section,
+            extensionId = dto.extensionId,
+            deprecation = dto.deprecation,
         )
     }
+
+    override fun settingsProblem(): CoreSettingsProblem? = engine.settingsProblem()?.let {
+        CoreSettingsProblem(it.path, it.inWorkspace, it.line.toInt(), it.colUtf16.toInt(), it.message)
+    }
+
+    override fun listSnippetFiles(): List<CoreSnippetFile> =
+        engine.listSnippetFiles().map { CoreSnippetFile(it.label, it.detail, it.path, it.languageId) }
+
+    override fun createSnippetFile(languageId: String, name: String, inWorkspace: Boolean): String =
+        engine.createSnippetFile(languageId, name, inWorkspace)
+
+    override fun checkDocument(docId: Long): Boolean = engine.checkDocument(docId.toULong())
 
     override fun changeSetting(key: String, value: CoreSettingValue?, inWorkspace: Boolean): CoreEditorSettings =
         engine.changeSetting(key, value?.toRust(), inWorkspace).toCore()
@@ -1903,6 +1967,7 @@ private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstall
     themes = themes,
     grammars = grammars,
     iconThemes = iconThemes,
+    hasSettings = hasSettings,
 )
 
 private fun MarkdownBlockDto.toCore(): CoreMarkdownBlock = CoreMarkdownBlock(
@@ -2096,10 +2161,12 @@ private fun SettingValueDto.toCore(): CoreSettingValue = when (this) {
     is SettingValueDto.Toggle -> CoreSettingValue.Toggle(on)
     is SettingValueDto.Number -> CoreSettingValue.Number(value)
     is SettingValueDto.Text -> CoreSettingValue.Text(value)
+    is SettingValueDto.Json -> CoreSettingValue.Json(text)
 }
 
 private fun CoreSettingValue.toRust(): SettingValueDto = when (this) {
     is CoreSettingValue.Toggle -> SettingValueDto.Toggle(on)
     is CoreSettingValue.Number -> SettingValueDto.Number(value)
     is CoreSettingValue.Text -> SettingValueDto.Text(value)
+    is CoreSettingValue.Json -> SettingValueDto.Json(text)
 }

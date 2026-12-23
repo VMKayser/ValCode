@@ -89,6 +89,8 @@ class ExplorerActions(
     val openFolder: () -> Unit,
     val openSdcard: () -> Unit,
     val openTermuxHome: () -> Unit,
+    /** Hace de una carpeta del árbol el proyecto abierto. */
+    val openAsProject: (path: String) -> Unit,
     /** Va a esa línea y columna del documento a la vista, desde 0. */
     val jumpTo: (line: Int, colUtf16: Int, focusEditor: Boolean) -> Unit,
 )
@@ -210,6 +212,7 @@ private fun ExplorerView(
         }
         add(TopMenuEntry.Action("Nuevo archivo...") { startCreating(dir, isDir = false) })
         add(TopMenuEntry.Action("Nueva carpeta...") { startCreating(dir, isDir = true) })
+        if (entry != null && entry.isDir) add(TopMenuEntry.Action("Abrir como proyecto") { actions.openAsProject(entry.path) })
         add(TopMenuEntry.Divider)
         add(TopMenuEntry.Action("Copiar ruta de acceso") { clipboard.setText(AnnotatedString(path)) })
         if (entry != null) {

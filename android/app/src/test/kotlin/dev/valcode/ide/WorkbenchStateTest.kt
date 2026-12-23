@@ -30,6 +30,8 @@ import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
 import dev.valcode.ide.bridge.CoreSetting
 import dev.valcode.ide.bridge.CoreSettingValue
+import dev.valcode.ide.bridge.CoreSettingsProblem
+import dev.valcode.ide.bridge.CoreSnippetFile
 import dev.valcode.ide.bridge.CoreSuggestTrigger
 import dev.valcode.ide.bridge.CoreSuggestionDetails
 import dev.valcode.ide.bridge.CoreSuggestions
@@ -259,6 +261,11 @@ class WorkbenchStateTest {
         }
         var settingsWritable = true
         override fun listSettings(): List<CoreSetting> = emptyList()
+        var problem: CoreSettingsProblem? = null
+        override fun settingsProblem(): CoreSettingsProblem? = problem
+        override fun listSnippetFiles(): List<CoreSnippetFile> = emptyList()
+        override fun createSnippetFile(languageId: String, name: String, inWorkspace: Boolean): String = "/snippets/$name.code-snippets"
+        override fun checkDocument(docId: Long): Boolean = false
         override fun changeSetting(key: String, value: CoreSettingValue?, inWorkspace: Boolean): CoreEditorSettings =
             updateSettings(settings.copy(tabSize = (value as CoreSettingValue.Number).value.toInt()))
 
@@ -791,6 +798,30 @@ class WorkbenchStateTest {
         val sFailed = controller.toggleMinimap(sPage)
         assertEquals("sin guardar no cambia, y lo dice", sPage.settings, sFailed.settings)
         assertTrue(sFailed.statusMessage!!.contains("corrige"))
+        assertEquals("@ext:a.b ", controller.openSettings(sSym, "@ext:a.b ").wantedSettings)
+
+        // Un `settings.json` mal escrito avisa hasta que se cierra, se abre o cambia el error.
+        fake.settingsWritable = true
+        fun problemAt(line: Int) = CoreSettingsProblem("/settings.json", false, line, 0, "Se esperaba una coma.")
+        fake.problem = problemAt(3)
+        val sBroken = controller.reloadSettings(sSym)
+        assertEquals(3, controller.settingsNotice(sBroken)?.line)
+        val sDismissed = sBroken.copy(isSettingsNoticeClosed = true)
+        assertNull(controller.settingsNotice(controller.reloadSettings(sDismissed)))
+        fake.settingsWritable = false
+        assertEquals("no se pudo guardar por eso", 3, controller.settingsNotice(controller.toggleMinimap(sDismissed))?.line)
+        fake.settingsWritable = true
+        assertNull("ya se está arreglando", controller.settingsNotice(controller.openFile(sBroken, "/settings.json")))
+        fake.problem = problemAt(5)
+        assertEquals(5, controller.settingsNotice(controller.reloadSettings(sDismissed))?.line)
+        fake.problem = null
+        assertNull(controller.settingsNotice(controller.reloadSettings(sBroken)))
+
+        // Con un proyecto de Termux, los archivos de la app siguen siendo locales.
+        val sTermux = sSym.copy(isTermuxWorkspace = true, workspaceRoot = "/data/data/com.termux/files/home/app")
+        assertTrue(controller.isInTermux(sTermux, "/data/data/com.termux/files/home/app/main.rs"))
+        assertTrue(controller.isInTermux(sSym, "/data/data/com.termux/files/usr/include/stdio.h"))
+        assertFalse(controller.isInTermux(sTermux, "/data/user/0/dev.valcode.ide/files/settings.json"))
         fake.settingsWritable = true
 
         assertEquals("al cerrar vuelve el elegido", sThemes, controller.previewTheme(sSeen, null))

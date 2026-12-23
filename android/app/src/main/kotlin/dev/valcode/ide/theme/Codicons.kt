@@ -85,6 +85,12 @@ object Codicons {
     const val STAR_HALF = "\uEB5A"
     const val STAR_EMPTY = "\uEA6A"
     const val VERIFIED = "\uEBE9"
+    const val ADD = "\uEA60"
+    const val TRASH = "\uEA81"
+    const val TERMINAL_BASH = "\uEBCA"
+    const val KEYBOARD = "\uEA65"
+    const val PASTE = "\uEAC0"
+    const val COPY = "\uEBCC"
 }
 
 @Composable

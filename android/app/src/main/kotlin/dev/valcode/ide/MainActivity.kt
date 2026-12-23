@@ -41,6 +41,7 @@ import dev.valcode.ide.bridge.CoreRefreshOutcome
 import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreMoveDir
+import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.NativeValCodeCoreClient
 import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.marketplace.ExtensionPages
@@ -60,6 +61,7 @@ import dev.valcode.ide.ui.editor.KeybindingEngine
 import dev.valcode.ide.ui.editor.buildMoveCursorAction
 import dev.valcode.ide.ui.icons.ProvideFileIcons
 import dev.valcode.ide.ui.icons.SvgIconCache
+import dev.valcode.ide.ui.terminal.TerminalActions
 import dev.valcode.ide.ui.terminal.TerminalMirror
 import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
@@ -433,7 +435,7 @@ class MainActivity : ComponentActivity() {
                         uiState?.let { cur ->
                             val updated = controller.onViewportUpdated(cur, paneId, docId, ver, ln, col, sym, find)
                             uiState = updated
-                            if (cur.agentStatus.connected && lastLspSyncedVersions[docId] != ver) {
+                            if (lastLspSyncedVersions[docId] != ver) {
                                 lastLspSyncedVersions[docId] = ver
                                 scheduleDebouncedLspSync(docId)
                             }
@@ -480,8 +482,15 @@ class MainActivity : ComponentActivity() {
                         uiState = controller.openSettingsFile(state, inWorkspace)
                         focusEditor()
                     },
-                    onConnectTermux = { connectTermuxAsync() },
-                    onDisconnectTermux = { disconnectTermuxAsync() },
+                    settingsNotice = controller.settingsNotice(state),
+                    onOpenSettingsProblem = ::openSettingsProblem,
+                    onCloseSettingsNotice = { uiState = uiState?.copy(isSettingsNoticeClosed = true) },
+                    onSettingsFound = { uiState = uiState?.copy(wantedSettings = null) },
+                    onNewSnippetFile = { inWorkspace ->
+                        uiState = uiState?.let { controller.setOverlay(it, WorkbenchOverlay.SnippetFileName("", inWorkspace)) }
+                    },
+                    onCreateSnippetFile = ::createSnippetFile,
+                    terminal = terminalActions,
                     onRequestTermuxPermission = {
                         termuxPermissionLauncher.launch(TermuxBridgeManager.PERMISSION_RUN_COMMAND)
                     },
@@ -504,27 +513,10 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onOpenBatterySettings = { TermuxBridgeManager.openBatteryOptimizationSettings(this) },
-                    onProbeTermuxTools = { probeTermuxToolsAsync() },
                     onSelectTerminalTab = { cid -> selectTerminalTab(cid) },
-                    onNewTerminalTab = {
-                        focusTerminal()
-                        openTerminalTab()
-                    },
-                    onNewLocalTerminalTab = {
-                        focusTerminal()
-                        openLocalTerminalTab()
-                    },
                     onShowTermuxSetup = { visible -> showTermuxSetup(visible) },
                     onCloseTerminalTab = { cid -> closeTerminalTabAsync(cid) },
-                    onClearTerminal = {
-                        uiState?.let { st ->
-                            st.ptyChannelId?.let { cid -> runCatching { coreClient.terminalClear(cid) } }
-                            uiState = withActiveTerminal(st)
-                        }
-                    },
                     onSendPtyBytes = { bytes -> sendPtyBytesAsync(bytes) },
-                    // La tecla de verdad, no una señal a la shell: así interrumpe al programa en curso.
-                    onSendPtyInterrupt = { sendPtyBytesAsync(byteArrayOf(0x03)) },
                     onResizePty = { cols, rows -> resizePtyAsync(cols, rows) },
                     onTerminalFocusChanged = { focused -> isTerminalFocused = focused },
                     onSearchQueryChange = { q ->
@@ -1218,6 +1210,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Una carpeta del árbol, que ya se puede leer. */
+    private fun openAsProject(path: String) {
+        val st = uiState ?: return
+        if (controller.isInTermux(st, path)) {
+            openTermuxFolderAsync(path)
+        } else {
+            uiState = controller.openWorkspaceRoot(st, path)
+            refreshGitStatusAsync()
+        }
+    }
+
+    private fun openSettingsProblem(problem: CoreSettingsProblem) {
+        val st = uiState ?: return
+        uiState = controller.openSettingsFile(controller.recordNavigation(st), problem.inWorkspace)
+        jumpToLineInActive(problem.line, problem.colUtf16 + 1)
+        focusEditor()
+    }
+
+    private fun createSnippetFile(languageId: String, name: String, inWorkspace: Boolean) {
+        val st = uiState ?: return
+        uiState = runCatching { coreClient.createSnippetFile(languageId, name, inWorkspace) }.fold(
+            onSuccess = { path -> controller.openFile(controller.setOverlay(st, WorkbenchOverlay.None), path) },
+            onFailure = { controller.setStatusMessage(st, it.reason) },
+        )
+        if (inWorkspace) refreshFromDiskAsync()
+        focusEditor()
+    }
+
     private fun openTermuxHomeAsync() {
         val st = uiState ?: return
         if (!st.agentStatus.connected || st.agentStatus.home.isBlank()) {
@@ -1243,8 +1263,7 @@ class MainActivity : ComponentActivity() {
     private fun openFilePossiblyRemote(path: String) {
         val raw = uiState ?: return
         val st = if (raw.activeTab()?.path != path) controller.recordNavigation(raw) else raw
-        val useTermux = st.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")
-        if (!useTermux) {
+        if (!controller.isInTermux(st, path)) {
             val next = controller.openFile(st, path)
             uiState = next
             refreshGitMarkersAsync()
@@ -1276,6 +1295,7 @@ class MainActivity : ComponentActivity() {
         reload = ::loadExtensionPage,
         install = ::installExtension,
         uninstall = ::uninstallExtension,
+        openSettings = { id -> uiState = uiState?.let { controller.openSettings(it, "@ext:$id ") } },
         importVsix = { vsixPickerLauncher.launch(arrayOf("*/*")) },
         pickTheme = { extension -> uiState = uiState?.let { controller.pickTheme(it, extension.themes) } },
         pickIconTheme = { extension -> uiState = uiState?.let { controller.pickIconTheme(it, extension.iconThemes) } },
@@ -1286,6 +1306,27 @@ class MainActivity : ComponentActivity() {
         runWasm = ::runWasmPluginAsync,
         probeTools = ::probeTermuxToolsAsync,
         installTool = ::installLanguageToolInTerminal,
+    )
+
+    private val terminalActions = TerminalActions(
+        new = {
+            focusTerminal()
+            openTerminalTab()
+        },
+        newLocal = {
+            focusTerminal()
+            openLocalTerminalTab()
+        },
+        kill = { uiState?.ptyChannelId?.let(::closeTerminalTabAsync) },
+        clear = {
+            uiState?.let { st ->
+                st.ptyChannelId?.let { cid -> runCatching { coreClient.terminalClear(cid) } }
+                uiState = withActiveTerminal(st)
+            }
+        },
+        probeTools = ::probeTermuxToolsAsync,
+        connectTermux = ::connectTermuxAsync,
+        disconnectTermux = ::disconnectTermuxAsync,
     )
 
     private val explorerActions = ExplorerActions(
@@ -1306,6 +1347,7 @@ class MainActivity : ComponentActivity() {
         openFolder = ::pickFolder,
         openSdcard = ::handleOpenSdcard,
         openTermuxHome = ::openTermuxHomeAsync,
+        openAsProject = ::openAsProject,
         jumpTo = { line, col, focusEditor ->
             jumpToLineInActive(line + 1, col + 1)
             if (focusEditor) {
@@ -1375,7 +1417,7 @@ class MainActivity : ComponentActivity() {
             afterShown(before)
             refreshGitStatusAsync()
         }
-        if (st.isTermuxWorkspace || isTermuxPath(path)) {
+        if (controller.isInTermux(st, path)) {
             termuxRpcExecutor.execute {
                 val result = change(st)
                 runOnUiThread { show(result) }
@@ -1646,7 +1688,7 @@ class MainActivity : ComponentActivity() {
     private fun jumpToLocationAsync(path: String, line0Based: Int, colUtf16: Int) {
         val raw = uiState ?: return
         val st = controller.recordNavigation(raw)
-        val isRemote = st.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")
+        val isRemote = controller.isInTermux(st, path)
         val alreadyOpen = st.activeTab()?.path == path
         if (!isRemote || alreadyOpen) {
             val next = controller.jumpToFileLocation(st, path, line0Based, colUtf16)
@@ -1756,11 +1798,20 @@ class MainActivity : ComponentActivity() {
 
     private fun syncDocLspSoon(docId: Long) {
         val st = uiState ?: return
-        if (!st.agentStatus.connected) return
         val ws = st.workspaceRoot
         termuxRpcExecutor.execute {
-            val isNews = runCatching { coreClient.lspSyncDocument(docId, ws) }.getOrDefault(false)
-            if (isNews) refreshLspServersOnWorker()
+            if (st.agentStatus.connected && runCatching { coreClient.lspSyncDocument(docId, ws) }.getOrDefault(false)) {
+                refreshLspServersOnWorker()
+            }
+            if (runCatching { coreClient.checkDocument(docId) }.getOrDefault(false)) refreshDiagnosticsOnWorker()
+        }
+    }
+
+    private fun refreshDiagnosticsOnWorker() {
+        val found = runCatching { coreClient.lspGetDiagnostics() }.getOrDefault(emptyList())
+        runOnUiThread {
+            uiState?.let { uiState = controller.updateDiagnostics(it, found) }
+            activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
         }
     }
 
@@ -1776,11 +1827,7 @@ class MainActivity : ComponentActivity() {
                 val current = runCatching { coreClient.lspWaitDiagnostics(seen, DIAGNOSTICS_WAIT_MS) }.getOrNull() ?: break
                 if (current == seen) continue
                 seen = current
-                val found = runCatching { coreClient.lspGetDiagnostics() }.getOrDefault(emptyList())
-                runOnUiThread {
-                    uiState?.let { uiState = controller.updateDiagnostics(it, found) }
-                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-                }
+                refreshDiagnosticsOnWorker()
                 // Lo que llegue mientras tanto se muestra junto.
                 Thread.sleep(DIAGNOSTICS_PAUSE_MS)
             }
@@ -1964,8 +2011,8 @@ class MainActivity : ComponentActivity() {
                     saveExternalDocumentAsync(tab.docId)
                     return
                 }
-                val isRemote = tab != null && (current.isTermuxWorkspace || tab.path?.startsWith("/data/data/com.termux/") == true)
-                if (isRemote && tab?.path != null) {
+                val isRemote = tab?.path != null && controller.isInTermux(current, tab.path)
+                if (isRemote && tab != null) {
                     uiState = current
                     val docId = tab.docId
                     termuxRpcExecutor.execute {
@@ -1996,7 +2043,7 @@ class MainActivity : ComponentActivity() {
                 val dirtyTabs = (current.primaryPane.tabs + current.secondaryPane?.tabs.orEmpty())
                     .distinctBy { it.docId }
                     .filter { it.isDirty && it.path != null }
-                val hasRemote = dirtyTabs.any { current.isTermuxWorkspace || it.path?.startsWith("/data/data/com.termux/") == true }
+                val hasRemote = dirtyTabs.any { tab -> tab.path?.let { controller.isInTermux(current, it) } == true }
                 if (hasRemote) {
                     uiState = current
                     val docIds = dirtyTabs.map { it.docId }
@@ -2307,9 +2354,10 @@ class MainActivity : ComponentActivity() {
         val closed = before.allTabs().map { it.docId }.filter { it !in stillOpen }
         if (closed.isEmpty()) return
         closed.forEach { externalDocs.remove(it) }
-        if (!before.agentStatus.connected) return
+        val hadProblems = before.diagnostics.isNotEmpty()
         termuxRpcExecutor.execute {
             closed.forEach { docId -> runCatching { coreClient.lspCloseDocument(docId) } }
+            if (hadProblems) refreshDiagnosticsOnWorker()
         }
     }
 

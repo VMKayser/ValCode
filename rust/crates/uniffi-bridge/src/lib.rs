@@ -12,7 +12,7 @@ use core_buffer::{
     find, Document, MoveDirection,
 };
 use core_dap::{DapClient, DapSnapshot};
-use core_languages::{canonical_id, LanguageDefinition, LanguageRegistry, LanguageTier};
+use core_languages::{canonical_id, vscode_id, LanguageDefinition, LanguageRegistry, LanguageTier};
 use core_lsp::{LspManager, LspTextEdit};
 use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
@@ -29,7 +29,8 @@ use core_syntax::{
     EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors,
 };
-use core_syntax::settings::{SettingKind, SETTINGS};
+use core_syntax::extension_settings::ExtensionSetting;
+use core_syntax::jsonc::allows_comments;
 use ignore::WalkBuilder;
 use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
@@ -57,11 +58,14 @@ static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 mod extension_page;
 mod git;
+mod json_documents;
 mod outline;
 mod settings_files;
+mod settings_page;
 mod snippet_variables;
 mod suggest;
 mod terminals;
+mod user_snippets;
 use extension_page::{ExtensionDetailsDto, MarkdownBlockDto};
 use git::{parse_git_status_porcelain_v2, parse_unified_diff_markers};
 use settings_files::SettingsFiles;
@@ -712,6 +716,7 @@ pub struct InstalledExtensionDto {
     pub themes: Vec<String>,
     pub grammars: Vec<String>,
     pub icon_themes: Vec<String>,
+    pub has_settings: bool,
 }
 
 impl From<&InstalledExtensionInfo> for InstalledExtensionDto {
@@ -727,6 +732,7 @@ impl From<&InstalledExtensionInfo> for InstalledExtensionDto {
             themes: info.themes.iter().map(|theme| theme.name.clone()).collect(),
             grammars: info.grammars.iter().map(|g| g.language.clone().unwrap_or_else(|| g.scope.clone())).collect(),
             icon_themes: info.icon_themes.iter().map(|theme| theme.label.clone()).collect(),
+            has_settings: !info.settings.is_empty(),
         }
     }
 }
@@ -888,58 +894,6 @@ pub struct EditorSettingsDto {
     pub keyboard_suggestions: bool,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct SettingDto {
-    pub key: String,
-    pub group: String,
-    pub description: String,
-    pub kind: SettingKindDto,
-    pub default_value: Option<SettingValueDto>,
-    pub user_value: Option<SettingValueDto>,
-    pub workspace_value: Option<SettingValueDto>,
-}
-
-#[derive(Debug, Clone, uniffi::Enum)]
-pub enum SettingKindDto {
-    Toggle,
-    Number { min: u32, max: u32 },
-    Choice { options: Vec<SettingOptionDto> },
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct SettingOptionDto {
-    pub value: String,
-    pub label: String,
-    pub description: String,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
-pub enum SettingValueDto {
-    Toggle { on: bool },
-    Number { value: f64 },
-    Text { value: String },
-}
-
-impl SettingValueDto {
-    fn from_json(value: &serde_json::Value) -> Option<Self> {
-        match value {
-            serde_json::Value::Bool(on) => Some(Self::Toggle { on: *on }),
-            serde_json::Value::Number(n) => n.as_f64().map(|value| Self::Number { value }),
-            serde_json::Value::String(text) => Some(Self::Text { value: text.clone() }),
-            _ => None,
-        }
-    }
-
-    fn into_json(self) -> serde_json::Value {
-        match self {
-            Self::Toggle { on } => on.into(),
-            Self::Number { value } if value.fract() == 0.0 => (value as i64).into(),
-            Self::Number { value } => value.into(),
-            Self::Text { value } => value.into(),
-        }
-    }
-}
-
 impl From<&EditorSettings> for EditorSettingsDto {
     fn from(s: &EditorSettings) -> Self {
         Self {
@@ -1002,6 +956,10 @@ struct EngineState {
     active_theme: WorkbenchThemeColors,
     settings: EditorSettings,
     settings_files: SettingsFiles,
+    /// Los que declaran las extensiones instaladas.
+    extension_settings: Arc<[ExtensionSetting]>,
+    /// Los fragmentos de código del usuario, junto a su `settings.json`.
+    snippets_dir: Option<PathBuf>,
     workspace_root: Option<String>,
     snippets: SnippetLibrary,
     ts_registry: TreeSitterRegistry,
@@ -1043,6 +1001,8 @@ impl EngineState {
         self.languages.set_contributed(languages, &colored);
         self.tm_engine.set_grammars(grammars);
         self.snippets.set_contributed(extensions.iter().flat_map(|extension| &extension.snippets).cloned().collect());
+        self.extension_settings = settings_page::settings_of(extensions.iter().flat_map(|extension| &extension.settings));
+        settings_page::share_with_servers(self);
         // Los archivos abiertos cambian de lenguaje sin tener que cerrarlos.
         for entry in self.docs.values_mut() {
             entry.tm_cache = TextMateDocCache::default();
@@ -1108,6 +1068,8 @@ impl ValCodeEngine {
                 active_theme,
                 settings: EditorSettings::default(),
                 settings_files: SettingsFiles::default(),
+                extension_settings: Arc::default(),
+                snippets_dir: None,
                 workspace_root: None,
                 snippets: SnippetLibrary::new(bundled_snippets()),
                 ts_registry: TreeSitterRegistry::new(),
@@ -1510,7 +1472,11 @@ impl ValCodeEngine {
         entry.disk_mtime_ns = new_mtime;
         // Guardar en Termux tarda: lo que se escribió mientras tanto sigue sin guardar.
         entry.doc.mark_saved_at(saved_revision);
-        Ok(meta_from_entry(entry))
+        let meta = meta_from_entry(entry);
+        if guard.is_snippet_file(&path) {
+            guard.reload_user_snippets();
+        }
+        Ok(meta)
     }
 
     /// Guarda aunque el archivo haya cambiado en el disco: gana lo que hay en el editor.
@@ -2634,8 +2600,10 @@ impl ValCodeEngine {
     ) -> EditorSettingsDto {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.settings_files =
-            SettingsFiles::open(global_path.map(PathBuf::from), workspace_root.as_deref().map(Path::new));
+            SettingsFiles::open(global_path.as_ref().map(PathBuf::from), workspace_root.as_deref().map(Path::new));
+        guard.snippets_dir = global_path.as_deref().and_then(|path| Some(Path::new(path).parent()?.join("snippets")));
         guard.workspace_root = workspace_root;
+        guard.reload_user_snippets();
         apply_settings(&mut guard)
     }
 
@@ -2659,56 +2627,6 @@ impl ValCodeEngine {
             ..guard.settings.clone()
         };
         guard.settings_files.update_to(&settings)?;
-        Ok(apply_settings(&mut guard))
-    }
-
-    /// Los ajustes que ValCode entiende, con su valor en cada `settings.json`.
-    pub fn list_settings(&self) -> Vec<SettingDto> {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let defaults = EditorSettings::default().to_layer();
-        let plain = |value: String| SettingOptionDto { label: value.clone(), value, description: String::new() };
-        SETTINGS
-            .iter()
-            .map(|def| SettingDto {
-                key: def.key.to_owned(),
-                group: def.group.to_owned(),
-                description: def.description.to_owned(),
-                kind: match def.kind {
-                    SettingKind::Toggle => SettingKindDto::Toggle,
-                    SettingKind::Number { min, max } => SettingKindDto::Number { min, max },
-                    SettingKind::Choice(options) => SettingKindDto::Choice {
-                        options: options
-                            .iter()
-                            .map(|(value, description)| SettingOptionDto {
-                                value: (*value).to_owned(),
-                                label: (*value).to_owned(),
-                                description: (*description).to_owned(),
-                            })
-                            .collect(),
-                    },
-                    SettingKind::ColorTheme => SettingKindDto::Choice {
-                        options: guard.themes.list_names().into_iter().map(plain).collect(),
-                    },
-                    SettingKind::IconTheme => SettingKindDto::Choice {
-                        options: guard.icon_themes.list_names().into_iter().map(plain).collect(),
-                    },
-                },
-                default_value: defaults.get(def.key).and_then(SettingValueDto::from_json),
-                user_value: guard.settings_files.user_value(def.key).and_then(SettingValueDto::from_json),
-                workspace_value: guard.settings_files.workspace_value(def.key).and_then(SettingValueDto::from_json),
-            })
-            .collect()
-    }
-
-    /// Cambia un ajuste en el `settings.json` del usuario o del proyecto; sin valor, lo quita.
-    pub fn change_setting(
-        &self,
-        key: String,
-        value: Option<SettingValueDto>,
-        in_workspace: bool,
-    ) -> Result<EditorSettingsDto, ValCodeError> {
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.settings_files.set(&key, value.map(SettingValueDto::into_json), in_workspace)?;
         Ok(apply_settings(&mut guard))
     }
 
@@ -3452,9 +3370,13 @@ impl ValCodeEngine {
     pub fn lsp_close_document(&self, doc_id: u64) {
         let (path, runtime, lsp_mgr) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(entry) = guard.docs.get_mut(&doc_id).filter(|entry| entry.lsp_opened) else { return };
-            entry.lsp_opened = false;
+            let Some(entry) = guard.docs.get_mut(&doc_id) else { return };
+            let is_opened = std::mem::take(&mut entry.lsp_opened);
             let Some(path) = entry.doc.file_path().map(str::to_owned) else { return };
+            guard.lsp_manager.diagnostics().set_own(&path, Vec::new());
+            if !is_opened {
+                return;
+            }
             (path, Arc::clone(&guard.runtime), Arc::clone(&guard.lsp_manager))
         };
         runtime.block_on(lsp_mgr.close_document(&path));
@@ -4087,6 +4009,10 @@ impl ValCodeEngine {
             })?;
             let path = entry.doc.file_path().map(str::to_owned);
             let path = path.ok_or_else(|| agent_error("Guarda o abre un archivo en disco para usar LSP".into()))?;
+            // Ningún servidor sabe qué ajustes hay: de estos se ocupa ValCode.
+            if guard.settings_files.is_settings_file(&path) {
+                return Err(agent_error("La configuración la revisa ValCode".into()));
+            }
             let language = guard.languages.by_id(&entry.language_id).cloned();
             let language = language.ok_or_else(|| agent_error(format!("Sin configuración LSP para '{}'", entry.language_id)))?;
             let agent = guard.agent.clone().filter(|agent| agent.is_connected());
@@ -4130,8 +4056,9 @@ impl ValCodeEngine {
         entry.lsp_triggers = client.completion_triggers();
         let (revision, rope) = (entry.doc.text_revision(), entry.doc.rope().clone());
         drop(guard);
+        let known_as = if language.id == "json" && allows_comments(&path) { "jsonc" } else { vscode_id(&language.id) };
         let is_news = runtime
-            .block_on(client.sync_document(&path, &language.id, revision, || rope.to_string()))
+            .block_on(client.sync_document(&path, known_as, revision, || rope.to_string()))
             .map_err(|e| agent_error(e.to_string()))?;
         Ok(DocumentServer { path, client, runtime, is_news })
     }
@@ -4287,6 +4214,7 @@ fn apply_settings(state: &mut EngineState) -> EditorSettingsDto {
     for entry in state.docs.values_mut().filter(|entry| !entry.is_indentation_chosen) {
         entry.indentation = indentation_of(&entry.doc, &state.settings);
     }
+    settings_page::share_with_servers(state);
     EditorSettingsDto::from(&state.settings)
 }
 
@@ -4698,6 +4626,7 @@ impl<'a> VisibleRows<'a> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::settings_page::{SettingKindDto, SettingValueDto};
     use std::io::Write;
     use tempfile::tempdir;
     use zip::write::SimpleFileOptions;
