@@ -51,9 +51,9 @@ pub fn contributed_settings(contributes: &Value, id: &str, name: &str) -> Vec<Ex
 }
 
 fn setting(key: &str, section: &str, property: &Value) -> ExtensionSetting {
-    // Solo la primera es Markdown: en la otra, un `**` es lo que parece.
+    // Muchas extensiones escriben Markdown también en la que debería ser texto normal.
     let either = |markdown: &str, plain: &str| {
-        text_of(property, markdown).map(|text| plain_text(&text)).or_else(|| text_of(property, plain)).unwrap_or_default()
+        text_of(property, markdown).or_else(|| text_of(property, plain)).map(|text| plain_text(&text)).unwrap_or_default()
     };
     ExtensionSetting {
         key: key.to_owned(),
@@ -81,7 +81,7 @@ fn kind_of(property: &Value) -> ExtensionSettingKind {
     if let Some(values) = property.get("enum").and_then(Value::as_array) {
         let about = |key: &str, i: usize| property.get(key)?.get(i)?.as_str();
         let describe = |i: usize| {
-            about("markdownEnumDescriptions", i).map(plain_text).or_else(|| about("enumDescriptions", i).map(str::to_owned)).unwrap_or_default()
+            about("markdownEnumDescriptions", i).or_else(|| about("enumDescriptions", i)).map(plain_text).unwrap_or_default()
         };
         let options: Option<Vec<(String, String)>> = values.iter().enumerate().map(|(i, value)| Some((value.as_str()?.to_owned(), describe(i)))).collect();
         return options.filter(|options| !options.is_empty()).map_or(ExtensionSettingKind::Json, ExtensionSettingKind::Choice);
@@ -117,14 +117,22 @@ fn plain_text(text: &str) -> String {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
         let link = rest.starts_with('[').then(|| rest.split_once("](")).flatten();
-        if let Some((label, after)) = link.filter(|(label, _)| !label[1..].contains(['[', '\n'])) {
+        if let Some((label, after)) = link.filter(|(label, _)| !label[1..].contains('[') && !label.contains("\n\n")) {
             if let Some((_, after)) = after.split_once(')') {
                 out.push_str(&plain_text(&label[1..]));
                 rest = after;
                 continue;
             }
         }
-        if let Some(after) = rest.strip_prefix("**").or_else(|| rest.strip_prefix('`')) {
+        // Un `**` suelto es un comodín de rutas, no una negrita.
+        let bold = rest.strip_prefix("**").and_then(|after| after.split_once("**"));
+        if let Some((inside, after)) = bold.filter(|(inside, _)| !inside.is_empty() && inside.trim() == *inside) {
+            out.push_str(&plain_text(inside));
+            rest = after;
+            continue;
+        }
+        if let Some((code, after)) = rest.strip_prefix('`').and_then(|after| after.split_once('`')) {
+            out.push_str(code);
             rest = after;
             continue;
         }
@@ -195,8 +203,8 @@ mod tests {
         assert_eq!(found[0].key, "r.path");
         let by = |key: &str| found.iter().find(|setting| setting.key == key).unwrap();
         assert_eq!(by("r.on").description, "Usa cargo y no esto; ver r.max.");
-        let plain = setting("r.x", "", &json!({ "type": "array", "description": "Admite ** y *." }));
-        assert_eq!(plain.description, "Admite ** y *.");
+        let plain = setting("r.x", "", &json!({ "type": "array", "description": "Admite ** y *, como `**/b/**` o **`c`** ([ver](https://x.y))." }));
+        assert_eq!(plain.description, "Admite ** y *, como **/b/** o c (ver).");
         assert_eq!((&by("r.on").kind, &by("r.on").default), (&ExtensionSettingKind::Toggle, &json!(false)));
         assert_eq!(by("r.max").kind, ExtensionSettingKind::Number { min: Some(1.0), max: None, is_integer: true });
         assert_eq!(by("r.max").default, Value::Null);
