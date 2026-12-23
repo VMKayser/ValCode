@@ -70,6 +70,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -1231,6 +1232,11 @@ private fun EditorPaneColumn(
             }
             Column(Modifier.fillMaxSize()) {
                 if (pane.findVisible && findDocked) findWidget(Modifier.fillMaxWidth())
+                // El teclado era para el editor, que ya no está; una página lo pide si lo necesita.
+                if (activeTab == null && isFocused && touch) {
+                    val keyboard = LocalSoftwareKeyboardController.current
+                    LaunchedEffect(Unit) { keyboard?.hide() }
+                }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     if (page == EditorPage.Settings) {
                         SettingsPage(

@@ -365,7 +365,7 @@ class WorkbenchStateTest {
         override fun gitCommit(workspaceRoot: String, message: String) = "[develop abc1234] $message"
         override fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String) = 0
         override fun lspSyncDocument(docId: Long, workspaceRoot: String) = true
-        override fun lspCloseDocument(docId: Long) {}
+        override fun lspCloseDocuments() {}
         override fun lspGetDiagnostics(): List<CoreLspDiagnostic> = emptyList()
         /** Lo que contesta [suggest] y, cuando se pregunta, el servidor. */
         var suggestions: CoreSuggestions? = null

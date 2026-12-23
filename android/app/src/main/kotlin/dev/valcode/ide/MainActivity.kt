@@ -474,7 +474,8 @@ class MainActivity : ComponentActivity() {
                     onToggleMinimap = { uiState = controller.toggleMinimap(state) },
                     onAdjustFontSize = { delta -> uiState = controller.adjustFontSize(state, delta) },
                     onChangeSetting = { key, value, inWorkspace ->
-                        uiState = withInputMode(controller.changeSetting(state, key, value, inWorkspace))
+                        // Un campo guarda al cerrarse su pestaña: [state] aún la tendría abierta.
+                        uiState = uiState?.let { withInputMode(controller.changeSetting(it, key, value, inWorkspace)) }
                         // Puede estar abierto en otra pestaña.
                         refreshFromDiskAsync()
                     },
@@ -2356,7 +2357,7 @@ class MainActivity : ComponentActivity() {
         closed.forEach { externalDocs.remove(it) }
         val hadProblems = before.diagnostics.isNotEmpty()
         termuxRpcExecutor.execute {
-            closed.forEach { docId -> runCatching { coreClient.lspCloseDocument(docId) } }
+            runCatching { coreClient.lspCloseDocuments() }
             if (hadProblems) refreshDiagnosticsOnWorker()
         }
     }

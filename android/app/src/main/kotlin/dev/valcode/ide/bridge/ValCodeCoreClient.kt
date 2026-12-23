@@ -1107,7 +1107,8 @@ interface ValCodeCoreClient {
 
     /** Duerme hasta que cambien los errores que dan los servidores y devuelve su revisión. */
     fun lspWaitDiagnostics(seen: Long, timeoutMs: Int): Long = seen
-    fun lspCloseDocument(docId: Long)
+    /** Avisa a los servidores de lenguaje de lo que se ha cerrado. */
+    fun lspCloseDocuments()
     fun lspGetDiagnostics(): List<CoreLspDiagnostic>
     fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover?
     fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation?
@@ -1482,8 +1483,7 @@ class NativeValCodeCoreClient(
     override fun lspWaitDiagnostics(seen: Long, timeoutMs: Int): Long =
         engine.lspWaitDiagnostics(seen.toULong(), timeoutMs.toUInt()).toLong()
 
-    override fun lspCloseDocument(docId: Long) =
-        engine.lspCloseDocument(docId.toULong())
+    override fun lspCloseDocuments() = engine.lspCloseDocuments()
 
     override fun lspGetDiagnostics(): List<CoreLspDiagnostic> =
         engine.lspGetDiagnostics().map { it.toCore() }

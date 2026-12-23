@@ -99,7 +99,7 @@ mod tests {
         let doc = open("settings.json", "{\n  // sí\n  \"editor.fontSize\": \"x\",\n  \"editor.tabSize\": 2\n  \"a\": 1,\n}\n");
         assert!(engine.check_document(doc));
         assert_eq!(told(), [(4, 2, 3, ERROR), (2, 21, 24, WARNING)]);
-        engine.lsp_close_document(doc);
+        engine.close_document(doc);
         assert!(told().is_empty());
 
         let doc = open("uno.rs", "{");

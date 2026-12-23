@@ -11,6 +11,8 @@
 - **«Abrir como proyecto»** en el menú de cada carpeta del explorador.
 - **Más extensiones:** las que traen miles de archivos, como Python o Pyright, y las de hasta 100 MB ya se instalan.
 - La llave que cierra un bloque ya no sale en rojo por un error de más arriba.
+- Los errores de un archivo desaparecen al cerrarlo, y los servidores de lenguaje se enteran.
+- El teclado en pantalla se esconde al pasar del editor a la configuración.
 - Con un proyecto de Termux abierto, `settings.json` ya se abre y se guarda bien.
 
 ## 0.4.0 — 2026-12-23

@@ -979,6 +979,8 @@ struct EngineState {
     agent_last_rtt_ms: u64,
     lsp_manager: Arc<LspManager>,
     missing_lsp_commands: HashSet<String>,
+    /// Archivos ya cerrados de los que falta avisar a su servidor de lenguaje.
+    left_servers: Vec<String>,
     /// El proyecto abierto y la carpeta desde la que arrancan sus servidores de lenguaje.
     server_root: Option<(String, String)>,
     breakpoints: HashMap<String, BTreeSet<u32>>,
@@ -1087,6 +1089,7 @@ impl ValCodeEngine {
                 lsp_manager: Arc::new(LspManager::new(2)),
                 quick_open: Arc::default(),
                 missing_lsp_commands: HashSet::new(),
+                left_servers: Vec::new(),
                 server_root: None,
                 breakpoints: HashMap::new(),
                 dap_client: None,
@@ -1673,6 +1676,7 @@ impl ValCodeEngine {
 
     pub fn close_document(&self, doc_id: u64) -> bool {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.leave_servers(doc_id);
         guard.docs.remove(&doc_id).is_some()
     }
 
@@ -3367,19 +3371,20 @@ impl ValCodeEngine {
         self.language_server(doc_id, Some(workspace_root)).is_ok_and(|server| server.is_news)
     }
 
-    pub fn lsp_close_document(&self, doc_id: u64) {
-        let (path, runtime, lsp_mgr) = {
+    /// Avisa a los servidores de lenguaje de los documentos que se han cerrado. Habla con Termux: fuera
+    /// del hilo de la interfaz.
+    pub fn lsp_close_documents(&self) {
+        let (paths, runtime, lsp_mgr) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(entry) = guard.docs.get_mut(&doc_id) else { return };
-            let is_opened = std::mem::take(&mut entry.lsp_opened);
-            let Some(path) = entry.doc.file_path().map(str::to_owned) else { return };
-            guard.lsp_manager.diagnostics().set_own(&path, Vec::new());
-            if !is_opened {
-                return;
-            }
-            (path, Arc::clone(&guard.runtime), Arc::clone(&guard.lsp_manager))
+            (std::mem::take(&mut guard.left_servers), Arc::clone(&guard.runtime), Arc::clone(&guard.lsp_manager))
         };
-        runtime.block_on(lsp_mgr.close_document(&path));
+        if !paths.is_empty() {
+            runtime.block_on(async {
+                for path in &paths {
+                    lsp_mgr.close_document(path).await;
+                }
+            });
+        }
     }
 
     /// Duerme hasta que cambien los errores que dan los servidores de lenguaje o venza el plazo.
@@ -3934,6 +3939,19 @@ impl ValCodeEngine {
     }
 }
 
+impl EngineState {
+    /// El documento deja de estar abierto con el nombre que tiene: sus errores ya no cuentan.
+    fn leave_servers(&mut self, doc_id: u64) {
+        let Some(entry) = self.docs.get_mut(&doc_id) else { return };
+        let was_opened = std::mem::take(&mut entry.lsp_opened);
+        let Some(path) = entry.doc.file_path().map(str::to_owned) else { return };
+        self.lsp_manager.diagnostics().set_own(&path, Vec::new());
+        if was_opened {
+            self.left_servers.push(path);
+        }
+    }
+}
+
 impl ValCodeEngine {
     /// Tras renombrar `from` en disco, lo que haya abierto de ahí pasa a llamarse como toca.
     fn move_open_documents(&self, from: &str, to: &str) -> Vec<DocumentMeta> {
@@ -3943,9 +3961,13 @@ impl ValCodeEngine {
             docs.filter_map(|(id, e)| Some((*id, moved_path(e.doc.file_path()?, from, to)?))).collect()
         };
         // Con el nombre viejo todavía puesto: para el servidor de lenguaje es otro archivo.
-        for (doc_id, _) in &moves {
-            self.lsp_close_document(*doc_id);
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            for (doc_id, _) in &moves {
+                guard.leave_servers(*doc_id);
+            }
         }
+        self.lsp_close_documents();
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let breakpoints = std::mem::take(&mut guard.breakpoints);
         guard.breakpoints = breakpoints
@@ -4002,6 +4024,8 @@ impl ValCodeEngine {
     /// El servidor de lenguaje de un documento, con el texto al día. Arranca uno si no lo hay.
     fn language_server(&self, doc_id: u64, project: Option<String>) -> Result<DocumentServer, ValCodeError> {
         let agent_error = |detail: String| ValCodeError::AgentError { detail };
+        // Si es un archivo que se acaba de cerrar, el aviso tiene que llegar antes que la nueva apertura.
+        self.lsp_close_documents();
         let (path, language, runtime, agent, manager, known_root, home) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
