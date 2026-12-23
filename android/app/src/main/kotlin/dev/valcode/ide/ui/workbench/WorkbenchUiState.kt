@@ -902,7 +902,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         coreClient.updateSettings(next)
         return state.copy(
             settings = next,
-            statusMessage = "Ajuste de línea: ${if (wrapped == "on") "on" else "off"}",
+            statusMessage = "Ajuste de línea: ${if (wrapped == "on") "activado" else "desactivado"}",
         )
     }
 

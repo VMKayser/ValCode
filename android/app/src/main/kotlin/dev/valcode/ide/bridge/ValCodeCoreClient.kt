@@ -17,7 +17,6 @@ import dev.valcode.ide.rust.DocumentSymbolDto
 import dev.valcode.ide.rust.EditorAction
 import dev.valcode.ide.rust.EditorSettingsDto
 import dev.valcode.ide.rust.EngineInfo
-import dev.valcode.ide.rust.FindMatchRect
 import dev.valcode.ide.rust.GitFileChangeDto
 import dev.valcode.ide.rust.GitStatusDto
 import dev.valcode.ide.rust.InstalledExtensionDto
@@ -27,7 +26,6 @@ import dev.valcode.ide.rust.LspDiagnosticDto
 import dev.valcode.ide.rust.LspHoverDto
 import dev.valcode.ide.rust.LspLocationDto
 import dev.valcode.ide.rust.LspServerStatusDto
-import dev.valcode.ide.rust.MatchingBracketDto
 import dev.valcode.ide.rust.MinimapRow
 import dev.valcode.ide.rust.MoveDir
 import dev.valcode.ide.rust.PtySessionDto
@@ -35,7 +33,9 @@ import dev.valcode.ide.rust.TerminalFrameDto
 import dev.valcode.ide.rust.TerminalLineDto
 import dev.valcode.ide.rust.QuickOpenMatch
 import dev.valcode.ide.rust.RenderedLine
-import dev.valcode.ide.rust.SelectionRect
+import dev.valcode.ide.rust.CellRect
+import dev.valcode.ide.rust.SelectionEnd
+import dev.valcode.ide.rust.TextPosition
 import dev.valcode.ide.rust.StickyLineDto
 import dev.valcode.ide.rust.StyledSpan
 import dev.valcode.ide.rust.TermuxToolCheckDto
@@ -102,11 +102,13 @@ data class CoreDocumentMeta(
 
 data class CoreViewportQuery(
     val docId: Long,
-    val firstLine: Int,
-    val visibleLines: Int,
+    val firstRow: Int,
+    val visibleRows: Int,
     val firstVisualCol: Int,
     val maxVisualCols: Int,
     val includeMinimap: Boolean,
+    /** Celdas por fila con el ajuste de línea; 0 = desactivado, una fila por línea. */
+    val wrapCols: Int = 0,
 )
 
 data class CoreStyledSpan(
@@ -117,10 +119,19 @@ data class CoreStyledSpan(
     val styleFlags: Int,
 )
 
+/** Una fila de la pantalla: una línea entera o, con el ajuste de línea, uno de sus tramos. */
 data class CoreRenderedLine(
+    val row: Int,
     val lineNumber: Int,
+    /** La línea empezó en una fila anterior. */
+    val isContinuation: Boolean,
     val text: String,
-    val horizontalOffsetUtf16: Int,
+    /** Columna de la línea donde empieza [text]. */
+    val startColUtf16: Int,
+    /** Celda donde empieza [text]. */
+    val textCell: Int,
+    /** Celda donde caería la columna 0 de la línea: desde ahí se cuentan los tabuladores. */
+    val originCell: Int,
     val hasComplexScripts: Boolean,
     val spans: List<CoreStyledSpan>,
     val gitMarker: Int,
@@ -130,22 +141,34 @@ data class CoreRenderedLine(
 )
 
 data class CoreCursorVisual(
+    val row: Int,
+    val cell: Int,
+)
+
+/** Tramo de una fila de la pantalla, en celdas (tabuladores y caracteres anchos ya contados). */
+data class CoreCellRect(
+    val row: Int,
+    val startCell: Int,
+    val endCell: Int,
+)
+
+/** Un extremo de la selección: dónde está en el texto y dónde se ve. */
+data class CoreSelectionEnd(
     val line: Int,
     val colUtf16: Int,
+    val row: Int,
+    val cell: Int,
+)
+
+data class CoreSelectionEnds(
+    val start: CoreSelectionEnd,
+    val end: CoreSelectionEnd,
+)
+
+data class CoreTextPosition(
+    val line: Int,
     val visualCol: Int,
-    val isPrimary: Boolean,
-)
-
-data class CoreSelectionRect(
-    val line: Int,
-    val startColUtf16: Int,
-    val endColUtf16: Int,
-)
-
-data class CoreFindMatchRect(
-    val line: Int,
-    val startColUtf16: Int,
-    val endColUtf16: Int,
+    val colUtf16: Int,
 )
 
 data class CoreMinimapRow(
@@ -156,17 +179,8 @@ data class CoreMinimapRow(
 )
 
 data class CoreDiagnosticSpan(
-    val line: Int,
-    val startColUtf16: Int,
-    val endColUtf16: Int,
+    val rect: CoreCellRect,
     val severity: Int,
-)
-
-data class CoreMatchingBracket(
-    val openLine: Int,
-    val openColUtf16: Int,
-    val closeLine: Int,
-    val closeColUtf16: Int,
 )
 
 data class CoreStickyLine(
@@ -185,18 +199,23 @@ data class CoreDocumentSymbol(
 data class CoreViewportFrame(
     val docVersion: Long,
     val totalLines: Int,
+    val totalRows: Int,
     val maxLineCols: Int,
     val primaryLine: Int,
     val primaryVisualCol: Int,
+    val primaryRow: Int,
+    val primaryCell: Int,
     val breadcrumbSymbol: String?,
     val lines: List<CoreRenderedLine>,
     val cursors: List<CoreCursorVisual>,
-    val selections: List<CoreSelectionRect>,
-    val findMatches: List<CoreFindMatchRect>,
+    val selections: List<CoreCellRect>,
+    /** Extremos de la selección principal, estén o no a la vista. */
+    val primarySelection: CoreSelectionEnds? = null,
+    val findMatches: List<CoreCellRect>,
     val minimapRows: List<CoreMinimapRow>,
     val diagnostics: List<CoreDiagnosticSpan> = emptyList(),
     val debugActiveLine: Int? = null,
-    val matchingBracket: CoreMatchingBracket? = null,
+    val matchingBrackets: List<CoreCellRect> = emptyList(),
     val stickyLines: List<CoreStickyLine> = emptyList(),
 )
 
@@ -373,6 +392,8 @@ sealed interface CoreEditorAction {
         val extend: Boolean,
         val byWord: Boolean,
         val pageLines: Int = 20,
+        /** Igual que en [CoreViewportQuery]: arriba y abajo van por filas de la pantalla. */
+        val wrapCols: Int = 0,
     ) : CoreEditorAction
     data object Undo : CoreEditorAction
     data object Redo : CoreEditorAction
@@ -664,6 +685,12 @@ interface ValCodeCoreClient {
     fun cutSelectionOrLine(docId: Long, timestampMs: Long): String
     fun listDocumentSymbols(docId: Long): List<CoreDocumentSymbol>
     fun getViewportFrame(query: CoreViewportQuery): CoreViewportFrame
+
+    /** Posición del texto que se ve en una celda de la pantalla (para tocar y arrastrar). */
+    fun textPositionAt(docId: Long, row: Int, cell: Int, wrapCols: Int): CoreTextPosition
+
+    /** Fila de la pantalla donde se ve una posición del texto. */
+    fun rowOfPosition(docId: Long, line: Int, colUtf16: Int, wrapCols: Int): Int
     fun getSelectedText(docId: Long): String
     fun getTextAroundCursor(docId: Long, maxUtf16: Int = 256): CoreTextAroundCursor
 
@@ -894,6 +921,12 @@ class NativeValCodeCoreClient(
 
     override fun getViewportFrame(query: CoreViewportQuery): CoreViewportFrame =
         engine.getViewportFrame(query.toRust()).toCore()
+
+    override fun textPositionAt(docId: Long, row: Int, cell: Int, wrapCols: Int): CoreTextPosition =
+        engine.textPositionAt(docId.toULong(), row.toUInt(), cell.toUInt(), wrapCols.toUInt()).toCore()
+
+    override fun rowOfPosition(docId: Long, line: Int, colUtf16: Int, wrapCols: Int): Int =
+        engine.rowOfPosition(docId.toULong(), line.toUInt(), colUtf16.toUInt(), wrapCols.toUInt()).toInt()
 
     override fun getSelectedText(docId: Long): String = engine.getSelectedText(docId.toULong())
 
@@ -1229,10 +1262,11 @@ private fun DocumentMeta.toCore(): CoreDocumentMeta = CoreDocumentMeta(
 
 private fun CoreViewportQuery.toRust(): ViewportQuery = ViewportQuery(
     docId = docId.toULong(),
-    firstLine = firstLine.coerceAtLeast(0).toUInt(),
-    visibleLines = visibleLines.coerceAtLeast(1).toUInt(),
+    firstRow = firstRow.coerceAtLeast(0).toUInt(),
+    visibleRows = visibleRows.coerceAtLeast(1).toUInt(),
     firstVisualCol = firstVisualCol.coerceAtLeast(0).toUInt(),
     maxVisualCols = maxVisualCols.coerceAtLeast(1).toUInt(),
+    wrapCols = wrapCols.coerceAtLeast(0).toUInt(),
     includeMinimap = includeMinimap,
 )
 
@@ -1245,9 +1279,13 @@ private fun StyledSpan.toCore(): CoreStyledSpan = CoreStyledSpan(
 )
 
 private fun RenderedLine.toCore(): CoreRenderedLine = CoreRenderedLine(
+    row = row.toInt(),
     lineNumber = lineNumber.toInt(),
+    isContinuation = isContinuation,
     text = text,
-    horizontalOffsetUtf16 = horizontalOffsetUtf16.toInt(),
+    startColUtf16 = startColUtf16.toInt(),
+    textCell = textCell.toInt(),
+    originCell = originCell,
     hasComplexScripts = hasComplexScripts,
     spans = spans.map { it.toCore() },
     gitMarker = gitMarker.toInt(),
@@ -1257,22 +1295,27 @@ private fun RenderedLine.toCore(): CoreRenderedLine = CoreRenderedLine(
 )
 
 private fun CursorVisual.toCore(): CoreCursorVisual = CoreCursorVisual(
+    row = row.toInt(),
+    cell = cell.toInt(),
+)
+
+private fun CellRect.toCore(): CoreCellRect = CoreCellRect(
+    row = row.toInt(),
+    startCell = startCell.toInt(),
+    endCell = endCell.toInt(),
+)
+
+private fun SelectionEnd.toCore(): CoreSelectionEnd = CoreSelectionEnd(
     line = line.toInt(),
     colUtf16 = colUtf16.toInt(),
+    row = row.toInt(),
+    cell = cell.toInt(),
+)
+
+private fun TextPosition.toCore(): CoreTextPosition = CoreTextPosition(
+    line = line.toInt(),
     visualCol = visualCol.toInt(),
-    isPrimary = isPrimary,
-)
-
-private fun SelectionRect.toCore(): CoreSelectionRect = CoreSelectionRect(
-    line = line.toInt(),
-    startColUtf16 = startColUtf16.toInt(),
-    endColUtf16 = endColUtf16.toInt(),
-)
-
-private fun FindMatchRect.toCore(): CoreFindMatchRect = CoreFindMatchRect(
-    line = line.toInt(),
-    startColUtf16 = startColUtf16.toInt(),
-    endColUtf16 = endColUtf16.toInt(),
+    colUtf16 = colUtf16.toInt(),
 )
 
 private fun MinimapRow.toCore(): CoreMinimapRow = CoreMinimapRow(
@@ -1283,9 +1326,7 @@ private fun MinimapRow.toCore(): CoreMinimapRow = CoreMinimapRow(
 )
 
 private fun DiagnosticSpanDto.toCore(): CoreDiagnosticSpan = CoreDiagnosticSpan(
-    line = line.toInt(),
-    startColUtf16 = startColUtf16.toInt(),
-    endColUtf16 = endColUtf16.toInt(),
+    rect = rect.toCore(),
     severity = severity.toInt(),
 )
 
@@ -1351,13 +1392,6 @@ private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
     untracked = untracked.map { it.toCore() },
 )
 
-private fun MatchingBracketDto.toCore(): CoreMatchingBracket = CoreMatchingBracket(
-    openLine = openLine.toInt(),
-    openColUtf16 = openColUtf16.toInt(),
-    closeLine = closeLine.toInt(),
-    closeColUtf16 = closeColUtf16.toInt(),
-)
-
 private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
     lineNumber = lineNumber.toInt(),
     text = text,
@@ -1374,18 +1408,22 @@ private fun DocumentSymbolDto.toCore(): CoreDocumentSymbol = CoreDocumentSymbol(
 private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     docVersion = docVersion.toLong(),
     totalLines = totalLines.toInt(),
+    totalRows = totalRows.toInt(),
     maxLineCols = maxLineCols.toInt(),
     primaryLine = primaryLine.toInt(),
     primaryVisualCol = primaryVisualCol.toInt(),
+    primaryRow = primaryRow.toInt(),
+    primaryCell = primaryCell.toInt(),
     breadcrumbSymbol = breadcrumbSymbol,
     lines = lines.map { it.toCore() },
     cursors = cursors.map { it.toCore() },
     selections = selections.map { it.toCore() },
+    primarySelection = primarySelection?.let { CoreSelectionEnds(it.start.toCore(), it.end.toCore()) },
     findMatches = findMatches.map { it.toCore() },
     minimapRows = minimapRows.map { it.toCore() },
     diagnostics = diagnostics.map { it.toCore() },
     debugActiveLine = debugActiveLine?.toInt(),
-    matchingBracket = matchingBracket?.toCore(),
+    matchingBrackets = matchingBrackets.map { it.toCore() },
     stickyLines = stickyLines.map { it.toCore() },
 )
 
@@ -1413,6 +1451,7 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
         extend = extend,
         byWord = byWord,
         pageLines = pageLines.coerceAtLeast(1).toUInt(),
+        wrapCols = wrapCols.coerceAtLeast(0).toUInt(),
     )
     CoreEditorAction.Undo -> EditorAction.Undo
     CoreEditorAction.Redo -> EditorAction.Redo

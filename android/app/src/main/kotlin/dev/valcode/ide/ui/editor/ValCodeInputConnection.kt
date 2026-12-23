@@ -15,7 +15,8 @@ class ValCodeInputConnection(
     private val targetView: View,
     private val coreClient: ValCodeCoreClient,
     private val docIdProvider: () -> Long?,
-    private val onAfterMutation: () -> Unit,
+    /** `typed`: el cambio lo escribió la persona, así que el cursor debe quedar a la vista. */
+    private val onAfterMutation: (typed: Boolean) -> Unit,
 ) : BaseInputConnection(targetView, true) {
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
@@ -25,21 +26,21 @@ class ValCodeInputConnection(
             docId,
             CoreEditorAction.InsertText(str, SystemClock.uptimeMillis()),
         )
-        onAfterMutation()
+        onAfterMutation(true)
         return true
     }
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
         val docId = docIdProvider() ?: return false
         coreClient.applyAction(docId, CoreEditorAction.SetComposing(text?.toString().orEmpty()))
-        onAfterMutation()
+        onAfterMutation(true)
         return true
     }
 
     override fun finishComposingText(): Boolean {
         val docId = docIdProvider() ?: return true
         coreClient.applyAction(docId, CoreEditorAction.FinishComposing)
-        onAfterMutation()
+        onAfterMutation(false)
         return true
     }
 
@@ -52,7 +53,7 @@ class ValCodeInputConnection(
         repeat(afterLength.coerceIn(0, 64)) {
             coreClient.applyAction(docId, CoreEditorAction.DeleteForward(now))
         }
-        onAfterMutation()
+        onAfterMutation(true)
         return true
     }
 

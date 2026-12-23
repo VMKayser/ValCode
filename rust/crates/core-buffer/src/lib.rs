@@ -7,6 +7,7 @@
 pub mod encoding;
 pub mod selection;
 pub mod undo;
+pub mod wrap;
 
 use encoding::{
     line_content_char_len, line_utf16_to_visual_col, line_visual_col_to_utf16,
@@ -16,6 +17,7 @@ use ropey::{Rope, RopeSlice};
 use selection::{next_word_boundary, prev_word_boundary, word_bounds_at, Selection, SelectionSet};
 use std::collections::BTreeSet;
 use undo::{TextEdit, Transaction, UndoHistory};
+use wrap::{RowLayout, RowMetrics, WrapMap};
 
 /// Line ending convention detected or configured for a document.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -85,6 +87,9 @@ pub fn detect_line_ending(text: &str) -> LineEnding {
 /// Revisión que ningún documento alcanza (empiezan en 1).
 const NEVER_SAVED: u64 = 0;
 
+/// Anchos distintos que se mantienen al día a la vez: el mismo archivo en varios paneles.
+const MAX_WRAP_MAPS: usize = 3;
+
 /// An in-memory text document with multi-cursor selections, composing state, and undo history.
 #[derive(Debug, Clone)]
 pub struct Document {
@@ -103,6 +108,8 @@ pub struct Document {
     folded_lines: BTreeSet<u32>,
     file_path: Option<String>,
     pending_edits: Vec<BufferEdit>,
+    /// Del que se usó hace más tiempo al más reciente.
+    wrap_maps: Vec<WrapMap>,
 }
 
 impl Document {
@@ -122,6 +129,7 @@ impl Document {
             folded_lines: BTreeSet::new(),
             file_path: None,
             pending_edits: Vec::new(),
+            wrap_maps: Vec::new(),
         }
     }
 
@@ -534,9 +542,42 @@ impl Document {
         }
     }
 
+    /// Dónde cae el cursor de `sel` al moverse `delta` filas, y la celda a la que quiere volver
+    /// (`None` al llegar a un extremo del documento).
+    fn vertical_target(
+        &self,
+        layout: &RowLayout<'_>,
+        sel: &Selection,
+        delta: i64,
+    ) -> (usize, Option<u32>) {
+        let (line, byte_in_line) = self.byte_to_line_col(sel.head.0);
+        let (row, cell) = layout.position_of(line, byte_in_line);
+        let last_row = layout.total_rows().saturating_sub(1);
+        if delta < 0 && row == 0 {
+            return (0, None);
+        }
+        if delta > 0 && row >= last_row {
+            let end = self.rope.line_to_byte(line) + line_content_byte_len(self.rope.line(line));
+            return (end, None);
+        }
+        let goal_cell = sel.desired_visual_col.unwrap_or(cell);
+        let target_row = (i64::from(row) + delta).clamp(0, i64::from(last_row)) as u32;
+        let (line, visual_col) = layout.line_col_at(target_row, goal_cell);
+        (self.resolve_visual_col_byte(line, visual_col, layout.tab_size()), Some(goal_cell))
+    }
+
     /// Moves all cursors in `dir`, optionally extending selections or jumping by words.
-    pub fn move_cursors(&mut self, dir: MoveDirection, extend: bool, by_word: bool) {
+    /// Up and down go by the screen rows given by `metrics`.
+    pub fn move_cursors(
+        &mut self,
+        dir: MoveDirection,
+        extend: bool,
+        by_word: bool,
+        metrics: RowMetrics,
+    ) {
         self.finish_composing_text();
+        self.prepare_rows(metrics);
+        let layout = self.rows(metrics);
         let total_lines = self.rope.len_lines();
         let mut new_ranges = Vec::with_capacity(self.selections.ranges.len());
 
@@ -552,7 +593,7 @@ impl Document {
                 continue;
             }
 
-            let mut desired_col = sel.desired_visual_col;
+            let desired_col;
             let new_head = match dir {
                 MoveDirection::Left => {
                     desired_col = None;
@@ -593,46 +634,19 @@ impl Document {
                         self.rope.line_to_byte(line_idx) + content_bytes
                     }
                 }
-                MoveDirection::Up | MoveDirection::PageUp(_) => {
-                    let step = match dir {
-                        MoveDirection::PageUp(n) => (n.max(1)) as usize,
+                MoveDirection::Up
+                | MoveDirection::PageUp(_)
+                | MoveDirection::Down
+                | MoveDirection::PageDown(_) => {
+                    let delta = match dir {
+                        MoveDirection::Up => -1,
+                        MoveDirection::PageUp(n) => -i64::from(n.max(1)),
+                        MoveDirection::PageDown(n) => i64::from(n.max(1)),
                         _ => 1,
                     };
-                    let (line_idx, byte_in_line) = self.byte_to_line_col(sel.head.0);
-                    let vis = desired_col.unwrap_or_else(|| {
-                        let l = self.rope.line(line_idx);
-                        let utf16 = Utf16Col(l.char_to_utf16_cu(l.byte_to_char(byte_in_line)) as u32);
-                        line_utf16_to_visual_col(l, utf16, 4).map(|v| v.0).unwrap_or(utf16.0)
-                    });
-                    desired_col = Some(vis);
-                    if line_idx == 0 {
-                        desired_col = None;
-                        0
-                    } else {
-                        let target_line = line_idx.saturating_sub(step);
-                        self.resolve_visual_col_byte(target_line, vis, 4)
-                    }
-                }
-                MoveDirection::Down | MoveDirection::PageDown(_) => {
-                    let step = match dir {
-                        MoveDirection::PageDown(n) => (n.max(1)) as usize,
-                        _ => 1,
-                    };
-                    let (line_idx, byte_in_line) = self.byte_to_line_col(sel.head.0);
-                    let vis = desired_col.unwrap_or_else(|| {
-                        let l = self.rope.line(line_idx);
-                        let utf16 = Utf16Col(l.char_to_utf16_cu(l.byte_to_char(byte_in_line)) as u32);
-                        line_utf16_to_visual_col(l, utf16, 4).map(|v| v.0).unwrap_or(utf16.0)
-                    });
-                    desired_col = Some(vis);
-                    if line_idx + 1 >= total_lines {
-                        desired_col = None;
-                        self.rope.line_to_byte(line_idx)
-                            + line_content_byte_len(self.rope.line(line_idx))
-                    } else {
-                        let target_line = (line_idx + step).min(total_lines - 1);
-                        self.resolve_visual_col_byte(target_line, vis, 4)
-                    }
+                    let (byte, goal_cell) = self.vertical_target(&layout, sel, delta);
+                    desired_col = goal_cell;
+                    byte
                 }
                 MoveDirection::LineStart => {
                     desired_col = None;
@@ -975,6 +989,27 @@ impl Document {
         }
     }
 
+    /// Deja listo el reparto en filas para `metrics`: recorre el texto solo la primera vez.
+    pub fn prepare_rows(&mut self, metrics: RowMetrics) {
+        if metrics.wrap_cols == 0 {
+            return;
+        }
+        let map = match self.wrap_maps.iter().position(|w| w.metrics() == metrics) {
+            Some(idx) => self.wrap_maps.remove(idx),
+            None => WrapMap::new(&self.rope, metrics),
+        };
+        if self.wrap_maps.len() == MAX_WRAP_MAPS {
+            self.wrap_maps.remove(0);
+        }
+        self.wrap_maps.push(map);
+    }
+
+    /// El documento repartido en filas; sin `prepare_rows` antes, una fila por línea.
+    pub fn rows(&self, metrics: RowMetrics) -> RowLayout<'_> {
+        let map = self.wrap_maps.iter().find(|w| w.metrics() == metrics);
+        RowLayout::new(&self.rope, metrics.tab_size, map)
+    }
+
     /// Drains pending rope edit deltas emitted since the last call (for incremental Tree-sitter).
     pub fn take_pending_edits(&mut self) -> Vec<BufferEdit> {
         std::mem::take(&mut self.pending_edits)
@@ -1212,33 +1247,25 @@ impl Document {
     }
 
     /// VS Code `Ctrl+Alt+Up` / `Ctrl+Alt+Down`: adds an extra cursor above or below.
-    pub fn add_cursor_vertical(&mut self, delta: i32) {
+    pub fn add_cursor_vertical(&mut self, delta: i32, tab_size: u32) {
         if delta == 0 {
             return;
         }
         self.finish_composing_text();
-        let total = self.rope.len_lines();
         let source = if delta < 0 {
             self.selections.ranges.first().copied()
         } else {
             self.selections.ranges.last().copied()
         };
         let Some(sel) = source else { return };
-        let (line_idx, byte_in_line) = self.byte_to_line_col(sel.head.0);
-        if (delta < 0 && line_idx == 0) || (delta > 0 && line_idx + 1 >= total) {
+        let layout = self.rows(RowMetrics { tab_size, wrap_cols: 0 });
+        let (byte, Some(goal_cell)) = self.vertical_target(&layout, &sel, i64::from(delta.signum()))
+        else {
             return;
-        }
-        let target_line = if delta < 0 { line_idx - 1 } else { line_idx + 1 };
-        let vis = sel.desired_visual_col.unwrap_or_else(|| {
-            let l = self.rope.line(line_idx);
-            let utf16 = Utf16Col(l.char_to_utf16_cu(l.byte_to_char(byte_in_line)) as u32);
-            line_utf16_to_visual_col(l, utf16, 4).map(|v| v.0).unwrap_or(utf16.0)
-        });
-        let target_byte = self.resolve_visual_col_byte(target_line, vis, 4);
+        };
         self.selections.ranges.push(Selection {
-            anchor: ByteOffset(target_byte),
-            head: ByteOffset(target_byte),
-            desired_visual_col: Some(vis),
+            desired_visual_col: Some(goal_cell),
+            ..Selection::caret(byte)
         });
         self.selections.primary_index = self.selections.ranges.len() - 1;
         self.selections.normalize();
@@ -1614,14 +1641,18 @@ impl Document {
         }
         let new_end_byte = s + inserted.len();
         let new_end_point = byte_to_point(&self.rope, new_end_byte);
-        self.pending_edits.push(BufferEdit {
+        let edit = BufferEdit {
             start_byte: s,
             old_end_byte: e,
             new_end_byte,
             start_point,
             old_end_point,
             new_end_point,
-        });
+        };
+        for map in &mut self.wrap_maps {
+            map.apply_edit(&edit, &self.rope);
+        }
+        self.pending_edits.push(edit);
     }
 
     fn apply_edits_as_transaction(
@@ -1728,6 +1759,8 @@ mod tests {
     use encoding::{line_byte_to_utf16, line_has_complex_scripts};
     use std::time::Instant;
 
+    const NO_WRAP: RowMetrics = RowMetrics { tab_size: 4, wrap_cols: 0 };
+
     #[test]
     fn document_preserves_crlf_and_tracks_utf16_inserts() {
         let mut doc = Document::from_str(1, "fn main() {}\r\n// Español ñ 🦀");
@@ -1794,7 +1827,7 @@ mod tests {
     #[test]
     fn moving_the_cursor_or_searching_does_not_mark_the_document_as_modified() {
         let mut doc = Document::from_str(1, "uno dos\ntres (cuatro)\n");
-        doc.move_cursors(MoveDirection::Down, false, false);
+        doc.move_cursors(MoveDirection::Down, false, false, NO_WRAP);
         doc.click_at(1, 6, 4, false, false, 1);
         doc.jump_to_utf16(0, 2);
         doc.select_all();
@@ -1806,7 +1839,7 @@ mod tests {
         doc.insert_text("x", 10);
         assert!(doc.is_dirty());
         doc.mark_saved();
-        doc.move_cursors(MoveDirection::Right, false, false);
+        doc.move_cursors(MoveDirection::Right, false, false, NO_WRAP);
         assert!(!doc.is_dirty());
         assert!(doc.undo());
         assert!(doc.is_dirty(), "deshacer después de guardar también es un cambio");
@@ -1834,6 +1867,33 @@ mod tests {
         assert_eq!(doc.line_text(0).as_deref(), Some(""));
         assert_eq!(doc.utf8_byte_len(), 0);
         assert_eq!(doc.utf16_len(), 0);
+    }
+
+    #[test]
+    fn up_and_down_follow_the_screen_rows_when_wrapped() {
+        let wrapped = RowMetrics { tab_size: 4, wrap_cols: 10 };
+        let mut doc = Document::from_str(1, "uno dos tres cuatro\nfin de todo");
+        doc.click_at(0, 6, 4, false, false, 1);
+        let mut offsets = Vec::new();
+        for dir in [MoveDirection::Down, MoveDirection::Down, MoveDirection::Down, MoveDirection::Up] {
+            doc.move_cursors(dir, false, false, wrapped);
+            offsets.push(doc.selections().primary().head.0);
+        }
+        // «uno dos |tres |cuatro»: la fila corta no hace olvidar la columna 6.
+        assert_eq!(offsets, [12, 19, 26, 19]);
+        doc.move_cursors(MoveDirection::PageUp(9), false, false, wrapped);
+        assert_eq!(doc.selections().primary().head.0, 6);
+        doc.move_cursors(MoveDirection::Up, false, false, wrapped);
+        assert_eq!(doc.selections().primary().head.0, 0);
+        doc.move_cursors(MoveDirection::PageDown(9), true, false, wrapped);
+        assert_eq!(doc.selections().primary().head.0, 27);
+        doc.move_cursors(MoveDirection::Down, false, false, NO_WRAP);
+        assert_eq!(doc.selections().primary().head.0, doc.utf8_byte_len());
+
+        let mut tabs = Document::from_str(1, "\tab\n  cd");
+        tabs.click_at(0, 2, 2, false, false, 1);
+        tabs.move_cursors(MoveDirection::Down, false, false, RowMetrics { tab_size: 2, wrap_cols: 0 });
+        assert_eq!(tabs.primary_cursor_position(2), (1, 2, 2));
     }
 
     #[test]
@@ -1873,7 +1933,7 @@ mod tests {
     fn toggle_comment_and_move_lines_work() {
         let mut doc = Document::from_str(1, "  alpha\n  beta\ngamma\n");
         doc.click_at(0, 2, 4, false, false, 1);
-        doc.move_cursors(MoveDirection::Down, true, false);
+        doc.move_cursors(MoveDirection::Down, true, false, NO_WRAP);
         doc.toggle_line_comment("//", 100);
         assert_eq!(doc.full_text(), "  // alpha\n  // beta\ngamma\n");
 
@@ -1994,8 +2054,8 @@ mod tests {
         // Add cursor above/below (Ctrl+Alt+Up/Down)
         let mut mc_doc = Document::from_str(4, "aaa\nbbb\nccc\n");
         mc_doc.click_at(1, 1, 4, false, false, 1);
-        mc_doc.add_cursor_vertical(-1);
-        mc_doc.add_cursor_vertical(1);
+        mc_doc.add_cursor_vertical(-1, 4);
+        mc_doc.add_cursor_vertical(1, 4);
         assert_eq!(mc_doc.selections().ranges.len(), 3);
         mc_doc.insert_text("X", 210);
         assert_eq!(mc_doc.full_text(), "aXaa\nbXbb\ncXcc\n");
