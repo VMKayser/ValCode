@@ -312,6 +312,41 @@ impl Document {
         self.apply_edits_as_transaction(text_edits, now_ms, false);
     }
 
+    /// Cambia el contenido por `text` como una sola edición que se puede deshacer. Solo toca el tramo
+    /// que difiere y deja el cursor junto al mismo texto, o en la misma línea si ese texto cambió.
+    pub fn replace_content(&mut self, text: &str, now_ms: u64) {
+        self.finish_composing_text();
+        let old = self.full_text();
+        let prefix = common_prefix_len(&old, text);
+        let suffix = common_suffix_len(&old[prefix..], &text[prefix..]);
+        let (old_end, new_end) = (old.len() - suffix, text.len() - suffix);
+        if prefix == old_end && prefix == new_end {
+            return;
+        }
+
+        let cursor = self.selections.primary().head.0;
+        let (line, _) = self.byte_to_line_col(cursor);
+        let col_utf16 = old[self.rope.line_to_byte(line)..cursor].encode_utf16().count() as u32;
+        self.apply_edits_as_transaction(
+            vec![TextEdit {
+                start_byte: prefix,
+                deleted: old[prefix..old_end].to_owned(),
+                inserted: text[prefix..new_end].to_owned(),
+            }],
+            now_ms,
+            false,
+        );
+        let target = if cursor <= prefix {
+            cursor
+        } else if cursor >= old_end {
+            cursor - old_end + new_end
+        } else {
+            self.line_col_utf16_to_byte(line, col_utf16)
+        };
+        self.selections = SelectionSet::single(target);
+        self.line_ending = detect_line_ending(text);
+    }
+
     fn line_col_utf16_to_byte(&self, line_idx: usize, col_utf16: u32) -> usize {
         let total = self.rope.len_lines().max(1);
         let l = line_idx.min(total - 1);
@@ -1659,6 +1694,21 @@ fn byte_to_point(rope: &Rope, byte_idx: usize) -> BufferPoint {
     BufferPoint { row, col_byte }
 }
 
+/// Bytes iniciales iguales, sin partir un carácter.
+fn common_prefix_len(a: &str, b: &str) -> usize {
+    let same = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    (0..=same).rev().find(|&i| a.is_char_boundary(i) && b.is_char_boundary(i)).unwrap_or(0)
+}
+
+/// Bytes finales iguales, sin partir un carácter.
+fn common_suffix_len(a: &str, b: &str) -> usize {
+    let same = a.bytes().rev().zip(b.bytes().rev()).take_while(|(x, y)| x == y).count();
+    (0..=same)
+        .rev()
+        .find(|&i| a.is_char_boundary(a.len() - i) && b.is_char_boundary(b.len() - i))
+        .unwrap_or(0)
+}
+
 fn line_content_byte_len(line: RopeSlice<'_>) -> usize {
     let chars = line_content_char_len(line);
     line.char_to_byte(chars)
@@ -1693,6 +1743,52 @@ mod tests {
 
         doc.mark_saved();
         assert!(!doc.is_dirty());
+    }
+
+    #[test]
+    fn replacing_the_content_keeps_the_cursor_next_to_its_text_and_can_be_undone() {
+        let original = "uno\ndos\ntres\ncuatro\n";
+        let at = |doc: &Document| doc.byte_to_line_col(doc.selections().primary().head.0);
+
+        // Líneas nuevas por encima: el cursor sigue en «cuatro».
+        let mut doc = Document::from_str(1, original);
+        doc.jump_to_utf16(3, 2);
+        doc.replace_content("cero\nuno\ndos\ntres\ncuatro\n", 10);
+        assert_eq!(doc.full_text(), "cero\nuno\ndos\ntres\ncuatro\n");
+        assert_eq!(at(&doc), (4, 2));
+        assert!(doc.undo());
+        assert_eq!(doc.full_text(), original);
+
+        // Cambios antes y después: misma línea y columna.
+        let mut doc = Document::from_str(1, original);
+        doc.jump_to_utf16(1, 1);
+        doc.replace_content("UNO\ndos\ntres\nCUATRO\n", 10);
+        assert_eq!(at(&doc), (1, 1));
+
+        // Más corto que la posición del cursor.
+        let mut doc = Document::from_str(1, original);
+        doc.jump_to_utf16(3, 6);
+        doc.replace_content("x", 10);
+        assert_eq!((doc.full_text().as_str(), at(&doc)), ("x", (0, 1)));
+        doc.replace_content("", 11);
+        assert_eq!(doc.full_text(), "");
+    }
+
+    #[test]
+    fn replacing_the_content_never_splits_a_character() {
+        // «é» y «è» comparten el primer byte; «ñ» y «±» el último.
+        for (from, to) in [("aéz", "aèz"), ("ñ", "±"), ("🦀🦀", "🦀"), ("a", "aa"), ("áéí\r\n", "áéí\n")] {
+            let mut doc = Document::from_str(1, from);
+            doc.select_all();
+            doc.replace_content(to, 10);
+            assert_eq!(doc.full_text(), to);
+            assert!(doc.undo());
+            assert_eq!(doc.full_text(), from);
+        }
+        let mut doc = Document::from_str(1, "igual");
+        let version = doc.version();
+        doc.replace_content("igual", 10);
+        assert_eq!(doc.version(), version, "sin diferencias no hay edición");
     }
 
     #[test]

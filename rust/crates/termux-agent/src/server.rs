@@ -594,6 +594,12 @@ async fn dispatch_rpc(
             Ok(matches) => RpcOutcome::Ok(RpcResult::GrepMatches(matches)),
             Err((code, detail)) => RpcOutcome::Err { code, detail },
         },
+        RpcMethod::FsListFiles { root, max_files } => {
+            match tokio::task::spawn_blocking(move || list_files(&root, max_files as usize)).await {
+                Ok(files) => RpcOutcome::Ok(RpcResult::FileList(files)),
+                Err(e) => RpcOutcome::Err { code: 500, detail: format!("Error listando archivos: {e}") },
+            }
+        }
         RpcMethod::PtySpawn(spec) => match handle_pty_spawn(state, conn_id, out_tx.clone(), spec).await {
             Ok(res) => RpcOutcome::Ok(RpcResult::PtySpawned(res)),
             Err((code, detail)) => RpcOutcome::Err { code, detail },
@@ -1030,6 +1036,18 @@ fn snapshot_dir_mtimes(root_path: &str) -> HashMap<String, u64> {
         }
     }
     map
+}
+
+fn list_files(root: &str, max_files: usize) -> Vec<String> {
+    WalkBuilder::new(root)
+        .hidden(false)
+        .filter_entry(|e| e.file_name() != ".git")
+        .build()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter_map(|e| Some(e.path().strip_prefix(root).ok()?.to_string_lossy().into_owned()))
+        .take(max_files)
+        .collect()
 }
 
 async fn handle_search_grep(req: GrepSearchReq) -> Result<Vec<GrepFileMatch>, (i32, String)> {

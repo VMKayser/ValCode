@@ -10,9 +10,8 @@ data class SavedTab(
     val path: String?,
     val languageId: String,
     val isRemote: Boolean = false,
-    val remoteMtimeNs: Long? = null,
-    /** Fecha del archivo local al hacer la copia: detecta que otra app lo cambió entre tanto. */
-    val localMtimeMs: Long? = null,
+    /** Fecha del archivo del que salió el texto: detecta que otro programa lo cambió entre tanto. */
+    val diskMtimeNs: Long? = null,
     val backupFile: String? = null,
 )
 
@@ -82,8 +81,7 @@ data class SavedSession(
             path = o.stringOrNull("path"),
             languageId = o.optString("languageId", "plaintext"),
             isRemote = o.optBoolean("isRemote"),
-            remoteMtimeNs = o.longOrNull("remoteMtimeNs"),
-            localMtimeMs = o.longOrNull("localMtimeMs"),
+            diskMtimeNs = o.longOrNull("diskMtimeNs"),
             backupFile = o.stringOrNull("backupFile"),
         )
 
@@ -98,8 +96,7 @@ data class SavedSession(
             path?.let { put("path", it) }
             put("languageId", languageId)
             put("isRemote", isRemote)
-            remoteMtimeNs?.let { put("remoteMtimeNs", it) }
-            localMtimeMs?.let { put("localMtimeMs", it) }
+            diskMtimeNs?.let { put("diskMtimeNs", it) }
             backupFile?.let { put("backupFile", it) }
         }
 

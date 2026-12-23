@@ -210,7 +210,8 @@ class WorkbenchStateTest {
         override fun renamePath(from: String, to: String) {}
         override fun deletePath(path: String) {}
 
-        override fun quickOpenSearch(workspaceRoot: String, query: String, maxResults: Int) =
+        override fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean) = 1
+        override fun quickOpenSearch(query: String, maxResults: Int) =
             listOf(CoreQuickOpenMatch("app.py", "/ws/app.py", 90))
 
         override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings = settings
@@ -395,7 +396,15 @@ class WorkbenchStateTest {
         val withFind = controller.updateFind(closedSplit, 1, "fn")
         assertEquals(3, withFind.primaryPane.findMatchCount)
         val quickOpen = controller.openQuickOpen(withFind)
-        assertTrue(quickOpen.overlay is WorkbenchOverlay.QuickOpen)
+        // Mientras se leen los archivos se puede ir escribiendo; al llegar se busca lo escrito.
+        val typing = controller.updateQuickOpenQuery(quickOpen, "app")
+        assertEquals(WorkbenchOverlay.QuickOpen("app", isLoading = true), typing.overlay)
+        val loaded = controller.quickOpenLoaded(typing).overlay as WorkbenchOverlay.QuickOpen
+        assertEquals("app" to listOf("app.py"), loaded.query to loaded.results.map { it.relativePath })
+        val failed = controller.quickOpenLoaded(typing, "sin conexión").overlay as WorkbenchOverlay.QuickOpen
+        assertEquals("sin conexión" to 0, failed.error to failed.results.size)
+        val closed = controller.setOverlay(typing, WorkbenchOverlay.None)
+        assertEquals("cerrado antes de tiempo, no se reabre", closed, controller.quickOpenLoaded(closed))
 
         // VSIX import registers and applies theme
         val vsixState = controller.importVsix(withFind, "/tmp/demo.vsix", "/tmp/imported")

@@ -249,6 +249,11 @@ pub enum RpcMethod {
         channel_id: u32,
         from_seq: u64,
     },
+    /// Rutas de los archivos bajo `root`, relativas a él y sin lo que excluye `.gitignore`.
+    FsListFiles {
+        root: String,
+        max_files: u32,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -293,6 +298,7 @@ pub enum RpcResult {
         /// `true` si parte de la salida pedida ya salió del búfer circular y se perdió.
         gap: bool,
     },
+    FileList(Vec<String>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

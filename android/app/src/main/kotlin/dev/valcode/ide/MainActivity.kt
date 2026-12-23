@@ -35,6 +35,7 @@ import dev.valcode.ide.bridge.CoreAgentReconnect
 import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreDapAction
 import dev.valcode.ide.bridge.CoreDocumentMeta
+import dev.valcode.ide.bridge.CoreRefreshOutcome
 import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreMoveDir
@@ -87,6 +88,10 @@ class MainActivity : ComponentActivity() {
         private const val TERMINAL_FLOOD_FRAME_MS = 100L
         private const val TERMINAL_FLOOD_LINES = 100
         private const val AGENT_HEARTBEAT_MS = 15_000L
+        private const val DISK_REFRESH_QUIET_MS = 600L
+        private const val DISK_REFRESH_GAP_MS = 5_000L
+        /** Ctrl+C, Ctrl+D y Enter: lo que lanza o termina un comando. */
+        private val COMMAND_BYTES = setOf<Byte>(3, 4, 13)
         private const val LOCAL_WAIT_MS = 600_000L
         private val AGENT_RESUME_BACKOFF_MS = longArrayOf(0L, 250L, 750L, 1_500L)
         private const val SESSION_SAVE_INTERVAL_MS = 2_000L
@@ -152,6 +157,10 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     private var autoSaveDebounceTask: ScheduledFuture<*>? = null
+    private var diskRefreshTask: ScheduledFuture<*>? = null
+    private var lastDiskRefreshMs = 0L
+    /** Se envió una orden a la terminal desde la última vez que se miró el disco. */
+    private var commandSinceDiskRefresh = false
 
     @Volatile
     private var isActivityStarted = false
@@ -430,7 +439,7 @@ class MainActivity : ComponentActivity() {
                         activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
                     },
                     onCloseFind = { paneId -> uiState = controller.toggleFind(state, paneId, replace = false) },
-                    onOpenQuickOpen = { uiState = controller.openQuickOpen(state) },
+                    onOpenQuickOpen = { openQuickOpenAsync() },
                     onQuickOpenQueryChange = { q -> uiState = controller.updateQuickOpenQuery(state, q) },
                     onOpenCommandPalette = { uiState = controller.openCommandPalette(state) },
                     onCommandPaletteQueryChange = { q -> uiState = controller.updateCommandPaletteQuery(state, q) },
@@ -500,7 +509,13 @@ class MainActivity : ComponentActivity() {
                     },
                     onGitStageFile = { rel -> runGitActionAsync { coreClient.gitStage(it, rel) } },
                     onGitUnstageFile = { rel -> runGitActionAsync { coreClient.gitUnstage(it, rel) } },
-                    onGitDiscardFile = { rel -> runGitActionAsync { coreClient.gitDiscard(it, rel) } },
+                    onGitDiscardFile = { rel ->
+                        runGitActionAsync {
+                            coreClient.gitDiscard(it, rel)
+                            // El archivo descartado puede estar abierto.
+                            runOnUiThread { refreshFromDiskAsync() }
+                        }
+                    },
                     onGitCommit = { commitGitAsync() },
                     onOpenLanguagePicker = {
                         uiState?.let { uiState = controller.setOverlay(it, WorkbenchOverlay.LanguagePicker("")) }
@@ -625,6 +640,7 @@ class MainActivity : ComponentActivity() {
                     isTerminalFocused = isTerminalFocused,
                     onOpenFolder = { pickFolder() },
                     onSaveAndClose = { dialog -> saveAndCloseAsync(dialog) },
+                    onResolveConflict = { docId, keepMine -> resolveConflictAsync(docId, keepMine) },
                     onDiscardAndClose = { dialog ->
                         uiState?.let { cur ->
                             val next = controller.closeTabs(cur, dialog.paneId, dialog.docIds)
@@ -683,6 +699,15 @@ class MainActivity : ComponentActivity() {
         if (hasAllFilesPermission()) openPendingStorageRoot()
     }
 
+    /**
+     * Al volver de otra app, también en pantalla dividida o tras una pausa tan corta que Android no
+     * llegó a detener la actividad (sin `onStart` de por medio), sus cambios ya deben verse.
+     */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) refreshFromDiskAsync()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -698,6 +723,8 @@ class MainActivity : ComponentActivity() {
         lspSyncDebounceTask = null
         autoSaveDebounceTask?.cancel(false)
         autoSaveDebounceTask = null
+        diskRefreshTask?.cancel(false)
+        diskRefreshTask = null
         flushToDisk()
         activeSurfaces.values.forEach { it.pauseTimers() }
         termuxRpcExecutor.execute {
@@ -1234,6 +1261,7 @@ class MainActivity : ComponentActivity() {
     private fun sendPtyBytesAsync(bytes: ByteArray) {
         val st = uiState ?: return
         val tab = st.terminalTabs.find { it.channelId == st.ptyChannelId } ?: return
+        if (bytes.any { it in COMMAND_BYTES }) commandSinceDiskRefresh = true
         if (tab.isLocal) {
             // No espera a nadie: ni a Termux ni a que el programa lea.
             runCatching { coreClient.ptyWrite(tab.channelId, bytes) }.onFailure { showStatus(it.reason) }
@@ -1424,6 +1452,7 @@ class MainActivity : ComponentActivity() {
             next = controller.markTerminalTabExited(next, cid, code)
         }
         uiState = next
+        scheduleDiskRefresh()
     }
 
     private fun selectDocumentLanguageAsync(langId: String) {
@@ -1733,6 +1762,11 @@ class MainActivity : ComponentActivity() {
                 navigateBackAndScroll()
                 return
             }
+            KeyCommand.QUICK_OPEN -> {
+                uiState = current
+                openQuickOpenAsync()
+                return
+            }
             KeyCommand.NAVIGATE_FORWARD -> {
                 uiState = current
                 navigateForwardAndScroll()
@@ -1832,7 +1866,7 @@ class MainActivity : ComponentActivity() {
                                 syncDocLspSoon(meta.docId)
                             }.onFailure { err ->
                                 Log.w(TAG, "Remote save failed doc=$docId: ${err.reason}")
-                                uiState = controller.setStatusMessage(cur, "No se pudo guardar en Termux: ${err.reason}")
+                                uiState = controller.saveFailed(cur, docId, err, "No se pudo guardar en Termux: ${err.reason}")
                             }
                         }
                     }
@@ -1851,23 +1885,18 @@ class MainActivity : ComponentActivity() {
                     val docIds = dirtyTabs.map { it.docId }
                     termuxRpcExecutor.execute {
                         val savedMetas = mutableListOf<dev.valcode.ide.bridge.CoreDocumentMeta>()
-                        var firstErr: Throwable? = null
+                        val problems = mutableListOf<Pair<Long, Throwable>>()
                         for (id in docIds) {
                             runCatching { coreClient.saveDocument(id) }
                                 .onSuccess { savedMetas.add(it) }
-                                .onFailure { if (firstErr == null) firstErr = it }
+                                .onFailure { problems += id to it }
                         }
                         runOnUiThread {
                             var cur = uiState ?: return@runOnUiThread
                             for (m in savedMetas) {
                                 cur = syncTabMetaSilently(cur, m)
                             }
-                            val msg = if (firstErr != null) {
-                                "Guardados ${savedMetas.size}/${docIds.size} (error: ${firstErr?.reason})"
-                            } else {
-                                "Guardado(s) ${savedMetas.size} archivo(s)"
-                            }
-                            uiState = cur.copy(statusMessage = msg)
+                            uiState = controller.saveAllFinished(cur, savedMetas.size, problems)
                             refreshGitStatusAsync()
                             cur.activeTab()?.docId?.let { syncDocLspSoon(it) }
                         }
@@ -1981,6 +2010,109 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Tras un comando puede haber cambiado cualquier archivo: se mira cuando la terminal deja de
+     * escribir. Lo que redibuja solo (`top`) no cuenta como comando y se mira más espaciado.
+     */
+    private fun scheduleDiskRefresh() {
+        if (!isActivityStarted) return
+        val untilNext = lastDiskRefreshMs + DISK_REFRESH_GAP_MS - SystemClock.elapsedRealtime()
+        val waitMs = if (commandSinceDiskRefresh) DISK_REFRESH_QUIET_MS else maxOf(DISK_REFRESH_QUIET_MS, untilNext)
+        diskRefreshTask?.cancel(false)
+        diskRefreshTask = ptyPollerExecutor.schedule(
+            { runOnUiThread { refreshFromDiskAsync() } },
+            waitMs,
+            TimeUnit.MILLISECONDS,
+        )
+    }
+
+    /** Pone al día pestañas, explorador y git con lo que hayan cambiado la terminal u otras apps. */
+    private fun refreshFromDiskAsync() {
+        val st = uiState ?: return
+        if (!isActivityStarted) return
+        lastDiskRefreshMs = SystemClock.elapsedRealtime()
+        commandSinceDiskRefresh = false
+        val connected = st.agentStatus.connected
+        val (remote, local) = st.allTabs()
+            .filter { it.path != null && !externalDocs.containsKey(it.docId) }
+            .partition { isTermuxPath(it.path) }
+        val treeInTermux = st.isTermuxWorkspace
+        if (local.isNotEmpty() || !treeInTermux) {
+            localFilesExecutor.execute { refreshFromDiskOnWorker(st, local, withTree = !treeInTermux) }
+        }
+        if (connected && (remote.isNotEmpty() || treeInTermux)) {
+            termuxRpcExecutor.execute { refreshFromDiskOnWorker(st, remote, withTree = treeInTermux) }
+        }
+        // `git` corre en Termux: sin conexión no hay estado que actualizar.
+        if (connected) refreshGitStatusAsync()
+    }
+
+    private fun refreshFromDiskOnWorker(state: WorkbenchUiState, tabs: List<OpenTab>, withTree: Boolean) {
+        val refreshes = tabs.mapNotNull { tab ->
+            runCatching { coreClient.refreshDocument(tab.docId, discardChanges = false) }
+                .onFailure { Log.w(TAG, "No se pudo comprobar doc=${tab.docId}: ${it.reason}") }
+                .getOrNull()
+        }
+        val tree = if (withTree) {
+            controller.buildFileTree(state.workspaceRoot, state.expandedDirs, useTermux = state.isTermuxWorkspace)
+        } else {
+            null
+        }
+        runOnUiThread {
+            val cur = uiState ?: return@runOnUiThread
+            val next = controller.applyRefreshes(cur, refreshes)
+            // Si entretanto se abrió otra carpeta, este árbol ya no sirve.
+            val treeIsCurrent = cur.workspaceRoot == state.workspaceRoot && cur.expandedDirs == state.expandedDirs
+            uiState = if (tree != null && treeIsCurrent) next.copy(fileTree = tree) else next
+            val reloaded = refreshes.filter { it.outcome == CoreRefreshOutcome.RELOADED }
+            if (reloaded.isNotEmpty()) {
+                activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+                reloaded.forEach { syncDocLspSoon(it.meta.docId) }
+            }
+        }
+    }
+
+    private fun resolveConflictAsync(docId: Long, keepMine: Boolean) {
+        val st = controller.setOverlay(uiState ?: return, WorkbenchOverlay.None)
+        uiState = st
+        val tab = st.allTabs().find { it.docId == docId } ?: return
+        val executor = if (isTermuxPath(tab.path)) termuxRpcExecutor else localFilesExecutor
+        executor.execute {
+            val res = runCatching {
+                if (keepMine) {
+                    coreClient.overwriteDocument(docId)
+                } else {
+                    coreClient.refreshDocument(docId, discardChanges = true).meta
+                }
+            }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                res.onSuccess { meta ->
+                    val message = if (keepMine) "Guardado ${meta.title}" else "Se cargó ${meta.title} del disco"
+                    uiState = controller.setStatusMessage(controller.conflictSettled(cur, docId), message)
+                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+                    syncDocLspSoon(docId)
+                    // Puede quedar otro archivo en conflicto por el que preguntar.
+                    refreshFromDiskAsync()
+                }.onFailure { err ->
+                    uiState = controller.setStatusMessage(cur, "No se pudo resolver ${tab.title}: ${err.reason}")
+                }
+            }
+        }
+    }
+
+    private fun openQuickOpenAsync() {
+        val st = controller.openQuickOpen(uiState ?: return)
+        uiState = st
+        val executor = if (st.isTermuxWorkspace) termuxRpcExecutor else localFilesExecutor
+        executor.execute {
+            val res = runCatching { coreClient.quickOpenLoad(st.workspaceRoot, st.isTermuxWorkspace) }
+            runOnUiThread {
+                uiState?.let { uiState = controller.quickOpenLoaded(it, res.exceptionOrNull()?.reason) }
+            }
+        }
+    }
+
     private fun scheduleAutoSave() {
         if (!isActivityStarted) return
         autoSaveDebounceTask?.cancel(false)
@@ -2000,25 +2132,28 @@ class MainActivity : ComponentActivity() {
             emptyList()
         } else {
             state.allTabs().filter { tab ->
-                tab.isDirty && tab.path != null && (!isTermuxPath(tab.path) || state.agentStatus.connected)
+                tab.isDirty && tab.path != null && tab.docId !in state.askedConflicts &&
+                    (!isTermuxPath(tab.path) || state.agentStatus.connected)
             }
         }
 
     private fun autoSaveOnWorker(tabs: List<OpenTab>): List<CoreDocumentMeta> {
         val saved = mutableListOf<CoreDocumentMeta>()
-        var problem: String? = null
+        val problems = mutableListOf<Pair<OpenTab, Throwable>>()
         for (tab in tabs) {
             runCatching { coreClient.saveDocument(tab.docId) }
                 .onSuccess { saved += it }
                 .onFailure { err ->
                     Log.w(TAG, "Autoguardado falló doc=${tab.docId}: ${err.reason}")
-                    problem = "No se pudo guardar ${tab.title}: ${err.reason}"
+                    problems += tab to err
                 }
         }
         runOnUiThread {
             uiState?.let { cur ->
                 val synced = saved.fold(cur, ::syncTabMetaSilently)
-                uiState = problem?.let { controller.setStatusMessage(synced, it) } ?: synced
+                uiState = problems.fold(synced) { st, (tab, err) ->
+                    controller.saveFailed(st, tab.docId, err, "No se pudo guardar ${tab.title}: ${err.reason}")
+                }
                 refreshGitMarkersAsync()
             }
         }
@@ -2091,13 +2226,13 @@ class MainActivity : ComponentActivity() {
         val executor = if (savable.any { isTermuxPath(it.path) }) termuxRpcExecutor else localFilesExecutor
         executor.execute {
             val saved = mutableListOf<CoreDocumentMeta>()
-            var problem: String? = null
+            val problems = mutableListOf<Pair<OpenTab, Throwable>>()
             for (tab in savable) {
                 runCatching {
                     externalDocs[tab.docId]?.let { writeExternalDocument(tab.docId, it) }
                         ?: coreClient.saveDocument(tab.docId)
                 }.onSuccess { saved += it }
-                    .onFailure { err -> problem = "No se pudo guardar ${tab.title}: ${err.reason}" }
+                    .onFailure { problems += tab to it }
             }
             runOnUiThread {
                 val cur = uiState ?: return@runOnUiThread
@@ -2107,7 +2242,9 @@ class MainActivity : ComponentActivity() {
                 val closed = controller.closeTabs(synced, dialog.paneId, finished)
                 releaseClosedDocuments(cur, closed)
                 uiState = when {
-                    problem != null -> controller.setStatusMessage(closed, problem.orEmpty())
+                    problems.isNotEmpty() -> problems.fold(closed) { st, (tab, err) ->
+                        controller.saveFailed(st, tab.docId, err, "No se pudo guardar ${tab.title}: ${err.reason}")
+                    }
                     untitled.isNotEmpty() ->
                         controller.openSaveAs(closed, untitled.first().docId, closeAfterSave = true)
                     else -> closed
@@ -2296,8 +2433,10 @@ class MainActivity : ComponentActivity() {
         state: WorkbenchUiState,
         meta: dev.valcode.ide.bridge.CoreDocumentMeta,
     ): WorkbenchUiState {
+        // [meta] viene de otro hilo: si se escribió algo desde entonces, sigue habiendo que guardar.
+        val isDirty = runCatching { coreClient.getDocumentMeta(meta.docId).isDirty }.getOrDefault(meta.isDirty)
         fun updateList(list: List<dev.valcode.ide.ui.workbench.OpenTab>) = list.map { t ->
-            if (t.docId == meta.docId) t.copy(isDirty = meta.isDirty, version = t.version + 1) else t
+            if (t.docId == meta.docId) t.copy(isDirty = isDirty, version = t.version + 1) else t
         }
         return state.copy(
             primaryPane = state.primaryPane.copy(tabs = updateList(state.primaryPane.tabs)),

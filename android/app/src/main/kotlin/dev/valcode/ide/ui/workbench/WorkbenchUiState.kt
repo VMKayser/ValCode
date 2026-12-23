@@ -5,6 +5,7 @@ import dev.valcode.ide.bridge.CoreDapBreakpoint
 import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
+import dev.valcode.ide.bridge.CoreDocumentRefresh
 import dev.valcode.ide.bridge.CoreDocumentSymbol
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
@@ -16,9 +17,11 @@ import dev.valcode.ide.bridge.CoreLspCompletionItem
 import dev.valcode.ide.bridge.CoreLspDiagnostic
 import dev.valcode.ide.bridge.CoreLspServerStatus
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
+import dev.valcode.ide.bridge.CoreRefreshOutcome
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.bridge.isFileChanged
 import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.marketplace.MarketplaceExtension
 import dev.valcode.ide.session.isTermuxPath
@@ -99,7 +102,13 @@ data class NavigationPoint(
 
 sealed interface WorkbenchOverlay {
     data object None : WorkbenchOverlay
-    data class QuickOpen(val query: String, val results: List<CoreQuickOpenMatch>) : WorkbenchOverlay
+    data class QuickOpen(
+        val query: String,
+        val results: List<CoreQuickOpenMatch> = emptyList(),
+        /** Se está leyendo la lista de archivos del proyecto. */
+        val isLoading: Boolean = false,
+        val error: String? = null,
+    ) : WorkbenchOverlay
     data class CommandPalette(val query: String) : WorkbenchOverlay
     data class LanguagePicker(val query: String) : WorkbenchOverlay
     data class CompletionPopup(val items: List<CoreLspCompletionItem>) : WorkbenchOverlay
@@ -119,6 +128,9 @@ sealed interface WorkbenchOverlay {
         val docIds: List<Long>,
         val names: List<String>,
     ) : WorkbenchOverlay
+
+    /** El archivo cambió en el disco y aquí hay cambios sin guardar: elegir qué versión queda. */
+    data class FileConflictDialog(val docId: Long, val title: String) : WorkbenchOverlay
 
     data class SaveAsDialog(
         val docId: Long,
@@ -165,6 +177,8 @@ data class WorkbenchUiState(
     val ptyChannelId: Int? = null,
     val ptyExitCode: Int? = null,
     val terminalTabs: List<TerminalTabState> = emptyList(),
+    /** Documentos en conflicto con su archivo por los que ya se preguntó: el autoguardado no insiste. */
+    val askedConflicts: Set<Long> = emptySet(),
     /** Se muestran los pasos para conectar Termux en lugar de la terminal. */
     val showTermuxSetup: Boolean = false,
     val terminalSnapshot: TerminalSnapshot = TerminalSnapshot.EMPTY,
@@ -460,10 +474,49 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         val tab = state.activeTab() ?: return state
         if (tab.path == null) return openSaveAs(state, tab.docId)
         val meta = runCatching { coreClient.saveDocument(tab.docId) }.getOrElse { err ->
-            return state.copy(statusMessage = "No se pudo guardar: ${err.reason}")
+            return saveFailed(state, tab.docId, err, "No se pudo guardar: ${err.reason}")
         }
         return syncMetaAcrossPanes(state, meta).copy(statusMessage = "Guardado ${meta.title}")
     }
+
+    /** Explica por qué no se guardó [docId]; si su archivo cambió en el disco, pregunta qué hacer. */
+    fun saveFailed(state: WorkbenchUiState, docId: Long, err: Throwable, message: String): WorkbenchUiState =
+        if (err.isFileChanged) askFileConflict(state, docId) else state.copy(statusMessage = message)
+
+    /** Con otro diálogo abierto solo avisa: se volverá a preguntar la próxima vez. */
+    fun askFileConflict(state: WorkbenchUiState, docId: Long): WorkbenchUiState {
+        val title = state.allTabs().find { it.docId == docId }?.title ?: return state
+        val warned = state.copy(statusMessage = "$title cambió en el disco: no se ha guardado")
+        if (state.overlay !is WorkbenchOverlay.None) return warned
+        return warned.copy(
+            overlay = WorkbenchOverlay.FileConflictDialog(docId, title),
+            askedConflicts = state.askedConflicts + docId,
+        )
+    }
+
+    /** Aplica lo que [ValCodeCoreClient.refreshDocument] encontró al mirar los archivos abiertos. */
+    fun applyRefreshes(state: WorkbenchUiState, refreshes: List<CoreDocumentRefresh>): WorkbenchUiState =
+        refreshes.fold(state) { cur, (checked, outcome) ->
+            // Pudo cerrarse o editarse desde que se miró: cuenta cómo está ahora.
+            val meta = runCatching { coreClient.getDocumentMeta(checked.docId) }.getOrNull() ?: return@fold cur
+            when (outcome) {
+                CoreRefreshOutcome.CONFLICT ->
+                    if (meta.docId in cur.askedConflicts) cur else askFileConflict(cur, meta.docId)
+                CoreRefreshOutcome.RELOADED ->
+                    conflictSettled(cur, meta.docId).copy(mutationTick = cur.mutationTick + 1)
+                CoreRefreshOutcome.UNCHANGED ->
+                    if (cur.allTabs().any { it.docId == meta.docId && it.isDirty != meta.isDirty }) {
+                        conflictSettled(cur, meta.docId)
+                    } else {
+                        cur.copy(askedConflicts = cur.askedConflicts - meta.docId)
+                    }
+            }
+        }
+
+    /** El documento y su archivo vuelven a coincidir, o ya se decidió cuál queda. */
+    fun conflictSettled(state: WorkbenchUiState, docId: Long): WorkbenchUiState =
+        syncMetaAcrossPanes(state, coreClient.getDocumentMeta(docId))
+            .copy(askedConflicts = state.askedConflicts - docId)
 
     fun openSaveAs(
         state: WorkbenchUiState,
@@ -483,10 +536,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         )
     }
 
-    private fun suggestFileName(tab: OpenTab): String {
-        val name = tab.title.removeSuffix(" (recuperado)")
-        return if (name.contains('.')) name else "$name.txt"
-    }
+    private fun suggestFileName(tab: OpenTab): String =
+        if (tab.title.contains('.')) tab.title else "${tab.title}.txt"
 
     /** Guarda con otro nombre. Si algo falla, el diálogo sigue abierto y explica por qué. */
     fun saveAs(state: WorkbenchUiState, dialog: WorkbenchOverlay.SaveAsDialog, rawName: String): WorkbenchUiState {
@@ -511,6 +562,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         val saved = syncMetaAcrossPanes(state, meta).copy(
             overlay = WorkbenchOverlay.None,
             fileTree = buildFileTree(state.workspaceRoot, state.expandedDirs, useTermux = state.isTermuxWorkspace),
+            askedConflicts = state.askedConflicts - meta.docId,
             mutationTick = state.mutationTick + 1,
             statusMessage = "Guardado ${meta.title}",
         )
@@ -754,18 +806,21 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         return if (!isDir) openFile(refreshed, target) else refreshed
     }
 
-    fun openQuickOpen(state: WorkbenchUiState): WorkbenchUiState {
-        val results = runCatching {
-            coreClient.quickOpenSearch(state.workspaceRoot, "", 40)
-        }.getOrDefault(emptyList())
-        return state.copy(overlay = WorkbenchOverlay.QuickOpen("", results))
+    /** Abre el buscador vacío; los archivos llegan con [quickOpenLoaded] tras leerlos aparte. */
+    fun openQuickOpen(state: WorkbenchUiState): WorkbenchUiState =
+        state.copy(overlay = WorkbenchOverlay.QuickOpen("", isLoading = true))
+
+    fun quickOpenLoaded(state: WorkbenchUiState, error: String? = null): WorkbenchUiState {
+        val overlay = state.overlay as? WorkbenchOverlay.QuickOpen ?: return state
+        val loaded = overlay.copy(isLoading = false, error = error)
+        return updateQuickOpenQuery(state.copy(overlay = loaded), overlay.query)
     }
 
     fun updateQuickOpenQuery(state: WorkbenchUiState, query: String): WorkbenchUiState {
-        val results = runCatching {
-            coreClient.quickOpenSearch(state.workspaceRoot, query, 40)
-        }.getOrDefault(emptyList())
-        return state.copy(overlay = WorkbenchOverlay.QuickOpen(query, results))
+        val overlay = state.overlay as? WorkbenchOverlay.QuickOpen ?: return state
+        val ready = !overlay.isLoading && overlay.error == null
+        val results = if (ready) coreClient.quickOpenSearch(query, 40) else emptyList()
+        return state.copy(overlay = overlay.copy(query = query, results = results))
     }
 
     fun openCommandPalette(state: WorkbenchUiState): WorkbenchUiState =
@@ -896,13 +951,25 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         }
         var current = state
         var savedCount = 0
+        val problems = mutableListOf<Pair<Long, Throwable>>()
         for (tab in allDirtyWithPaths) {
             runCatching { coreClient.saveDocument(tab.docId) }.onSuccess { meta ->
                 current = syncMetaAcrossPanes(current, meta)
                 savedCount++
-            }
+            }.onFailure { problems += tab.docId to it }
         }
-        return current.copy(statusMessage = "Guardado(s) $savedCount archivo(s)")
+        return saveAllFinished(current, savedCount, problems)
+    }
+
+    fun saveAllFinished(
+        state: WorkbenchUiState,
+        savedCount: Int,
+        problems: List<Pair<Long, Throwable>>,
+    ): WorkbenchUiState {
+        if (problems.isEmpty()) return state.copy(statusMessage = "Guardado(s) $savedCount archivo(s)")
+        val (docId, err) = problems.firstOrNull { it.second.isFileChanged } ?: problems.first()
+        val total = savedCount + problems.size
+        return saveFailed(state, docId, err, "Guardados $savedCount/$total (error: ${err.reason})")
     }
 
     fun reopenClosedTab(state: WorkbenchUiState): WorkbenchUiState {

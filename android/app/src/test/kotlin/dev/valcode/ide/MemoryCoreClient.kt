@@ -3,6 +3,7 @@ package dev.valcode.ide
 import dev.valcode.ide.bridge.CoreDocumentBackup
 import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.rust.ValCodeException
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
@@ -43,9 +44,11 @@ internal class MemoryCoreClient(
     fun addRemote(path: String, text: String, mtimeNs: Long): CoreDocumentMeta =
         add(path.substringAfterLast('/'), path, text, dirty = false, remote = true, mtimeNs = mtimeNs)
 
+    private fun mtimeNs(path: String): Long = File(path).lastModified() * 1_000_000
+
     override fun openFile(path: String): CoreDocumentMeta =
         docs.values.find { it.meta.path == path }?.meta
-            ?: add(path.substringAfterLast('/'), path, File(path).readText(), dirty = false)
+            ?: add(path.substringAfterLast('/'), path, File(path).readText(), dirty = false, mtimeNs = mtimeNs(path))
 
     override fun openScratch(name: String, content: String, languageHint: String?): CoreDocumentMeta =
         add(name, null, content, dirty = false)
@@ -54,8 +57,18 @@ internal class MemoryCoreClient(
 
     override fun saveDocument(docId: Long): CoreDocumentMeta {
         val doc = docs.getValue(docId)
-        File(doc.meta.path ?: error("sin ruta")).writeText(doc.text)
-        return update(docId) { it.copy(meta = it.meta.copy(isDirty = false)) }
+        val path = doc.meta.path ?: error("sin ruta")
+        if (doc.mtimeNs != null && File(path).exists() && mtimeNs(path) != doc.mtimeNs) {
+            throw ValCodeException.FileChanged("'$path' cambió en el disco")
+        }
+        return overwriteDocument(docId)
+    }
+
+    override fun overwriteDocument(docId: Long): CoreDocumentMeta {
+        val doc = docs.getValue(docId)
+        val path = doc.meta.path ?: error("sin ruta")
+        File(path).writeText(doc.text)
+        return update(docId) { it.copy(meta = it.meta.copy(isDirty = false), mtimeNs = mtimeNs(path)) }
     }
 
     override fun saveDocumentAs(docId: Long, path: String): CoreDocumentMeta {
@@ -82,8 +95,8 @@ internal class MemoryCoreClient(
         backupPath: String,
         languageId: String?,
         isRemote: Boolean,
-        remoteMtimeNs: Long?,
-    ): CoreDocumentMeta = add(title, path, File(backupPath).readText(), dirty = true, remote = isRemote, mtimeNs = remoteMtimeNs)
+        diskMtimeNs: Long?,
+    ): CoreDocumentMeta = add(title, path, File(backupPath).readText(), dirty = true, remote = isRemote, mtimeNs = diskMtimeNs)
 }
 
 internal fun WorkbenchController.run(state: WorkbenchUiState, cmd: KeyCommand): WorkbenchUiState =

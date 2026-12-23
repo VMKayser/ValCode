@@ -126,9 +126,7 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 - **Arquitecturas:** `-Pvalcode.abis=arm64-v8a,armeabi-v7a,x86_64` genera un APK por ABI y uno universal, todos con `valcode-agent` incluido.
 
 ### Pendiente conocido
-- «Ir a archivo» (`Ctrl+P`) todavía no busca dentro de los proyectos de Termux.
 - `editor.wordWrap` se guarda, pero el editor aún no ajusta las líneas largas.
-- Un archivo local abierto no se recarga solo si otra app lo modifica.
 
 ---
 
@@ -151,3 +149,19 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 ### Pendiente conocido
 - La terminal integrada solo tiene los comandos de Android: ni `git`, ni Python, ni gestor de paquetes. Incluir `git` en el APK es el siguiente candidato.
 - Si Android cierra la app, las terminales abiertas se pierden: la sesión recupera el proyecto y los archivos, no las shells.
+
+---
+
+## [x] Fase 8 — Convivir con lo que Cambia Fuera del Editor
+
+**Objetivo:** Usar la terminal, `git` u otras apps sobre los mismos archivos que están abiertos, sin perder cambios ni reabrir nada.
+
+### Entregables Implementados
+- **Guardado protegido:** ni el autoguardado ni `Ctrl+S` pisan un archivo que cambió en el disco; se pregunta qué versión se queda.
+- **Recarga automática** de los archivos abiertos sin cambios propios, locales y de Termux.
+- **Explorador y git al día** cuando termina un comando en la terminal o al volver de otra app.
+- **«Ir a archivo» (`Ctrl+P`) en Termux**, sin lo que excluye `.gitignore`. La lista se lee una vez al abrir el buscador, fuera del hilo de la interfaz.
+
+### Pendiente conocido
+- Los archivos abiertos desde otra app con «Abrir con» (`content://`) no se vigilan: Android no da una fecha fiable para ellos.
+- Con el mismo archivo cambiado en los dos lados hay que elegir una versión; aún no se pueden comparar.

@@ -102,8 +102,7 @@ class SessionManager(
         val info = coreClient.backupDocument(tab.docId, File(dir, name).absolutePath)
         return base.copy(
             isRemote = info.isRemote,
-            remoteMtimeNs = info.remoteMtimeNs,
-            localMtimeMs = if (info.isRemote) null else tab.path?.let { File(it).lastModified() },
+            diskMtimeNs = info.diskMtimeNs,
             backupFile = name,
         )
     }
@@ -174,22 +173,18 @@ class SessionManager(
         return RestoredSession(state.copy(statusMessage = message), pending)
     }
 
-    private fun restoreFromBackup(controller: WorkbenchController, tab: SavedTab, backup: File): OpenTab? {
-        // Si otra app cambió el archivo después de la copia, reabrirlo con su ruta haría que el
-        // guardado automático pisara esos cambios. Se recupera aparte y decide el usuario.
-        val changedOutside = !tab.isRemote && tab.path != null && tab.localMtimeMs != null &&
-            File(tab.path).lastModified() != tab.localMtimeMs
-        return runCatching {
+    /** Si el archivo cambió después de la copia, guardar no lo pisa: se pregunta qué versión queda. */
+    private fun restoreFromBackup(controller: WorkbenchController, tab: SavedTab, backup: File): OpenTab? =
+        runCatching {
             coreClient.restoreDocument(
-                title = if (changedOutside) "${tab.title} (recuperado)" else tab.title,
-                path = if (changedOutside) null else tab.path,
+                title = tab.title,
+                path = tab.path,
                 backupPath = backup.absolutePath,
                 languageId = tab.languageId,
                 isRemote = tab.isRemote,
-                remoteMtimeNs = tab.remoteMtimeNs,
+                diskMtimeNs = tab.diskMtimeNs,
             )
         }.getOrNull()?.let(controller::tabFromMeta)
-    }
 
     companion object {
         private const val BACKUP_SUFFIX = ".bak"
