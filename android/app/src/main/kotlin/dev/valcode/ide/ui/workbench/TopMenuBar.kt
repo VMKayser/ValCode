@@ -337,6 +337,8 @@ private fun buildMenuEntries(
             cmd("Pegar", "Ctrl+V", KeyCommand.PASTE, enabled = hasDoc),
             TopMenuEntry.Divider,
             cmd("Buscar", "Ctrl+F", KeyCommand.FIND, enabled = hasDoc),
+            cmd("Coincidencia siguiente", "F3", KeyCommand.FIND_NEXT, enabled = hasDoc),
+            cmd("Coincidencia anterior", "Shift+F3", KeyCommand.FIND_PREVIOUS, enabled = hasDoc),
             cmd("Reemplazar", "Ctrl+H", KeyCommand.REPLACE, enabled = hasDoc),
             cmd("Buscar en archivos", "Ctrl+Shift+F", KeyCommand.GLOBAL_SEARCH),
             TopMenuEntry.Divider,

@@ -173,6 +173,8 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 - **Ajuste de línea (`Alt+Z`, `editor.wordWrap`):** las líneas largas se reparten en filas entre palabras y con su sangría. Vale para el cursor, la selección, la búsqueda, los errores, los paréntesis y las marcas del margen.
 - **El cursor siempre a la vista** al escribir con el teclado en pantalla o moverse con las flechas de la barra táctil.
 - **Selección táctil exacta:** arrastrar una gota ya no salta a la línea de abajo.
+- **Buscar de verdad en el archivo:** `Ctrl+F` pone el cursor en el cuadro y usa lo seleccionado; `Enter`, `F3` y las flechas saltan de una coincidencia a otra. Admite mayúsculas, palabra completa y expresiones regulares (con `$1` al reemplazar), y la cuenta sigue al texto mientras se escribe.
+- **Cada pestaña recuerda por dónde ibas** al cambiar de archivo, dividir o cerrar la división.
 - **Tabuladores y caracteres anchos:** la selección, la búsqueda y los subrayados caen en su sitio en líneas que los tienen.
 
 ### Pendiente conocido

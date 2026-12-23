@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.toArgb
 import dev.valcode.ide.R
 import dev.valcode.ide.bridge.CoreCellRect
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreFindQuery
+import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreRenderedLine
 import dev.valcode.ide.bridge.CoreSelectionEnd
 import dev.valcode.ide.bridge.CoreSelectionEnds
@@ -39,6 +41,30 @@ import kotlin.math.min
 /** Por debajo de este ancho (un teléfono en vertical) el minimapa le quita sitio al código. */
 private const val MINIMAP_MIN_WIDTH_DP = 480f
 
+/** Sitio que se deja libre arriba al mostrar una coincidencia: ahí está el cuadro de búsqueda. */
+private const val FIND_WIDGET_CLEARANCE_DP = 96f
+
+/** Lo que se veía de un documento: la posición arriba del todo y cuánto se había bajado de ella. */
+class EditorScrollPosition(
+    val line: Int,
+    val colUtf16: Int,
+    val rowsBelow: Float,
+    val scrollXpx: Float,
+)
+
+/** Recuerda por dónde iba cada archivo al cambiar de pestaña, dividir, girar o cerrar la división. */
+class EditorScrollMemory {
+    private val byPane = mutableMapOf<Pair<Int, Long>, EditorScrollPosition>()
+
+    fun save(paneId: Int, docId: Long, position: EditorScrollPosition) {
+        byPane[paneId to docId] = position
+    }
+
+    /** Un archivo recién llegado a este panel empieza donde estaba en el otro. */
+    fun find(paneId: Int, docId: Long): EditorScrollPosition? =
+        byPane[paneId to docId] ?: byPane.entries.firstOrNull { it.key.second == docId }?.value
+}
+
 /**
  * Hardware-accelerated 144Hz event-driven code editor view (Rules R-01 to R-04, R-07).
  *
@@ -51,11 +77,15 @@ private const val MINIMAP_MIN_WIDTH_DP = 480f
 class EditorSurfaceView(
     context: Context,
     private val coreClient: ValCodeCoreClient,
+    private val paneId: Int,
+    private val scrollMemory: EditorScrollMemory,
 ) : View(context), EditorSurfaceHost {
 
     var onKeyCommandListener: ((KeyCommand) -> Unit)? = null
     var onChordHintListener: ((String?) -> Unit)? = null
-    var onViewportStateListener: ((docId: Long, version: Long, line: Int, col: Int, symbol: String?) -> Unit)? = null
+    var onViewportStateListener: (
+        (docId: Long, version: Long, line: Int, col: Int, symbol: String?, find: CoreFindStatus) -> Unit
+    )? = null
     var onContextMenuRequested: ((xPx: Float, yPx: Float) -> Unit)? = null
     var onFontZoomDelta: ((deltaSp: Int) -> Unit)? = null
     var onBreakpointToggleListener: ((line0Based: Int) -> Unit)? = null
@@ -86,6 +116,14 @@ class EditorSurfaceView(
 
     /** Línea que hay que mostrar en el próximo cuadro, o -1. */
     private var pendingRevealLine: Int = -1
+
+    /** Hay que dejar el cursor a la vista en el próximo cuadro. */
+    private var pendingRevealCursor: Boolean = false
+    private var revealCentered: Boolean = false
+    private var revealOnlyIfChanged: Boolean = false
+
+    private var findQuery: CoreFindQuery? = null
+    private var lastReportedFind: CoreFindStatus = CoreFindStatus()
     private var lastStickyLines: List<CoreStickyLine> = emptyList()
     private var lastReportedVersion: Long = -1L
     private var lastReportedLine: Int = -1
@@ -161,6 +199,7 @@ class EditorSurfaceView(
         inputMode: InputMode = InputMode.DESKTOP,
         stickyScroll: Boolean = true,
         wordWrap: Boolean = false,
+        find: CoreFindQuery? = null,
     ) {
         val docChanged = docId != newDocId
         val versionChanged = docVersion != newDocVersion
@@ -169,9 +208,11 @@ class EditorSurfaceView(
         val layoutChanged = minimapEnabled != minimap ||
             stickyScrollEnabled != stickyScroll ||
             this.wordWrap != wordWrap ||
+            findQuery != find ||
             this.tabSize != tabSize ||
             currentInputMode != inputMode
 
+        if (docChanged) saveScrollPosition()
         docId = newDocId
         docVersion = newDocVersion
         themeTokens = theme
@@ -180,6 +221,7 @@ class EditorSurfaceView(
         minimapEnabled = minimap
         stickyScrollEnabled = stickyScroll
         this.wordWrap = wordWrap
+        findQuery = find
         currentInputMode = if (inputMode == InputMode.TOUCH) InputMode.TOUCH else InputMode.DESKTOP
         inputStrategy = if (currentInputMode == InputMode.TOUCH) touchStrategy else desktopStrategy
 
@@ -228,11 +270,24 @@ class EditorSurfaceView(
         invalidate()
     }
 
-    /** Desplaza lo justo para que se vea el cursor tras un cambio hecho fuera de la vista. */
-    fun revealCursor() {
-        docId?.let(::ensureCursorVisibleAfterAction)
-        resetCursorBlink()
-        invalidate()
+    /**
+     * Deja el cursor a la vista tras un cambio hecho fuera de aquí. [centered]: si no se veía, con
+     * contexto alrededor y sin quedar bajo el cuadro de búsqueda. [onlyIfChanged]: solo si el
+     * texto o la selección cambiaron desde el último cuadro.
+     */
+    fun revealCursor(centered: Boolean = false, onlyIfChanged: Boolean = false) {
+        pendingRevealCursor = true
+        revealCentered = centered
+        revealOnlyIfChanged = onlyIfChanged
+        invalidateFrameFromExternalMutation()
+    }
+
+    private fun saveScrollPosition() {
+        val id = docId ?: return
+        val top = cachedFrame?.lines?.firstOrNull() ?: return
+        val rowsBelow = scrollYpx / lineHeightPx - top.row
+        val position = EditorScrollPosition(top.lineNumber, top.startColUtf16, rowsBelow, scrollXpx)
+        scrollMemory.save(paneId, id, position)
     }
 
     private fun applyFontMetrics() {
@@ -288,6 +343,7 @@ class EditorSurfaceView(
 
     override fun onDetachedFromWindow() {
         pauseTimers()
+        saveScrollPosition()
         super.onDetachedFromWindow()
     }
 
@@ -298,8 +354,9 @@ class EditorSurfaceView(
         val frame = cachedFrame ?: return
         val cursorY = frame.primaryRow * lineHeightPx
         val cursorWasVisible = cursorY >= scrollYpx && cursorY < scrollYpx + oldh
-        // Al abrirse el teclado en pantalla el editor se encoge: que no tape la línea que se escribe.
-        if (h in 1 until oldh && isFocused && cursorWasVisible) {
+        // Al abrirse el teclado o el cuadro de búsqueda el editor se encoge: que no tapen la línea
+        // que se escribe ni la coincidencia.
+        if (h in 1 until oldh && (isFocused || findQuery != null) && cursorWasVisible) {
             ensureCursorVisibleAfterAction(id)
             invalidate()
         }
@@ -315,7 +372,6 @@ class EditorSurfaceView(
             coreClient = coreClient,
             docIdProvider = { docId },
             onAfterMutation = { typed ->
-                frameDirty = true
                 if (typed) revealCursor() else invalidateFrameFromExternalMutation()
             },
         )
@@ -527,10 +583,15 @@ class EditorSurfaceView(
     private fun refreshFrame(id: Long): CoreViewportFrame {
         val wrapCols = wrapColsForWidth()
         val top = cachedFrame?.lines?.firstOrNull()
+        val saved = if (cachedFrame == null) scrollMemory.find(paneId, id) else null
         if (pendingRevealLine >= 0) {
             val row = coreClient.rowOfPosition(id, pendingRevealLine, 0, wrapCols)
             scrollYpx = max(0f, row * lineHeightPx - height * 0.3f)
             pendingRevealLine = -1
+        } else if (saved != null) {
+            val row = coreClient.rowOfPosition(id, saved.line, saved.colUtf16, wrapCols)
+            scrollYpx = max(0f, (row + saved.rowsBelow) * lineHeightPx)
+            scrollXpx = saved.scrollXpx
         } else if (wrapCols != frameWrapCols && top != null) {
             // Cambió el reparto en filas: lo que estaba arriba sigue arriba.
             cancelFling()
@@ -551,6 +612,7 @@ class EditorSurfaceView(
                 maxVisualCols = max(40, ceil(codeWidth / charAdvancePx).toInt() + 12),
                 includeMinimap = minimapWidthPx > 0f,
                 wrapCols = wrapCols,
+                find = findQuery,
             ),
         )
         cachedFrame = frame
@@ -564,7 +626,7 @@ class EditorSurfaceView(
         return if (pastEnd || (gutterChanged && wordWrap)) refreshFrame(id) else frame
     }
 
-    private fun ensureCursorVisibleAfterAction(id: Long) {
+    private fun ensureCursorVisibleAfterAction(id: Long, centered: Boolean = false) {
         val frame = refreshFrame(id)
 
         val oldScrollX = scrollXpx
@@ -574,10 +636,19 @@ class EditorSurfaceView(
         } else {
             0f
         }
+        val clearance = if (centered && scrollYpx > 0f) {
+            max(stickyClearance, min(FIND_WIDGET_CLEARANCE_DP * density, height * 0.3f))
+        } else {
+            stickyClearance
+        }
         val cursorY = frame.primaryRow * lineHeightPx
-        if (cursorY < scrollYpx + stickyClearance) {
-            scrollYpx = max(0f, cursorY - stickyClearance)
-        } else if (cursorY + lineHeightPx > scrollYpx + height) {
+        val isAbove = cursorY < scrollYpx + clearance
+        val isBelow = cursorY + lineHeightPx > scrollYpx + height
+        if (centered && (isAbove || isBelow)) {
+            scrollYpx = (cursorY - max(clearance, height * 0.3f)).coerceIn(0f, maxScrollY())
+        } else if (isAbove) {
+            scrollYpx = max(0f, cursorY - clearance)
+        } else if (isBelow) {
             scrollYpx = max(0f, cursorY + lineHeightPx - height)
         }
         if (frameWrapCols == 0) {
@@ -598,8 +669,10 @@ class EditorSurfaceView(
     private fun reportStateIfNeeded(id: Long, frame: CoreViewportFrame) {
         if (frame.docVersion != lastReportedVersion ||
             frame.primaryLine != lastReportedLine ||
-            frame.primaryVisualCol != lastReportedCol
+            frame.primaryVisualCol != lastReportedCol ||
+            frame.findStatus != lastReportedFind
         ) {
+            lastReportedFind = frame.findStatus
             lastReportedVersion = frame.docVersion
             lastReportedLine = frame.primaryLine
             lastReportedCol = frame.primaryVisualCol
@@ -609,6 +682,7 @@ class EditorSurfaceView(
                 frame.primaryLine + 1,
                 frame.primaryVisualCol + 1,
                 frame.breadcrumbSymbol,
+                frame.findStatus,
             )
         }
     }
@@ -626,6 +700,13 @@ class EditorSurfaceView(
             return
         }
 
+        if (pendingRevealCursor) {
+            pendingRevealCursor = false
+            val shownVersion = cachedFrame?.docVersion
+            if (!revealOnlyIfChanged || (shownVersion != null && refreshFrame(id).docVersion != shownVersion)) {
+                ensureCursorVisibleAfterAction(id, revealCentered)
+            }
+        }
         val fresh = cachedFrame.takeUnless { frameDirty }
         val frame = fresh ?: refreshFrame(id).also { reportStateIfNeeded(id, it) }
         val mmWidth = minimapWidthPx

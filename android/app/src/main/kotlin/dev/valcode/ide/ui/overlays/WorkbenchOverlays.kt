@@ -412,6 +412,8 @@ private fun CommandPaletteModal(
             PaletteActionItem(KeyCommand.TOGGLE_SIDEBAR, "sidebar", "Ver: Alternar Barra Lateral", "Ctrl+B"),
             PaletteActionItem(KeyCommand.TOGGLE_PANEL, "panel", "Ver: Alternar Panel Inferior", "Ctrl+J"),
             PaletteActionItem(KeyCommand.FIND, "find", "Editar: Buscar en archivo", "Ctrl+F"),
+            PaletteActionItem(KeyCommand.FIND_NEXT, "find_next", "Editar: Coincidencia siguiente", "F3"),
+            PaletteActionItem(KeyCommand.FIND_PREVIOUS, "find_previous", "Editar: Coincidencia anterior", "Shift+F3"),
             PaletteActionItem(KeyCommand.REPLACE, "replace", "Editar: Reemplazar en archivo", "Ctrl+H"),
             PaletteActionItem(KeyCommand.TOGGLE_COMMENT, "comment", "Editar: Comentar / Descomentar línea", "Ctrl+/"),
             PaletteActionItem(KeyCommand.DELETE_LINE, "del_line", "Editar: Eliminar línea", "Ctrl+Shift+K"),

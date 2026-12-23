@@ -11,6 +11,9 @@ import dev.valcode.ide.bridge.CoreDocumentSymbol
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
+import dev.valcode.ide.bridge.CoreFindMove
+import dev.valcode.ide.bridge.CoreFindQuery
+import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
@@ -44,6 +47,7 @@ import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
 import dev.valcode.ide.ui.workbench.ExtensionsSubTab
+import dev.valcode.ide.ui.workbench.FocusTarget
 import dev.valcode.ide.ui.workbench.TopMenuCategory
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
@@ -63,6 +67,8 @@ class WorkbenchStateTest {
         private var settings = CoreEditorSettings()
         private var docSeq = 1L
         private val docs = mutableMapOf<Long, CoreDocumentMeta>()
+        var searchSeed: String? = "selected"
+        val findMoves = mutableListOf<Pair<CoreFindQuery, CoreFindMove>>()
 
         override fun engineInfo() = CoreEngineInfo("0.1.0", "aarch64", 27, 23, 4)
 
@@ -189,15 +195,17 @@ class WorkbenchStateTest {
 
         override fun rowOfPosition(docId: Long, line: Int, colUtf16: Int, wrapCols: Int) = line
         override fun getSelectedText(docId: Long) = "selected"
+        override fun getSearchSeed(docId: Long) = searchSeed
         override fun getTextAroundCursor(docId: Long, maxUtf16: Int) = CoreTextAroundCursor("", "")
-        override fun findInDocument(docId: Long, query: String, caseSensitive: Boolean): Int =
-            if (query.isEmpty()) 0 else 3
+        override fun findInDocument(docId: Long, query: CoreFindQuery, move: CoreFindMove): CoreFindStatus {
+            findMoves += query to move
+            return if (query.text.isEmpty()) CoreFindStatus() else CoreFindStatus(current = 1, total = 3)
+        }
 
         override fun replaceInDocument(
             docId: Long,
-            query: String,
+            query: CoreFindQuery,
             replacement: String,
-            caseSensitive: Boolean,
             replaceAll: Boolean,
             timestampMs: Long,
         ): Int = 3
@@ -399,8 +407,8 @@ class WorkbenchStateTest {
         assertEquals(1, closedSplit.focusedPaneId)
 
         // Find/Replace & Quick Open
-        val withFind = controller.updateFind(closedSplit, 1, "fn")
-        assertEquals(3, withFind.primaryPane.findMatchCount)
+        val withFind = controller.updateFind(closedSplit, 1, CoreFindQuery("fn"))
+        assertEquals(3, withFind.primaryPane.findStatus.total)
         val quickOpen = controller.openQuickOpen(withFind)
         // Mientras se leen los archivos se puede ir escribiendo; al llegar se busca lo escrito.
         val typing = controller.updateQuickOpenQuery(quickOpen, "app")
@@ -423,6 +431,41 @@ class WorkbenchStateTest {
         val panel = controller.selectPanelTab(collapsed, BottomPanelTab.TERMINAL)
         assertTrue(panel.isPanelVisible)
         assertEquals(BottomPanelTab.TERMINAL, panel.activePanelTab)
+    }
+
+    @Test
+    fun find_opens_seeded_with_the_selection_and_steps_through_matches() {
+        val core = FakeCoreClient()
+        val controller = WorkbenchController(core)
+        fun WorkbenchUiState.run(cmd: KeyCommand) = controller.executeKeyCommand(this, cmd, { "" }, {})
+        val start = controller.openFile(controller.initialState("/ws", null), "/ws/main.rs")
+
+        // Abre con el foco pedido y lo seleccionado; sin selección conserva la última búsqueda.
+        val opened = start.run(KeyCommand.FIND)
+        assertEquals("selected", opened.primaryPane.find.text)
+        assertEquals(FocusTarget.FIND, opened.pendingFocus)
+        core.searchSeed = null
+        val again = opened.copy(pendingFocus = null).run(KeyCommand.FIND)
+        assertTrue(again.primaryPane.findVisible)
+        assertEquals("selected" to FocusTarget.FIND, again.primaryPane.find.text to again.pendingFocus)
+
+        // F3 sigue con lo último que se buscó aunque el cuadro esté cerrado.
+        val closed = controller.closeFind(again, 1)
+        assertFalse(closed.primaryPane.findVisible)
+        val next = closed.run(KeyCommand.FIND_NEXT)
+        assertTrue(next.primaryPane.findVisible)
+        assertEquals(CoreFindQuery("selected") to CoreFindMove.NEXT, core.findMoves.last())
+        next.run(KeyCommand.FIND_PREVIOUS)
+        assertEquals(CoreFindMove.PREVIOUS, core.findMoves.last().second)
+
+        // La cuenta la trae cada cuadro dibujado, así sigue a lo que se escribe.
+        val docId = next.primaryPane.activeDocId!!
+        val drawn = controller.onViewportUpdated(next, 1, docId, 2, 1, 1, null, CoreFindStatus(2, 5))
+        assertEquals(CoreFindStatus(2, 5), drawn.primaryPane.findStatus)
+
+        // Sin nada que buscar, F3 abre el cuadro.
+        val empty = start.run(KeyCommand.FIND_NEXT)
+        assertEquals(true to FocusTarget.FIND, empty.primaryPane.findVisible to empty.pendingFocus)
     }
 
     @Test

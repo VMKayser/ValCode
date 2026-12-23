@@ -37,6 +37,8 @@ enum class KeyCommand {
     INSERT_LINE_BELOW,
     INSERT_LINE_ABOVE,
     FIND,
+    FIND_NEXT,
+    FIND_PREVIOUS,
     REPLACE,
     QUICK_OPEN,
     COMMAND_PALETTE,
@@ -111,6 +113,8 @@ object KeybindingCatalog {
         ShortcutDescriptor("Editar", "Copiar selección o línea", "Ctrl+C", KeyCommand.COPY),
         ShortcutDescriptor("Editar", "Pegar", "Ctrl+V", KeyCommand.PASTE),
         ShortcutDescriptor("Editar", "Buscar en archivo", "Ctrl+F", KeyCommand.FIND),
+        ShortcutDescriptor("Editar", "Coincidencia siguiente", "F3", KeyCommand.FIND_NEXT),
+        ShortcutDescriptor("Editar", "Coincidencia anterior", "Shift+F3", KeyCommand.FIND_PREVIOUS),
         ShortcutDescriptor("Editar", "Reemplazar en archivo", "Ctrl+H", KeyCommand.REPLACE),
         ShortcutDescriptor("Editar", "Buscar en archivos", "Ctrl+Shift+F", KeyCommand.GLOBAL_SEARCH),
         ShortcutDescriptor("Editar", "Comentar / Descomentar línea", "Ctrl+/", KeyCommand.TOGGLE_COMMENT),
@@ -265,6 +269,8 @@ class KeybindingEngine(
             !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F1 -> KeyCommand.COMMAND_PALETTE
             !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F5 -> KeyCommand.DEBUG_START_OR_CONTINUE
             !stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F5 -> KeyCommand.DEBUG_STOP
+            !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F3 -> KeyCommand.FIND_NEXT
+            !stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F3 -> KeyCommand.FIND_PREVIOUS
             !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F8 -> KeyCommand.NEXT_PROBLEM
             !stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F8 -> KeyCommand.PREV_PROBLEM
             !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F9 -> KeyCommand.TOGGLE_BREAKPOINT

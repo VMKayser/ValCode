@@ -421,9 +421,9 @@ class MainActivity : ComponentActivity() {
                     onFocusPane = { paneId -> uiState = controller.focusPane(state, paneId) },
                     onKeyCommand = { cmd -> dispatchCommand(cmd) },
                     onChordHint = { hint -> uiState?.let { uiState = controller.setStatusMessage(it, hint) } },
-                    onViewportUpdated = { docId, ver, ln, col, sym ->
+                    onViewportUpdated = { paneId, docId, ver, ln, col, sym, find ->
                         uiState?.let { cur ->
-                            val updated = controller.onViewportUpdated(cur, docId, ver, ln, col, sym)
+                            val updated = controller.onViewportUpdated(cur, paneId, docId, ver, ln, col, sym, find)
                             uiState = updated
                             if (cur.agentStatus.connected && lastLspSyncedVersions[docId] != ver) {
                                 lastLspSyncedVersions[docId] = ver
@@ -432,13 +432,22 @@ class MainActivity : ComponentActivity() {
                             if (autoSavableTabs(updated).isNotEmpty()) scheduleAutoSave()
                         }
                     },
-                    onFindQueryChange = { paneId, q -> uiState = controller.updateFind(state, paneId, q) },
+                    onFindQueryChange = { paneId, q ->
+                        uiState = controller.updateFind(state, paneId, q)
+                        activeSurfaces[paneId]?.revealCursor(centered = true)
+                    },
+                    onFindStep = { paneId, move ->
+                        uiState = controller.findStep(state, paneId, move)
+                        activeSurfaces[paneId]?.revealCursor(centered = true)
+                    },
+                    onFocusTaken = { uiState = uiState?.copy(pendingFocus = null) },
                     onReplaceQueryChange = { paneId, r -> uiState = controller.updateReplaceQuery(state, paneId, r) },
                     onReplaceAction = { paneId, all ->
                         uiState = controller.replaceInActive(state, paneId, all)
                         activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+                        activeSurfaces[paneId]?.revealCursor(centered = true)
                     },
-                    onCloseFind = { paneId -> uiState = controller.toggleFind(state, paneId, replace = false) },
+                    onCloseFind = { paneId -> closeFind(paneId) },
                     onOpenQuickOpen = { openQuickOpenAsync() },
                     onQuickOpenQueryChange = { q -> uiState = controller.updateQuickOpenQuery(state, q) },
                     onOpenCommandPalette = { uiState = controller.openCommandPalette(state) },
@@ -799,9 +808,17 @@ class MainActivity : ComponentActivity() {
                 }
                 return super.dispatchKeyEvent(event)
             }
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                val searching = uiState?.focusedPane()?.takeIf { it.findVisible }
+                if (searching != null) {
+                    closeFind(searching.paneId)
+                    return true
+                }
+            }
             // Intercept global workbench shortcuts when editor surface doesn't already own focus
             val isDebugOrNavFunctionKey =
                 event.keyCode == KeyEvent.KEYCODE_F1 ||
+                    event.keyCode == KeyEvent.KEYCODE_F3 ||
                     event.keyCode in KeyEvent.KEYCODE_F5..KeyEvent.KEYCODE_F12
             if (currentFocus !is EditorSurfaceView && (event.isCtrlPressed || event.isAltPressed || isDebugOrNavFunctionKey)) {
                 val stroke = KeyStroke(
@@ -1923,19 +1940,18 @@ class MainActivity : ComponentActivity() {
         if (cmd == KeyCommand.SAVE || cmd == KeyCommand.SAVE_ALL) {
             refreshGitStatusAsync()
             next.activeTab()?.docId?.let { syncDocLspSoon(it) }
-        } else if (cmd == KeyCommand.JUMP_TO_BRACKET) {
-            val docId = next.activeTab()?.docId
-            if (docId != null) {
-                val frame = runCatching {
-                    coreClient.getViewportFrame(
-                        dev.valcode.ide.bridge.CoreViewportQuery(docId, 0, 1, 0, 1, false),
-                    )
-                }.getOrNull()
-                if (frame != null) {
-                    activeSurfaces[next.focusedPaneId]?.scrollToLine(frame.primaryLine)
-                }
-            }
         }
+        if (cmd != KeyCommand.SELECT_ALL) {
+            // Deshacer, ir al paréntesis, la siguiente coincidencia…: que se vea dónde pasó.
+            val centered = cmd == KeyCommand.FIND_NEXT || cmd == KeyCommand.FIND_PREVIOUS ||
+                cmd == KeyCommand.JUMP_TO_BRACKET
+            activeSurfaces[next.focusedPaneId]?.revealCursor(centered, onlyIfChanged = true)
+        }
+    }
+
+    private fun closeFind(paneId: Int) {
+        uiState = uiState?.let { controller.closeFind(it, paneId) }
+        activeSurfaces[paneId]?.requestEditorFocus()
     }
 
     private fun jumpToLineInActive(line1Based: Int, col1Based: Int) {

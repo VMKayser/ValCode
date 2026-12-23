@@ -10,6 +10,9 @@ import dev.valcode.ide.bridge.CoreDocumentSymbol
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
+import dev.valcode.ide.bridge.CoreFindMove
+import dev.valcode.ide.bridge.CoreFindQuery
+import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
@@ -71,13 +74,16 @@ data class EditorPaneState(
     val activeDocId: Long? = null,
     val findVisible: Boolean = false,
     val replaceVisible: Boolean = false,
-    val findQuery: String = "",
+    val find: CoreFindQuery = CoreFindQuery(),
     val replaceQuery: String = "",
-    val findMatchCount: Int = 0,
+    val findStatus: CoreFindStatus = CoreFindStatus(),
     val breadcrumbSymbol: String? = null,
 ) {
     fun activeTab(): OpenTab? = tabs.find { it.docId == activeDocId }
 }
+
+/** Campo que debe recibir el foco en cuanto se dibuje. */
+enum class FocusTarget { FIND, WORKSPACE_SEARCH }
 
 data class FileTreeNode(
     val depth: Int,
@@ -183,6 +189,7 @@ data class WorkbenchUiState(
     val showTermuxSetup: Boolean = false,
     val terminalSnapshot: TerminalSnapshot = TerminalSnapshot.EMPTY,
     val searchQuery: String = "",
+    val pendingFocus: FocusTarget? = null,
     val searchCaseSensitive: Boolean = false,
     val isSearching: Boolean = false,
     val searchResults: List<CoreWorkspaceSearchFile> = emptyList(),
@@ -316,7 +323,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         BackTarget.MENU -> setTopMenu(state, null)
         BackTarget.OVERLAY -> setOverlay(state, WorkbenchOverlay.None)
         BackTarget.DRAWER -> toggleSidebar(state)
-        BackTarget.FIND -> toggleFind(state, state.focusedPaneId, replace = false)
+        BackTarget.FIND -> closeFind(state, state.focusedPaneId)
         BackTarget.ZEN -> toggleZenMode(state)
         BackTarget.PANEL -> togglePanel(state)
         null -> state
@@ -626,8 +633,10 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                     mutateDoc(state, docId, CoreEditorAction.InsertText(clip, now))
                 } else state
             }
-            KeyCommand.FIND -> toggleFind(state, pane.paneId, replace = false)
-            KeyCommand.REPLACE -> toggleFind(state, pane.paneId, replace = true)
+            KeyCommand.FIND -> openFind(state, pane.paneId, replace = false)
+            KeyCommand.FIND_NEXT -> findStep(state, pane.paneId, CoreFindMove.NEXT)
+            KeyCommand.FIND_PREVIOUS -> findStep(state, pane.paneId, CoreFindMove.PREVIOUS)
+            KeyCommand.REPLACE -> openFind(state, pane.paneId, replace = true)
             KeyCommand.QUICK_OPEN -> openQuickOpen(state)
             KeyCommand.COMMAND_PALETTE -> openCommandPalette(state)
             KeyCommand.GOTO_LINE -> if (docId != null) state.copy(overlay = WorkbenchOverlay.GoToLine("")) else state
@@ -702,6 +711,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 activeActivity = ActivitySection.SEARCH,
                 isSidebarVisible = true,
                 overlay = WorkbenchOverlay.None,
+                searchQuery = searchSeed(pane.activeDocId) ?: state.searchQuery,
+                pendingFocus = FocusTarget.WORKSPACE_SEARCH,
             )
             KeyCommand.CHANGE_LANGUAGE_MODE -> state.copy(
                 overlay = WorkbenchOverlay.LanguagePicker(""),
@@ -719,22 +730,45 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         }
     }
 
-    fun toggleFind(state: WorkbenchUiState, paneId: Int, replace: Boolean): WorkbenchUiState {
+    /** Abre «Buscar» y pone el foco en él; con algo seleccionado, busca eso. */
+    fun openFind(state: WorkbenchUiState, paneId: Int, replace: Boolean): WorkbenchUiState {
         val pane = paneById(state, paneId) ?: return state
-        val next = if (!pane.findVisible || (replace && !pane.replaceVisible)) {
-            pane.copy(findVisible = true, replaceVisible = replace)
-        } else {
-            pane.activeDocId?.let { coreClient.findInDocument(it, "", false) }
-            pane.copy(findVisible = false, replaceVisible = false, findMatchCount = 0)
-        }
-        return updatePane(state, next)
+        val seed = searchSeed(pane.activeDocId)
+        return updatePane(
+            state,
+            pane.copy(
+                findVisible = true,
+                replaceVisible = replace || (pane.findVisible && pane.replaceVisible),
+                find = if (seed != null) pane.find.copy(text = seed) else pane.find,
+            ),
+        ).copy(pendingFocus = FocusTarget.FIND)
     }
 
-    fun updateFind(state: WorkbenchUiState, paneId: Int, query: String): WorkbenchUiState {
+    private fun searchSeed(docId: Long?): String? =
+        docId?.let { runCatching { coreClient.getSearchSeed(it) }.getOrNull() }
+
+    fun closeFind(state: WorkbenchUiState, paneId: Int): WorkbenchUiState {
         val pane = paneById(state, paneId) ?: return state
-        val count = pane.activeDocId?.let { coreClient.findInDocument(it, query, false) } ?: 0
-        return updatePane(state, pane.copy(findQuery = query, findMatchCount = count))
-            .copy(mutationTick = state.mutationTick + 1)
+        return updatePane(state, pane.copy(findVisible = false, replaceVisible = false, findStatus = CoreFindStatus()))
+    }
+
+    fun updateFind(state: WorkbenchUiState, paneId: Int, query: CoreFindQuery): WorkbenchUiState {
+        val pane = paneById(state, paneId) ?: return state
+        return goToMatch(updatePane(state, pane.copy(find = query)), paneId, CoreFindMove.NEAREST)
+    }
+
+    /** Siguiente o anterior; con la búsqueda cerrada la vuelve a abrir con lo último que se buscó. */
+    fun findStep(state: WorkbenchUiState, paneId: Int, move: CoreFindMove): WorkbenchUiState {
+        val pane = paneById(state, paneId) ?: return state
+        if (pane.find.text.isEmpty()) return openFind(state, paneId, replace = false)
+        return goToMatch(updatePane(state, pane.copy(findVisible = true)), paneId, move)
+    }
+
+    private fun goToMatch(state: WorkbenchUiState, paneId: Int, move: CoreFindMove): WorkbenchUiState {
+        val pane = paneById(state, paneId) ?: return state
+        val docId = pane.activeDocId ?: return state
+        val status = coreClient.findInDocument(docId, pane.find, move)
+        return updatePane(state, pane.copy(findStatus = status)).copy(mutationTick = state.mutationTick + 1)
     }
 
     fun updateReplaceQuery(state: WorkbenchUiState, paneId: Int, replaceQuery: String): WorkbenchUiState {
@@ -747,21 +781,14 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         val docId = pane.activeDocId ?: return state
         val replaced = coreClient.replaceInDocument(
             docId = docId,
-            query = pane.findQuery,
+            query = pane.find,
             replacement = pane.replaceQuery,
-            caseSensitive = false,
             replaceAll = replaceAll,
             timestampMs = System.currentTimeMillis(),
         )
-        val remaining = coreClient.findInDocument(docId, pane.findQuery, false)
-        val meta = coreClient.getDocumentMeta(docId)
-        return syncMetaAcrossPanes(
-            updatePane(state, pane.copy(findMatchCount = remaining)),
-            meta,
-        ).copy(
-            mutationTick = state.mutationTick + 1,
-            statusMessage = "Reemplazadas $replaced coincidencia(s)",
-        )
+        val next = syncMetaAcrossPanes(state, coreClient.getDocumentMeta(docId))
+            .copy(mutationTick = state.mutationTick + 1)
+        return if (replaceAll) next.copy(statusMessage = "Reemplazadas: $replaced") else next
     }
 
     fun toggleDirectory(state: WorkbenchUiState, dirPath: String): WorkbenchUiState {
@@ -1169,11 +1196,13 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     fun onViewportUpdated(
         state: WorkbenchUiState,
+        paneId: Int,
         docId: Long,
         version: Long,
         line: Int,
         col: Int,
         symbol: String?,
+        findStatus: CoreFindStatus,
     ): WorkbenchUiState {
         val meta = runCatching { coreClient.getDocumentMeta(docId) }.getOrNull()
         var next = if (meta != null) syncMetaAcrossPanes(state, meta) else state
@@ -1182,7 +1211,9 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             next = updatePane(next, pane.copy(breadcrumbSymbol = symbol))
                 .copy(cursorLine = line, cursorCol = col)
         }
-        return next
+        val drawn = paneById(next, paneId) ?: return next
+        val isStale = drawn.findVisible && drawn.activeDocId == docId && drawn.findStatus != findStatus
+        return if (isStale) updatePane(next, drawn.copy(findStatus = findStatus)) else next
     }
 
     fun resizeSidebar(state: WorkbenchUiState, deltaDp: Float): WorkbenchUiState =

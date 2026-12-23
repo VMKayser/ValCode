@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -32,6 +34,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -48,9 +51,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -58,14 +69,20 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.valcode.ide.bridge.CoreDapAction
+import dev.valcode.ide.bridge.CoreFindMove
+import dev.valcode.ide.bridge.CoreFindQuery
+import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.marketplace.MarketplaceExtension
@@ -73,6 +90,7 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.editor.EditorScrollMemory
 import dev.valcode.ide.ui.editor.EditorSurfaceView
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
@@ -105,8 +123,10 @@ fun WorkbenchShell(
     onFocusPane: (Int) -> Unit,
     onKeyCommand: (KeyCommand) -> Unit,
     onChordHint: (String?) -> Unit,
-    onViewportUpdated: (docId: Long, version: Long, line: Int, col: Int, symbol: String?) -> Unit,
-    onFindQueryChange: (Int, String) -> Unit,
+    onViewportUpdated: (paneId: Int, docId: Long, version: Long, line: Int, col: Int, symbol: String?, find: CoreFindStatus) -> Unit,
+    onFindQueryChange: (Int, CoreFindQuery) -> Unit,
+    onFindStep: (Int, CoreFindMove) -> Unit,
+    onFocusTaken: () -> Unit,
     onReplaceQueryChange: (Int, String) -> Unit,
     onReplaceAction: (Int, Boolean) -> Unit,
     onCloseFind: (Int) -> Unit,
@@ -220,6 +240,7 @@ fun WorkbenchShell(
             WorkbenchLayout.resolve(maxWidth.value, maxHeight.value, touch)
         }
         LaunchedEffect(layout.sidebarAsDrawer) { onWindowLayout(layout.sidebarAsDrawer) }
+        val scrollMemory = remember { EditorScrollMemory() }
         // Hasta que el estado se entere del cambio de ancho no se dibuja la barra: evita que el
         // cajón aparezca abierto un instante al girar.
         val sidebarVisible = state.isSidebarVisible && !state.isZenMode &&
@@ -257,6 +278,7 @@ fun WorkbenchShell(
                 onAdjustFontSize = onAdjustFontSize,
                 onOpenSettingsFile = onOpenSettingsFile,
                 onOpenTermuxHome = onOpenTermuxHome,
+                onFocusTaken = onFocusTaken,
                 onSearchQueryChange = onSearchQueryChange,
                 onToggleSearchCaseSensitive = onToggleSearchCaseSensitive,
                 onRunGlobalSearch = onRunGlobalSearch,
@@ -361,8 +383,13 @@ fun WorkbenchShell(
                                 onFocusPane = { onFocusPane(1) },
                                 onKeyCommand = onKeyCommand,
                                 onChordHint = onChordHint,
-                                onViewportUpdated = onViewportUpdated,
+                                onViewportUpdated = { doc, ver, line, col, symbol, find ->
+                                    onViewportUpdated(1, doc, ver, line, col, symbol, find)
+                                },
                                 onFindQueryChange = { onFindQueryChange(1, it) },
+                                onFindStep = { onFindStep(1, it) },
+                                onFocusTaken = onFocusTaken,
+                                scrollMemory = scrollMemory,
                                 onReplaceQueryChange = { onReplaceQueryChange(1, it) },
                                 onReplaceAction = { onReplaceAction(1, it) },
                                 onCloseFind = { onCloseFind(1) },
@@ -386,8 +413,13 @@ fun WorkbenchShell(
                                     onFocusPane = { onFocusPane(2) },
                                     onKeyCommand = onKeyCommand,
                                     onChordHint = onChordHint,
-                                    onViewportUpdated = onViewportUpdated,
+                                    onViewportUpdated = { doc, ver, line, col, symbol, find ->
+                                        onViewportUpdated(2, doc, ver, line, col, symbol, find)
+                                    },
                                     onFindQueryChange = { onFindQueryChange(2, it) },
+                                    onFindStep = { onFindStep(2, it) },
+                                    onFocusTaken = onFocusTaken,
+                                    scrollMemory = scrollMemory,
                                     onReplaceQueryChange = { onReplaceQueryChange(2, it) },
                                     onReplaceAction = { onReplaceAction(2, it) },
                                     onCloseFind = { onCloseFind(2) },
@@ -942,6 +974,7 @@ private fun SideBar(
     onAdjustFontSize: (Int) -> Unit,
     onOpenSettingsFile: () -> Unit,
     onOpenTermuxHome: () -> Unit,
+    onFocusTaken: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onToggleSearchCaseSensitive: () -> Unit,
     onRunGlobalSearch: () -> Unit,
@@ -1244,6 +1277,7 @@ private fun SideBar(
             ActivitySection.SEARCH -> {
                 SearchSideBar(
                     state = state,
+                    onFocusTaken = onFocusTaken,
                     onQueryChange = onSearchQueryChange,
                     onToggleCase = onToggleSearchCaseSensitive,
                     onRunSearch = onRunGlobalSearch,
@@ -1860,6 +1894,7 @@ private fun EditorPaneColumn(
     state: WorkbenchUiState,
     layout: WorkbenchLayout,
     coreClient: ValCodeCoreClient,
+    scrollMemory: EditorScrollMemory,
     modifier: Modifier,
     onRegisterSurface: (EditorSurfaceView) -> Unit,
     onSelectTab: (Long) -> Unit,
@@ -1868,8 +1903,10 @@ private fun EditorPaneColumn(
     onFocusPane: () -> Unit,
     onKeyCommand: (KeyCommand) -> Unit,
     onChordHint: (String?) -> Unit,
-    onViewportUpdated: (docId: Long, version: Long, line: Int, col: Int, symbol: String?) -> Unit,
-    onFindQueryChange: (String) -> Unit,
+    onViewportUpdated: (docId: Long, version: Long, line: Int, col: Int, symbol: String?, find: CoreFindStatus) -> Unit,
+    onFindQueryChange: (CoreFindQuery) -> Unit,
+    onFindStep: (CoreFindMove) -> Unit,
+    onFocusTaken: () -> Unit,
     onReplaceQueryChange: (String) -> Unit,
     onReplaceAction: (Boolean) -> Unit,
     onCloseFind: () -> Unit,
@@ -1986,63 +2023,77 @@ private fun EditorPaneColumn(
         }
         if (layout.showBreadcrumbs) HorizontalDividerLine()
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (activeTab == null) {
-                EmptyEditorHints(touch = touch, onKeyCommand = {
-                    onFocusPane()
-                    onKeyCommand(it)
-                })
-            } else {
-                AndroidView(
-                    factory = { ctx ->
-                        EditorSurfaceView(ctx, coreClient).also { view ->
-                            onRegisterSurface(view)
-                        }
-                    },
-                    update = { view ->
-                        view.onKeyCommandListener = { cmd ->
-                            onFocusPane()
-                            onKeyCommand(cmd)
-                        }
-                        view.onChordHintListener = onChordHint
-                        view.onViewportStateListener = onViewportUpdated
-                        view.onContextMenuRequested = { x, y ->
-                            onFocusPane()
-                            onContextMenu(x, y)
-                        }
-                        view.onFontZoomDelta = onAdjustFontSize
-                        view.onBreakpointToggleListener = { line0 ->
-                            val targetKey = activeTab.path ?: activeTab.title
-                            onToggleBreakpoint(targetKey, line0)
-                        }
-                        view.bindState(
-                            newDocId = activeTab.docId,
-                            newDocVersion = activeTab.version + state.mutationTick,
-                            theme = state.theme,
-                            fontSize = state.settings.fontSize,
-                            tabSize = state.settings.tabSize,
-                            minimap = state.settings.minimapEnabled,
-                            inputMode = state.effectiveInputMode,
-                            stickyScroll = state.settings.stickyScrollEnabled,
-                            wordWrap = state.settings.wordWrap != "off",
-                        )
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-
-            if (pane.findVisible) {
+        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            // En un panel angosto el cuadro va encima del código, no sobre él: taparía varias líneas.
+            val findDocked = maxWidth < 420.dp
+            val findWidget = @Composable { modifier: Modifier ->
                 FindReplaceWidget(
                     pane = pane,
+                    touch = touch,
+                    takeFocus = isFocused && state.pendingFocus == FocusTarget.FIND,
+                    onFocusTaken = onFocusTaken,
                     onFindChange = onFindQueryChange,
+                    onStep = onFindStep,
                     onReplaceChange = onReplaceQueryChange,
                     onReplaceNext = { onReplaceAction(false) },
                     onReplaceAll = { onReplaceAction(true) },
                     onClose = onCloseFind,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 6.dp, start = 8.dp, end = if (layout.compactChrome) 8.dp else 16.dp),
+                    docked = findDocked,
+                    modifier = modifier,
                 )
+            }
+            Column(Modifier.fillMaxSize()) {
+                if (pane.findVisible && findDocked) findWidget(Modifier.fillMaxWidth())
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (activeTab == null) {
+                        EmptyEditorHints(touch = touch, onKeyCommand = {
+                            onFocusPane()
+                            onKeyCommand(it)
+                        })
+                    } else {
+                        AndroidView(
+                            factory = { ctx ->
+                                EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory).also { view ->
+                                    onRegisterSurface(view)
+                                }
+                            },
+                            update = { view ->
+                                view.onKeyCommandListener = { cmd ->
+                                    onFocusPane()
+                                    onKeyCommand(cmd)
+                                }
+                                view.onChordHintListener = onChordHint
+                                view.onViewportStateListener = onViewportUpdated
+                                view.onContextMenuRequested = { x, y ->
+                                    onFocusPane()
+                                    onContextMenu(x, y)
+                                }
+                                view.onFontZoomDelta = onAdjustFontSize
+                                view.onBreakpointToggleListener = { line0 ->
+                                    val targetKey = activeTab.path ?: activeTab.title
+                                    onToggleBreakpoint(targetKey, line0)
+                                }
+                                view.bindState(
+                                    newDocId = activeTab.docId,
+                                    newDocVersion = activeTab.version + state.mutationTick,
+                                    theme = state.theme,
+                                    fontSize = state.settings.fontSize,
+                                    tabSize = state.settings.tabSize,
+                                    minimap = state.settings.minimapEnabled,
+                                    inputMode = state.effectiveInputMode,
+                                    stickyScroll = state.settings.stickyScrollEnabled,
+                                    wordWrap = state.settings.wordWrap != "off",
+                                    find = pane.find.takeIf { pane.findVisible },
+                                )
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+
+                    if (pane.findVisible && !findDocked) {
+                        findWidget(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, start = 8.dp, end = 16.dp))
+                    }
+                }
             }
         }
     }
@@ -2091,90 +2142,206 @@ private fun EmptyEditorHints(touch: Boolean, onKeyCommand: (KeyCommand) -> Unit)
 @Composable
 private fun FindReplaceWidget(
     pane: EditorPaneState,
-    onFindChange: (String) -> Unit,
+    touch: Boolean,
+    takeFocus: Boolean,
+    onFocusTaken: () -> Unit,
+    onFindChange: (CoreFindQuery) -> Unit,
+    onStep: (CoreFindMove) -> Unit,
     onReplaceChange: (String) -> Unit,
     onReplaceNext: () -> Unit,
     onReplaceAll: () -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier,
+    docked: Boolean,
+    modifier: Modifier,
 ) {
     val colors = ValCodeTheme.colors
-    Column(
-        modifier = modifier
-            .widthIn(max = 340.dp)
+    val find = pane.find
+    val status = pane.findStatus
+    val buttonSize = if (touch) 36.dp else 24.dp
+    val hasMatches = status.total > 0
+
+    val counter: @Composable (Modifier) -> Unit = { counterModifier ->
+        Text(
+            text = when {
+                status.invalid -> "Expresión inválida"
+                find.text.isEmpty() -> ""
+                status.total == 0 -> "Sin resultados"
+                else -> "${if (status.current > 0) status.current.toString() else "?"} de ${status.total}"
+            },
+            color = if (status.invalid || (status.total == 0 && find.text.isNotEmpty())) colors.errorFg else colors.panelTitleInactiveFg,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = counterModifier,
+        )
+    }
+    val steps: @Composable () -> Unit = {
+        FindButton(Codicons.ARROW_UP, "Coincidencia anterior", buttonSize, enabled = hasMatches) { onStep(CoreFindMove.PREVIOUS) }
+        FindButton(Codicons.ARROW_DOWN, "Coincidencia siguiente", buttonSize, enabled = hasMatches) { onStep(CoreFindMove.NEXT) }
+    }
+
+    val frame = if (docked) {
+        Modifier.background(colors.panelBg)
+    } else {
+        Modifier
+            .widthIn(max = 460.dp)
             .fillMaxWidth()
             .clip(RoundedCornerShape(5.dp))
             .background(colors.panelBg)
             .border(1.dp, colors.panelBorder, RoundedCornerShape(5.dp))
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    }
+    Column(
+        modifier = modifier.then(frame).padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            CompactInputBox(pane.findQuery, "Buscar...", onFindChange, Modifier.weight(1f))
-            Text(
-                text = "${pane.findMatchCount} res",
-                color = colors.tabInactiveFg,
-                fontSize = 11.sp,
-                fontFamily = JetBrainsMonoFamily,
-            )
-            Box(modifier = Modifier.clickable(onClick = onClose)) {
-                CodiconGlyph(Codicons.CLOSE, colors.panelTitleInactiveFg, size = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SearchField(
+                value = find.text,
+                placeholder = "Buscar",
+                takeFocus = takeFocus,
+                onFocusTaken = onFocusTaken,
+                onValueChange = { onFindChange(find.copy(text = it)) },
+                onEnter = { shift -> onStep(if (shift) CoreFindMove.PREVIOUS else CoreFindMove.NEXT) },
+                modifier = Modifier.weight(1f),
+            ) {
+                FindToggle(Codicons.CASE_SENSITIVE, "Distinguir mayúsculas", find.caseSensitive, buttonSize) {
+                    onFindChange(find.copy(caseSensitive = !find.caseSensitive))
+                }
+                FindToggle(Codicons.WHOLE_WORD, "Palabra completa", find.wholeWord, buttonSize) {
+                    onFindChange(find.copy(wholeWord = !find.wholeWord))
+                }
+                FindToggle(Codicons.REGEX, "Expresión regular", find.regex, buttonSize) {
+                    onFindChange(find.copy(regex = !find.regex))
+                }
             }
+            if (!docked) {
+                counter(Modifier.widthIn(min = 72.dp))
+                steps()
+            }
+            FindButton(Codicons.CLOSE, "Cerrar búsqueda", buttonSize, onClick = onClose)
         }
         if (pane.replaceVisible) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                CompactInputBox(pane.replaceQuery, "Reemplazar...", onReplaceChange, Modifier.weight(1f))
-                Text(
-                    text = "1",
-                    color = colors.buttonFg,
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(colors.buttonBg)
-                        .clickable(onClick = onReplaceNext)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SearchField(
+                    value = pane.replaceQuery,
+                    placeholder = "Reemplazar",
+                    onValueChange = onReplaceChange,
+                    onEnter = { onReplaceNext() },
+                    modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = "Todo",
-                    color = colors.buttonFg,
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(colors.buttonBg)
-                        .clickable(onClick = onReplaceAll)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                FindButton(Codicons.REPLACE, "Reemplazar", buttonSize, enabled = hasMatches, onClick = onReplaceNext)
+                FindButton(Codicons.REPLACE_ALL, "Reemplazar todo", buttonSize, enabled = hasMatches, onClick = onReplaceAll)
+            }
+        }
+        if (docked) {
+            // En un teléfono, el contador y las flechas bajan a otra fila: dejan sitio a lo escrito.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                counter(Modifier.weight(1f).padding(start = 4.dp))
+                steps()
             }
         }
     }
 }
 
 @Composable
-private fun CompactInputBox(
+private fun FindButton(
+    glyph: String,
+    description: String,
+    size: Dp,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        CodiconGlyph(glyph, colors.panelTitleActiveFg.copy(alpha = if (enabled) 1f else 0.4f), size = 16.sp)
+    }
+}
+
+@Composable
+private fun FindToggle(glyph: String, description: String, checked: Boolean, size: Dp, onToggle: () -> Unit) {
+    val colors = ValCodeTheme.colors
+    Box(
+        modifier = Modifier
+            .size(size)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = { onToggle() })
+            .semantics { contentDescription = description }
+            .padding(2.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(if (checked) colors.buttonBg else Color.Transparent),
+        contentAlignment = Alignment.Center,
+    ) {
+        CodiconGlyph(glyph, if (checked) colors.buttonFg else colors.inputFg, size = 16.sp)
+    }
+}
+
+/** Campo de una línea que puede pedir el foco; al recibirlo así, deja todo su texto seleccionado. */
+@Composable
+private fun SearchField(
     value: String,
     placeholder: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier,
+    takeFocus: Boolean = false,
+    onFocusTaken: () -> Unit = {},
+    onEnter: (shift: Boolean) -> Unit,
+    trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = ValCodeTheme.colors
-    Box(
+    var typed by remember { mutableStateOf(TextFieldValue(value)) }
+    val shown = if (typed.text == value) typed else TextFieldValue(value, TextRange(value.length))
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(takeFocus) {
+        if (takeFocus) {
+            typed = TextFieldValue(value, TextRange(0, value.length))
+            focusRequester.requestFocus()
+            onFocusTaken()
+        }
+    }
+    Row(
         modifier = modifier
+            .heightIn(min = 28.dp)
             .clip(RoundedCornerShape(4.dp))
             .background(colors.inputBg)
-            .border(1.dp, colors.inputBorder, RoundedCornerShape(4.dp))
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .border(1.dp, colors.inputBorder, RoundedCornerShape(4.dp)),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (value.isEmpty()) {
-            Text(placeholder, color = colors.tabInactiveFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
+        Box(Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 5.dp)) {
+            if (value.isEmpty()) {
+                Text(placeholder, color = colors.tabInactiveFg, fontSize = 13.sp, fontFamily = JetBrainsMonoFamily, maxLines = 1)
+            }
+            BasicTextField(
+                value = shown,
+                onValueChange = {
+                    typed = it
+                    if (it.text != value) onValueChange(it.text)
+                },
+                singleLine = true,
+                textStyle = TextStyle(color = colors.inputFg, fontSize = 13.sp, fontFamily = JetBrainsMonoFamily),
+                cursorBrush = SolidColor(colors.editorCursorFg),
+                keyboardOptions = KeyboardOptions(
+                    autoCorrectEnabled = false,
+                    capitalization = KeyboardCapitalization.None,
+                    imeAction = ImeAction.Search,
+                ),
+                keyboardActions = KeyboardActions(onSearch = { onEnter(false) }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester)
+                    .onPreviewKeyEvent { event ->
+                        val isEnter = event.key == Key.Enter || event.key == Key.NumPadEnter
+                        if (isEnter && event.type == KeyEventType.KeyDown) onEnter(event.isShiftPressed)
+                        isEnter
+                    },
+            )
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
-            cursorBrush = SolidColor(colors.editorCursorFg),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        trailing()
     }
 }
 
@@ -2408,6 +2575,7 @@ private fun BottomPanel(
 @Composable
 private fun SearchSideBar(
     state: WorkbenchUiState,
+    onFocusTaken: () -> Unit,
     onQueryChange: (String) -> Unit,
     onToggleCase: () -> Unit,
     onRunSearch: () -> Unit,
@@ -2420,28 +2588,15 @@ private fun SearchSideBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(colors.inputBg)
-                    .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-            ) {
-                if (state.searchQuery.isEmpty()) {
-                    Text("Buscar en workspace...", color = colors.tabInactiveFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
-                }
-                BasicTextField(
-                    value = state.searchQuery,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
-                    cursorBrush = SolidColor(colors.editorCursorFg),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onRunSearch() }),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            SearchField(
+                value = state.searchQuery,
+                placeholder = "Buscar en el proyecto",
+                takeFocus = state.pendingFocus == FocusTarget.WORKSPACE_SEARCH,
+                onFocusTaken = onFocusTaken,
+                onValueChange = onQueryChange,
+                onEnter = { onRunSearch() },
+                modifier = Modifier.weight(1f),
+            )
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(3.dp))
