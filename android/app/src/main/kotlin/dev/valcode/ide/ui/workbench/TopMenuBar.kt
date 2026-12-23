@@ -395,6 +395,7 @@ private fun buildMenuEntries(
             cmd("Paleta de comandos", "F1", KeyCommand.COMMAND_PALETTE),
             cmd("Métodos abreviados de teclado", "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
             TopMenuEntry.Divider,
+            cmd("Licencias de terceros", "", KeyCommand.OPEN_LICENSES),
             cmd("Acerca de ValCode", "", KeyCommand.OPEN_ABOUT),
         )
     }

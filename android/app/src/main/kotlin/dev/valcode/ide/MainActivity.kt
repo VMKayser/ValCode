@@ -84,6 +84,7 @@ import dev.valcode.ide.workspace.SampleWorkspaceSeeder
 import dev.valcode.ide.workspace.documentRealPath
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -1977,6 +1978,11 @@ class MainActivity : ComponentActivity() {
                     return
                 }
             }
+            KeyCommand.OPEN_LICENSES -> {
+                uiState = current
+                openLicensesAsync()
+                return
+            }
             KeyCommand.SAVE_ALL -> {
                 current.allTabs().filter { it.isDirty && externalDocs.containsKey(it.docId) }
                     .forEach { saveExternalDocumentAsync(it.docId) }
@@ -2434,12 +2440,28 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** El texto lo lee Rust desde una copia temporal: no pasa por la JVM (R-01). */
+    private fun openLicensesAsync() {
+        localFilesExecutor.execute {
+            val result = runCatching { readDocument("Licencias de terceros", assets.open("licenses.txt")) }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                uiState = result.fold(
+                    onSuccess = { controller.showDocument(cur, it) },
+                    onFailure = { controller.setStatusMessage(cur, "No se pudieron abrir las licencias: ${it.reason}") },
+                )
+            }
+        }
+    }
+
     private fun readExternalDocument(uri: Uri): CoreDocumentMeta {
-        val name = resolveDocumentDisplayName(uri, fallback = "archivo.txt")
+        val input = contentResolver.openInputStream(uri) ?: error("la otra app no dio acceso")
+        return readDocument(resolveDocumentDisplayName(uri, fallback = "archivo.txt"), input)
+    }
+
+    /** El texto lo lee Rust desde una copia temporal: no pasa por la JVM (R-01). */
+    private fun readDocument(name: String, input: InputStream): CoreDocumentMeta {
         val temp = File(cacheDir, "external_${System.nanoTime()}.tmp")
         try {
-            val input = contentResolver.openInputStream(uri) ?: error("la otra app no dio acceso")
             input.use { source ->
                 temp.outputStream().use { out ->
                     val chunk = ByteArray(64 * 1024)
