@@ -93,7 +93,7 @@ ValCode/
 │       └── 03_languages_themes_vsix.md
 ├── assets/
 │   ├── fonts/                         # JetBrainsMono-*.ttf + codicon.ttf
-│   ├── themes/                        # dark_modern.json, dark_plus.json, light_modern.json
+│   ├── vscode/                        # Gramáticas, snippets y temas de VS Code (vscode.zip)
 │   └── languages/                     # languages.toml (catálogo declarativo y presets LSP)
 ├── rust/
 │   └── crates/
@@ -222,7 +222,7 @@ Hay dos clases de pestaña y comparten emulador, teclado y panel:
    - Android prohíbe `execve()` o carga dinámica de binarios escribibles desde el directorio de datos de la app.
    - Por ello, ValCode **nunca descarga ni carga `.so` en tiempo de ejecución (`dlopen`)**:
      - Nivel 1 (`Tree-sitter`): enlazado estáticamente dentro de `libvalcode_core.so`.
-     - Nivel 2 (motor TextMate propio sobre `fancy-regex`): las gramáticas de VS Code (`assets/grammars/`) y las de las extensiones, en Rust puro.
+     - Nivel 2 (motor TextMate propio sobre `fancy-regex`): las gramáticas de VS Code (`assets/vscode/`) y las de las extensiones, en Rust puro.
      - Nivel 3 (LSP/compiladores): ejecutados nativamente dentro del contexto permitido de Termux vía `valcode-agent`.
      - La terminal integrada ejecuta `/system/bin/sh`, que ya viene en Android. Un programa copiado en `files/home` no se puede ejecutar; un script sí, con `sh script.sh`.
 2. **Acceso Rápido al Sistema de Archivos (Evitando cuellos de SAF):**

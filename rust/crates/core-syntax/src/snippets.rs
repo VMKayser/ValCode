@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn vscode_brings_its_own() {
-        let mut library = SnippetLibrary::new(crate::textmate::bundled_snippets());
+        let mut library = SnippetLibrary::new(crate::bundled::bundled_snippets());
         let found = library.for_language("typescript", |id| id);
         assert!(found.iter().any(|snippet| snippet.prefix == "foreach =>" && snippet.body.contains("forEach")));
         assert!(library.for_language("lua", |id| id).is_empty());

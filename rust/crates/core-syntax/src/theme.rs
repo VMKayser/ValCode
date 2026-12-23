@@ -1,13 +1,10 @@
 //! VS Code theme schema parser (`colors` + `tokenColors`) and scope style resolver.
 
-use crate::SyntaxError;
+use crate::{bundled, SyntaxError};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-
-const DARK_MODERN_JSON: &str = include_str!("../../../../assets/themes/dark_modern.json");
-const LIGHT_MODERN_JSON: &str = include_str!("../../../../assets/themes/light_modern.json");
 
 pub const STYLE_BOLD: u8 = 1 << 0;
 pub const STYLE_ITALIC: u8 = 1 << 1;
@@ -273,6 +270,11 @@ fn hex_nibble(b: u8, original: &str) -> Result<u32, SyntaxError> {
     }
 }
 
+/// Si el `uiTheme` de un tema es oscuro.
+fn is_dark_base(base: &str) -> bool {
+    !matches!(base, "vs" | "hc-light")
+}
+
 fn faded(argb: u32, factor: f32) -> u32 {
     let alpha = ((argb >> 24) as f32 * factor).round() as u32;
     (alpha << 24) | (argb & 0x00FF_FFFF)
@@ -292,63 +294,45 @@ fn parse_font_style(style: &str) -> u8 {
     flags
 }
 
-/// Loader and registry for built-in and imported VS Code themes.
-#[derive(Clone, Debug)]
+/// Los temas que se pueden elegir: los de fábrica, que se leen al pedirlos, y los de las extensiones.
+#[derive(Clone, Debug, Default)]
 pub struct ThemeRegistry {
-    themes: HashMap<String, WorkbenchThemeColors>,
-}
-
-impl Default for ThemeRegistry {
-    fn default() -> Self {
-        Self::new_with_builtins()
-    }
+    added: HashMap<String, WorkbenchThemeColors>,
 }
 
 impl ThemeRegistry {
-    pub fn new_with_builtins() -> Self {
-        let mut themes = HashMap::new();
-        if let Ok(dark) = Self::from_json_str(DARK_MODERN_JSON) {
-            themes.insert(dark.name.clone(), dark);
-        }
-        if let Ok(light) = Self::from_json_str(LIGHT_MODERN_JSON) {
-            themes.insert(light.name.clone(), light);
-        }
-        Self { themes }
-    }
-
     pub fn list_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.themes.keys().cloned().collect();
-        names.sort();
+        let own = bundled::themes().map(|theme| theme.name.to_owned());
+        let mut names: Vec<String> = self.added.keys().cloned().chain(own).collect();
+        names.sort_by_cached_key(|name| name.to_lowercase());
+        names.dedup();
         names
     }
 
     pub fn register_theme(&mut self, theme: WorkbenchThemeColors) {
-        self.themes.insert(theme.name.clone(), theme);
+        self.added.insert(theme.name.clone(), theme);
     }
 
     pub fn get(&self, name: &str) -> Result<WorkbenchThemeColors, SyntaxError> {
-        if let Some(exact) = self.themes.get(name) {
-            return Ok(exact.clone());
+        let names = self.list_names();
+        // En un `settings.json` de VS Code algunos de fábrica se llaman «Default Dark Modern».
+        let wanted = name.trim().replace('_', " ");
+        let short = wanted.get(..8).filter(|start| start.eq_ignore_ascii_case("default ")).map_or(wanted.as_str(), |_| &wanted[8..]);
+        let same = |wanted: &str| names.iter().find(|known| known.eq_ignore_ascii_case(wanted));
+        let known = names.iter().find(|known| *known == name).or_else(|| same(&wanted)).or_else(|| same(short));
+        let known = known.ok_or_else(|| SyntaxError::UnknownTheme(name.to_owned()))?;
+        match self.added.get(known) {
+            Some(theme) => Ok(theme.clone()),
+            None => Self::load_builtin(known),
         }
-        let normalized = name.trim().to_ascii_lowercase().replace('_', " ");
-        // En un `settings.json` de VS Code los de fábrica se llaman «Default Dark Modern».
-        let normalized = normalized.strip_prefix("default ").unwrap_or(&normalized);
-        self.themes
-            .values()
-            .find(|t| t.name.to_ascii_lowercase() == normalized)
-            .cloned()
-            .ok_or_else(|| SyntaxError::UnknownTheme(name.to_owned()))
     }
 
-    /// Loads a built-in theme by name (`"Dark Modern"`, `"Light Modern"`, etc.).
+    /// Un tema de fábrica por su nombre exacto.
     pub fn load_builtin(name: &str) -> Result<WorkbenchThemeColors, SyntaxError> {
-        let normalized = name.trim().to_ascii_lowercase().replace('_', " ");
-        let raw_json = match normalized.as_str() {
-            "dark modern" | "dark" => DARK_MODERN_JSON,
-            "light modern" | "light" => LIGHT_MODERN_JSON,
-            _ => return Err(SyntaxError::UnknownTheme(name.to_owned())),
-        };
-        Self::from_json_str(raw_json)
+        let unknown = || SyntaxError::UnknownTheme(name.to_owned());
+        let theme = bundled::themes().find(|theme| theme.name == name).ok_or_else(unknown)?;
+        let raw = serde_json::from_slice(&theme.read().ok_or_else(unknown)?)?;
+        Self::resolve(raw, Some(name), Some(is_dark_base(theme.base)))
     }
 
     /// Lee el tema de una extensión, con los archivos que incluya sin salir de `root`. Manda la
@@ -360,7 +344,7 @@ impl ThemeRegistry {
         ui_theme: Option<&str>,
     ) -> Result<WorkbenchThemeColors, SyntaxError> {
         let raw = Self::read_with_includes(path, root, MAX_INCLUDES)?;
-        let is_dark = ui_theme.map(|base| !matches!(base, "vs" | "hc-light"));
+        let is_dark = ui_theme.map(is_dark_base);
         Self::resolve(raw, label, is_dark)
     }
 

@@ -7,11 +7,20 @@ use crate::{flatten_byte_spans, ByteStyleSpan};
 use core_languages::configuration::{Pair, TokenKind};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::OnceLock;
 use tree_sitter::{InputEdit, Language, Node, Parser, Query, QueryCursor, StreamingIterator, TextProvider, Tree};
 
 struct GrammarSpec {
     language: Language,
-    query: Query,
+    rules: Vec<&'static str>,
+    /// Preparar las reglas de todos los lenguajes retrasaría el arranque: se espera a que haya algo que pintar.
+    query: OnceLock<Option<Query>>,
+}
+
+impl GrammarSpec {
+    fn query(&self) -> Option<&Query> {
+        self.query.get_or_init(|| Query::new(&self.language, &self.rules.join("\n")).ok()).as_ref()
+    }
 }
 
 /// Registry of statically linked Tree-sitter grammars compiled into `libvalcode_core.so`.
@@ -27,124 +36,43 @@ impl Default for TreeSitterRegistry {
 
 impl TreeSitterRegistry {
     pub fn new() -> Self {
-        let mut grammars = HashMap::new();
+        use tree_sitter_javascript::{HIGHLIGHT_QUERY as JS, JSX_HIGHLIGHT_QUERY as JSX};
+        use tree_sitter_typescript::{HIGHLIGHTS_QUERY as TS, LANGUAGE_TSX, LANGUAGE_TYPESCRIPT};
+        const OWN_JS: &str = include_str!("queries/javascript.scm");
+        const OWN_TS: &str = include_str!("queries/typescript.scm");
+        const OWN_C: &str = include_str!("queries/c.scm");
+        const OWN_CPP: &str = include_str!("queries/cpp.scm");
+        // El de Rust no dice nada de los nombres sueltos: cualquier otra regla manda sobre esta.
+        const RUST_NAMES: &str = "(identifier) @variable";
 
-        register(
-            &mut grammars,
-            "rust",
-            tree_sitter_rust::LANGUAGE.into(),
-            tree_sitter_rust::HIGHLIGHTS_QUERY,
-        );
-        register(
-            &mut grammars,
-            "python",
-            tree_sitter_python::LANGUAGE.into(),
-            tree_sitter_python::HIGHLIGHTS_QUERY,
-        );
-        register(
-            &mut grammars,
-            "javascript",
-            tree_sitter_javascript::LANGUAGE.into(),
-            tree_sitter_javascript::HIGHLIGHT_QUERY,
-        );
-        register(
-            &mut grammars,
-            "jsx",
-            tree_sitter_javascript::LANGUAGE.into(),
-            &format!(
-                "{}\n{}",
-                tree_sitter_javascript::HIGHLIGHT_QUERY,
-                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
-            ),
-        );
-        let ts_combined = format!(
-            "{}\n{}",
-            tree_sitter_javascript::HIGHLIGHT_QUERY,
-            tree_sitter_typescript::HIGHLIGHTS_QUERY
-        );
-        register(
-            &mut grammars,
-            "typescript",
-            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-            &ts_combined,
-        );
-        register(
-            &mut grammars,
-            "tsx",
-            tree_sitter_typescript::LANGUAGE_TSX.into(),
-            &format!(
-                "{}\n{}",
-                ts_combined,
-                tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
-            ),
-        );
-        register(
-            &mut grammars,
-            "c",
-            tree_sitter_c::LANGUAGE.into(),
-            tree_sitter_c::HIGHLIGHT_QUERY,
-        );
-        let cpp_combined = format!(
-            "{}\n{}",
-            tree_sitter_c::HIGHLIGHT_QUERY,
-            tree_sitter_cpp::HIGHLIGHT_QUERY
-        );
-        register(
-            &mut grammars,
-            "cpp",
-            tree_sitter_cpp::LANGUAGE.into(),
-            &cpp_combined,
-        );
-        register(
-            &mut grammars,
-            "go",
-            tree_sitter_go::LANGUAGE.into(),
-            tree_sitter_go::HIGHLIGHTS_QUERY,
-        );
-        register(
-            &mut grammars,
-            "java",
-            tree_sitter_java::LANGUAGE.into(),
-            tree_sitter_java::HIGHLIGHTS_QUERY,
-        );
-        register(
-            &mut grammars,
-            "json",
-            tree_sitter_json::LANGUAGE.into(),
-            tree_sitter_json::HIGHLIGHTS_QUERY,
-        );
-        register(
-            &mut grammars,
-            "html",
-            tree_sitter_html::LANGUAGE.into(),
-            tree_sitter_html::HIGHLIGHTS_QUERY,
-        );
-        register(
-            &mut grammars,
-            "css",
-            tree_sitter_css::LANGUAGE.into(),
-            tree_sitter_css::HIGHLIGHTS_QUERY,
-        );
-        register(
-            &mut grammars,
-            "bash",
-            tree_sitter_bash::LANGUAGE.into(),
-            tree_sitter_bash::HIGHLIGHT_QUERY,
-        );
-        register(
-            &mut grammars,
-            "toml",
-            tree_sitter_toml_ng::LANGUAGE.into(),
-            tree_sitter_toml_ng::HIGHLIGHTS_QUERY,
-        );
-        register(
-            &mut grammars,
-            "kotlin",
-            tree_sitter_kotlin_ng::LANGUAGE.into(),
-            KOTLIN_HIGHLIGHTS_QUERY,
-        );
+        let mut grammars = HashMap::new();
+        let mut add = |id: &'static str, language: Language, rules: &[&'static str]| {
+            grammars.insert(id, GrammarSpec { language, rules: rules.to_vec(), query: OnceLock::new() });
+        };
+        add("rust", tree_sitter_rust::LANGUAGE.into(), &[RUST_NAMES, tree_sitter_rust::HIGHLIGHTS_QUERY, include_str!("queries/rust.scm")]);
+        add("python", tree_sitter_python::LANGUAGE.into(), &[tree_sitter_python::HIGHLIGHTS_QUERY, include_str!("queries/python.scm")]);
+        add("javascript", tree_sitter_javascript::LANGUAGE.into(), &[JS, OWN_JS]);
+        add("jsx", tree_sitter_javascript::LANGUAGE.into(), &[JS, JSX, OWN_JS]);
+        add("typescript", LANGUAGE_TYPESCRIPT.into(), &[JS, TS, OWN_JS, OWN_TS]);
+        add("tsx", LANGUAGE_TSX.into(), &[JS, TS, JSX, OWN_JS, OWN_TS]);
+        add("c", tree_sitter_c::LANGUAGE.into(), &[tree_sitter_c::HIGHLIGHT_QUERY, OWN_C]);
+        add("cpp", tree_sitter_cpp::LANGUAGE.into(), &[tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY, OWN_C, OWN_CPP]);
+        add("go", tree_sitter_go::LANGUAGE.into(), &[tree_sitter_go::HIGHLIGHTS_QUERY, include_str!("queries/go.scm")]);
+        add("java", tree_sitter_java::LANGUAGE.into(), &[tree_sitter_java::HIGHLIGHTS_QUERY, include_str!("queries/java.scm")]);
+        add("json", tree_sitter_json::LANGUAGE.into(), &[tree_sitter_json::HIGHLIGHTS_QUERY, include_str!("queries/json.scm")]);
+        add("html", tree_sitter_html::LANGUAGE.into(), &[tree_sitter_html::HIGHLIGHTS_QUERY, include_str!("queries/html.scm")]);
+        add("css", tree_sitter_css::LANGUAGE.into(), &[tree_sitter_css::HIGHLIGHTS_QUERY, include_str!("queries/css.scm")]);
+        add("bash", tree_sitter_bash::LANGUAGE.into(), &[tree_sitter_bash::HIGHLIGHT_QUERY, include_str!("queries/bash.scm")]);
+        add("toml", tree_sitter_toml_ng::LANGUAGE.into(), &[tree_sitter_toml_ng::HIGHLIGHTS_QUERY]);
+        add("kotlin", tree_sitter_kotlin_ng::LANGUAGE.into(), &[KOTLIN_HIGHLIGHTS_QUERY]);
 
         Self { grammars }
+    }
+
+    /// Si todos los lenguajes aceptan sus reglas; uno que no, se queda sin colores.
+    #[cfg(test)]
+    pub(crate) fn without_colors(&self) -> Vec<&'static str> {
+        self.grammars.iter().filter(|(_, spec)| spec.query().is_none()).map(|(id, _)| *id).collect()
     }
 
     pub fn supports(&self, language_id: &str) -> bool {
@@ -230,15 +158,16 @@ impl TreeSitterRegistry {
         P: TextProvider<I>,
         I: AsRef<[u8]>,
     {
-        let Some(spec) = self.grammars.get(doc.language_id.as_str()) else {
+        let Some(query) = self.grammars.get(doc.language_id.as_str()).and_then(GrammarSpec::query) else {
             return Vec::new();
         };
 
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(start_byte..end_byte);
-        let capture_names = spec.query.capture_names();
-        let mut captures = cursor.captures(&spec.query, doc.tree.root_node(), provider);
+        let capture_names = query.capture_names();
+        let mut captures = cursor.captures(query, doc.tree.root_node(), provider);
 
+        let mut styles = vec![None; capture_names.len()];
         let mut raw_spans = Vec::new();
         while let Some((mat, cap_idx)) = captures.next() {
             let cap = mat.captures()[*cap_idx];
@@ -248,12 +177,9 @@ impl TreeSitterRegistry {
             if s >= e {
                 continue;
             }
-            let cap_name = capture_names
-                .get(cap.index as usize)
-                .copied()
-                .unwrap_or("variable");
-            let tm_scope = map_ts_capture_to_textmate(cap_name);
-            let (fg_argb, style_flags) = theme.resolve_scope_style(tm_scope);
+            let Some(style) = styles.get_mut(cap.index as usize) else { continue };
+            let style_of = || theme.resolve_scope_style(map_ts_capture_to_textmate(capture_names[cap.index as usize]));
+            let (fg_argb, style_flags) = *style.get_or_insert_with(style_of);
             raw_spans.push(ByteStyleSpan {
                 start_byte: s,
                 end_byte: e,
@@ -275,17 +201,6 @@ impl TreeSitterRegistry {
                 doc.tree = new_tree;
             }
         }
-    }
-}
-
-fn register(
-    map: &mut HashMap<&'static str, GrammarSpec>,
-    id: &'static str,
-    language: Language,
-    query_src: &str,
-) {
-    if let Ok(query) = Query::new(&language, query_src) {
-        map.insert(id, GrammarSpec { language, query });
     }
 }
 
@@ -463,15 +378,19 @@ fn is_symbol_container(kind: &str) -> bool {
 }
 
 /// Maps Tree-sitter `@capture` names to canonical TextMate scopes.
-pub fn map_ts_capture_to_textmate(capture: &str) -> &'static str {
+fn map_ts_capture_to_textmate(capture: &str) -> &str {
     let clean = capture.trim_start_matches('@');
     match clean {
+        // Las reglas propias ya usan sus nombres.
+        "storage.type" | "storage.modifier" | "string.regexp" | "string.unquoted" => clean,
         "comment" | "comment.line" | "comment.block" | "comment.documentation" => "comment.line",
-        "string" | "string.special" | "string.regex" => "string.quoted",
+        "string" | "string.special" => "string.quoted",
         "escape" | "string.escape" => "constant.character.escape",
         "number" | "float" | "integer" => "constant.numeric",
         "boolean" => "constant.language.boolean",
-        "constant" | "constant.builtin" => "constant.language",
+        "constant" => "variable.other.constant",
+        "constant.builtin" => "constant.language",
+        "variable.builtin" => "variable.language",
         "keyword.control" | "keyword.return" | "conditional" | "repeat" | "exception" => {
             "keyword.control"
         }
@@ -493,7 +412,10 @@ pub fn map_ts_capture_to_textmate(capture: &str) -> &'static str {
         }
         "title" | "text.title" => "markup.heading",
         _ => {
-            if clean.starts_with("comment") {
+            let is_scope = ["constant.", "entity.", "support.", "variable."].iter().any(|start| clean.starts_with(start));
+            if is_scope {
+                clean
+            } else if clean.starts_with("comment") {
                 "comment.line"
             } else if clean.starts_with("string") {
                 "string.quoted"

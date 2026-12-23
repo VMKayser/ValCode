@@ -1,6 +1,6 @@
-# Gramáticas de VS Code
+# Gramáticas y temas de VS Code
 
-`vscode.zip` sale de las extensiones de [VS Code 1.151.1](https://github.com/microsoft/vscode/tree/1.151.1/extensions), © Microsoft Corporation, licencia MIT. Lo genera `scripts/update-grammars.py`, que solo quita espacios y comentarios.
+`vscode.zip` sale de las extensiones de [VS Code 1.151.1](https://github.com/microsoft/vscode/tree/1.151.1/extensions), © Microsoft Corporation, licencia MIT. Lo genera `scripts/update-vscode-assets.py`, que solo quita espacios y comentarios y junta cada tema con los que incluye.
 Muchas gramáticas vienen a su vez de otros proyectos:
 
 ## bat
@@ -727,3 +727,39 @@ Muchas gramáticas vienen a su vez de otros proyectos:
   THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   ```
 
+
+## theme-abyss
+
+- Colorsublime-Themes: MIT, https://github.com/Colorsublime/Colorsublime-Themes (c10fdd8b1444)
+
+## theme-kimbie-dark
+
+- Colorsublime-Themes: MIT, https://github.com/Colorsublime/Colorsublime-Themes (c10fdd8b1444)
+
+## theme-monokai
+
+- Colorsublime-Themes: MIT, https://github.com/Colorsublime/Colorsublime-Themes (c10fdd8b1444)
+
+## theme-monokai-dimmed
+
+- Colorsublime-Themes: MIT, https://github.com/Colorsublime/Colorsublime-Themes (c10fdd8b1444)
+
+## theme-quietlight
+
+- Colorsublime-Themes: MIT, https://github.com/Colorsublime/Colorsublime-Themes (c10fdd8b1444)
+
+## theme-red
+
+- Colorsublime-Themes: MIT, https://github.com/Colorsublime/Colorsublime-Themes (c10fdd8b1444)
+
+## theme-solarized-dark
+
+- Colorsublime-Themes: MIT, https://github.com/Colorsublime/Colorsublime-Themes (c10fdd8b1444)
+
+## theme-solarized-light
+
+- Colorsublime-Themes: MIT, https://github.com/Colorsublime/Colorsublime-Themes (c10fdd8b1444)
+
+## theme-tomorrow-night-blue
+
+- Colorsublime-Themes: MIT, https://github.com/Colorsublime/Colorsublime-Themes (c10fdd8b1444)

@@ -1092,7 +1092,7 @@ impl ValCodeEngine {
             detail: e.to_string(),
         })?;
         languages.add_builtin(bundled_languages().iter().map(contributed_language).collect());
-        let themes = ThemeRegistry::new_with_builtins();
+        let themes = ThemeRegistry::default();
         let active_theme = themes.get("Dark Modern").map_err(|e| ValCodeError::ThemeError {
             detail: e.to_string(),
         })?;
@@ -1228,7 +1228,7 @@ impl ValCodeEngine {
 
         let infos = scan_installed_extensions(dest);
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.themes = ThemeRegistry::new_with_builtins();
+        guard.themes = ThemeRegistry::default();
         let icon_theme = guard.icon_themes.active_name().to_owned();
         guard.icon_themes = IconThemeRegistry::new_with_builtins();
         guard.use_extensions(&infos);

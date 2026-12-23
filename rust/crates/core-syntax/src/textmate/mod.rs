@@ -1,12 +1,12 @@
 //! Colores por gramáticas TextMate, las mismas que usa VS Code y con su mismo recorrido.
 
-mod bundled;
 mod grammar;
 mod pattern;
 mod selector;
 mod tokenizer;
 
 use crate::brackets::{marks_in, Mark, Nesting};
+use crate::bundled;
 use crate::theme::{is_within, WorkbenchThemeColors};
 use crate::{Bracket, ByteStyleSpan};
 use core_languages::configuration::{Pair, TokenKind};
@@ -20,7 +20,6 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokenizer::{Frame, ScopeId, Token, Tokenizer};
 
-pub use bundled::{bundled_languages, bundled_snippets};
 
 /// Cuántas líneas ya coloreadas se guardan por documento.
 const MAX_KEPT_LINES: usize = 4096;
@@ -526,7 +525,7 @@ mod tests {
             let spans = engine.highlight_lines(request, &mut cache, |i| lines[i].to_owned()).spans;
             assert!(spans.iter().zip(lines).all(|(spans, line)| spans.last().unwrap().end_byte == line.len()), "{language}");
         }
-        let languages = bundled_languages();
+        let languages = bundled::bundled_languages();
         let powershell = languages.iter().find(|l| l.id == "powershell").and_then(|l| l.configuration.as_ref()).unwrap();
         assert_eq!(powershell.line_comment.as_deref(), Some("#"));
     }
@@ -635,5 +634,50 @@ mod tests {
             eprintln!("{scope}: {} líneas, primera vez {first} ms, segunda {} ms", lines.len(), started.elapsed().as_millis() - first);
             std::fs::write(format!("{file}.tokens.json"), serde_json::to_string(&spans).unwrap()).unwrap();
         }
+    }
+
+    /// Tree-sitter colorea mientras se escribe y las gramáticas son las de VS Code: el código corriente
+    /// tiene que verse igual con los dos. De los nombres sueltos algunas gramáticas no dicen nada, y es la
+    /// extensión del lenguaje quien los pinta de variable.
+    #[test]
+    fn treesitter_paints_words_like_vscode() {
+        let samples = [
+            ("python", "import os\nclass A(ValueError):\n    def f(self, n=1):\n        for x in range(n):\n            if x is not None and not n: return True\n        try:\n            yield int(\"2\")\n        except TypeError as e:\n            raise\n"),
+            ("javascript", "import x from 'y';\nexport class A {\n  constructor(a) { this.a = a; }\n}\nfor (let i = 0; i < 3; i++) { if (i === null) continue; else break; }\nasync function f(n) { try { return await n(true); } catch (e) { throw e; } }\n"),
+            ("typescript", "import { x } from 'y';\nexport interface A { b: string; c?: number | null }\nfunction f(n: A): void { while (n) { return; } }\n"),
+            ("rust", "use std::fs;\npub fn f(n: u32, s: &str) -> Option<bool> {\n    let mut total = 10;\n    for i in 0..n { if i > 2 { continue; } else { total += 1; } }\n    match total { 1 => return Some(true), n => None }\n}\n"),
+            ("go", "package main\nimport \"fmt\"\nconst Max = 3\nfunc f(n int) (string, error) {\n\tfor i := range n {\n\t\tif i > 2 { break }\n\t}\n\tdefer fmt.Println(nil)\n\treturn \"a\", nil\n}\n"),
+            ("java", "public class A {\n  static int f(int n) {\n    while (n > 0) { if (n == 2) break; else n--; }\n    try { return new int[2]; } catch (Error e) { throw e; }\n  }\n}\n"),
+            ("c", "#include <stdio.h>\n#define MAX 10\nstatic int f(char *s, unsigned long n) {\n  for (int i = 0; i < 3; i++) { if (n) continue; else break; }\n  return 0;\n}\n"),
+            ("cpp", "#include <vector>\nusing namespace std;\nclass A {\n public:\n  bool f(int n) const { try { return true; } catch (...) { throw; } }\n};\n"),
+            ("css", "@media screen { a.b:hover { color: red; margin: 10px auto; } }\n#c { display: none; }\n"),
+            ("json", "{ \"a\": [1, true, null], \"b\": { \"c\": \"d\" } }\n"),
+            ("html", "<a href=\"b\">c &amp; d</a>\n"),
+            ("bash", "if [ a = b ]; then\n  local b=1\n  for c in a b; do echo hola; done\nfi\nreturn 1\n"),
+        ];
+        let theme = crate::ThemeRegistry::load_builtin("Dark Modern").unwrap();
+        let trees = crate::TreeSitterRegistry::new();
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let color_at = |spans: &[ByteStyleSpan], at: usize| spans.iter().find(|span| (span.start_byte..span.end_byte).contains(&at)).map_or(theme.editor_fg, |span| span.fg_argb);
+        let variable = theme.resolve_scope_style("variable").0;
+        let mut different = Vec::new();
+        for (language, text) in samples {
+            let tree = trees.highlight_range(&trees.parse_document(language, text).unwrap(), text.as_bytes(), 0, text.len(), &theme);
+            let lines: Vec<&str> = text.lines().collect();
+            let known_as = if language == "bash" { "shellscript" } else { language };
+            let request = HighlightRequest { language_id: known_as, lines: 0..lines.len(), theme: &theme, brackets: &[], deadline: None };
+            let grammar = TextMateEngine::new().highlight_lines(request, &mut TextMateDocCache::default(), |line| lines[line].to_owned());
+            for (line, spans) in lines.iter().zip(&grammar.spans) {
+                let start = line.as_ptr() as usize - text.as_ptr() as usize;
+                for word in line.split(|c| !is_word(c)).filter(|word| !word.is_empty()) {
+                    let at = word.as_ptr() as usize - line.as_ptr() as usize;
+                    let (ours, theirs) = (color_at(&tree, start + at), color_at(spans, at));
+                    if ours != theirs && (ours, theirs) != (variable, theme.editor_fg) {
+                        different.push(format!("{language} {word}: {ours:x} en vez de {theirs:x}"));
+                    }
+                }
+            }
+        }
+        assert!(different.is_empty(), "{different:#?}");
     }
 }

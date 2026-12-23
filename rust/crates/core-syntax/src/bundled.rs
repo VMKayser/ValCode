@@ -1,14 +1,13 @@
-//! Los lenguajes y gramáticas que VS Code trae de fábrica; los prepara `scripts/update-grammars.py`.
+//! Los lenguajes, gramáticas y temas que VS Code trae de fábrica; los prepara `scripts/update-vscode-assets.py`.
 
-use super::{ContributedFile, GrammarSource};
 use crate::manifest::{contributed_grammars, contributed_languages, contributed_snippets};
-use crate::{ContributedLanguage, SnippetSource};
+use crate::{ContributedFile, ContributedLanguage, GrammarSource, SnippetSource};
 use serde_json::Value;
 use std::io::{Cursor, Read};
 use std::sync::OnceLock;
 use zip::ZipArchive;
 
-static ARCHIVE: &[u8] = include_bytes!("../../../../../assets/grammars/vscode.zip");
+static ARCHIVE: &[u8] = include_bytes!("../../../../assets/vscode/vscode.zip");
 
 pub fn read(name: &str) -> Option<Vec<u8>> {
     let mut archive = ZipArchive::new(Cursor::new(ARCHIVE)).ok()?;
@@ -25,6 +24,26 @@ fn manifest() -> &'static Value {
 
 pub fn grammars() -> Vec<GrammarSource> {
     contributed_grammars(manifest(), &|path| Some(ContributedFile::Bundled(path.to_owned())))
+}
+
+/// Un tema de fábrica, con su nombre en `settings.json`.
+pub struct BundledTheme {
+    pub name: &'static str,
+    /// `vs` o `vs-dark`.
+    pub base: &'static str,
+    path: &'static str,
+}
+
+impl BundledTheme {
+    pub fn read(&self) -> Option<Vec<u8>> {
+        read(self.path)
+    }
+}
+
+pub fn themes() -> impl Iterator<Item = BundledTheme> {
+    manifest()["themes"].as_array().into_iter().flatten().filter_map(|theme| {
+        Some(BundledTheme { name: theme["label"].as_str()?, base: theme["uiTheme"].as_str()?, path: theme["path"].as_str()? })
+    })
 }
 
 pub fn bundled_snippets() -> Vec<SnippetSource> {
