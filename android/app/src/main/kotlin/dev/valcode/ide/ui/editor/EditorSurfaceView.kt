@@ -63,6 +63,14 @@ class EditorScrollMemory {
     /** Un archivo recién llegado a este panel empieza donde estaba en el otro. */
     fun find(paneId: Int, docId: Long): EditorScrollPosition? =
         byPane[paneId to docId] ?: byPane.entries.firstOrNull { it.key.second == docId }?.value
+
+    /** Se cerró el panel [from] y sus pestañas pasan a [into]; lo que [into] ya recordaba manda. */
+    fun mergePane(from: Int, into: Int) {
+        for ((key, position) in byPane.filterKeys { it.first == from }) {
+            byPane.remove(key)
+            byPane.putIfAbsent(into to key.second, position)
+        }
+    }
 }
 
 /**
@@ -102,6 +110,7 @@ class EditorSurfaceView(
     private var minimapEnabled: Boolean = true
     private var stickyScrollEnabled: Boolean = true
     private var wordWrap: Boolean = false
+    private var keyboardSuggestions: Boolean = false
     private var tabSize: Int = 4
     private var fontSizeSp: Int = 14
     private var themeTokens: ValCodeThemeTokens? = null
@@ -199,6 +208,7 @@ class EditorSurfaceView(
         inputMode: InputMode = InputMode.DESKTOP,
         stickyScroll: Boolean = true,
         wordWrap: Boolean = false,
+        keyboardSuggestions: Boolean = false,
         find: CoreFindQuery? = null,
     ) {
         val docChanged = docId != newDocId
@@ -222,6 +232,10 @@ class EditorSurfaceView(
         stickyScrollEnabled = stickyScroll
         this.wordWrap = wordWrap
         findQuery = find
+        if (this.keyboardSuggestions != keyboardSuggestions) {
+            this.keyboardSuggestions = keyboardSuggestions
+            imm?.restartInput(this)
+        }
         currentInputMode = if (inputMode == InputMode.TOUCH) InputMode.TOUCH else InputMode.DESKTOP
         inputStrategy = if (currentInputMode == InputMode.TOUCH) touchStrategy else desktopStrategy
 
@@ -363,9 +377,7 @@ class EditorSurfaceView(
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.inputType = editorInputType(keyboardSuggestions)
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
         return ValCodeInputConnection(
             targetView = this,
@@ -621,6 +633,8 @@ class EditorSurfaceView(
         val gutterWidth = gutterWidthFor(frame.totalLines)
         val gutterChanged = gutterWidth != gutterWidthPx
         gutterWidthPx = gutterWidth
+        // Al dividir, el panel nuevo lee aquí por dónde iba este.
+        saveScrollPosition()
         val pastEnd = scrollYpx > maxScrollY()
         if (pastEnd) scrollYpx = maxScrollY()
         return if (pastEnd || (gutterChanged && wordWrap)) refreshFrame(id) else frame

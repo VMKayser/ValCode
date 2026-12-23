@@ -63,6 +63,7 @@ object TermuxBridgeManager {
     }
 
     private const val TERMUX_BASH = "/data/data/com.termux/files/usr/bin/bash"
+    private const val TERMUX_TRUE = "/data/data/com.termux/files/usr/bin/true"
     private const val TERMUX_HOME = "/data/data/com.termux/files/home"
     private const val REMOTE_AGENT_BIN = "\$HOME/.local/bin/valcode-agent"
     private const val HTTP_SERVER_TTL_MS = 300_000L
@@ -251,6 +252,27 @@ object TermuxBridgeManager {
             lastFailure = outcome
         }
         return lastFailure
+    }
+
+    /**
+     * Pide a Termux que ejecute algo mínimo. HyperOS y otros congelan sus procesos a los pocos
+     * segundos de dejar de verse: el agente sigue vivo, con sus terminales, pero no contesta hasta
+     * que algo lo despierta.
+     */
+    fun wake(context: Context) {
+        val intent = Intent().apply {
+            component = ComponentName(TERMUX_PACKAGE, TERMUX_RUN_COMMAND_SERVICE)
+            action = ACTION_RUN_COMMAND
+            putExtra("com.termux.RUN_COMMAND_PATH", TERMUX_TRUE)
+            putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }.onFailure { Log.w(TAG, "No se pudo despertar a Termux: ${it.message}") }
     }
 
     private const val PORT_IN_USE_HINT = "No se pudo enlazar"

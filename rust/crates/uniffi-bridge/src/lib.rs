@@ -810,6 +810,7 @@ pub struct EditorSettingsDto {
     pub bracket_pair_colorization: bool,
     pub auto_save: String,
     pub input_mode: String,
+    pub keyboard_suggestions: bool,
 }
 
 impl From<&EditorSettings> for EditorSettingsDto {
@@ -826,6 +827,7 @@ impl From<&EditorSettings> for EditorSettingsDto {
             bracket_pair_colorization: s.bracket_pair_colorization,
             auto_save: s.auto_save.clone(),
             input_mode: s.input_mode.clone(),
+            keyboard_suggestions: s.keyboard_suggestions,
         }
     }
 }
@@ -2472,6 +2474,7 @@ impl ValCodeEngine {
             bracket_pair_colorization: dto.bracket_pair_colorization,
             auto_save: dto.auto_save,
             input_mode: dto.input_mode,
+            keyboard_suggestions: dto.keyboard_suggestions,
         };
         persist_global_settings(&guard);
     }

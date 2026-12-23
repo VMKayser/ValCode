@@ -434,6 +434,19 @@ class WorkbenchStateTest {
     }
 
     @Test
+    fun opening_the_terminal_moves_the_focus_to_it() {
+        val controller = WorkbenchController(FakeCoreClient())
+        val start = controller.initialState("/ws", null).copy(isPanelVisible = false, activePanelTab = BottomPanelTab.TERMINAL)
+
+        val opened = controller.togglePanel(start)
+        assertEquals(true to FocusTarget.TERMINAL, opened.isPanelVisible to opened.pendingFocus)
+        // Cerrarlo antes de que lo reciba no deja la petición colgada para la próxima vez.
+        val closed = controller.togglePanel(opened)
+        assertEquals(false to null, closed.isPanelVisible to closed.pendingFocus)
+        assertNull(controller.selectPanelTab(opened, BottomPanelTab.PROBLEMS).pendingFocus)
+    }
+
+    @Test
     fun find_opens_seeded_with_the_selection_and_steps_through_matches() {
         val core = FakeCoreClient()
         val controller = WorkbenchController(core)
@@ -692,6 +705,8 @@ class WorkbenchStateTest {
         assertEquals("on", sWrap.settings.wordWrap)
         val sAutoSave = controller.toggleAutoSave(sWrap)
         assertEquals("off", sAutoSave.settings.autoSave)
+        assertFalse(sAutoSave.settings.keyboardSuggestions)
+        assertTrue(controller.toggleKeyboardSuggestions(sAutoSave).settings.keyboardSuggestions)
     }
 
     @Test

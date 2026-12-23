@@ -180,3 +180,19 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 ### Pendiente conocido
 - El plegado marca la línea, pero todavía no oculta el bloque.
 - El cursor puede verse algo corrido en líneas con kanji: la fuente los dibuja más angostos que las dos celdas que se les reservan.
+
+---
+
+## [x] Fase 10 — Lo que Solo se Ve en un Dispositivo Real
+
+**Objetivo:** Corregir lo que apareció al usar ValCode en una tablet (Xiaomi Pad 7 Pro, HyperOS) y no en el emulador.
+
+### Entregables Implementados
+- **La terminal de Termux sobrevive al segundo plano:** algunos fabricantes congelan Termux a los pocos segundos de salir de la app. Al volver se le despierta y se sigue en la misma sesión.
+- **En pantallas bajas, el alto es para donde se escribe:** con el teclado abierto, la terminal o el editor ocupan todo el sitio.
+- **Abrir o cambiar de terminal lleva el foco a ella:** lo tecleado ya no acaba en el archivo abierto.
+- **El teclado en pantalla no corrige el código** (`valcode.keyboardSuggestions`, apagado de fábrica).
+- **Al dividir, el panel nuevo empieza donde estabas**, y los avisos viejos no reaparecen al abrir el teclado.
+
+### Pendiente conocido
+- Si el sistema llega a cerrar Termux del todo, sus terminales sí se pierden: hay que quitarle el ahorro de batería.

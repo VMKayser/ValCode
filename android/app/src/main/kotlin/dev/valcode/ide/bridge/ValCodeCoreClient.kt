@@ -589,6 +589,7 @@ data class CoreEditorSettings(
     val bracketPairColorization: Boolean = true,
     val autoSave: String = "afterDelay",
     val inputMode: String = "auto",
+    val keyboardSuggestions: Boolean = false,
 )
 
 data class CoreTheme(
@@ -1649,6 +1650,7 @@ private fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
     bracketPairColorization = bracketPairColorization,
     autoSave = autoSave,
     inputMode = inputMode,
+    keyboardSuggestions = keyboardSuggestions,
 )
 
 private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
@@ -1663,6 +1665,7 @@ private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
     bracketPairColorization = bracketPairColorization,
     autoSave = autoSave,
     inputMode = inputMode,
+    keyboardSuggestions = keyboardSuggestions,
 )
 
 private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(

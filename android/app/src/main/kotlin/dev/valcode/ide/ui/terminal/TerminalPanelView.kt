@@ -115,8 +115,15 @@ fun TerminalPanelView(
     onCopyOutput: ((String) -> Unit)? = null,
     onPasteClipboard: (() -> String)? = null,
     touch: Boolean = false,
+    showToolbar: Boolean = true,
+    takeFocus: Boolean = false,
+    onFocusTaken: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    if (takeFocus && showTermuxSetup && !agentStatus.connected) {
+        // El asistente no tiene dónde escribir.
+        LaunchedEffect(Unit) { onFocusTaken() }
+    }
     CompositionLocalProvider(LocalTouchChips provides touch) {
         TerminalPanelContent(
             agentStatus, termuxEnv, ptyChannelId, terminalTabs, snapshot, isConnecting,
@@ -125,7 +132,7 @@ fun TerminalPanelView(
             onSelectTerminalTab, onNewTerminalTab, onNewLocalTerminalTab, showTermuxSetup, onShowTermuxSetup,
             onCloseTerminalTab, onClearBuffer,
             onSendPtyBytes, onSendInterrupt, onResizePty, onTerminalFocusChanged, onCopyOutput,
-            onPasteClipboard, touch, modifier,
+            onPasteClipboard, touch, showToolbar, takeFocus, onFocusTaken, modifier,
         )
     }
 }
@@ -164,6 +171,9 @@ private fun TerminalPanelContent(
     onCopyOutput: ((String) -> Unit)?,
     onPasteClipboard: (() -> String)?,
     touch: Boolean,
+    showToolbar: Boolean,
+    takeFocus: Boolean,
+    onFocusTaken: () -> Unit,
     modifier: Modifier,
 ) {
     val colors = ValCodeTheme.colors
@@ -194,6 +204,14 @@ private fun TerminalPanelContent(
     var inputFocused by remember { mutableStateOf(false) }
     var ctrlArmed by remember { mutableStateOf(false) }
     var imeView by remember { mutableStateOf<TerminalImeView?>(null) }
+
+    // Quien abre o cambia de terminal va a escribir en ella. El teclado en pantalla se queda como
+    // estaba: abrirlo taparía la salida a quien solo quiere mirarla.
+    LaunchedEffect(takeFocus, imeView) {
+        if (!takeFocus || (touch && imeView == null)) return@LaunchedEffect
+        if (touch) imeView?.requestFocus() else runCatching { focusRequester.requestFocus() }
+        onFocusTaken()
+    }
 
     val cellMetrics = remember(measurer) {
         measurer.measure(
@@ -240,7 +258,7 @@ private fun TerminalPanelContent(
             .background(colors.panelBg),
     ) {
         // Barra de herramientas + pestañas multi-sesión PTY con scroll horizontal para pestañas.
-        Row(
+        if (showToolbar) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(if (touch) 42.dp else 30.dp)
@@ -508,7 +526,7 @@ private fun TerminalPanelContent(
                     fontSize = 12.sp,
                 ),
                 cursorBrush = SolidColor(colors.editorCursorFg),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(
                     onSend = {
                         onSendPtyBytes((lineInput + "\r").toByteArray(Charsets.UTF_8))

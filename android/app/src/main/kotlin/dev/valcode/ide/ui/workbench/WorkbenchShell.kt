@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -51,8 +53,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -100,6 +104,7 @@ import kotlinx.coroutines.delay
 import dev.valcode.ide.ui.overlays.WorkbenchOverlayHost
 import dev.valcode.ide.ui.terminal.TerminalPanelView
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorkbenchShell(
     state: WorkbenchUiState,
@@ -208,6 +213,7 @@ fun WorkbenchShell(
     onDeleteEntry: (path: String, isDir: Boolean) -> Unit = { _, _ -> },
     onToggleStickyScroll: () -> Unit = {},
     onToggleWordWrap: () -> Unit = {},
+    onToggleKeyboardSuggestions: () -> Unit = {},
     onToggleAutoSave: () -> Unit = {},
     onOpenKeybindings: () -> Unit = {},
     onResizeBottomPanel: (Float) -> Unit = {},
@@ -236,11 +242,17 @@ fun WorkbenchShell(
             .background(colors.titleBarBg)
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        val layout = remember(maxWidth, maxHeight, touch) {
-            WorkbenchLayout.resolve(maxWidth.value, maxHeight.value, touch)
+        val keyboardOpen = WindowInsets.isImeVisible
+        var panelHasFocus by remember { mutableStateOf(false) }
+        val typingInPanel = state.isPanelVisible && !state.isZenMode &&
+            (panelHasFocus || isTerminalFocused || state.pendingFocus == FocusTarget.TERMINAL)
+        val layout = remember(maxWidth, maxHeight, touch, keyboardOpen, typingInPanel) {
+            WorkbenchLayout.resolve(maxWidth.value, maxHeight.value, touch, keyboardOpen, typingInPanel)
         }
         LaunchedEffect(layout.sidebarAsDrawer) { onWindowLayout(layout.sidebarAsDrawer) }
         val scrollMemory = remember { EditorScrollMemory() }
+        val isSplit = state.secondaryPane != null
+        LaunchedEffect(isSplit) { if (!isSplit) scrollMemory.mergePane(from = 2, into = 1) }
         // Hasta que el estado se entere del cambio de ancho no se dibuja la barra: evita que el
         // cajón aparezca abierto un instante al girar.
         val sidebarVisible = state.isSidebarVisible && !state.isZenMode &&
@@ -273,6 +285,7 @@ fun WorkbenchShell(
                 onToggleMinimap = onToggleMinimap,
                 onToggleStickyScroll = onToggleStickyScroll,
                 onToggleWordWrap = onToggleWordWrap,
+                onToggleKeyboardSuggestions = onToggleKeyboardSuggestions,
                 onToggleAutoSave = onToggleAutoSave,
                 onOpenKeybindings = onOpenKeybindings,
                 onAdjustFontSize = onAdjustFontSize,
@@ -430,8 +443,8 @@ fun WorkbenchShell(
                             } },
                         )
 
-                        if (state.isPanelVisible && !state.isZenMode) {
-                            Box(
+                        if (state.isPanelVisible && !state.isZenMode && layout.panelSpace != PanelSpace.NONE) {
+                            if (layout.panelSpace != PanelSpace.SHARED) HorizontalDividerLine() else Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(8.dp)
@@ -459,7 +472,9 @@ fun WorkbenchShell(
                             }
                             BottomPanel(
                                 state = state,
-                                maxHeightDp = layout.maxPanelHeightDp,
+                                layout = layout,
+                                onFocusChanged = { panelHasFocus = it },
+                                onFocusTaken = onFocusTaken,
                                 onSelectTab = onSelectPanelTab,
                                 onClose = onTogglePanel,
                                 onToggleMaximize = onToggleMaximizeBottomPanel,
@@ -497,9 +512,11 @@ fun WorkbenchShell(
                         sideBar = sideBar,
                     )
                 }
-                if (layout.compactChrome || !layout.showStatusBar) {
-                    StatusToast(state.statusMessage, Modifier.align(Alignment.BottomCenter))
-                }
+                StatusToast(
+                    message = state.statusMessage,
+                    enabled = layout.compactChrome || !layout.showStatusBar,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
             }
 
             // La terminal tiene sus propias teclas; esta barra escribe en el editor.
@@ -621,7 +638,7 @@ private fun SplitEditorArea(
 
 /** Mensajes de estado cuando la barra inferior no tiene sitio para ellos. Se va solo. */
 @Composable
-private fun StatusToast(message: String?, modifier: Modifier) {
+private fun StatusToast(message: String?, enabled: Boolean, modifier: Modifier) {
     val colors = ValCodeTheme.colors
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(message) {
@@ -629,7 +646,8 @@ private fun StatusToast(message: String?, modifier: Modifier) {
         delay(4_000)
         visible = false
     }
-    if (!visible || message == null) return
+    // El plazo corre aunque se vea en la barra de estado: al abrir el teclado no reaparece un aviso viejo.
+    if (!enabled || !visible || message == null) return
     Text(
         text = message,
         color = colors.editorFg,
@@ -969,6 +987,7 @@ private fun SideBar(
     onToggleMinimap: () -> Unit,
     onToggleStickyScroll: () -> Unit,
     onToggleWordWrap: () -> Unit,
+    onToggleKeyboardSuggestions: () -> Unit,
     onToggleAutoSave: () -> Unit,
     onOpenKeybindings: () -> Unit,
     onAdjustFontSize: (Int) -> Unit,
@@ -1202,6 +1221,11 @@ private fun SideBar(
                     SettingToggleRow("Minimap", if (state.settings.minimapEnabled) "Activo" else "Oculto", onToggleMinimap)
                     SettingToggleRow("Sticky Scroll", if (state.settings.stickyScrollEnabled) "Activo" else "Oculto", onToggleStickyScroll)
                     SettingToggleRow("Ajuste de línea (Alt+Z)", state.settings.wordWrap, onToggleWordWrap)
+                    SettingToggleRow(
+                        "Sugerencias del teclado",
+                        if (state.settings.keyboardSuggestions) "Activas" else "Desactivadas",
+                        onToggleKeyboardSuggestions,
+                    )
                     SettingToggleRow(
                         "Auto-guardado",
                         if (state.settings.autoSave == "afterDelay") "Tras pausa" else "Manual",
@@ -1442,7 +1466,7 @@ private fun ExtensionsAndLanguagesSideBar(
                                 singleLine = true,
                                 textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
                                 cursorBrush = SolidColor(colors.editorCursorFg),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(
                                     onSearch = { onRunMarketplaceSearch(state.marketplaceQuery, state.marketplaceCategory) },
                                 ),
@@ -2083,10 +2107,12 @@ private fun EditorPaneColumn(
                                     inputMode = state.effectiveInputMode,
                                     stickyScroll = state.settings.stickyScrollEnabled,
                                     wordWrap = state.settings.wordWrap != "off",
+                                    keyboardSuggestions = state.settings.keyboardSuggestions,
                                     find = pane.find.takeIf { pane.findVisible },
                                 )
                             },
-                            modifier = Modifier.fillMaxSize(),
+                            // Sin alto (la terminal ocupa todo) seguiría pintando encima de lo que tenga al lado.
+                            modifier = Modifier.fillMaxSize().clipToBounds(),
                         )
                     }
 
@@ -2348,7 +2374,9 @@ private fun SearchField(
 @Composable
 private fun BottomPanel(
     state: WorkbenchUiState,
-    maxHeightDp: Float,
+    layout: WorkbenchLayout,
+    onFocusChanged: (Boolean) -> Unit,
+    onFocusTaken: () -> Unit,
     onSelectTab: (BottomPanelTab) -> Unit,
     onClose: () -> Unit,
     onToggleMaximize: () -> Unit,
@@ -2377,21 +2405,23 @@ private fun BottomPanel(
 ) {
     val colors = ValCodeTheme.colors
     val touch = state.effectiveInputMode == InputMode.TOUCH
-    val panelHeight = if (state.isBottomPanelMaximized) {
-        maxHeightDp.dp
-    } else {
-        state.bottomPanelHeightDp.coerceAtMost(maxHeightDp).dp
+    val headerHeight = if (touch) 40.dp else 32.dp
+    val panelHeight = when {
+        layout.panelSpace == PanelSpace.HEADER_ONLY -> headerHeight
+        layout.panelSpace == PanelSpace.ALL || state.isBottomPanelMaximized -> layout.maxPanelHeightDp.dp
+        else -> state.bottomPanelHeightDp.coerceAtMost(layout.maxPanelHeightDp).dp
     }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(panelHeight)
+            .onFocusChanged { onFocusChanged(it.hasFocus) }
             .background(colors.panelBg),
     ) {
-        Row(
+        if (layout.showPanelToolbars) Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (touch) 40.dp else 32.dp)
+                .height(headerHeight)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2459,10 +2489,14 @@ private fun BottomPanel(
                 CodiconGlyph(Codicons.CLOSE, colors.panelTitleInactiveFg, size = 14.sp)
             }
         }
+        if (layout.panelSpace == PanelSpace.HEADER_ONLY) return@Column
         HorizontalDividerLine()
         when (state.activePanelTab) {
             BottomPanelTab.TERMINAL -> {
                 TerminalPanelView(
+                    showToolbar = layout.showPanelToolbars,
+                    takeFocus = state.pendingFocus == FocusTarget.TERMINAL,
+                    onFocusTaken = onFocusTaken,
                     agentStatus = state.agentStatus,
                     termuxEnv = state.termuxEnv,
                     ptyChannelId = state.ptyChannelId,
@@ -2944,6 +2978,7 @@ private fun RunAndDebugSideBar(
                 singleLine = true,
                 textStyle = TextStyle(color = colors.inputFg, fontSize = 10.sp, fontFamily = JetBrainsMonoFamily),
                 cursorBrush = SolidColor(colors.editorCursorFg),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -3007,7 +3042,7 @@ private fun RunAndDebugSideBar(
                             singleLine = true,
                             textStyle = TextStyle(color = colors.inputFg, fontSize = 10.sp, fontFamily = JetBrainsMonoFamily),
                             cursorBrush = SolidColor(colors.editorCursorFg),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(
                                 onDone = {
                                     if (watchDraft.isNotBlank()) {
@@ -3222,7 +3257,7 @@ private fun DebugConsolePanel(
                     singleLine = true,
                     textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
                     cursorBrush = SolidColor(colors.editorCursorFg),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { onEval() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
