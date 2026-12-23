@@ -52,6 +52,8 @@ pub enum GitAvailabilityDto {
     /// La carpeta es de otro dueño y Git no se fía: pasa en el almacenamiento compartido.
     Untrusted,
     NotInstalled,
+    /// Termux no puede entrar en la carpeta: es de las que guarda ValCode para sí.
+    OutOfReach,
     /// Termux no contesta.
     Unreachable,
 }
@@ -167,7 +169,7 @@ type Step = Result<String, GitOutcomeDto>;
 #[uniffi::export]
 impl ValCodeEngine {
     pub fn git_status(&self, workspace_root: String) -> GitStatusDto {
-        use GitAvailabilityDto::{NoRepository, NotInstalled, Unreachable, Untrusted};
+        use GitAvailabilityDto::{NoRepository, NotInstalled, OutOfReach, Unreachable, Untrusted};
         let status = match self.run_git(&workspace_root, &STATUS_ARGS, QUICK_MS) {
             Ok(status) => status,
             Err(ValCodeError::AgentError { detail }) if !detail.contains("Error ejecutando") => {
@@ -176,8 +178,14 @@ impl ValCodeEngine {
             Err(_) => return GitStatusDto::missing(NotInstalled),
         };
         if status.exit_code != 0 {
-            let is_untrusted = untrusted_folder(&String::from_utf8_lossy(&status.stderr)).is_some();
-            return GitStatusDto::missing(if is_untrusted { Untrusted } else { NoRepository });
+            let told = String::from_utf8_lossy(&status.stderr);
+            return GitStatusDto::missing(if untrusted_folder(&told).is_some() {
+                Untrusted
+            } else if told.contains("cannot change to") {
+                OutOfReach
+            } else {
+                NoRepository
+            });
         }
         let Ok(prefix) = self.run_git(&workspace_root, &["rev-parse", "--show-prefix"], QUICK_MS) else {
             return GitStatusDto::missing(Unreachable);
@@ -408,11 +416,14 @@ impl ValCodeEngine {
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .into();
 
+        // Con `-C` es Git quien dice si no puede entrar; si falla el arranque, es que no está instalado.
+        let inside = ["-C", folder];
+        let args = inside.iter().chain(args);
         if let Some(client) = agent {
             let spec = OneshotSpec {
                 cmd: "git".to_owned(),
-                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-                cwd: Some(folder.to_owned()),
+                args: args.map(|arg| (*arg).to_owned()).collect(),
+                cwd: None,
                 env,
                 stdin_data: None,
                 timeout_ms,
@@ -425,7 +436,6 @@ impl ValCodeEngine {
             .args(args)
             .envs(env)
             .stdin(std::process::Stdio::null())
-            .current_dir(folder)
             .output()
             .map_err(|e| ValCodeError::IoError { detail: format!("git local no disponible: {e}") })?;
         Ok(OneshotOutput {
@@ -606,6 +616,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().to_string_lossy().into_owned();
         let status = ValCodeEngine::new().unwrap().git_status(folder);
-        assert!(matches!(status.availability, GitAvailabilityDto::NoRepository | GitAvailabilityDto::NotInstalled));
+        if status.availability == GitAvailabilityDto::NotInstalled {
+            return;
+        }
+        assert_eq!(status.availability, GitAvailabilityDto::NoRepository);
+        let nowhere = ValCodeEngine::new().unwrap().git_status("/no/existe".into());
+        assert_eq!(nowhere.availability, GitAvailabilityDto::OutOfReach);
     }
 }

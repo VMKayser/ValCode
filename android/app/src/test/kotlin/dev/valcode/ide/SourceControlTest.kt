@@ -10,7 +10,6 @@ import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.ui.workbench.EditorPage
-import dev.valcode.ide.ui.workbench.GitDecision
 import dev.valcode.ide.ui.workbench.GitQuestion
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
@@ -173,6 +172,26 @@ class SourceControlTest {
         host.state = state.copy(workspaceRoot = "/otra")
         late.removeFirst().run()
         assertEquals(CoreGitAvailability.UNKNOWN, state.gitStatus.availability)
-        assertEquals(GitDecision.Terminal("x"), GitDecision.Terminal("x"))
+    }
+
+    @Test
+    fun `losing Termux for a moment keeps the last known status`() {
+        has(edited)
+        git.status = CoreGitStatus.EMPTY.copy(availability = CoreGitAvailability.UNREACHABLE)
+        control.refresh()
+        assertEquals(listOf(edited), state.gitStatus.unstaged)
+        git.status = CoreGitStatus.EMPTY.copy(availability = CoreGitAvailability.NO_REPOSITORY)
+        control.refresh()
+        assertEquals(CoreGitAvailability.NO_REPOSITORY, state.gitStatus.availability)
+    }
+
+    @Test
+    fun `a merge with conflicts leaves a message ready to finish it`() {
+        has(edited)
+        git.answers += CoreGitOutcome(CoreGitOutcomeKind.CONFLICTS, "hay conflictos")
+        control.run(CoreGitAction.Pull)
+        finishSlowTasks()
+        assertEquals("Combinar los cambios de origin/main", state.gitCommitMessage)
+        assertEquals("hay conflictos", state.gitNotice)
     }
 }

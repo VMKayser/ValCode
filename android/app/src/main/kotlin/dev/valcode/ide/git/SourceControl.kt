@@ -2,9 +2,11 @@ package dev.valcode.ide.git
 
 import dev.valcode.ide.bridge.CoreCompareSource
 import dev.valcode.ide.bridge.CoreGitAction
+import dev.valcode.ide.bridge.CoreGitAvailability
 import dev.valcode.ide.bridge.CoreGitFileChange
 import dev.valcode.ide.bridge.CoreGitOutcome
 import dev.valcode.ide.bridge.CoreGitOutcomeKind
+import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.ui.workbench.EditorPage
@@ -51,11 +53,15 @@ class SourceControl(
             if (docId != null) runCatching { core.gitRefreshFileMarkers(docId, asked.workspaceRoot) }
             mainThread.execute {
                 // Si entretanto se abrió otra carpeta, esto ya no es suyo.
-                host.state?.takeIf { it.workspaceRoot == asked.workspaceRoot }?.let { host.state = controller.updateGitStatus(it, status) }
+                host.state?.takeIf { it.workspaceRoot == asked.workspaceRoot }?.let { host.state = withStatus(it, status) }
                 host.repaintEditors()
             }
         }
     }
+
+    /** Si Termux dejó de contestar un momento, vale más lo último que se supo que un panel vacío. */
+    private fun withStatus(state: WorkbenchUiState, status: CoreGitStatus): WorkbenchUiState =
+        if (status.availability == CoreGitAvailability.UNREACHABLE && state.gitStatus.isRepo) state else controller.updateGitStatus(state, status)
 
     fun editMessage(text: String) {
         host.state = host.state?.copy(gitCommitMessage = text, gitNotice = null)
@@ -83,7 +89,7 @@ class SourceControl(
             if (docId != null) runCatching { core.gitRefreshFileMarkers(docId, asked.workspaceRoot) }
             mainThread.execute {
                 val now = host.state ?: return@execute
-                val updated = if (now.workspaceRoot == asked.workspaceRoot) controller.updateGitStatus(now, status) else now
+                val updated = if (now.workspaceRoot == asked.workspaceRoot) withStatus(now, status) else now
                 host.state = updated.copy(gitTask = null)
                 host.repaintEditors()
                 tell(outcome) { run(actions, folder, then) }
@@ -122,7 +128,11 @@ class SourceControl(
                 afterAnswer = retry
                 controller.setOverlay(state, WorkbenchOverlay.GitInput(GitQuestion.REMOTE_URL))
             }
-            CoreGitOutcomeKind.CONFLICTS, CoreGitOutcomeKind.FAILED -> failed(state, outcome.message)
+            CoreGitOutcomeKind.CONFLICTS -> {
+                val message = state.gitCommitMessage.ifBlank { "Combinar los cambios de ${state.gitStatus.upstream}" }
+                failed(state, outcome.message).copy(gitCommitMessage = message)
+            }
+            CoreGitOutcomeKind.FAILED -> failed(state, outcome.message)
         }
     }
 

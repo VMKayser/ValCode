@@ -232,6 +232,12 @@ pub fn explain_failure(stdout: &str, stderr: &str) -> GitFailure {
     if says("No configured push destination") || says("does not appear to be a git repository") {
         return GitFailure::NeedsRemote;
     }
+    if says("cannot run ssh") {
+        return other("Falta SSH en Termux. Instálalo con «pkg install openssh».");
+    }
+    if says("cannot change to") {
+        return other("Termux no puede entrar en esta carpeta.");
+    }
     if says("Could not resolve host") || says("Could not resolve hostname") || says("Network is unreachable") {
         return other("No hay conexión con el servidor.");
     }

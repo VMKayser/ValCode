@@ -499,6 +499,8 @@ enum class CoreGitAvailability {
     /** La carpeta es de otro dueño y Git no se fía: pasa en el almacenamiento compartido. */
     UNTRUSTED,
     NOT_INSTALLED,
+    /** Termux no puede entrar en la carpeta: es de las que guarda ValCode para sí. */
+    OUT_OF_REACH,
     /** Termux no contesta. */
     UNREACHABLE,
 }
@@ -1965,6 +1967,7 @@ private fun GitAvailabilityDto.toCore(): CoreGitAvailability = when (this) {
     GitAvailabilityDto.NO_REPOSITORY -> CoreGitAvailability.NO_REPOSITORY
     GitAvailabilityDto.UNTRUSTED -> CoreGitAvailability.UNTRUSTED
     GitAvailabilityDto.NOT_INSTALLED -> CoreGitAvailability.NOT_INSTALLED
+    GitAvailabilityDto.OUT_OF_REACH -> CoreGitAvailability.OUT_OF_REACH
     GitAvailabilityDto.UNREACHABLE -> CoreGitAvailability.UNREACHABLE
 }
 

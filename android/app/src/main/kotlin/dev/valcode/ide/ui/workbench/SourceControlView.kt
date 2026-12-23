@@ -444,6 +444,13 @@ private fun Welcome(state: WorkbenchUiState, actions: SourceControlActions) {
                     say("Falta Git en Termux.")
                     PanelButton(null, "Instalar Git", touch, onClick = actions.installGit)
                 }
+                CoreGitAvailability.OUT_OF_REACH -> {
+                    say(
+                        "Este proyecto está guardado dentro de ValCode, donde Termux no puede entrar. Para usar Git, trabaja en una " +
+                            "carpeta de Termux o del almacenamiento compartido.",
+                    )
+                    PanelButton(null, "Clonar repositorio", touch) { git.ask(GitQuestion.CLONE_URL) }
+                }
                 CoreGitAvailability.UNREACHABLE -> {
                     say("Termux no contesta.")
                     PanelButton(null, "Reintentar", touch, onClick = git::refresh)
