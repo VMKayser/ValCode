@@ -50,6 +50,7 @@ import dev.valcode.ide.termux.AgentLaunchOutcome
 import dev.valcode.ide.termux.TermuxBridgeManager
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.editor.EditorSurfaceView
+import dev.valcode.ide.ui.editor.ExactTextInput
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.editor.KeyMatchResult
 import dev.valcode.ide.ui.editor.KeyStroke
@@ -61,6 +62,7 @@ import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
 import dev.valcode.ide.ui.workbench.ExtensionsSubTab
+import dev.valcode.ide.ui.workbench.FocusTarget
 import dev.valcode.ide.ui.workbench.OpenTab
 import dev.valcode.ide.ui.workbench.TerminalTabState
 import dev.valcode.ide.ui.workbench.WorkbenchController
@@ -328,7 +330,7 @@ class MainActivity : ComponentActivity() {
             // Al cerrarse un diálogo se sigue escribiendo en el editor, no en el botón que quede primero.
             val overlayOpen = state.overlay != WorkbenchOverlay.None || state.activeTopMenu != null
             LaunchedEffect(overlayOpen) {
-                if (!overlayOpen && !isTerminalFocused) {
+                if (!overlayOpen && !isTerminalFocused && uiState?.pendingFocus == null) {
                     activeSurfaces[uiState?.focusedPaneId]?.takeIf { it.isAttachedToWindow }?.requestEditorFocus()
                 }
             }
@@ -359,7 +361,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            ValCodeTheme(tokens = state.theme) {
+            ValCodeTheme(tokens = state.theme) { ExactTextInput {
                 WorkbenchShell(
                     state = state,
                     coreClient = coreClient,
@@ -382,11 +384,15 @@ class MainActivity : ComponentActivity() {
                     onTogglePanel = {
                         val toggled = controller.togglePanel(state)
                         uiState = toggled
-                        if (!toggled.isPanelVisible) isTerminalFocused = false
+                        if (!toggled.isPanelVisible) leaveTerminal()
                     },
                     onSelectPanelTab = { tab ->
                         uiState = controller.selectPanelTab(state, tab)
-                        if (tab != BottomPanelTab.TERMINAL) isTerminalFocused = false
+                        if (tab != BottomPanelTab.TERMINAL) {
+                            isTerminalFocused = false
+                            // Con el teclado abierto solo cabría el editor: lo que se quiere ver es esto.
+                            hideSoftKeyboard()
+                        }
                     },
                     onOpenFile = { path -> openFilePossiblyRemote(path) },
                     onToggleDir = { dir -> toggleDirPossiblyRemote(dir) },
@@ -487,8 +493,14 @@ class MainActivity : ComponentActivity() {
                     onOpenBatterySettings = { TermuxBridgeManager.openBatteryOptimizationSettings(this) },
                     onProbeTermuxTools = { probeTermuxToolsAsync() },
                     onSelectTerminalTab = { cid -> selectTerminalTab(cid) },
-                    onNewTerminalTab = { openTerminalTab() },
-                    onNewLocalTerminalTab = { openLocalTerminalTab() },
+                    onNewTerminalTab = {
+                        focusTerminal()
+                        openTerminalTab()
+                    },
+                    onNewLocalTerminalTab = {
+                        focusTerminal()
+                        openLocalTerminalTab()
+                    },
                     onShowTermuxSetup = { visible -> showTermuxSetup(visible) },
                     onCloseTerminalTab = { cid -> closeTerminalTabAsync(cid) },
                     onClearTerminal = {
@@ -624,6 +636,7 @@ class MainActivity : ComponentActivity() {
                         activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
                     },
                     onToggleWordWrap = { uiState = controller.toggleWordWrap(state) },
+                    onToggleKeyboardSuggestions = { uiState = controller.toggleKeyboardSuggestions(state) },
                     onToggleAutoSave = { uiState = controller.toggleAutoSave(state) },
                     onOpenKeybindings = {
                         uiState = controller.setOverlay(state, WorkbenchOverlay.KeyboardShortcuts(""))
@@ -659,7 +672,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onSaveAs = { dialog, name -> saveAsPossiblyRemote(dialog, name) },
                 )
-            }
+            } }
         }
     }
 
@@ -690,7 +703,7 @@ class MainActivity : ComponentActivity() {
         if (uiState?.agentStatus?.connected == true && !agentRecoveryInFlight.get()) {
             agentLifecycleExecutor.execute {
                 // Plazo corto: un agente congelado acepta TCP pero no contesta.
-                val pingRes = runCatching { coreClient.termuxPingAgentTimeout(2_500) }
+                val pingRes = runCatching { coreClient.termuxPingAgentTimeout(1_000) }
                 pingRes.onSuccess { refreshedStatus ->
                     runOnUiThread {
                         uiState?.let { cur ->
@@ -864,7 +877,8 @@ class MainActivity : ComponentActivity() {
         if (current.isConnectingAgent) return
         Log.i(TAG, "connectTermuxAsync requested cols=$lastPtyCols rows=$lastPtyRows")
         uiState = controller.setConnectingAgent(
-            state = controller.selectPanelTab(current, BottomPanelTab.TERMINAL),
+            // También se conecta sola al abrir la app: entonces el foco se queda donde estaba.
+            state = controller.selectPanelTab(current, BottomPanelTab.TERMINAL).copy(pendingFocus = current.pendingFocus),
             connecting = true,
             statusMessage = "Iniciando valcode-agent en Termux...",
             errorMessage = null,
@@ -1088,6 +1102,7 @@ class MainActivity : ComponentActivity() {
 
     private fun resumeSameAgentWithBackoff(): CoreAgentReconnect? {
         if (!runCatching { coreClient.termuxHasResumableSession() }.getOrDefault(false)) return null
+        TermuxBridgeManager.wake(this)
         for (delayMs in AGENT_RESUME_BACKOFF_MS) {
             if (delayMs > 0) Thread.sleep(delayMs)
             val attempt = runCatching { coreClient.termuxReconnectAgent() }
@@ -1098,6 +1113,21 @@ class MainActivity : ComponentActivity() {
             Log.w(TAG, "Reconexión al mismo agente falló: ${attempt.exceptionOrNull()?.message}")
         }
         return null
+    }
+
+    private fun focusTerminal() {
+        uiState = uiState?.copy(pendingFocus = FocusTarget.TERMINAL)
+    }
+
+    /** El panel se cerró: se sigue escribiendo en el editor. */
+    private fun leaveTerminal() {
+        isTerminalFocused = false
+        activeSurfaces[uiState?.focusedPaneId]?.takeIf { it.isAttachedToWindow }?.requestEditorFocus()
+    }
+
+    private fun hideSoftKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
     }
 
     private fun openTerminalTab() {
@@ -1142,10 +1172,7 @@ class MainActivity : ComponentActivity() {
     private fun showTermuxSetup(visible: Boolean) {
         val st = uiState ?: return
         // El teclado de la terminal taparía los pasos.
-        if (visible) {
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
-        }
+        if (visible) hideSoftKeyboard()
         val ready = st.termuxEnv.termuxInstalled && st.termuxEnv.hasRunCommandPermission
         // Con todo listo se conecta sin preguntar; si algo falla, aparecen los pasos con el motivo.
         if (visible && ready) connectTermuxAsync() else uiState = controller.setTermuxSetupVisible(st, visible)
@@ -1165,6 +1192,7 @@ class MainActivity : ComponentActivity() {
     private fun selectTerminalTab(channelId: Int) {
         val st = uiState ?: return
         uiState = controller.selectTerminalTab(st, channelId, mirrorFor(channelId).refresh(coreClient, channelId))
+            .copy(pendingFocus = FocusTarget.TERMINAL)
     }
 
     private fun closeTerminalTabAsync(channelId: Int) {

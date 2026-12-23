@@ -265,9 +265,12 @@ mod tests {
         let mut s = EditorSettings::default();
         s.font_size = 18;
         s.sticky_scroll_enabled = false;
+        assert!(!s.keyboard_suggestions);
+        s.keyboard_suggestions = true;
         s.save_to_file(&settings_path).unwrap();
         let loaded = EditorSettings::load_layered(Some(&settings_path), None);
         assert_eq!(loaded.font_size, 18);
         assert!(!loaded.sticky_scroll_enabled);
+        assert!(loaded.keyboard_suggestions);
     }
 }

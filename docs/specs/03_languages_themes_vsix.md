@@ -209,6 +209,8 @@ ValCode respeta la precedencia estándar de VS Code:
   "editor.semanticHighlighting.enabled": true,
   "editor.cursorBlinking": "smooth",
 
+  "valcode.keyboardSuggestions": false,
+
   "files.autoSave": "afterDelay",
   "files.autoSaveDelay": 1000,
   "files.associations": {
@@ -226,6 +228,8 @@ ValCode respeta la precedencia estándar de VS Code:
   "valcode.languages": {}
 }
 ```
+
+`valcode.keyboardSuggestions` permite que el teclado en pantalla sugiera y corrija dentro del editor. Viene apagado porque cambia el código (`usr` → `use`); hace falta encenderlo para escribir en japonés o chino.
 
 ---
 

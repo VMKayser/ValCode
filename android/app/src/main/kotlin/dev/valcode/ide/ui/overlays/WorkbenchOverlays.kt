@@ -856,7 +856,7 @@ private fun OverlaySearchField(
                 fontFamily = JetBrainsMonoFamily,
             ),
             cursorBrush = SolidColor(colors.editorCursorFg),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onSubmit() }),
             modifier = Modifier
                 .fillMaxWidth()

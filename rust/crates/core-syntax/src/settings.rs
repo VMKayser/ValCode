@@ -29,6 +29,9 @@ pub struct EditorSettings {
     pub auto_save: String,
     #[serde(rename = "valcode.inputMode")]
     pub input_mode: String,
+    /// Sugerencias y autocorrección del teclado en pantalla dentro del editor.
+    #[serde(rename = "valcode.keyboardSuggestions")]
+    pub keyboard_suggestions: bool,
 }
 
 impl Default for EditorSettings {
@@ -45,6 +48,7 @@ impl Default for EditorSettings {
             bracket_pair_colorization: true,
             auto_save: "afterDelay".to_owned(),
             input_mode: "auto".to_owned(),
+            keyboard_suggestions: false,
         }
     }
 }
@@ -73,6 +77,8 @@ struct PartialSettings {
     auto_save: Option<String>,
     #[serde(rename = "valcode.inputMode")]
     input_mode: Option<String>,
+    #[serde(rename = "valcode.keyboardSuggestions")]
+    keyboard_suggestions: Option<bool>,
 }
 
 impl EditorSettings {
@@ -105,6 +111,7 @@ impl EditorSettings {
             if let Some(v) = p.bracket_pair_colorization { self.bracket_pair_colorization = v; }
             if let Some(v) = p.auto_save { self.auto_save = v; }
             if let Some(v) = p.input_mode { self.input_mode = v; }
+            if let Some(v) = p.keyboard_suggestions { self.keyboard_suggestions = v; }
         }
     }
 

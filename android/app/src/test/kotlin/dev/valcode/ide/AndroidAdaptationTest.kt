@@ -1,7 +1,13 @@
 package dev.valcode.ide
 
+import android.text.InputType
 import dev.valcode.ide.termux.TermuxBridgeManager
+import dev.valcode.ide.ui.editor.EditorScrollMemory
+import dev.valcode.ide.ui.editor.EditorScrollPosition
+import dev.valcode.ide.ui.editor.editorInputType
+import dev.valcode.ide.ui.editor.exactInputType
 import dev.valcode.ide.ui.terminal.softKeyBytes
+import dev.valcode.ide.ui.workbench.PanelSpace
 import dev.valcode.ide.ui.workbench.WorkbenchLayout
 import dev.valcode.ide.workspace.SampleWorkspaceSeeder
 import dev.valcode.ide.workspace.documentRealPath
@@ -41,6 +47,59 @@ class AndroidAdaptationTest {
             val layout = WorkbenchLayout.resolve(411f, h, touch = true)
             assertTrue("alto $h", layout.maxPanelHeightDp in 1f..h)
         }
+    }
+
+    @Test
+    fun `con el teclado abierto el alto es para donde se escribe`() {
+        fun resolve(height: Float, keyboard: Boolean, inPanel: Boolean) =
+            WorkbenchLayout.resolve(1163f, height, touch = true, keyboardOpen = keyboard, typingInPanel = inPanel)
+
+        // Tablet apaisada con el teclado en pantalla: quedan unos 350 dp.
+        val editor = resolve(350f, keyboard = true, inPanel = false)
+        assertEquals(PanelSpace.HEADER_ONLY to true, editor.panelSpace to editor.showTabs)
+        val terminal = resolve(350f, keyboard = true, inPanel = true)
+        assertEquals(PanelSpace.ALL to false, terminal.panelSpace to terminal.showTabs)
+        assertEquals(350f - terminal.titleBarHeightDp, terminal.maxPanelHeightDp)
+        assertTrue(terminal.showPanelToolbars)
+
+        // Teléfono apaisado: ni las pestañas del panel caben.
+        assertEquals(PanelSpace.NONE, resolve(180f, keyboard = true, inPanel = false).panelSpace)
+        val tiny = resolve(180f, keyboard = true, inPanel = true)
+        assertEquals(Triple(PanelSpace.ALL, 180f, false), Triple(tiny.panelSpace, tiny.maxPanelHeightDp, tiny.showPanelToolbars))
+
+        // Con sitio de sobra, o sin teclado, se reparte como siempre.
+        assertEquals(PanelSpace.SHARED, resolve(700f, keyboard = true, inPanel = true).panelSpace)
+        assertEquals(PanelSpace.SHARED, resolve(350f, keyboard = false, inPanel = true).panelSpace)
+    }
+
+    @Test
+    fun `al cerrar la division se conserva por donde iba cada archivo`() {
+        fun at(line: Int) = EditorScrollPosition(line, 0, 0f, 0f)
+        val memory = EditorScrollMemory()
+        memory.save(1, 10L, at(5))
+        memory.save(2, 10L, at(80))
+        memory.save(2, 20L, at(40))
+        memory.mergePane(from = 2, into = 1)
+        assertEquals(5 to 40, memory.find(1, 10L)?.line to memory.find(1, 20L)?.line)
+        // El panel que se abra después empieza donde está el otro, no donde quedó el que se cerró.
+        assertEquals(5, memory.find(2, 10L)?.line)
+    }
+
+    @Test
+    fun `el teclado en pantalla no corrige el codigo salvo que se pida`() {
+        val visible = InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        fun variation(type: Int) = type and InputType.TYPE_MASK_VARIATION
+        assertEquals(visible, variation(editorInputType(suggestions = false)))
+        assertEquals(InputType.TYPE_TEXT_VARIATION_NORMAL, variation(editorInputType(suggestions = true)))
+
+        val text = InputType.TYPE_CLASS_TEXT
+        assertEquals(visible, variation(exactInputType(text)))
+        // El mensaje del commit es prosa; una contraseña y un número ya tienen su propio teclado.
+        for (type in listOf(
+            text or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT,
+            text or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            InputType.TYPE_CLASS_NUMBER,
+        )) assertEquals(type, exactInputType(type))
     }
 
     @Test

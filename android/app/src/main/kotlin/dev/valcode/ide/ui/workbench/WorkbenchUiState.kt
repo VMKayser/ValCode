@@ -83,7 +83,7 @@ data class EditorPaneState(
 }
 
 /** Campo que debe recibir el foco en cuanto se dibuje. */
-enum class FocusTarget { FIND, WORKSPACE_SEARCH }
+enum class FocusTarget { FIND, WORKSPACE_SEARCH, TERMINAL }
 
 data class FileTreeNode(
     val depth: Int,
@@ -933,6 +933,15 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         )
     }
 
+    fun toggleKeyboardSuggestions(state: WorkbenchUiState): WorkbenchUiState {
+        val next = state.settings.copy(keyboardSuggestions = !state.settings.keyboardSuggestions)
+        coreClient.updateSettings(next)
+        return state.copy(
+            settings = next,
+            statusMessage = "Sugerencias del teclado: ${if (next.keyboardSuggestions) "activadas" else "desactivadas"}",
+        )
+    }
+
     fun toggleAutoSave(state: WorkbenchUiState): WorkbenchUiState {
         val mode = if (state.settings.autoSave == "afterDelay") "off" else "afterDelay"
         val next = state.settings.copy(autoSave = mode)
@@ -1240,10 +1249,18 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         state.copy(isSidebarVisible = !state.isSidebarVisible)
 
     fun togglePanel(state: WorkbenchUiState): WorkbenchUiState =
-        state.copy(isPanelVisible = !state.isPanelVisible)
+        if (state.isPanelVisible) {
+            state.copy(isPanelVisible = false, pendingFocus = null)
+        } else {
+            selectPanelTab(state, state.activePanelTab)
+        }
 
     fun selectPanelTab(state: WorkbenchUiState, tab: BottomPanelTab): WorkbenchUiState =
-        state.copy(activePanelTab = tab, isPanelVisible = true)
+        state.copy(
+            activePanelTab = tab,
+            isPanelVisible = true,
+            pendingFocus = if (tab == BottomPanelTab.TERMINAL) FocusTarget.TERMINAL else null,
+        )
 
     fun setStatusMessage(state: WorkbenchUiState, msg: String?): WorkbenchUiState =
         state.copy(statusMessage = msg)
