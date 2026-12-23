@@ -14,3 +14,4 @@
 (lexical_declaration kind: "const" (variable_declarator name: (identifier) @variable.other.constant))
 (for_in_statement kind: "const" left: (identifier) @variable.other.constant)
 (variable_declarator name: (identifier) @entity.name.function value: [(arrow_function) (function_expression)])
+((identifier) @variable.other.constant (#match? @variable.other.constant "^[A-Z][A-Z0-9_]+$"))

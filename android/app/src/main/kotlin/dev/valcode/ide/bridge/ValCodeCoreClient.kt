@@ -236,6 +236,7 @@ data class CoreDiagnosticSpan(
 data class CoreStickyLine(
     val lineNumber: Int,
     val text: String,
+    val spans: List<CoreStyledSpan> = emptyList(),
 )
 
 /** Un elemento del esquema. Van en el orden del texto, con cada uno detrás del que lo contiene. */
@@ -2215,6 +2216,7 @@ private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
 private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
     lineNumber = lineNumber.toInt(),
     text = text,
+    spans = spans.map { it.toCore() },
 )
 
 private fun OutlineItemDto.toCore(): CoreOutlineItem = CoreOutlineItem(
