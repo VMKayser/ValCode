@@ -39,6 +39,7 @@ impl TreeSitterRegistry {
         use tree_sitter_javascript::{HIGHLIGHT_QUERY as JS, JSX_HIGHLIGHT_QUERY as JSX};
         use tree_sitter_typescript::{HIGHLIGHTS_QUERY as TS, LANGUAGE_TSX, LANGUAGE_TYPESCRIPT};
         const OWN_JS: &str = include_str!("queries/javascript.scm");
+        const ONLY_JS: &str = include_str!("queries/javascript-only.scm");
         const OWN_TS: &str = include_str!("queries/typescript.scm");
         const OWN_C: &str = include_str!("queries/c.scm");
         const OWN_CPP: &str = include_str!("queries/cpp.scm");
@@ -51,8 +52,8 @@ impl TreeSitterRegistry {
         };
         add("rust", tree_sitter_rust::LANGUAGE.into(), &[RUST_NAMES, tree_sitter_rust::HIGHLIGHTS_QUERY, include_str!("queries/rust.scm")]);
         add("python", tree_sitter_python::LANGUAGE.into(), &[tree_sitter_python::HIGHLIGHTS_QUERY, include_str!("queries/python.scm")]);
-        add("javascript", tree_sitter_javascript::LANGUAGE.into(), &[JS, OWN_JS]);
-        add("jsx", tree_sitter_javascript::LANGUAGE.into(), &[JS, JSX, OWN_JS]);
+        add("javascript", tree_sitter_javascript::LANGUAGE.into(), &[JS, OWN_JS, ONLY_JS]);
+        add("jsx", tree_sitter_javascript::LANGUAGE.into(), &[JS, JSX, OWN_JS, ONLY_JS]);
         add("typescript", LANGUAGE_TYPESCRIPT.into(), &[JS, TS, OWN_JS, OWN_TS]);
         add("tsx", LANGUAGE_TSX.into(), &[JS, TS, JSX, OWN_JS, OWN_TS]);
         add("c", tree_sitter_c::LANGUAGE.into(), &[tree_sitter_c::HIGHLIGHT_QUERY, OWN_C]);
@@ -381,8 +382,6 @@ fn is_symbol_container(kind: &str) -> bool {
 fn map_ts_capture_to_textmate(capture: &str) -> &str {
     let clean = capture.trim_start_matches('@');
     match clean {
-        // Las reglas propias ya usan sus nombres.
-        "storage.type" | "storage.modifier" | "string.regexp" | "string.unquoted" => clean,
         "comment" | "comment.line" | "comment.block" | "comment.documentation" => "comment.line",
         "string" | "string.special" => "string.quoted",
         "escape" | "string.escape" => "constant.character.escape",
@@ -390,11 +389,15 @@ fn map_ts_capture_to_textmate(capture: &str) -> &str {
         "boolean" => "constant.language.boolean",
         "constant" => "variable.other.constant",
         "constant.builtin" => "constant.language",
+        // Si el tema no dice nada del segundo, vale el primero.
+        "constant.other.caps" | "constant.other.enum" => "variable.other.constant constant.other",
+        "constant.other.rune" => "string.quoted constant.other.rune",
         "variable.builtin" => "variable.language",
         "keyword.control" | "keyword.return" | "conditional" | "repeat" | "exception" => {
             "keyword.control"
         }
         "keyword.function" | "keyword.storage" | "storage" | "storageclass" => "storage.type",
+        "variable" => "variable.other.readwrite",
         "keyword" | "keyword.operator" | "include" => "keyword",
         "function" | "function.method" | "method" => "entity.name.function",
         "function.call" | "method.call" | "function.builtin" | "function.macro" => {
@@ -412,8 +415,9 @@ fn map_ts_capture_to_textmate(capture: &str) -> &str {
         }
         "title" | "text.title" => "markup.heading",
         _ => {
-            let is_scope = ["constant.", "entity.", "support.", "variable."].iter().any(|start| clean.starts_with(start));
-            if is_scope {
+            // Las reglas propias ya usan sus nombres.
+            let own = ["constant.", "entity.", "storage.", "string.quoted", "string.regexp", "string.unquoted", "support.", "variable."];
+            if own.iter().any(|start| clean.starts_with(start)) {
                 clean
             } else if clean.starts_with("comment") {
                 "comment.line"

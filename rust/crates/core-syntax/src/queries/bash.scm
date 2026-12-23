@@ -7,3 +7,6 @@
 (number) @constant.numeric
 ((command_name (word) @keyword.control) (#any-of? @keyword.control "return" "break" "continue"))
 (for_statement [(word) (number)] @string.unquoted)
+((command_name (word) @support.function.builtin)
+  (#any-of? @support.function.builtin "alias" "cd" "echo" "eval" "exec" "exit" "printf" "pwd" "read" "set" "shift"
+   "source" "test" "trap" "type" "ulimit" "umask" "wait"))

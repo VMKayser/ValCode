@@ -7,3 +7,10 @@
 (preproc_ifdef name: (identifier) @entity.name.function.preprocessor)
 (preproc_function_def name: (identifier) @entity.name.function.preprocessor)
 [(true) (false)] @constant.language
+["struct" "union" "enum"] @storage.type
+"typedef" @keyword
+["const" "extern" "inline" "register" "static" "volatile"] @storage.modifier
+(parameter_declaration declarator: (identifier) @variable.parameter)
+(parameter_declaration declarator: (pointer_declarator declarator: (identifier) @variable.parameter))
+(parameter_declaration declarator: (pointer_declarator declarator: (pointer_declarator declarator: (identifier) @variable.parameter)))
+(char_literal) @string.quoted

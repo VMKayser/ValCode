@@ -6,3 +6,4 @@
 (pseudo_element_selector (tag_name) @entity.other.attribute-name.class.css)
 (plain_value) @support.constant.property-value.css
 (keyword_query) @support.constant.media
+(property_name) @support.type.property-name.css
