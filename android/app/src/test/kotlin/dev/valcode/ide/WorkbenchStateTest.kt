@@ -54,7 +54,7 @@ import org.junit.Test
 
 class WorkbenchStateTest {
 
-    private class FakeCoreClient : ValCodeCoreClient {
+    internal class FakeCoreClient : ValCodeCoreClient {
         private var currentTheme = "Dark Modern"
         private val themes = mutableSetOf("Dark Modern", "Light Modern")
         private var settings = CoreEditorSettings()
@@ -521,8 +521,14 @@ class WorkbenchStateTest {
         val controller = WorkbenchController(fake)
         val s0 = controller.initialState("/ws", null)
 
-        assertEquals(InputMode.DESKTOP, s0.effectiveInputMode)
-        val touchMode = controller.cycleInputMode(s0, hardwareKeyboardAttached = false)
+        // "auto" de fábrica: táctil en un equipo sin teclado, escritorio con teclado.
+        assertEquals("auto", s0.settings.inputMode)
+        assertEquals(InputMode.TOUCH, controller.applyHardwareKeyboardState(s0, false).effectiveInputMode)
+        val desktopMode = controller.cycleInputMode(s0, hardwareKeyboardAttached = false)
+        assertEquals("desktop", desktopMode.settings.inputMode)
+        assertEquals(InputMode.DESKTOP, desktopMode.effectiveInputMode)
+
+        val touchMode = controller.cycleInputMode(desktopMode, hardwareKeyboardAttached = false)
         assertEquals("touch", touchMode.settings.inputMode)
         assertEquals(InputMode.TOUCH, touchMode.effectiveInputMode)
 

@@ -12,6 +12,7 @@ object SampleWorkspaceSeeder {
     fun ensureDemoWorkspace(context: Context): String {
         val workspaceDir = File(context.filesDir, "workspace/ValCodeDemo")
         if (workspaceDir.exists()) {
+            refreshUntouchedSettings(File(workspaceDir, ".vscode/settings.json"))
             return workspaceDir.absolutePath
         }
         File(workspaceDir, "src").mkdirs()
@@ -87,16 +88,31 @@ object SampleWorkspaceSeeder {
         )
 
         File(workspaceDir, ".vscode/settings.json").writeText(
-            """
-            {
-              "editor.fontSize": 14,
-              "editor.tabSize": 4,
-              "editor.minimap.enabled": true,
-              "valcode.inputMode": "desktop"
-            }
-            """.trimIndent() + "\n",
+            demoSettings(inputMode = "auto"),
         )
 
         return workspaceDir.absolutePath
+    }
+
+    private fun demoSettings(inputMode: String): String =
+        """
+        {
+          "editor.fontSize": 14,
+          "editor.tabSize": 4,
+          "editor.minimap.enabled": true,
+          "valcode.inputMode": "$inputMode"
+        }
+        """.trimIndent() + "\n"
+
+    /**
+     * Las primeras versiones fijaban el modo de escritorio aquí, y en un equipo sin teclado eso
+     * dejaba sin teclas táctiles. Solo se cambia si el archivo sigue tal como lo creó ValCode.
+     */
+    internal fun refreshUntouchedSettings(file: File) {
+        runCatching {
+            if (file.readText() == demoSettings(inputMode = "desktop")) {
+                file.writeText(demoSettings(inputMode = "auto"))
+            }
+        }
     }
 }

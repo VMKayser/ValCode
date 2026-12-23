@@ -77,6 +77,13 @@ data class CoreBufferProbe(
     val lineEnding: String,
 )
 
+/** Lo necesario para volver a enlazar una copia de seguridad con su archivo de origen. */
+data class CoreDocumentBackup(
+    val textRevision: Long,
+    val isRemote: Boolean,
+    val remoteMtimeNs: Long?,
+)
+
 data class CoreDocumentMeta(
     val docId: Long,
     val title: String,
@@ -484,7 +491,7 @@ data class CoreEditorSettings(
     val stickyScrollEnabled: Boolean = true,
     val bracketPairColorization: Boolean = true,
     val autoSave: String = "afterDelay",
-    val inputMode: String = "desktop",
+    val inputMode: String = "auto",
 )
 
 data class CoreTheme(
@@ -568,6 +575,27 @@ interface ValCodeCoreClient {
     fun getDocumentMeta(docId: Long): CoreDocumentMeta
     fun saveDocument(docId: Long): CoreDocumentMeta
     fun saveDocumentAs(docId: Long, path: String): CoreDocumentMeta
+
+    /** "Guardar como" dentro de Termux; falla si [remotePath] ya existe. */
+    fun termuxSaveDocumentAs(docId: Long, remotePath: String): CoreDocumentMeta =
+        throw UnsupportedOperationException("Guardar en Termux no disponible")
+
+    /** Escribe el texto actual en [targetPath] sin marcar el documento como guardado. */
+    fun backupDocument(docId: Long, targetPath: String): CoreDocumentBackup =
+        throw UnsupportedOperationException("Copias de seguridad no disponibles")
+
+    /** Reabre con los cambios sin guardar de [backupPath]; el documento queda modificado. */
+    fun restoreDocument(
+        title: String,
+        path: String?,
+        backupPath: String,
+        languageId: String?,
+        isRemote: Boolean,
+        remoteMtimeNs: Long?,
+    ): CoreDocumentMeta = throw UnsupportedOperationException("Copias de seguridad no disponibles")
+
+    /** Marca como guardada una revisión escrita por fuera del núcleo. */
+    fun markDocumentSaved(docId: Long, textRevision: Long): CoreDocumentMeta = getDocumentMeta(docId)
     fun closeDocument(docId: Long): Boolean
 
     fun applyAction(docId: Long, action: CoreEditorAction): Long
@@ -727,6 +755,37 @@ class NativeValCodeCoreClient(
 
     override fun saveDocumentAs(docId: Long, path: String): CoreDocumentMeta =
         engine.saveDocumentAs(docId.toULong(), path).toCore()
+
+    override fun termuxSaveDocumentAs(docId: Long, remotePath: String): CoreDocumentMeta =
+        engine.termuxSaveDocumentAs(docId.toULong(), remotePath).toCore()
+
+    override fun backupDocument(docId: Long, targetPath: String): CoreDocumentBackup =
+        engine.backupDocument(docId.toULong(), targetPath).let {
+            CoreDocumentBackup(
+                textRevision = it.textRevision.toLong(),
+                isRemote = it.isRemote,
+                remoteMtimeNs = it.remoteMtimeNs?.toLong(),
+            )
+        }
+
+    override fun restoreDocument(
+        title: String,
+        path: String?,
+        backupPath: String,
+        languageId: String?,
+        isRemote: Boolean,
+        remoteMtimeNs: Long?,
+    ): CoreDocumentMeta = engine.restoreDocument(
+        title,
+        path,
+        backupPath,
+        languageId,
+        isRemote,
+        remoteMtimeNs?.toULong(),
+    ).toCore()
+
+    override fun markDocumentSaved(docId: Long, textRevision: Long): CoreDocumentMeta =
+        engine.markDocumentSaved(docId.toULong(), textRevision.toULong()).toCore()
 
     override fun closeDocument(docId: Long): Boolean = engine.closeDocument(docId.toULong())
 

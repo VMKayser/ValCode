@@ -7,15 +7,20 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -27,11 +32,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +59,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -64,6 +72,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.termux.AnsiTerminalBuffer
 import dev.valcode.ide.termux.TerminalLineSnapshot
@@ -105,7 +114,54 @@ fun TerminalPanelView(
     onTerminalFocusChanged: (Boolean) -> Unit,
     onCopyOutput: ((String) -> Unit)? = null,
     onPasteClipboard: (() -> String)? = null,
+    touch: Boolean = false,
     modifier: Modifier = Modifier,
+) {
+    CompositionLocalProvider(LocalTouchChips provides touch) {
+        TerminalPanelContent(
+            agentStatus, termuxEnv, ptyChannelId, ptyExitCode, terminalTabs, snapshot, isConnecting,
+            setupCommand, errorMessage, onConnectTermux, onDisconnectTermux, onRequestPermission,
+            onCopySetupCommand, onOpenTermuxApp, onOpenBatterySettings, onProbeTools,
+            onSelectTerminalTab, onNewTerminalTab, onCloseTerminalTab, onClearBuffer,
+            onSendPtyBytes, onSendInterrupt, onResizePty, onTerminalFocusChanged, onCopyOutput,
+            onPasteClipboard, touch, modifier,
+        )
+    }
+}
+
+/** Botones de la terminal con tamaño para el dedo. */
+private val LocalTouchChips = staticCompositionLocalOf { false }
+
+@Composable
+private fun TerminalPanelContent(
+    agentStatus: CoreAgentStatus,
+    termuxEnv: TermuxEnvironmentCheck,
+    ptyChannelId: Int?,
+    ptyExitCode: Int?,
+    terminalTabs: List<TerminalTabState>,
+    snapshot: TerminalSnapshot,
+    isConnecting: Boolean,
+    setupCommand: String?,
+    errorMessage: String?,
+    onConnectTermux: () -> Unit,
+    onDisconnectTermux: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onCopySetupCommand: () -> Unit,
+    onOpenTermuxApp: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
+    onProbeTools: () -> Unit,
+    onSelectTerminalTab: (Int) -> Unit,
+    onNewTerminalTab: () -> Unit,
+    onCloseTerminalTab: (Int) -> Unit,
+    onClearBuffer: () -> Unit,
+    onSendPtyBytes: (ByteArray) -> Unit,
+    onSendInterrupt: () -> Unit,
+    onResizePty: (cols: Int, rows: Int) -> Unit,
+    onTerminalFocusChanged: (Boolean) -> Unit,
+    onCopyOutput: ((String) -> Unit)?,
+    onPasteClipboard: (() -> String)?,
+    touch: Boolean,
+    modifier: Modifier,
 ) {
     val colors = ValCodeTheme.colors
 
@@ -132,6 +188,8 @@ fun TerminalPanelView(
     var lineInput by remember { mutableStateOf("") }
     var viewportFocused by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
+    var ctrlArmed by remember { mutableStateOf(false) }
+    var imeView by remember { mutableStateOf<TerminalImeView?>(null) }
 
     val cellMetrics = remember(measurer) {
         measurer.measure(
@@ -181,8 +239,9 @@ fun TerminalPanelView(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(30.dp)
+                .height(if (touch) 42.dp else 30.dp)
                 .background(colors.sideBarBg)
+                .then(if (touch) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -199,9 +258,14 @@ fun TerminalPanelView(
                 maxLines = 1,
             )
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
+                // Con el dedo se desplaza la barra entera: en un teléfono no caben las dos partes.
+                modifier = if (touch) {
+                    Modifier
+                } else {
+                    Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -219,9 +283,9 @@ fun TerminalPanelView(
                                 RoundedCornerShape(3.dp),
                             )
                             .clickable { onSelectTerminalTab(tab.channelId) }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(horizontal = if (touch) 10.dp else 6.dp, vertical = if (touch) 8.dp else 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (touch) 10.dp else 4.dp),
                     ) {
                         Text(
                             text = if (tab.exitCode != null) "${tab.label} [${tab.exitCode}]" else tab.label,
@@ -269,8 +333,14 @@ fun TerminalPanelView(
                     viewportFocused = focusState.hasFocus
                     onTerminalFocusChanged(viewportFocused || inputFocused)
                 }
-                .focusable()
-                .clickable { runCatching { focusRequester.requestFocus() } }
+                .focusable(enabled = !touch)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) {
+                    val ime = imeView
+                    if (touch && ime != null) ime.showKeyboard() else runCatching { focusRequester.requestFocus() }
+                }
                 .onSizeChanged { size ->
                     val cellW = cellMetrics.size.width.coerceAtLeast(6)
                     val lineH = with(density) { 16.sp.toPx() }.toInt()
@@ -304,6 +374,52 @@ fun TerminalPanelView(
                 }
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
+            if (touch) {
+                AndroidView(
+                    factory = { ctx ->
+                        TerminalImeView(ctx).also { view ->
+                            imeView = view
+                            view.setOnFocusChangeListener { _, focused ->
+                                inputFocused = focused
+                                onTerminalFocusChanged(focused || viewportFocused)
+                            }
+                        }
+                    },
+                    update = { view ->
+                        view.onText = { text ->
+                            stickToBottom = true
+                            onSendPtyBytes(softKeyBytes(text, ctrlArmed))
+                            ctrlArmed = false
+                        }
+                        view.onKey = { native ->
+                            val typed = native.unicodeChar
+                            val bytes = if (ctrlArmed && typed > 0) {
+                                softKeyBytes(String(Character.toChars(typed)), ctrl = true)
+                            } else {
+                                val action = mapTerminalKeyEvent(
+                                    event = KeyEvent(native),
+                                    onCopy = { onCopyOutput?.invoke(snapshotPlainText(snapshot)) },
+                                    onPaste = { onPasteClipboard?.invoke() },
+                                    applicationCursorKeys = snapshot.applicationCursorKeys,
+                                    bracketedPaste = snapshot.bracketedPaste,
+                                )
+                                (action as? TerminalKeyAction.SendBytes)?.bytes
+                            }
+                            if (bytes != null) {
+                                stickToBottom = true
+                                ctrlArmed = false
+                                onSendPtyBytes(bytes)
+                            }
+                            bytes != null
+                        }
+                    },
+                    onRelease = {
+                        imeView = null
+                        onTerminalFocusChanged(false)
+                    },
+                    modifier = Modifier.size(1.dp),
+                )
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -335,7 +451,31 @@ fun TerminalPanelView(
             }
         }
 
-        // Barra rápida para atajos táctiles / entrada por IME cuando no hay teclado físico.
+        if (touch) {
+            // Con el foco en el editor manda su propia barra: dos filas de teclas no caben.
+            if (inputFocused || viewportFocused) TouchKeyRow(
+                snapshot = snapshot,
+                ctrlArmed = ctrlArmed,
+                onToggleCtrl = {
+                    ctrlArmed = !ctrlArmed
+                    imeView?.showKeyboard()
+                },
+                onSend = { bytes ->
+                    stickToBottom = true
+                    ctrlArmed = false
+                    onSendPtyBytes(bytes)
+                },
+                onPaste = {
+                    onPasteClipboard?.invoke()?.takeIf { it.isNotEmpty() }
+                        ?.let { onSendPtyBytes(pasteBytes(it, snapshot.bracketedPaste)) }
+                },
+                onCopy = { onCopyOutput?.invoke(snapshotPlainText(snapshot)) },
+                onShowKeyboard = { imeView?.showKeyboard() },
+            )
+            return@Column
+        }
+
+        // Entrada por líneas, para el modo de escritorio.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -425,6 +565,53 @@ fun TerminalPanelView(
     }
 }
 
+/** Teclas que el teclado en pantalla no tiene. Ctrl queda armado para la siguiente letra. */
+@Composable
+private fun TouchKeyRow(
+    snapshot: TerminalSnapshot,
+    ctrlArmed: Boolean,
+    onToggleCtrl: () -> Unit,
+    onSend: (ByteArray) -> Unit,
+    onPaste: () -> Unit,
+    onCopy: () -> Unit,
+    onShowKeyboard: () -> Unit,
+) {
+    val colors = ValCodeTheme.colors
+    val fg = colors.sideBarFg
+    val bg = colors.panelBorder
+    fun arrow(final: Char) = onSend(cursorKeySequence(final, snapshot.applicationCursorKeys))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .background(colors.titleBarBg)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        TerminalChipButton("ESC", fg, bg) { onSend(byteArrayOf(0x1B)) }
+        TerminalChipButton("TAB", fg, bg) { onSend(byteArrayOf(0x09)) }
+        TerminalChipButton(
+            "CTRL",
+            if (ctrlArmed) colors.buttonFg else fg,
+            if (ctrlArmed) colors.buttonBg else bg,
+            onToggleCtrl,
+        )
+        TerminalChipButton("↑", fg, bg) { arrow('A') }
+        TerminalChipButton("↓", fg, bg) { arrow('B') }
+        TerminalChipButton("←", fg, bg) { arrow('D') }
+        TerminalChipButton("→", fg, bg) { arrow('C') }
+        listOf("/", "-", "|", "~").forEach { symbol ->
+            TerminalChipButton(symbol, fg, bg) { onSend(symbol.toByteArray()) }
+        }
+        TerminalChipButton("Pegar", fg, bg, onPaste)
+        TerminalChipButton("Copiar", fg, bg, onCopy)
+        TerminalChipButton("Teclado", fg, bg, onShowKeyboard)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TermuxSetupWizardCard(
     termuxEnv: TermuxEnvironmentCheck,
@@ -450,7 +637,7 @@ private fun TermuxSetupWizardCard(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CodiconGlyph(Codicons.REMOTE, tint = colors.statusBarRemoteBg, size = 16.sp)
             Text(
-                text = "Asistente Nativo Termux ARM64 (0% PRoot · valcode-agent)",
+                text = "Conectar la terminal con Termux",
                 color = colors.editorFg,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -494,16 +681,17 @@ private fun TermuxSetupWizardCard(
             fontSize = 12.sp,
         )
         Text(
-            text = "Tip HyperOS: en Batería de Termux elige 'Sin restricciones' para evitar que se congele tras 5 s.",
+            text = "Si Termux se congela en segundo plano, pon su batería en 'Sin restricciones'. " +
+                "En HyperOS, One UI y similares suele hacer falta.",
             color = colors.tabInactiveFg,
             fontSize = 11.sp,
         )
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        // En varias líneas: "Conectar" es el último y no debe quedar escondido a la derecha.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!termuxEnv.hasRunCommandPermission) {
                 TerminalChipButton("Conceder permiso", colors.buttonFg, colors.buttonBg, onRequestPermission)
@@ -512,7 +700,7 @@ private fun TermuxSetupWizardCard(
             if (termuxEnv.termuxInstalled) {
                 TerminalChipButton("Abrir Termux", colors.sideBarFg, colors.panelBorder, onOpenTermuxApp)
             }
-            TerminalChipButton("Batería HyperOS", colors.sideBarFg, colors.panelBorder, onOpenBatterySettings)
+            TerminalChipButton("Ajustes de batería", colors.sideBarFg, colors.panelBorder, onOpenBatterySettings)
             TerminalChipButton(
                 if (isConnecting) "Conectando..." else "Conectar valcode-agent",
                 colors.buttonFg,
@@ -550,15 +738,17 @@ private fun TerminalChipButton(
     bg: Color,
     onClick: () -> Unit,
 ) {
+    val touch = LocalTouchChips.current
     Box(
         modifier = Modifier
+            .then(if (touch) Modifier.height(34.dp).widthIn(min = 40.dp) else Modifier)
             .background(bg.copy(alpha = 0.28f), RoundedCornerShape(3.dp))
             .border(1.dp, bg, RoundedCornerShape(3.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = if (touch) 10.dp else 8.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text = label, color = fg, fontSize = 11.sp, maxLines = 1)
+        Text(text = label, color = fg, fontSize = if (touch) 12.5.sp else 11.sp, maxLines = 1)
     }
 }
 

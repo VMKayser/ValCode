@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -77,6 +78,7 @@ fun TopMenuBarStrip(
     onSelectCategory: (TopMenuCategory?) -> Unit,
     onRegisterAnchorX: (TopMenuCategory, Float) -> Unit,
     modifier: Modifier = Modifier,
+    itemPadding: PaddingValues = PaddingValues(horizontal = 7.dp, vertical = 4.dp),
 ) {
     val colors = ValCodeTheme.colors
     Row(
@@ -109,7 +111,7 @@ fun TopMenuBarStrip(
                     .clickable {
                         onSelectCategory(if (selected) null else cat)
                     }
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                    .padding(itemPadding),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -127,7 +129,13 @@ fun TopMenuBarStrip(
 fun TopMenuDropdownOverlay(
     category: TopMenuCategory,
     anchorRootX: Float,
+    topOffsetDp: Int,
+    /** Sin sitio para la fila de menús en la barra de título: va dentro del desplegable. */
+    compact: Boolean,
+    touch: Boolean,
     state: WorkbenchUiState,
+    onSelectCategory: (TopMenuCategory?) -> Unit,
+    onOpenFolder: () -> Unit,
     onDismiss: () -> Unit,
     onExecuteCommand: (KeyCommand) -> Unit,
     onOpenSdcard: () -> Unit,
@@ -153,6 +161,7 @@ fun TopMenuDropdownOverlay(
             hasDoc = hasDoc,
             hasPath = hasPath,
             onExecuteCommand = onExecuteCommand,
+            onOpenFolder = onOpenFolder,
             onOpenSdcard = onOpenSdcard,
             onOpenTermuxHome = onOpenTermuxHome,
             onToggleAutoSave = onToggleAutoSave,
@@ -168,7 +177,7 @@ fun TopMenuDropdownOverlay(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 34.dp)
+            .padding(top = topOffsetDp.dp)
             .onGloballyPositioned { containerRootX = it.positionInRoot().x }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -176,7 +185,7 @@ fun TopMenuDropdownOverlay(
                 onClick = onDismiss,
             ),
     ) {
-        val popupWidthDp = 284.dp
+        val popupWidthDp = if (compact) maxWidth - 8.dp else 284.dp
         val popupWidthPx = with(density) { popupWidthDp.toPx() }
         val maxWidthPx = with(density) { maxWidth.toPx() }
         val rawX = (anchorRootX - containerRootX).roundToInt()
@@ -187,7 +196,7 @@ fun TopMenuDropdownOverlay(
             modifier = Modifier
                 .offset { IntOffset(clampedX, 0) }
                 .width(popupWidthDp)
-                .heightIn(max = 520.dp)
+                .heightIn(max = minOf(maxHeight - 8.dp, 520.dp))
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.panelBorder, RoundedCornerShape(6.dp))
@@ -196,53 +205,65 @@ fun TopMenuDropdownOverlay(
                     indication = null,
                     onClick = {},
                 )
-                .verticalScroll(rememberScrollState())
                 .padding(vertical = 4.dp),
         ) {
-            entries.forEach { entry ->
-                when (entry) {
-                    TopMenuEntry.Divider -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                                .height(1.dp)
-                                .background(colors.panelBorder),
-                        )
-                    }
-                    is TopMenuEntry.Action -> {
-                        val fg = if (entry.enabled) colors.sideBarFg else colors.tabInactiveFg
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = entry.enabled) {
-                                    onDismiss()
-                                    entry.onClick()
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(modifier = Modifier.width(18.dp), contentAlignment = Alignment.CenterStart) {
-                                if (entry.checked == true) {
-                                    CodiconGlyph(Codicons.CHECK, colors.tabActiveBorderTop, size = 12.sp)
-                                }
-                            }
-                            Text(
-                                text = entry.label,
-                                color = fg,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+            if (compact) {
+                TopMenuBarStrip(
+                    activeCategory = category,
+                    // Tocar el menú abierto no lo cierra: aquí las categorías son pestañas.
+                    onSelectCategory = { it?.let(onSelectCategory) },
+                    onRegisterAnchorX = { _, _ -> },
+                    itemPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                )
+                Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(1.dp).background(colors.panelBorder))
+            }
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                entries.forEach { entry ->
+                    when (entry) {
+                        TopMenuEntry.Divider -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .height(1.dp)
+                                    .background(colors.panelBorder),
                             )
-                            if (entry.shortcut.isNotEmpty()) {
-                                Spacer(Modifier.width(10.dp))
+                        }
+                        is TopMenuEntry.Action -> {
+                            val fg = if (entry.enabled) colors.sideBarFg else colors.tabInactiveFg
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = entry.enabled) {
+                                        onDismiss()
+                                        entry.onClick()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = if (touch) 12.dp else 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(modifier = Modifier.width(18.dp), contentAlignment = Alignment.CenterStart) {
+                                    if (entry.checked == true) {
+                                        CodiconGlyph(Codicons.CHECK, colors.tabActiveBorderTop, size = 12.sp)
+                                    }
+                                }
                                 Text(
-                                    text = entry.shortcut,
-                                    color = colors.tabInactiveFg,
-                                    fontSize = 10.5.sp,
-                                    fontFamily = JetBrainsMonoFamily,
+                                    text = entry.label,
+                                    color = fg,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
                                 )
+                                if (entry.shortcut.isNotEmpty() && !compact) {
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = entry.shortcut,
+                                        color = colors.tabInactiveFg,
+                                        fontSize = 10.5.sp,
+                                        fontFamily = JetBrainsMonoFamily,
+                                    )
+                                }
                             }
                         }
                     }
@@ -258,6 +279,7 @@ private fun buildMenuEntries(
     hasDoc: Boolean,
     hasPath: Boolean,
     onExecuteCommand: (KeyCommand) -> Unit,
+    onOpenFolder: () -> Unit,
     onOpenSdcard: () -> Unit,
     onOpenTermuxHome: () -> Unit,
     onToggleAutoSave: () -> Unit,
@@ -286,10 +308,12 @@ private fun buildMenuEntries(
         TopMenuCategory.FILE -> listOf(
             cmd("Nuevo archivo sin título", "Ctrl+N", KeyCommand.NEW_UNTITLED_FILE),
             cmd("Abrir archivo...", "Ctrl+P", KeyCommand.QUICK_OPEN),
-            TopMenuEntry.Action("Abrir carpeta (/sdcard)...", onClick = onOpenSdcard),
+            TopMenuEntry.Action("Abrir carpeta...", onClick = onOpenFolder),
+            TopMenuEntry.Action("Abrir todo /sdcard", onClick = onOpenSdcard),
             TopMenuEntry.Action("Abrir Termux \$HOME...", onClick = onOpenTermuxHome),
             TopMenuEntry.Divider,
-            cmd("Guardar", "Ctrl+S", KeyCommand.SAVE, enabled = hasPath),
+            cmd("Guardar", "Ctrl+S", KeyCommand.SAVE, enabled = hasDoc),
+            cmd("Guardar como...", "Ctrl+Shift+S", KeyCommand.SAVE_AS, enabled = hasDoc),
             cmd("Guardar todo", "Ctrl+K S", KeyCommand.SAVE_ALL),
             TopMenuEntry.Action(
                 label = "Guardado automático",
@@ -405,7 +429,7 @@ private fun buildMenuEntries(
             if (state.agentStatus.connected) {
                 TopMenuEntry.Action("Desconectar agente Termux", onClick = onDisconnectTermux)
             } else {
-                TopMenuEntry.Action("Conectar agente Termux ARM64", onClick = onConnectTermux)
+                TopMenuEntry.Action("Conectar agente Termux", onClick = onConnectTermux)
             },
             TopMenuEntry.Action("Detectar compiladores y LSPs en Termux", enabled = state.agentStatus.connected, onClick = onProbeTermuxTools),
         )

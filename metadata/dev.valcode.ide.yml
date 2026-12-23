@@ -8,10 +8,10 @@ IssueTracker: https://github.com/VMKayser/ValCode/issues
 AutoName: ValCode
 Summary: Offline-first VS Code-style code editor powered by Rust + Termux
 Description: |-
-  ValCode is a lightweight, offline-first code editor for Android tablets
-  featuring a Rust Rope buffer (UTF-8/UTF-16/grapheme exact), Tree-sitter and
+  ValCode is a lightweight, offline-first code editor for Android phones and
+  tablets featuring a Rust Rope buffer (UTF-8/UTF-16/grapheme exact), Tree-sitter and
   pure-Rust syntect syntax highlighting, 144Hz event-driven Canvas rendering,
-  optional Termux ARM64 daemon integration (LSP, DAP debugging, Git, PTY shell),
+  optional Termux daemon integration (LSP, DAP debugging, Git, PTY shell),
   Open VSX passive theme/icon/grammar packages, and a W^X-compliant wasmi
   WebAssembly plugin sandbox.
 
@@ -36,7 +36,7 @@ Builds:
     prebuild:
       - export PATH="$HOME/.cargo/bin:$PATH"
       - cd ../..
-      - ./android/gradlew --no-daemon :rust-bridge:buildRustRelease :rust-bridge:buildTermuxAgentArm64 :rust-bridge:generateUniFFIBindings
+      - ./android/gradlew --no-daemon :rust-bridge:buildRustRelease :rust-bridge:buildTermuxAgent :rust-bridge:generateUniFFIBindings
     ndk: 28.2.13676358
 
 AutoUpdateMode: Version

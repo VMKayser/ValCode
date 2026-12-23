@@ -13,7 +13,7 @@ android/local.properties
 *.dex
 *.jks
 *.keystore
-android/rust-bridge/src/main/jniLibs/
+android/rust-bridge/src/*/jniLibs/
 android/rust-bridge/src/main/kotlin/dev/valcode/ide/rust/
 android/app/src/main/assets/bin/
 

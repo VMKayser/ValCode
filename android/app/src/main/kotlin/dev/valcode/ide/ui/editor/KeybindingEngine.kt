@@ -13,6 +13,7 @@ data class KeyStroke(
 
 enum class KeyCommand {
     SAVE,
+    SAVE_AS,
     SAVE_ALL,
     NEW_UNTITLED_FILE,
     REOPEN_CLOSED_TAB,
@@ -97,6 +98,7 @@ object KeybindingCatalog {
         ShortcutDescriptor("Archivo", "Nuevo archivo sin título", "Ctrl+N", KeyCommand.NEW_UNTITLED_FILE),
         ShortcutDescriptor("Archivo", "Abrir archivo (Quick Open)", "Ctrl+P", KeyCommand.QUICK_OPEN),
         ShortcutDescriptor("Archivo", "Guardar", "Ctrl+S", KeyCommand.SAVE),
+        ShortcutDescriptor("Archivo", "Guardar como...", "Ctrl+Shift+S", KeyCommand.SAVE_AS),
         ShortcutDescriptor("Archivo", "Guardar todo", "Ctrl+K S", KeyCommand.SAVE_ALL),
         ShortcutDescriptor("Archivo", "Reabrir pestaña cerrada", "Ctrl+Shift+T", KeyCommand.REOPEN_CLOSED_TAB),
         ShortcutDescriptor("Archivo", "Cerrar pestaña", "Ctrl+W", KeyCommand.CLOSE_TAB),
@@ -276,6 +278,7 @@ class KeybindingEngine(
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_SPACE -> KeyCommand.TRIGGER_COMPLETION
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_N -> KeyCommand.NEW_UNTITLED_FILE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE
+            stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE_AS
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_Z -> KeyCommand.UNDO
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_Y -> KeyCommand.REDO
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_C -> KeyCommand.COPY

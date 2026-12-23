@@ -54,6 +54,15 @@ async fn loopback_end_to_end_auth_fs_and_pty() {
     let snap = client.read_file(&file_str).await.expect("read file");
     assert_eq!(snap.bytes, b"fn main() {}\n");
 
+    // Con mtime esperado 0 ("no debe existir") un archivo que ya está no se toca: así
+    // "Nuevo archivo" no vacía uno con el mismo nombre.
+    let clash = client.fs_write_atomic(&file_str, Some(0), Vec::new()).await;
+    assert!(matches!(clash, Err(ProtocolError::RpcRemote { code: 409, .. })), "{clash:?}");
+    let intact = client.read_file(&file_str).await.expect("read after clash");
+    assert_eq!(intact.bytes, b"fn main() {}\n");
+    let fresh = tmp.path().join("nuevo.rs").to_string_lossy().into_owned();
+    client.write_file_atomic(&fresh, Some(0), b"").await.expect("create new file");
+
     let listing = client
         .list_dir(&tmp.path().to_string_lossy(), false)
         .await

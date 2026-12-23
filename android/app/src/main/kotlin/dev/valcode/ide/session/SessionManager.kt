@@ -1,0 +1,201 @@
+package dev.valcode.ide.session
+
+import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.ui.workbench.EditorPaneState
+import dev.valcode.ide.ui.workbench.OpenTab
+import dev.valcode.ide.ui.workbench.WorkbenchController
+import dev.valcode.ide.ui.workbench.WorkbenchUiState
+import java.io.File
+
+/** Pestañas de Termux que no se pueden leer hasta que el agente vuelva a conectarse. */
+data class PendingTermuxSession(
+    val workspaceRoot: String?,
+    val expandedDirs: List<String>,
+    val tabs: List<SavedTab>,
+)
+
+data class RestoredSession(
+    val state: WorkbenchUiState,
+    val pendingTermux: PendingTermuxSession?,
+)
+
+/**
+ * Guarda y recupera la sesión (proyecto, pestañas y cambios sin guardar), como el *hot exit* de
+ * VS Code. Android cierra procesos en segundo plano sin avisar, y en un teléfono con poca RAM
+ * pasa a diario: sin esto se perdía todo lo que no estuviera en disco.
+ *
+ * [dir] debe quedar fuera de las copias de seguridad en la nube (`noBackupFilesDir`): contiene
+ * código del usuario. Las escrituras tienen que llegar de un solo hilo a la vez.
+ */
+class SessionManager(
+    private val coreClient: ValCodeCoreClient,
+    private val dir: File,
+    /** Distingue las copias de este proceso: los docId vuelven a empezar en 1 en cada arranque. */
+    private val processTag: String = System.currentTimeMillis().toString(36),
+) {
+    private val sessionFile = File(dir, "session.json")
+
+    fun load(): SavedSession? =
+        runCatching { sessionFile.readText() }.getOrNull()?.let(SavedSession::fromJson)
+
+    /**
+     * Primero las copias, después el índice y al final la limpieza: un corte en cualquier punto
+     * deja una sesión anterior completa y utilizable.
+     */
+    fun persist(state: WorkbenchUiState, pending: PendingTermuxSession? = null) {
+        dir.mkdirs()
+        val saved = mutableMapOf<Long, SavedTab>()
+        fun savePane(pane: EditorPaneState) = SavedPane(
+            tabs = pane.tabs.map { tab -> saved.getOrPut(tab.docId) { saveTab(tab) } },
+            activeDocKey = pane.activeDocId,
+        )
+
+        var primary = savePane(state.primaryPane)
+        val secondary = state.secondaryPane?.let(::savePane)
+        var root = state.workspaceRoot
+        var isTermux = state.isTermuxWorkspace
+        var expanded = state.expandedDirs.toList()
+        if (pending != null) {
+            // Aún no se pudieron abrir: se conservan para el próximo intento.
+            val openPaths = saved.values.mapNotNull { it.path }.toSet()
+            // Su docKey es de otro proceso y puede repetir el de una pestaña de este: los negativos no chocan.
+            val waiting = pending.tabs.filter { it.path !in openPaths }
+                .mapIndexed { i, tab -> tab.copy(docKey = -(i + 1L)) }
+            primary = primary.copy(tabs = primary.tabs + waiting)
+            if (pending.workspaceRoot != null) {
+                root = pending.workspaceRoot
+                isTermux = true
+                expanded = pending.expandedDirs
+            }
+        }
+
+        val session = SavedSession(
+            workspaceRoot = root,
+            isTermuxWorkspace = isTermux,
+            expandedDirs = expanded,
+            primary = primary,
+            secondary = secondary,
+            focusedPaneId = state.focusedPaneId,
+            cursorLine = state.cursorLine,
+            cursorCol = state.cursorCol,
+            sidebarVisible = if (state.sidebarIsDrawer) state.dockedSidebarVisible else state.isSidebarVisible,
+            untitledSeq = state.untitledSeq,
+        )
+        val tmp = File(dir, "session.json.tmp")
+        tmp.writeText(session.toJson())
+        check(tmp.renameTo(sessionFile)) { "no se pudo escribir ${sessionFile.path}" }
+
+        val inUse = session.allTabs().mapNotNull { it.backupFile }.toSet()
+        dir.listFiles { f -> f.name.endsWith(BACKUP_SUFFIX) && f.name !in inUse }?.forEach { it.delete() }
+    }
+
+    private fun saveTab(tab: OpenTab): SavedTab {
+        val base = SavedTab(
+            docKey = tab.docId,
+            title = tab.title,
+            path = tab.path,
+            languageId = tab.languageId,
+            isRemote = isTermuxPath(tab.path),
+        )
+        if (!tab.isDirty) return base
+        val name = "$processTag-${tab.docId}$BACKUP_SUFFIX"
+        val info = coreClient.backupDocument(tab.docId, File(dir, name).absolutePath)
+        return base.copy(
+            isRemote = info.isRemote,
+            remoteMtimeNs = info.remoteMtimeNs,
+            localMtimeMs = if (info.isRemote) null else tab.path?.let { File(it).lastModified() },
+            backupFile = name,
+        )
+    }
+
+    /** Reabre [session] sobre [base], que ya tiene abierto el proyecto pero ninguna pestaña. */
+    fun restore(
+        controller: WorkbenchController,
+        base: WorkbenchUiState,
+        session: SavedSession,
+    ): RestoredSession {
+        val opened = mutableMapOf<Long, OpenTab>()
+        val pendingTabs = mutableListOf<SavedTab>()
+        var recovered = 0
+        for (tab in session.allTabs().distinctBy { it.docKey }) {
+            val backup = tab.backupFile?.let { File(dir, it) }?.takeIf { it.isFile }
+            when {
+                backup != null -> restoreFromBackup(controller, tab, backup)?.let {
+                    opened[tab.docKey] = it
+                    recovered++
+                }
+                tab.isRemote -> pendingTabs += tab
+                tab.path != null && File(tab.path).isFile ->
+                    runCatching { coreClient.openFile(tab.path) }.getOrNull()
+                        ?.let { opened[tab.docKey] = controller.tabFromMeta(it) }
+            }
+        }
+
+        fun rebuild(paneId: Int, pane: SavedPane): EditorPaneState {
+            val tabs = pane.tabs.mapNotNull { opened[it.docKey] }.distinctBy { it.docId }
+            val active = pane.activeDocKey?.let { opened[it] } ?: tabs.lastOrNull()
+            return EditorPaneState(paneId = paneId, tabs = tabs, activeDocId = active?.docId)
+        }
+
+        val secondary = session.secondary?.let { rebuild(2, it) }?.takeIf { it.tabs.isNotEmpty() }
+        var state = base.copy(
+            primaryPane = rebuild(1, session.primary),
+            secondaryPane = secondary,
+            focusedPaneId = if (secondary != null) session.focusedPaneId else 1,
+            untitledSeq = maxOf(base.untitledSeq, session.untitledSeq),
+        )
+        state.activeTab()?.let { tab ->
+            runCatching {
+                coreClient.jumpToLocation(
+                    tab.docId,
+                    (session.cursorLine - 1).coerceAtLeast(0),
+                    (session.cursorCol - 1).coerceAtLeast(0),
+                )
+            }
+            state = state.copy(cursorLine = session.cursorLine, cursorCol = session.cursorCol)
+        }
+
+        val pending = if (session.isTermuxWorkspace || pendingTabs.isNotEmpty()) {
+            PendingTermuxSession(
+                workspaceRoot = session.workspaceRoot.takeIf { session.isTermuxWorkspace },
+                expandedDirs = session.expandedDirs,
+                tabs = pendingTabs,
+            )
+        } else {
+            null
+        }
+        val message = when {
+            recovered > 0 && pending != null ->
+                "Recuperado(s) $recovered archivo(s) sin guardar. Conecta Termux para reabrir el resto"
+            recovered > 0 -> "Recuperado(s) $recovered archivo(s) sin guardar"
+            pending != null -> "Conecta Termux para reabrir tu proyecto"
+            else -> state.statusMessage
+        }
+        return RestoredSession(state.copy(statusMessage = message), pending)
+    }
+
+    private fun restoreFromBackup(controller: WorkbenchController, tab: SavedTab, backup: File): OpenTab? {
+        // Si otra app cambió el archivo después de la copia, reabrirlo con su ruta haría que el
+        // guardado automático pisara esos cambios. Se recupera aparte y decide el usuario.
+        val changedOutside = !tab.isRemote && tab.path != null && tab.localMtimeMs != null &&
+            File(tab.path).lastModified() != tab.localMtimeMs
+        return runCatching {
+            coreClient.restoreDocument(
+                title = if (changedOutside) "${tab.title} (recuperado)" else tab.title,
+                path = if (changedOutside) null else tab.path,
+                backupPath = backup.absolutePath,
+                languageId = tab.languageId,
+                isRemote = tab.isRemote,
+                remoteMtimeNs = tab.remoteMtimeNs,
+            )
+        }.getOrNull()?.let(controller::tabFromMeta)
+    }
+
+    companion object {
+        private const val BACKUP_SUFFIX = ".bak"
+    }
+}
+
+const val TERMUX_DATA_PREFIX = "/data/data/com.termux/"
+
+fun isTermuxPath(path: String?): Boolean = path?.startsWith(TERMUX_DATA_PREFIX) == true
