@@ -25,6 +25,8 @@ type PendingMap = StdMutex<HashMap<u64, oneshot::Sender<Result<Value, LspError>>
 #[derive(Default)]
 pub struct Diagnostics {
     by_path: StdMutex<HashMap<String, Vec<LspDiagnostic>>>,
+    /// Lo que ValCode encuentra por su cuenta, sin servidor.
+    own: StdMutex<HashMap<String, Vec<LspDiagnostic>>>,
     /// Avisa de cada cambio a quien duerma esperándolo.
     pub changed: OutputSignal,
 }
@@ -34,14 +36,52 @@ impl Diagnostics {
         look(&self.by_path.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
+    pub fn for_path(&self, path: &str) -> Vec<LspDiagnostic> {
+        let mut found = self.read(|all| all.get(path).cloned().unwrap_or_default());
+        found.extend(self.own.lock().unwrap_or_else(|p| p.into_inner()).get(path).into_iter().flatten().cloned());
+        found
+    }
+
+    pub fn all(&self) -> Vec<LspDiagnostic> {
+        let mut found: Vec<LspDiagnostic> = self.read(|all| all.values().flatten().cloned().collect());
+        found.extend(self.own.lock().unwrap_or_else(|p| p.into_inner()).values().flatten().cloned());
+        found
+    }
+
+    /// Lo que encontró ValCode en un archivo, en lugar de lo que hubiera. Devuelve si cambió algo.
+    pub fn set_own(&self, path: &str, found: Vec<LspDiagnostic>) -> bool {
+        Self::replace(&self.own, &self.changed, path.to_owned(), found)
+    }
+
     fn set(&self, path: String, found: Vec<LspDiagnostic>) {
-        let mut by_path = self.by_path.lock().unwrap_or_else(|p| p.into_inner());
+        Self::replace(&self.by_path, &self.changed, path, found);
+    }
+
+    fn replace(into: &StdMutex<HashMap<String, Vec<LspDiagnostic>>>, changed: &OutputSignal, path: String, found: Vec<LspDiagnostic>) -> bool {
+        let mut by_path = into.lock().unwrap_or_else(|p| p.into_inner());
         let before = if found.is_empty() { by_path.remove(&path) } else { by_path.insert(path.clone(), found) };
         let is_same = by_path.get(&path) == before.as_ref();
         drop(by_path);
         if !is_same {
-            self.changed.notify();
+            changed.notify();
         }
+        !is_same
+    }
+}
+
+/// Los ajustes que los servidores piden o reciben, ya en forma de árbol.
+#[derive(Default)]
+pub struct ServerSettings {
+    pub all: Value,
+    /// Hay algo más que los de ValCode: de una extensión, o escrito a mano.
+    pub is_custom: bool,
+}
+
+impl ServerSettings {
+    /// Lo que hay en `a.b.c`; sin nada, `null`, y el servidor usa lo suyo.
+    fn section(&self, path: Option<&str>) -> Value {
+        let mut parts = path.into_iter().flat_map(|path| path.split('.')).filter(|part| !part.is_empty());
+        parts.try_fold(&self.all, |at, part| at.get(part)).cloned().unwrap_or_default()
     }
 }
 
@@ -75,6 +115,7 @@ impl LspClient {
         channel: Box<dyn ByteDuplexChannel>,
         root_path: &str,
         diagnostics: Arc<Diagnostics>,
+        settings: Arc<StdMutex<ServerSettings>>,
     ) -> Result<Arc<Self>, LspError> {
         let channel = Arc::new(channel);
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<Vec<u8>>(64);
@@ -99,6 +140,7 @@ impl LspClient {
         let reader_pending = Arc::clone(&pending);
         let reader_diags = Arc::clone(&diagnostics);
         let reader_paths = Arc::clone(&owned_paths);
+        let reader_settings = Arc::clone(&settings);
         let reader_task = tokio::spawn(async move {
             let mut framer = LspFramingBuffer::default();
             while let Some(chunk) = reader_ch.recv().await {
@@ -110,6 +152,7 @@ impl LspClient {
                         &reader_pending,
                         &reader_diags,
                         &reader_paths,
+                        &reader_settings,
                     )
                     .await;
                 }
@@ -137,6 +180,13 @@ impl LspClient {
         });
 
         client.initialize(root_path).await?;
+        let custom = {
+            let settings = settings.lock().unwrap_or_else(|p| p.into_inner());
+            settings.is_custom.then(|| settings.all.clone())
+        };
+        if let Some(settings) = custom {
+            client.settings_changed(settings).await?;
+        }
         Ok(client)
     }
 
@@ -188,6 +238,10 @@ impl LspClient {
             "rootUri": root_uri,
             "workspaceFolders": [{ "uri": root_uri, "name": "workspace" }],
             "capabilities": {
+                "workspace": {
+                    "configuration": true,
+                    "didChangeConfiguration": { "dynamicRegistration": false }
+                },
                 "general": {
                     "positionEncodings": ["utf-16"]
                 },
@@ -231,6 +285,11 @@ impl LspClient {
         let _ = self.capabilities.set(result["capabilities"].take());
         self.send_notification("initialized", json!({})).await?;
         Ok(())
+    }
+
+    /// Algunos servidores leen los ajustes de aquí; otros los vuelven a pedir.
+    pub async fn settings_changed(&self, all: Value) -> Result<(), LspError> {
+        self.send_notification("workspace/didChangeConfiguration", json!({ "settings": all })).await
     }
 
     async fn did_open(
@@ -492,6 +551,7 @@ async fn handle_inbound_message(
     pending: &PendingMap,
     diagnostics: &Diagnostics,
     owned_paths: &StdMutex<Vec<String>>,
+    settings: &StdMutex<ServerSettings>,
 ) {
     let has_id = !msg.get("id").map(Value::is_null).unwrap_or(true);
     let method = msg.get("method").and_then(Value::as_str);
@@ -501,12 +561,9 @@ async fn handle_inbound_message(
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         let result = match method {
             Some("workspace/configuration") => {
-                let count = msg
-                    .pointer("/params/items")
-                    .and_then(Value::as_array)
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                Value::Array(vec![Value::Null; count])
+                let items = msg.pointer("/params/items").and_then(Value::as_array);
+                let settings = settings.lock().unwrap_or_else(|p| p.into_inner());
+                items.into_iter().flatten().map(|item| settings.section(item.get("section").and_then(Value::as_str))).collect()
             }
             _ => Value::Null,
         };

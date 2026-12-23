@@ -1,6 +1,7 @@
 //! Safe passive `.vsix` importer (Rule R-10): extracts only themes, grammars,
 //! fonts, and icons while rejecting path traversal, zip bombs, and all executable/JS files.
 
+use crate::extension_settings::{contributed_settings, ExtensionSetting};
 use crate::manifest::{contributed_grammars, contributed_languages, contributed_snippets, list_of, localized_manifest, text_of, ContributedLanguage};
 use crate::textmate::{ContributedFile, GrammarSource};
 use crate::SnippetSource;
@@ -43,6 +44,7 @@ pub struct InstalledExtensionInfo {
     pub languages: Vec<ContributedLanguage>,
     pub snippets: Vec<SnippetSource>,
     pub icon_themes: Vec<VsixIconThemeRef>,
+    pub settings: Vec<ExtensionSetting>,
 }
 
 /// Summary returned after safely importing passive VS Code assets from a `.vsix`.
@@ -240,6 +242,8 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         })
         .collect();
 
+    let settings = contributed_settings(contributes, &id, &name);
+
     Some(InstalledExtensionInfo {
         slug: slug.to_owned(),
         publisher: text_of(&manifest, "publisher").unwrap_or_default(),
@@ -253,6 +257,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         languages,
         snippets,
         icon_themes,
+        settings,
     })
 }
 

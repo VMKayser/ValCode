@@ -2,11 +2,14 @@
 //! VS Code theme loading, safe `.vsix` importer, and `settings.json` support.
 
 pub mod brackets;
+pub mod extension_settings;
 pub mod icons;
+pub mod json_check;
 pub mod jsonc;
 pub mod manifest;
 pub mod outline;
 pub mod settings;
+pub mod settings_check;
 pub mod snippets;
 pub mod textmate;
 pub mod theme;
