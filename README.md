@@ -28,7 +28,7 @@ Todas las versiones van firmadas con el mismo certificado, cuya huella SHA-256 e
 | Terminal | Varias pestañas, con la shell de Termux o con la de Android, que no necesita instalar nada |
 | Inteligencia de código | Sugerencias del servidor de lenguaje, información al pasar el ratón, ir a la definición, diagnósticos y formato mediante LSP |
 | Depuración | Puntos de interrupción, variables, pila de llamadas y consola mediante DAP |
-| Git | Estado, preparar, descartar y confirmar cambios, con marcas en el margen |
+| Git | Preparar, confirmar, subir, bajar y clonar, con ramas, marcas en el margen y comparación de versiones lado a lado |
 | Extensiones | Temas, iconos, gramáticas y snippets de Open VSX o de un `.vsix`, sin ejecutar su JavaScript. Plugins WebAssembly aislados |
 | Configuración | Pestaña con buscador que respeta tu `settings.json`, comentarios incluidos |
 
