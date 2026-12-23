@@ -29,6 +29,7 @@ Todas las versiones van firmadas con el mismo certificado, cuya huella SHA-256 e
 | Inteligencia de código | Sugerencias del servidor de lenguaje, información al pasar el ratón, ir a la definición y a las referencias, cambiar nombres en todo el proyecto, correcciones rápidas, parámetros, diagnósticos y formato (también al guardar) mediante LSP |
 | Depuración | Puntos de interrupción, variables, pila de llamadas y consola mediante DAP |
 | Git | Preparar, confirmar, subir, bajar y clonar, con ramas, marcas en el margen y comparación de versiones lado a lado |
+| Temas | 17 de los que trae VS Code, y los de cualquier extensión |
 | Extensiones | Temas, iconos, gramáticas y snippets de Open VSX o de un `.vsix`, sin ejecutar su JavaScript. Plugins WebAssembly aislados |
 | Markdown | Vista previa al lado del texto, que se actualiza mientras se escribe |
 | Configuración | Pestaña con buscador que respeta tu `settings.json`, comentarios incluidos. Ajustes por proyecto y por lenguaje |
