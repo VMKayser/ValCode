@@ -2,14 +2,14 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use core_languages::LanguageDefinition;
 use core_protocol::{ProcessSpawnSpec, RuntimeBackend};
 use tokio::sync::Mutex;
 
-use crate::client::{LspClient, SharedDiagnosticsMap};
+use crate::client::{Diagnostics, LspClient};
 use crate::types::{LspDiagnostic, LspError, LspServerStatus};
 
 struct ManagedServer {
@@ -22,8 +22,9 @@ struct ManagedServer {
 
 pub struct LspManager {
     max_active_servers: usize,
+    /// Por orden que los arranca y carpeta: `clangd` sirve a la vez para C y para C++.
     servers: Mutex<HashMap<(String, String), ManagedServer>>,
-    shared_diagnostics: SharedDiagnosticsMap,
+    diagnostics: Arc<Diagnostics>,
 }
 
 impl Default for LspManager {
@@ -37,7 +38,7 @@ impl LspManager {
         Self {
             max_active_servers: max_active_servers.max(1),
             servers: Mutex::new(HashMap::new()),
-            shared_diagnostics: Arc::new(StdMutex::new(HashMap::new())),
+            diagnostics: Arc::default(),
         }
     }
 
@@ -54,7 +55,7 @@ impl LspManager {
             .ok_or_else(|| LspError::UnsupportedLanguage(lang.id.clone()))?;
 
         let root_path = resolve_project_root(file_path, &lsp_cfg.root_markers, workspace_root);
-        let key = (lang.id.clone(), root_path.clone());
+        let key = (lsp_cfg.command.clone(), root_path.clone());
 
         {
             let mut map = self.servers.lock().await;
@@ -95,7 +96,7 @@ impl LspManager {
             .await
             .map_err(|e| LspError::Backend(e.to_string()))?;
 
-        let client = LspClient::start(channel, &root_path, Arc::clone(&self.shared_diagnostics)).await?;
+        let client = LspClient::start(channel, &root_path, Arc::clone(&self.diagnostics)).await?;
 
         let mut map = self.servers.lock().await;
         map.insert(
@@ -111,31 +112,14 @@ impl LspManager {
         Ok(client)
     }
 
-    pub async fn existing_server(
-        &self,
-        language_id: &str,
-        file_path: &str,
-        workspace_root: &str,
-        root_markers: &[String],
-    ) -> Option<Arc<LspClient>> {
-        let root_path = resolve_project_root(Some(file_path), root_markers, workspace_root);
-        let key = (language_id.to_string(), root_path);
-        let mut map = self.servers.lock().await;
-        if let Some(entry) = map.get_mut(&key) {
-            if entry.client.is_alive() {
-                entry.last_used = Instant::now();
-                return Some(Arc::clone(&entry.client));
-            }
-            map.remove(&key);
+    /// Avisa de que un documento se cerró al servidor que lo tenga.
+    pub async fn close_document(&self, path: &str) {
+        let servers = self.servers.lock().await;
+        let clients: Vec<_> = servers.values().map(|server| &server.client).filter(|client| client.has_open(path)).cloned().collect();
+        drop(servers);
+        for client in clients {
+            let _ = client.did_close(path).await;
         }
-        // Respaldo: buscar servidor vivo del mismo language_id cuya raíz contenga al archivo.
-        for ((lid, root), entry) in map.iter_mut() {
-            if lid == language_id && entry.client.is_alive() && file_path.starts_with(root.as_str()) {
-                entry.last_used = Instant::now();
-                return Some(Arc::clone(&entry.client));
-            }
-        }
-        None
     }
 
     pub async fn evict_idle(&self, max_idle: Duration) {
@@ -166,18 +150,10 @@ impl LspManager {
 
     pub async fn active_servers(&self) -> Vec<LspServerStatus> {
         let map = self.servers.lock().await;
-        let diags_guard = self.shared_diagnostics.lock().ok();
         map.values()
             .map(|srv| {
-                let diag_count = diags_guard
-                    .as_ref()
-                    .map(|d| {
-                        d.iter()
-                            .filter(|(p, _)| p.starts_with(srv.root_path.as_str()))
-                            .map(|(_, v)| v.len() as u32)
-                            .sum()
-                    })
-                    .unwrap_or(0);
+                let is_inside = |path: &str| path.starts_with(srv.root_path.as_str());
+                let diag_count = self.diagnostics.read(|all| all.iter().filter(|(path, _)| is_inside(path)).map(|(_, found)| found.len() as u32).sum());
                 LspServerStatus {
                     language_id: srv.language_id.clone(),
                     command: srv.command.clone(),
@@ -189,19 +165,16 @@ impl LspManager {
             .collect()
     }
 
+    pub fn diagnostics(&self) -> Arc<Diagnostics> {
+        Arc::clone(&self.diagnostics)
+    }
+
     pub fn diagnostics_for_path(&self, path: &str) -> Vec<LspDiagnostic> {
-        self.shared_diagnostics
-            .lock()
-            .ok()
-            .and_then(|m| m.get(path).cloned())
-            .unwrap_or_default()
+        self.diagnostics.read(|all| all.get(path).cloned().unwrap_or_default())
     }
 
     pub fn all_diagnostics(&self) -> Vec<LspDiagnostic> {
-        let Ok(map) = self.shared_diagnostics.lock() else {
-            return Vec::new();
-        };
-        let mut all: Vec<LspDiagnostic> = map.values().flat_map(|v| v.iter().cloned()).collect();
+        let mut all: Vec<LspDiagnostic> = self.diagnostics.read(|all| all.values().flatten().cloned().collect());
         all.sort_by(|a, b| {
             a.severity
                 .cmp(&b.severity)

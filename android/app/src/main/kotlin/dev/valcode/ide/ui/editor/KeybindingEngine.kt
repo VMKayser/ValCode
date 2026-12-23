@@ -29,6 +29,7 @@ enum class KeyCommand {
     ADD_CURSOR_ABOVE,
     ADD_CURSOR_BELOW,
     TOGGLE_COMMENT,
+    TOGGLE_BLOCK_COMMENT,
     MOVE_LINE_UP,
     MOVE_LINE_DOWN,
     DUPLICATE_LINE_UP,
@@ -45,6 +46,10 @@ enum class KeyCommand {
     GOTO_LINE,
     GOTO_SYMBOL,
     JUMP_TO_BRACKET,
+    FOLD,
+    UNFOLD,
+    FOLD_ALL,
+    UNFOLD_ALL,
     NAVIGATE_BACK,
     NAVIGATE_FORWARD,
     NEXT_PROBLEM,
@@ -70,8 +75,10 @@ enum class KeyCommand {
     ZOOM_OUT,
     ZOOM_RESET,
     OPEN_SETTINGS,
+    OPEN_SETTINGS_JSON,
     OPEN_KEYBINDINGS,
     OPEN_THEME_PICKER,
+    OPEN_ICON_THEME_PICKER,
     OPEN_ABOUT,
     CLOSE_ALL_TABS,
     GLOBAL_SEARCH,
@@ -80,6 +87,7 @@ enum class KeyCommand {
     SHOW_HOVER,
     FORMAT_DOCUMENT,
     CHANGE_LANGUAGE_MODE,
+    CHANGE_INDENTATION,
     DEBUG_START_OR_CONTINUE,
     DEBUG_STOP,
     TOGGLE_BREAKPOINT,
@@ -105,7 +113,7 @@ object KeybindingCatalog {
         ShortcutDescriptor("Archivo", "Reabrir pestaña cerrada", "Ctrl+Shift+T", KeyCommand.REOPEN_CLOSED_TAB),
         ShortcutDescriptor("Archivo", "Cerrar pestaña", "Ctrl+W", KeyCommand.CLOSE_TAB),
         ShortcutDescriptor("Archivo", "Cerrar todas las pestañas", "Ctrl+K Ctrl+W", KeyCommand.CLOSE_ALL_TABS),
-        ShortcutDescriptor("Archivo", "Abrir Preferencias (settings.json)", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
+        ShortcutDescriptor("Archivo", "Abrir configuración", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
 
         ShortcutDescriptor("Editar", "Deshacer", "Ctrl+Z", KeyCommand.UNDO),
         ShortcutDescriptor("Editar", "Rehacer", "Ctrl+Y", KeyCommand.REDO),
@@ -117,13 +125,19 @@ object KeybindingCatalog {
         ShortcutDescriptor("Editar", "Coincidencia anterior", "Shift+F3", KeyCommand.FIND_PREVIOUS),
         ShortcutDescriptor("Editar", "Reemplazar en archivo", "Ctrl+H", KeyCommand.REPLACE),
         ShortcutDescriptor("Editar", "Buscar en archivos", "Ctrl+Shift+F", KeyCommand.GLOBAL_SEARCH),
-        ShortcutDescriptor("Editar", "Comentar / Descomentar línea", "Ctrl+/", KeyCommand.TOGGLE_COMMENT),
+        ShortcutDescriptor("Editar", "Alternar comentario de línea", "Ctrl+/", KeyCommand.TOGGLE_COMMENT),
+        ShortcutDescriptor("Editar", "Alternar comentario de bloque", "Shift+Alt+A", KeyCommand.TOGGLE_BLOCK_COMMENT),
         ShortcutDescriptor("Editar", "Eliminar línea", "Ctrl+Shift+K", KeyCommand.DELETE_LINE),
         ShortcutDescriptor("Editar", "Insertar línea debajo", "Ctrl+Enter", KeyCommand.INSERT_LINE_BELOW),
         ShortcutDescriptor("Editar", "Insertar línea encima", "Ctrl+Shift+Enter", KeyCommand.INSERT_LINE_ABOVE),
         ShortcutDescriptor("Editar", "Aplicar sangría a la línea", "Ctrl+]", KeyCommand.INDENT_LINE),
         ShortcutDescriptor("Editar", "Quitar sangría a la línea", "Ctrl+[", KeyCommand.OUTDENT),
         ShortcutDescriptor("Editar", "Formatear documento (LSP)", "Alt+Shift+F", KeyCommand.FORMAT_DOCUMENT),
+
+        ShortcutDescriptor("Editar", "Plegar bloque", "Ctrl+Shift+[", KeyCommand.FOLD),
+        ShortcutDescriptor("Editar", "Desplegar bloque", "Ctrl+Shift+]", KeyCommand.UNFOLD),
+        ShortcutDescriptor("Editar", "Plegar todo", "Ctrl+K Ctrl+0", KeyCommand.FOLD_ALL),
+        ShortcutDescriptor("Editar", "Desplegar todo", "Ctrl+K Ctrl+J", KeyCommand.UNFOLD_ALL),
 
         ShortcutDescriptor("Selección", "Seleccionar todo", "Ctrl+A", KeyCommand.SELECT_ALL),
         ShortcutDescriptor("Selección", "Expandir selección de línea", "Ctrl+L", KeyCommand.SELECT_LINE),
@@ -151,7 +165,7 @@ object KeybindingCatalog {
         ShortcutDescriptor("Ver", "Aumentar fuente", "Ctrl++", KeyCommand.ZOOM_IN),
         ShortcutDescriptor("Ver", "Reducir fuente", "Ctrl+-", KeyCommand.ZOOM_OUT),
         ShortcutDescriptor("Ver", "Restablecer fuente", "Ctrl+0", KeyCommand.ZOOM_RESET),
-        ShortcutDescriptor("Ver", "Elegir tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
+        ShortcutDescriptor("Ver", "Tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
         ShortcutDescriptor("Ver", "Cambiar lenguaje", "Ctrl+K M", KeyCommand.CHANGE_LANGUAGE_MODE),
 
         ShortcutDescriptor("Ir", "Atrás", "Alt+←", KeyCommand.NAVIGATE_BACK),
@@ -164,7 +178,7 @@ object KeybindingCatalog {
         ShortcutDescriptor("Ir", "Siguiente problema", "F8", KeyCommand.NEXT_PROBLEM),
         ShortcutDescriptor("Ir", "Problema anterior", "Shift+F8", KeyCommand.PREV_PROBLEM),
 
-        ShortcutDescriptor("LSP", "Autocompletar", "Ctrl+Space", KeyCommand.TRIGGER_COMPLETION),
+        ShortcutDescriptor("Editar", "Desencadenar sugerencia", "Ctrl+Space", KeyCommand.TRIGGER_COMPLETION),
         ShortcutDescriptor("LSP", "Mostrar documentación Hover", "Ctrl+K Ctrl+I", KeyCommand.SHOW_HOVER),
 
         ShortcutDescriptor("Depurar", "Iniciar / Continuar depuración", "F5", KeyCommand.DEBUG_START_OR_CONTINUE),
@@ -175,7 +189,7 @@ object KeybindingCatalog {
         ShortcutDescriptor("Depurar", "Salir de función (Step Out)", "Shift+F11", KeyCommand.DEBUG_STEP_OUT),
 
         ShortcutDescriptor("Terminal", "Nueva terminal integrada", "Ctrl+Shift+`", KeyCommand.NEW_TERMINAL),
-        ShortcutDescriptor("Ayuda", "Referencia de atajos de teclado", "Ctrl+K Ctrl+R", KeyCommand.OPEN_KEYBINDINGS),
+        ShortcutDescriptor("Ayuda", "Métodos abreviados de teclado", "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
     )
 }
 
@@ -214,7 +228,7 @@ class KeybindingEngine(
             pendingPrefix = null
             if (first.ctrl && first.keyCode == KeyEvent.KEYCODE_K) {
                 val secondCmd = when {
-                    stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.OPEN_SETTINGS
+                    stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.OPEN_KEYBINDINGS
                     !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE_ALL
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_R -> KeyCommand.OPEN_KEYBINDINGS
                     !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_Z -> KeyCommand.TOGGLE_ZEN_MODE
@@ -223,6 +237,8 @@ class KeybindingEngine(
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_C -> KeyCommand.TOGGLE_COMMENT
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_I -> KeyCommand.SHOW_HOVER
                     !stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_M -> KeyCommand.CHANGE_LANGUAGE_MODE
+                    stroke.ctrl && (stroke.keyCode == KeyEvent.KEYCODE_0 || stroke.keyCode == KeyEvent.KEYCODE_NUMPAD_0) -> KeyCommand.FOLD_ALL
+                    stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_J -> KeyCommand.UNFOLD_ALL
                     else -> null
                 }
                 if (secondCmd != null) return KeyMatchResult.Matched(secondCmd)
@@ -249,6 +265,8 @@ class KeybindingEngine(
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_L -> KeyCommand.SELECT_ALL_OCCURRENCES
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_O -> KeyCommand.GOTO_SYMBOL
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_BACKSLASH -> KeyCommand.JUMP_TO_BRACKET
+            stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_LEFT_BRACKET -> KeyCommand.FOLD
+            stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_RIGHT_BRACKET -> KeyCommand.UNFOLD
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_E -> KeyCommand.SHOW_EXPLORER
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_G -> KeyCommand.SHOW_SOURCE_CONTROL
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_D -> KeyCommand.SHOW_RUN_DEBUG
@@ -282,6 +300,8 @@ class KeybindingEngine(
             // Ctrl single-chord shortcuts
             stroke.ctrl && !stroke.shift && !stroke.alt && isEnter -> KeyCommand.INSERT_LINE_BELOW
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_SPACE -> KeyCommand.TRIGGER_COMPLETION
+            // Android puede reservarse `Ctrl+Espacio` para cambiar de idioma.
+            stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_I -> KeyCommand.TRIGGER_COMPLETION
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_N -> KeyCommand.NEW_UNTITLED_FILE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE_AS
@@ -294,6 +314,7 @@ class KeybindingEngine(
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_L -> KeyCommand.SELECT_LINE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_D -> KeyCommand.SELECT_NEXT_OCCURRENCE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_SLASH -> KeyCommand.TOGGLE_COMMENT
+            !stroke.ctrl && stroke.shift && stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_A -> KeyCommand.TOGGLE_BLOCK_COMMENT
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F -> KeyCommand.FIND
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_H -> KeyCommand.REPLACE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_G -> KeyCommand.GOTO_LINE

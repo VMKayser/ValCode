@@ -131,6 +131,7 @@ pub struct RenderedLine {     // Una fila: la línea entera o uno de sus tramos
     pub spans: Vec<StyledSpan>,
     pub git_marker: u8,       // 0: none, 1: added, 2: modified, 3: deleted
     pub fold_state: u8,       // 0: none, 1: expanded, 2: collapsed
+    pub fold_marker_cell: Option<u32>, // Celda del «⋯» de las líneas plegadas que siguen a esta fila
     pub has_breakpoint: bool,
     pub indent_guides_cols: Vec<u16>,
 }

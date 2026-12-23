@@ -228,30 +228,31 @@ pub fn prev_word_boundary(line_str: &str, byte_in_line: usize) -> usize {
     pos
 }
 
-/// Moves one word right from `byte_in_line` inside `line_str`.
-pub fn next_word_boundary(line_str: &str, byte_in_line: usize) -> usize {
-    let len = line_str.len();
-    let mut pos = byte_in_line.min(len);
-    if pos >= len {
-        return len;
-    }
-    let first_class = match line_str[pos..].chars().next() {
-        Some(c) => classify_char(c),
-        None => return len,
-    };
-    while let Some(c) = line_str[pos..].chars().next() {
-        if classify_char(c) == first_class {
-            pos += c.len_utf8();
-        } else {
-            break;
-        }
-    }
-    while let Some(c) = line_str[pos..].chars().next() {
-        if c.is_whitespace() {
-            pos += c.len_utf8();
-        } else {
-            break;
-        }
-    }
-    pos
+/// Where the word that follows `at` ends, skipping the blanks before it.
+pub fn next_word_end(line: &str, at: usize) -> usize {
+    let at = at.min(line.len());
+    let word = line.len() - line[at..].trim_start().len();
+    let Some(class) = line[word..].chars().next().map(classify_char) else { return line.len() };
+    line[word..].find(|c| classify_char(c) != class).map_or(line.len(), |length| word + length)
+}
+
+/// Whether `line[start..end]` is a lone separator glued to the word after it, like the dot of `a.b`.
+fn is_lone_separator(line: &str, start: usize, end: usize) -> bool {
+    let mut chars = line[start..end].chars();
+    let is_one = chars.next().is_some_and(|c| classify_char(c) == CharClass::Separator) && chars.next().is_none();
+    is_one && line[end..].starts_with(is_word_char)
+}
+
+/// `Ctrl+Left` within a line.
+pub fn word_left(line: &str, at: usize) -> usize {
+    let start = prev_word_boundary(line, at);
+    let end = start + line[start..at].trim_end().len();
+    if start < end && is_lone_separator(line, start, end) { prev_word_boundary(line, start) } else { start }
+}
+
+/// `Ctrl+Right` within a line.
+pub fn word_right(line: &str, at: usize) -> usize {
+    let end = next_word_end(line, at);
+    let start = at + (line[at..end].len() - line[at..end].trim_start().len());
+    if start < end && is_lone_separator(line, start, end) { next_word_end(line, end) } else { end }
 }

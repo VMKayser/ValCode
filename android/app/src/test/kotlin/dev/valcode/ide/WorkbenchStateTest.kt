@@ -11,19 +11,26 @@ import dev.valcode.ide.bridge.CoreDocumentSymbol
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
+import dev.valcode.ide.bridge.CoreExtensionDetails
+import dev.valcode.ide.bridge.CoreFileIcon
 import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
-import dev.valcode.ide.bridge.CoreLspCompletionItem
 import dev.valcode.ide.bridge.CoreLspDiagnostic
 import dev.valcode.ide.bridge.CoreLspHover
 import dev.valcode.ide.bridge.CoreLspLocation
 import dev.valcode.ide.bridge.CoreLspServerStatus
+import dev.valcode.ide.bridge.CoreMarkdownBlock
 import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
+import dev.valcode.ide.bridge.CoreSetting
+import dev.valcode.ide.bridge.CoreSettingValue
+import dev.valcode.ide.bridge.CoreSuggestTrigger
+import dev.valcode.ide.bridge.CoreSuggestionDetails
+import dev.valcode.ide.bridge.CoreSuggestions
 import dev.valcode.ide.bridge.CoreTerminalFrame
 import dev.valcode.ide.bridge.CoreTerminalStatus
 import dev.valcode.ide.bridge.CoreTermuxToolCheck
@@ -40,24 +47,27 @@ import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.CoreWorkspaceSearchHit
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.marketplace.MarketplaceExtension
-import dev.valcode.ide.theme.ValCodeThemeTokens
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
-import dev.valcode.ide.ui.workbench.ExtensionsSubTab
+import dev.valcode.ide.ui.workbench.EditorPage
+import dev.valcode.ide.ui.workbench.ExtensionQuery
 import dev.valcode.ide.ui.workbench.FocusTarget
 import dev.valcode.ide.ui.workbench.TopMenuCategory
 import dev.valcode.ide.ui.workbench.WorkbenchController
-import dev.valcode.ide.ui.workbench.WorkbenchUiState
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
+import dev.valcode.ide.ui.workbench.WorkbenchUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private fun installedExtension(id: String, name: String, themes: List<String> = emptyList()) =
+    CoreInstalledExtension(id.lowercase(), id, name, id.substringBefore('.'), "1.0.0", "", "/ext/$id", themes, emptyList())
 
 class WorkbenchStateTest {
 
@@ -68,6 +78,7 @@ class WorkbenchStateTest {
         private var docSeq = 1L
         private val docs = mutableMapOf<Long, CoreDocumentMeta>()
         var searchSeed: String? = "selected"
+        var docsMovedOnRename: List<CoreDocumentMeta> = emptyList()
         val findMoves = mutableListOf<Pair<CoreFindQuery, CoreFindMove>>()
 
         override fun engineInfo() = CoreEngineInfo("0.1.0", "aarch64", 27, 23, 4)
@@ -98,8 +109,13 @@ class WorkbenchStateTest {
                 statusBarBg = chrome, statusBarFg = fg, statusBarBorder = border,
                 statusBarRemoteBg = accent, statusBarRemoteFg = 0xFFFFFFFFu,
                 listHoverBg = chrome, listActiveSelectionBg = accent, listActiveSelectionFg = 0xFFFFFFFFu,
+                listInactiveSelectionBg = border, treeIndentGuideFg = border,
                 inputBg = chrome, inputFg = fg, inputBorder = border, focusBorder = accent,
-                errorFg = 0xFFF85149u, warningFg = 0xFFCCA700u, buttonBg = accent, buttonFg = 0xFFFFFFFFu,
+                errorFg = 0xFFF85149u, warningFg = 0xFFCCA700u,
+                gitAddedFg = 0xFF81B88Bu, gitModifiedFg = 0xFFE2C08Du, gitDeletedFg = 0xFFC74E39u, gitUntrackedFg = 0xFF73C991u,
+                quickInputBg = chrome, listHighlightFg = accent, textLinkFg = accent, widgetBorder = border,
+                snippetStopBg = border, symbolFunctionFg = accent, symbolClassFg = accent, symbolTypeFg = accent,
+                buttonBg = accent, buttonFg = 0xFFFFFFFFu,
             )
         }
 
@@ -112,7 +128,7 @@ class WorkbenchStateTest {
 
         override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary {
             themes.add("Cat Demo")
-            return CoreVsixImportSummary("Cat Demo", listOf("Cat Demo"), emptyList(), emptyList(), 1)
+            return CoreVsixImportSummary(installedExtension("acme.cat", "Cat Demo", listOf("Cat Demo")), 1)
         }
 
         private val installedExts = mutableListOf<CoreInstalledExtension>()
@@ -124,6 +140,11 @@ class WorkbenchStateTest {
             installedExts.removeAll { it.slug == slug }
             return installedExts.toList()
         }
+
+        override fun describeExtension(manifest: String, strings: List<String>) =
+            CoreExtensionDetails("", "", "", "", emptyList(), false, emptyList())
+
+        override fun parseMarkdown(text: String): List<CoreMarkdownBlock> = emptyList()
 
         override fun listLanguages() = listOf(
             CoreLanguage("rust", "Rust", "tree-sitter", "rs", "rust-analyzer"),
@@ -221,7 +242,7 @@ class WorkbenchStateTest {
 
         override fun createFile(path: String) {}
         override fun createDir(path: String) {}
-        override fun renamePath(from: String, to: String) {}
+        override fun renamePath(from: String, to: String): List<CoreDocumentMeta> = docsMovedOnRename
         override fun deletePath(path: String) {}
 
         override fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean) = 1
@@ -229,7 +250,14 @@ class WorkbenchStateTest {
             listOf(CoreQuickOpenMatch("app.py", "/ws/app.py", 90))
 
         override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings = settings
-        override fun updateSettings(settings: CoreEditorSettings) { this.settings = settings }
+        override fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings {
+            check(settingsWritable) { "settings.json: corrige antes el archivo" }
+            return settings.also { this.settings = it }
+        }
+        var settingsWritable = true
+        override fun listSettings(): List<CoreSetting> = emptyList()
+        override fun changeSetting(key: String, value: CoreSettingValue?, inWorkspace: Boolean): CoreEditorSettings =
+            updateSettings(settings.copy(tabSize = (value as CoreSettingValue.Number).value.toInt()))
 
         private var connectedStatus = CoreAgentStatus.DISCONNECTED
 
@@ -294,7 +322,7 @@ class WorkbenchStateTest {
         override fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long = 5L
         override fun termuxCreateFile(remotePath: String) {}
         override fun termuxCreateDir(remotePath: String) {}
-        override fun termuxRenamePath(from: String, to: String) {}
+        override fun termuxRenamePath(from: String, to: String): List<CoreDocumentMeta> = docsMovedOnRename
         override fun termuxDeletePath(remotePath: String, recursive: Boolean) {}
 
         override fun workspaceSearch(
@@ -329,7 +357,24 @@ class WorkbenchStateTest {
         override fun lspSyncDocument(docId: Long, workspaceRoot: String) = true
         override fun lspCloseDocument(docId: Long) {}
         override fun lspGetDiagnostics(): List<CoreLspDiagnostic> = emptyList()
-        override fun lspCompletion(docId: Long, line: Int, colUtf16: Int): List<CoreLspCompletionItem> = emptyList()
+        /** Lo que contesta [suggest] y, cuando se pregunta, el servidor. */
+        var suggestions: CoreSuggestions? = null
+        var serverSuggestions: CoreSuggestions? = null
+        val suggestLog = mutableListOf<String>()
+        var acceptsSuggestions = true
+
+        override fun suggest(docId: Long, trigger: CoreSuggestTrigger): CoreSuggestions? {
+            if (trigger == CoreSuggestTrigger.SnippetStop) return null
+            suggestLog += trigger.toString()
+            return suggestions
+        }
+        override fun suggestFromServer(docId: Long): CoreSuggestions? = serverSuggestions
+        override fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): Boolean {
+            suggestLog += "accept $index"
+            return acceptsSuggestions
+        }
+        override fun closeSuggestions(docId: Long) { suggestLog += "close" }
+        override fun suggestionDetails(docId: Long, index: Int) = CoreSuggestionDetails("detalle $index", emptyList())
         override fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover? = null
         override fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation? = null
         override fun lspFormatDocument(docId: Long) = 0
@@ -338,8 +383,8 @@ class WorkbenchStateTest {
         override fun lspShutdownAll() {}
 
         private val breakpointsMap = mutableMapOf<String, MutableSet<Int>>()
-        private var currentIconTheme = "codicons-default"
-        private val iconThemes = mutableListOf("codicons-default", "Material Demo Icons")
+        private var currentIconTheme = "vs-seti"
+        private val iconThemes = mutableListOf("vs-seti", "Material Demo Icons")
         private val wasmPlugins = mutableListOf(
             CoreWasmPlugin(
                 id = "valcode.builtin.whitespace",
@@ -377,8 +422,8 @@ class WorkbenchStateTest {
             return name
         }
 
-        override fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): String? =
-            if (currentIconTheme == "codicons-default") null else "/tmp/icons/$name.svg"
+        override fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): CoreFileIcon? =
+            if (currentIconTheme == "vs-seti") null else CoreFileIcon.Image("/tmp/icons/$name.svg")
 
         override fun loadWasmPlugins(storageDir: String): List<CoreWasmPlugin> = wasmPlugins.toList()
         override fun installWasmPlugin(wasmPath: String, storageDir: String): CoreWasmPlugin = wasmPlugins.first()
@@ -420,13 +465,8 @@ class WorkbenchStateTest {
         val closed = controller.setOverlay(typing, WorkbenchOverlay.None)
         assertEquals("cerrado antes de tiempo, no se reabre", closed, controller.quickOpenLoaded(closed))
 
-        // VSIX import registers and applies theme
-        val vsixState = controller.importVsix(withFind, "/tmp/demo.vsix", "/tmp/imported")
-        assertEquals("Cat Demo", vsixState.theme.name)
-        assertTrue(vsixState.themesList.contains("Cat Demo"))
-
         // Sidebar / panel toggles
-        val collapsed = controller.selectActivity(vsixState, ActivitySection.EXPLORER)
+        val collapsed = controller.selectActivity(withFind, ActivitySection.EXPLORER)
         assertFalse(collapsed.isSidebarVisible)
         val panel = controller.selectPanelTab(collapsed, BottomPanelTab.TERMINAL)
         assertTrue(panel.isPanelVisible)
@@ -561,37 +601,55 @@ class WorkbenchStateTest {
         assertEquals(2, removed.ptyChannelId)
 
         val remoteWs = controller.openTermuxWorkspace(removed)
-        val remoteCreated = controller.createWorkspaceEntry(remoteWs, remoteWs.workspaceRoot, "new.py", false)
+        val remoteCreated = controller.createWorkspaceEntry(remoteWs, remoteWs.workspaceRoot, "new.py", false)(remoteWs)
         assertEquals("new.py", remoteCreated.activeTab()?.title)
+    }
 
-        val tabUpdated = controller.selectExtensionsSubTab(remoteCreated, ExtensionsSubTab.INSTALLED)
-        assertEquals(ExtensionsSubTab.INSTALLED, tabUpdated.extensionsSubTab)
-        val storeUpdated = controller.updateMarketplaceState(
-            tabUpdated,
-            query = "dracula",
-            category = "Themes",
-            loading = false,
-            results = listOf(
-                MarketplaceExtension(
-                    id = "dracula-theme.theme-dracula",
-                    namespace = "dracula-theme",
-                    name = "theme-dracula",
-                    displayName = "Dracula Official",
-                    description = "Theme",
-                    version = "2.25.1",
-                    downloadCount = 8000000L,
-                    averageRating = 4.9,
-                    verified = true,
-                    downloadUrl = "https://open-vsx.org/api/a/b/c.vsix",
-                ),
-            ),
+    private fun storeExtension(id: String, name: String) = MarketplaceExtension(
+        id = id, namespace = id.substringBefore('.'), name = id.substringAfter('.'), displayName = name, description = "De la tienda",
+        version = "2.0.0", downloadCount = 8, averageRating = 4.9, verified = true, downloadUrl = "https://open-vsx.org/x.vsix",
+    )
+
+    @Test
+    fun `una extension se ve igual desde la tienda y desde las instaladas`() {
+        val controller = WorkbenchController(FakeCoreClient())
+        val cat = installedExtension("Acme.cat", "Cat Demo", listOf("Cat Demo"))
+        val found = controller.updateExtensions(controller.initialState("/ws", null)) {
+            it.copy(results = listOf(storeExtension("acme.cat", "Cat"), storeExtension("acme.dog", "Dog")))
+        }
+        val installed = controller.extensionInstalled(found, CoreVsixImportSummary(cat, 0), listOf(cat))
+        assertEquals(listOf("Cat Demo"), (installed.overlay as WorkbenchOverlay.ThemePicker).themes.map { it.name })
+
+        val (known, unknown) = installed.extensions.storeItems(installed.extensions.results)
+        assertEquals("Cat Demo" to "1.0.0", known.name to known.version)
+        assertEquals("De la tienda", known.description)
+        assertNull(unknown.installed)
+        assertEquals(listOf("Acme.cat"), installed.extensions.installedItems("demo acme").map { it.id })
+        assertEquals(emptyList<String>(), installed.extensions.installedItems("perro").map { it.id })
+    }
+
+    @Test
+    fun `la pagina de una extension se abre una sola vez`() {
+        val controller = WorkbenchController(FakeCoreClient())
+        val start = controller.initialState("/ws", null)
+        val page = EditorPage.Extension("acme.cat", "Cat")
+        val twice = controller.openPage(controller.openPage(start, page), page.copy(id = "Acme.Cat"))
+        assertEquals(1, twice.primaryPane.tabs.count { it.page is EditorPage.Extension })
+        assertEquals("Extensión: Cat", twice.primaryPane.selectedTab()?.title)
+        val other = controller.openPage(twice, EditorPage.Extension("acme.dog", "Dog"))
+        assertEquals(2, other.primaryPane.tabs.count { it.page is EditorPage.Extension })
+    }
+
+    @Test
+    fun `el buscador de extensiones entiende los filtros`() {
+        assertEquals(ExtensionQuery("dark theme", onlyInstalled = false, category = null), ExtensionQuery.parse("dark  theme"))
+        assertEquals(ExtensionQuery("cat", onlyInstalled = true, category = null), ExtensionQuery.parse("@installed cat"))
+        assertEquals(ExtensionQuery("go", onlyInstalled = false, category = "themes"), ExtensionQuery.parse("@category:themes go"))
+        assertEquals(
+            ExtensionQuery("", onlyInstalled = false, category = "programming languages"),
+            ExtensionQuery.parse("@category:\"programming languages\" "),
         )
-        assertEquals(1, storeUpdated.marketplaceResults.size)
-        val withInstalled = controller.updateInstalledExtensions(
-            storeUpdated,
-            listOf(CoreInstalledExtension("dracula_official", "Dracula Official", "2.25.1", listOf("Dracula"), emptyList())),
-        )
-        assertEquals(1, withInstalled.installedExtensions.size)
+        assertNull(ExtensionQuery.parse("@category:").category)
     }
 
     @Test
@@ -696,6 +754,37 @@ class WorkbenchStateTest {
         assertTrue(sSym.overlay is WorkbenchOverlay.GoToSymbol)
         assertEquals(2, (sSym.overlay as WorkbenchOverlay.GoToSymbol).symbols.size)
 
+        // Un solo cuadro: el primer signo decide qué se busca.
+        val sCommands = controller.updateQuickInput(sSym, ">gua")
+        assertEquals(WorkbenchOverlay.CommandPalette("gua"), sCommands.overlay)
+        assertEquals(WorkbenchOverlay.GoToLine("12"), controller.updateQuickInput(sCommands, ":12").overlay)
+        val back = controller.updateQuickInput(sCommands, "@s").overlay as WorkbenchOverlay.GoToSymbol
+        assertEquals("s" to 2, back.query to back.symbols.size)
+        assertEquals(WorkbenchOverlay.QuickOpen("ma", isLoading = true), controller.updateQuickInput(sCommands, "ma").overlay)
+        val picker = controller.setOverlay(sSym, WorkbenchOverlay.LanguagePicker(""))
+        assertEquals(WorkbenchOverlay.LanguagePicker(">c"), controller.updateQuickInput(picker, ">c").overlay)
+        val sThemes = controller.executeKeyCommand(sSym, KeyCommand.OPEN_THEME_PICKER, { "" }, {})
+        assertEquals(listOf(false, true), (sThemes.overlay as WorkbenchOverlay.ThemePicker).themes.map { it.isDark })
+        val sSeen = controller.previewTheme(sThemes, "Light Modern")
+        assertEquals("Light Modern" to "Dark Modern", sSeen.theme.name to sSeen.settings.colorTheme)
+
+        // La configuración es una pestaña más, pero no un documento.
+        val sPage = controller.executeKeyCommand(sSym, KeyCommand.OPEN_SETTINGS, { "" }, {})
+        assertEquals(EditorPage.Settings, sPage.focusedPane().selectedTab()?.page)
+        assertNull(sPage.activeTab())
+        assertEquals("no se abre dos veces", sPage.allTabs().size, controller.openPage(sPage, EditorPage.Settings).allTabs().size)
+        assertEquals(sPage.primaryPane.tabs, controller.executeKeyCommand(sPage, KeyCommand.UNDO, { "" }, {}).primaryPane.tabs)
+        assertEquals(sSym.allTabs(), controller.executeKeyCommand(sPage, KeyCommand.CLOSE_TAB, { "" }, {}).allTabs())
+        assertEquals(2, controller.changeSetting(sPage, "editor.tabSize", CoreSettingValue.Number(2.0), false).settings.tabSize)
+        fake.settingsWritable = false
+        val sFailed = controller.toggleMinimap(sPage)
+        assertEquals("sin guardar no cambia, y lo dice", sPage.settings, sFailed.settings)
+        assertTrue(sFailed.statusMessage!!.contains("corrige"))
+        fake.settingsWritable = true
+
+        assertEquals("al cerrar vuelve el elegido", sThemes, controller.previewTheme(sSeen, null))
+        assertEquals("cerrado, no se reabre", sUnzen, controller.updateQuickInput(sUnzen, "x"))
+
         val sKeys = controller.executeKeyCommand(sSym, KeyCommand.OPEN_KEYBINDINGS, { "" }, {})
         assertTrue(sKeys.overlay is WorkbenchOverlay.KeyboardShortcuts)
 
@@ -706,7 +795,6 @@ class WorkbenchStateTest {
         val sAutoSave = controller.toggleAutoSave(sWrap)
         assertEquals("off", sAutoSave.settings.autoSave)
         assertFalse(sAutoSave.settings.keyboardSuggestions)
-        assertTrue(controller.toggleKeyboardSuggestions(sAutoSave).settings.keyboardSuggestions)
     }
 
     @Test
@@ -869,5 +957,28 @@ class WorkbenchStateTest {
 
         val connected = controller.onAgentConnected(failed, fake.termuxConnectAgent(1, "a".repeat(64)), ptyChannelId = 1)
         assertFalse(connected.showTermuxSetup)
+    }
+
+    @Test
+    fun renamingAndDeletingFollowWhatIsOpen() {
+        val core = FakeCoreClient()
+        val controller = WorkbenchController(core)
+        var state = controller.openFile(controller.initialState("/ws", null), "/ws/src/a.rs")
+        state = controller.openFile(state, "/ws/src/b.rs")
+        val (a, b) = state.primaryPane.tabs.takeLast(2)
+        state = controller.recordNavigation(state)
+
+        core.docsMovedOnRename = listOf(core.getDocumentMeta(b.docId).copy(title = "c.rs", path = "/ws/src/c.rs", isDirty = true))
+        val rename = controller.renameWorkspaceEntry(state, "/ws/src/b.rs", "c.rs")
+        // Entretanto se cambió de pestaña: el resultado no la devuelve atrás.
+        val renamed = rename(controller.selectTab(state, 1, a.docId))
+        assertEquals(a.docId, renamed.activeTab()?.docId)
+        assertEquals(listOf("a.rs", "c.rs"), renamed.primaryPane.tabs.takeLast(2).map { it.title })
+        assertEquals("/ws/src/c.rs", renamed.navBackStack.last().path)
+
+        val deleted = controller.deleteWorkspaceEntry(renamed, "/ws/src", isDir = true)(renamed)
+        assertTrue(deleted.allTabs().none { it.docId == a.docId })
+        assertTrue("sin guardar: es la única copia", deleted.allTabs().any { it.docId == b.docId })
+        assertTrue(deleted.closedTabPaths.none { it.startsWith("/ws/src/") })
     }
 }

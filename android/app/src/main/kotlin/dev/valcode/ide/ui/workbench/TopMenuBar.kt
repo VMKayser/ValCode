@@ -199,7 +199,7 @@ fun TopMenuDropdownOverlay(
                 .heightIn(max = minOf(maxHeight - 8.dp, 520.dp))
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
-                .border(1.dp, colors.panelBorder, RoundedCornerShape(6.dp))
+                .border(1.dp, colors.widgetBorder, RoundedCornerShape(6.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -216,58 +216,10 @@ fun TopMenuDropdownOverlay(
                     itemPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
                 )
-                Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(1.dp).background(colors.panelBorder))
+                Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(1.dp).background(colors.widgetBorder))
             }
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                entries.forEach { entry ->
-                    when (entry) {
-                        TopMenuEntry.Divider -> {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                                    .height(1.dp)
-                                    .background(colors.panelBorder),
-                            )
-                        }
-                        is TopMenuEntry.Action -> {
-                            val fg = if (entry.enabled) colors.sideBarFg else colors.tabInactiveFg
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(enabled = entry.enabled) {
-                                        onDismiss()
-                                        entry.onClick()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = if (touch) 12.dp else 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(modifier = Modifier.width(18.dp), contentAlignment = Alignment.CenterStart) {
-                                    if (entry.checked == true) {
-                                        CodiconGlyph(Codicons.CHECK, colors.tabActiveBorderTop, size = 12.sp)
-                                    }
-                                }
-                                Text(
-                                    text = entry.label,
-                                    color = fg,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (entry.shortcut.isNotEmpty() && !compact) {
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(
-                                        text = entry.shortcut,
-                                        color = colors.tabInactiveFg,
-                                        fontSize = 10.5.sp,
-                                        fontFamily = JetBrainsMonoFamily,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                MenuEntries(entries, touch, showShortcuts = !compact, onDismiss = onDismiss)
             }
         }
     }
@@ -322,10 +274,10 @@ private fun buildMenuEntries(
             ),
             TopMenuEntry.Divider,
             cmd("Reabrir pestaña cerrada", "Ctrl+Shift+T", KeyCommand.REOPEN_CLOSED_TAB, enabled = state.closedTabPaths.isNotEmpty()),
-            cmd("Cerrar pestaña", "Ctrl+W", KeyCommand.CLOSE_TAB, enabled = hasDoc),
+            cmd("Cerrar pestaña", "Ctrl+W", KeyCommand.CLOSE_TAB, enabled = state.focusedPane().selectedTab() != null),
             cmd("Cerrar todas las pestañas", "Ctrl+K Ctrl+W", KeyCommand.CLOSE_ALL_TABS, enabled = state.focusedPane().tabs.isNotEmpty()),
             TopMenuEntry.Divider,
-            cmd("Preferencias (settings.json)", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
+            cmd("Configuración", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
         )
 
         TopMenuCategory.EDIT -> listOf(
@@ -342,7 +294,8 @@ private fun buildMenuEntries(
             cmd("Reemplazar", "Ctrl+H", KeyCommand.REPLACE, enabled = hasDoc),
             cmd("Buscar en archivos", "Ctrl+Shift+F", KeyCommand.GLOBAL_SEARCH),
             TopMenuEntry.Divider,
-            cmd("Comentar / Descomentar línea", "Ctrl+/", KeyCommand.TOGGLE_COMMENT, enabled = hasDoc),
+            cmd("Alternar comentario de línea", "Ctrl+/", KeyCommand.TOGGLE_COMMENT, enabled = hasDoc),
+            cmd("Alternar comentario de bloque", "Shift+Alt+A", KeyCommand.TOGGLE_BLOCK_COMMENT, enabled = hasDoc),
             cmd("Eliminar línea", "Ctrl+Shift+K", KeyCommand.DELETE_LINE, enabled = hasDoc),
             cmd("Insertar línea debajo", "Ctrl+Enter", KeyCommand.INSERT_LINE_BELOW, enabled = hasDoc),
             cmd("Insertar línea encima", "Ctrl+Shift+Enter", KeyCommand.INSERT_LINE_ABOVE, enabled = hasDoc),
@@ -390,8 +343,10 @@ private fun buildMenuEntries(
             cmd("Aumentar zoom", "Ctrl++", KeyCommand.ZOOM_IN),
             cmd("Reducir zoom", "Ctrl+-", KeyCommand.ZOOM_OUT),
             cmd("Restablecer zoom", "Ctrl+0", KeyCommand.ZOOM_RESET),
-            cmd("Elegir tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
+            cmd("Tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
+            cmd("Tema de icono de archivo", "", KeyCommand.OPEN_ICON_THEME_PICKER),
             cmd("Cambiar modo de lenguaje", "Ctrl+K M", KeyCommand.CHANGE_LANGUAGE_MODE, enabled = hasDoc),
+            cmd("Cambiar la sangría del archivo", "", KeyCommand.CHANGE_INDENTATION, enabled = hasDoc),
         )
 
         TopMenuCategory.GO -> listOf(
@@ -438,7 +393,7 @@ private fun buildMenuEntries(
 
         TopMenuCategory.HELP -> listOf(
             cmd("Paleta de comandos", "F1", KeyCommand.COMMAND_PALETTE),
-            cmd("Referencia de atajos de teclado", "Ctrl+K Ctrl+R", KeyCommand.OPEN_KEYBINDINGS),
+            cmd("Métodos abreviados de teclado", "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
             TopMenuEntry.Divider,
             cmd("Acerca de ValCode", "", KeyCommand.OPEN_ABOUT),
         )

@@ -31,7 +31,7 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 - **`core-buffer`:** `ropey::Rope`, árbol `UndoRedo` con agrupación temporal, selección multi-cursor, rango `composing` explícito y módulo `encoding.rs` con pruebas completas UTF-8 ↔ UTF-16 ↔ grafemas.
 - **`core-languages` & `core-syntax`:**
   - Nivel 1: 18+ gramáticas Tree-sitter enlazadas estáticamente (`highlights`, `folds`, `outline`, `indents`).
-  - Nivel 2: motor `syntect` (`regex-fancy` en Rust puro) para 100+ lenguajes adicionales + cargador seguro de temas y gramáticas `.vsix`.
+  - Nivel 2: motor TextMate propio en Rust puro, con las gramáticas de VS Code y las de cualquier extensión + cargador seguro de temas y gramáticas `.vsix`.
   - Esquema `settings.json` compatible con VS Code.
 - **`uniffi-bridge`:** Contrato `ViewportFrame` en una única llamada FFI por frame.
 - **`EditorSurfaceView` (Modo Ordenador `InputMode::Desktop`):**
@@ -101,7 +101,7 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 ### Entregables Implementados
 - **Menú Superior VS Code (`TopMenuBarStrip` + `TopMenuDropdownOverlay`):** Menús **Archivo**, **Editar**, **Selección**, **Ver**, **Ir**, **Ejecutar**, **Terminal** y **Ayuda** integrados en el `TitleBar`, con conmutación al pasar el ratón con menú abierto y badges de atajo en monoespaciado.
 - **Atajos de Teclado y Acciones VS Code (`KeybindingEngine` + `KeybindingCatalog`):**
-  - 71 comandos con acordes de 1 y 2 pasos (`Ctrl+N`, `Ctrl+K S`, `Ctrl+Shift+T`, `Ctrl+Shift+K`, `Ctrl+Enter`/`Ctrl+Shift+Enter`, `Shift+Alt+↑/↓`, `Ctrl+L`, `Ctrl+Shift+L`, `Ctrl+Alt+↑/↓`, `Ctrl+G`, `Ctrl+Shift+O`, `Ctrl+Shift+\`, `Alt+←/→`, `F1`, `F8`/`Shift+F8`, `Alt+Z`, `Ctrl+K Z` Modo Zen, `Ctrl+]`/`Ctrl+[`, ``Ctrl+Shift+` ``, `Ctrl+0`, `Ctrl+K Ctrl+R`).
+  - 71 comandos con acordes de 1 y 2 pasos (`Ctrl+N`, `Ctrl+K S`, `Ctrl+Shift+T`, `Ctrl+Shift+K`, `Ctrl+Enter`/`Ctrl+Shift+Enter`, `Shift+Alt+↑/↓`, `Ctrl+L`, `Ctrl+Shift+L`, `Ctrl+Alt+↑/↓`, `Ctrl+G`, `Ctrl+Shift+O`, `Ctrl+Shift+\`, `Alt+←/→`, `F1`, `F8`/`Shift+F8`, `Alt+Z`, `Ctrl+K Z` Modo Zen, `Ctrl+]`/`Ctrl+[`, ``Ctrl+Shift+` ``, `Ctrl+0`, `Ctrl+K Ctrl+S`).
   - Modal buscable de Atajos de Teclado, Go to Line (`Ctrl+G`), Go to Symbol AST (`Ctrl+Shift+O`), Acerca de ValCode, historial de navegación y CRUD renombrar/eliminar en el Explorador.
 - **Optimizaciones Core & Canvas:**
   - Perfil Rust optimizado para dependencias en desarrollo (`[profile.dev.package."*"] opt-level = 2`, reduciendo `libvalcode_core.so` en disco de `175 MB` a `60 MB` y dentro del APK de `38.1 MB` a `28.5 MB`).
@@ -178,7 +178,6 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 - **Tabuladores y caracteres anchos:** la selección, la búsqueda y los subrayados caen en su sitio en líneas que los tienen.
 
 ### Pendiente conocido
-- El plegado marca la línea, pero todavía no oculta el bloque.
 - El cursor puede verse algo corrido en líneas con kanji: la fuente los dibuja más angostos que las dos celdas que se les reservan.
 
 ---
@@ -196,3 +195,28 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 
 ### Pendiente conocido
 - Si el sistema llega a cerrar Termux del todo, sus terminales sí se pierden: hay que quitarle el ahorro de batería.
+
+---
+
+## [~] Fase 11 — Parecerse a VS Code También en los Detalles
+
+**Objetivo:** Que quien viene de VS Code encuentre cada cosa donde la espera y con el mismo aspecto.
+
+### Entregables Implementados
+- **Plegado de bloques:** la flecha del margen, `Ctrl+Shift+[` y `Ctrl+K Ctrl+0` ocultan las líneas de verdad. Los bloques salen de la sangría, así que vale para cualquier lenguaje. Los pliegues siguen al texto al editar, y se abren solos si el cursor, una búsqueda o un salto caen dentro.
+- **Explorador:** iconos Seti, acciones en la cabecera, nombres escritos en el propio árbol, menú contextual (pulsación larga o clic derecho), teclado (`↑↓←→`, `F2`, `Supr`) y colores de Git que llegan hasta las carpetas.
+- **Renombrar y borrar sin perder nada:** la pestaña abierta se muda con su archivo o carpeta, con sus cambios, su historial y sus puntos de interrupción. Un nombre ocupado se rechaza en vez de pisar el otro archivo. Al borrar se cierran las pestañas, salvo las que tienen cambios sin guardar.
+- **Un solo cuadro de búsqueda:** archivos, comandos (`>`), símbolos (`@`), línea (`:`), lenguajes y temas comparten cuadro, con flechas, coincidencias resaltadas y atajos. El tema de color se ve al recorrer la lista y no cambia si se cancela.
+- **Pestañas, ruta y barra de estado:** iconos por archivo, punto de «sin guardar» en el lugar de la ✕, ruta con el símbolo actual y una barra de estado con solo lo que muestra VS Code.
+- **Configuración como pestaña (`Ctrl+,`):** buscador (con `@modified`), ámbitos de usuario y de área de trabajo, un control por ajuste, avisos de valor no válido y «Restablecer». El engranaje abre el menú de VS Code.
+- **`settings.json` sin sorpresas:** cada cambio toca solo su clave, en el archivo que la decide, y respeta comentarios, comas finales y claves de otras extensiones. Un valor equivocado no invalida los demás, un archivo a medio escribir no se pisa y editarlo a mano surte efecto al guardar.
+- **Extensiones como en VS Code:** buscador con filtros (`@installed`, `@category:themes`), secciones «Instalado», «Recomendado» y «Popular», y una ficha por extensión con su README, su registro de cambios, lo que aporta y qué parte de eso funciona en ValCode. Lo que solo es JavaScript lo dice antes de bajarlo.
+- **Temas con sus colores:** lo que un tema no define toma el valor del registro de colores de VS Code, se respetan `uiTheme`, `include` y los nombres traducidos, y cada separador usa el color de su zona.
+- **Escribir como en VS Code:** paréntesis y comillas se cierran solos, se escriben por encima al llegar a ellos y se borran juntos; escribir uno con texto elegido lo rodea. `Intro` sangra y continúa los comentarios, y `}` o `end` vuelven a la altura de su apertura. Las reglas de cada lenguaje son las de su `language-configuration.json`, el de VS Code o el de una extensión. Vale con varios cursores y con el teclado en pantalla.
+- **Comentarios:** `Ctrl+/` usa el comentario de bloque en los lenguajes que no tienen de línea (HTML, CSS, Markdown) y `Shift+Alt+A` lo pone o lo quita en cualquiera.
+- **Paréntesis por niveles:** el color depende de la profundidad en todo el documento, con los colores del tema, y el que no tiene pareja sale en rojo. Los que están en un texto o un comentario no cuentan.
+- **Sugerencias al escribir:** la lista sale junto al cursor con lo que diga el servidor de lenguaje, los snippets y, si el servidor no da nada, las palabras de los archivos abiertos. Mismo orden, iconos, letras resaltadas y panel de detalles que en VS Code. Se maneja con flechas, `Intro`, `Tab`, `Esc`, `Ctrl+Espacio` o `Ctrl+I`, y con el dedo. Funciona sin Termux.
+- **Snippets:** los de VS Code y los de cualquier extensión, con huecos, espejos, opciones fijas, variables y transformaciones. `Tab` y `Shift+Tab` van de hueco en hueco, también con varios cursores y con un snippet dentro de otro.
+- **Sangría de cada archivo:** se detecta al abrirlo con las mismas cuentas que VS Code (`editor.detectIndentation`), y la usan `Tab`, `Intro`, los snippets y el formateador. «Espacios: 2» en la barra de estado deja elegirla, detectarla de nuevo o convertir el archivo.
+- **Teclas de edición:** `Tab` llega hasta la siguiente parada y pone una línea en blanco a la altura de su bloque; sangrar varias líneas no pierde la selección. `Ctrl+Retroceso` y `Ctrl+Supr` borran por palabras y `Ctrl+→` se detiene donde lo hace VS Code.
+- **Servidores de lenguaje sin pedirlos:** arrancan al abrir el archivo, uno por proyecto aunque sirva a varios lenguajes, y los errores llegan solos mientras se escribe, sin sondeo. Si Termux no puede entrar en la carpeta del proyecto, arrancan desde su `home`. Comprobado con `clangd` en una Xiaomi Pad 7 Pro.

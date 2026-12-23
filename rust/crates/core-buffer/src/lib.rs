@@ -6,8 +6,12 @@
 
 pub mod encoding;
 pub mod find;
+pub mod indentation;
 pub mod selection;
+pub mod snippet;
+pub mod typing;
 pub mod undo;
+mod fold;
 pub mod wrap;
 
 use encoding::{
@@ -16,9 +20,11 @@ use encoding::{
 };
 use find::{FindQuery, FindState, FindStatus, FindStep};
 use ropey::{Rope, RopeSlice};
-use selection::{next_word_boundary, prev_word_boundary, word_bounds_at, Selection, SelectionSet};
+use selection::{word_bounds_at, word_left, word_right, Selection, SelectionSet};
 use std::collections::BTreeSet;
 use undo::{TextEdit, Transaction, UndoHistory};
+use typing::AutoClosed;
+use fold::{all_blocks, block_at, innermost_open_block, is_foldable, FoldSet};
 use wrap::{RowLayout, RowMetrics, WrapMap};
 
 /// Line ending convention detected or configured for a document.
@@ -89,6 +95,9 @@ pub fn detect_line_ending(text: &str) -> LineEnding {
 /// Revisión que ningún documento alcanza (empiezan en 1).
 const NEVER_SAVED: u64 = 0;
 
+/// Hasta dónde se busca la pareja de un paréntesis.
+const MAX_SCAN_BYTES: usize = 32 * 1024;
+
 /// Anchos distintos que se mantienen al día a la vez: el mismo archivo en varios paneles.
 const MAX_WRAP_MAPS: usize = 3;
 
@@ -105,9 +114,15 @@ pub struct Document {
     line_ending: LineEnding,
     selections: SelectionSet,
     composing: Option<(usize, usize)>,
+    /// Paréntesis y comillas que se cerraron solos, mientras el cursor siga dentro.
+    auto_closed: Vec<AutoClosed>,
+    /// Las plantillas que se están rellenando, cada una dentro de la anterior.
+    snippets: Vec<snippet::SnippetSession>,
+    /// La revisión en que un Intro dejó puesto el sangrado, si no se ha escrito nada más.
+    auto_indented: Option<u64>,
     history: UndoHistory,
     find: FindState,
-    folded_lines: BTreeSet<u32>,
+    folds: FoldSet,
     file_path: Option<String>,
     pending_edits: Vec<BufferEdit>,
     /// Del que se usó hace más tiempo al más reciente.
@@ -126,9 +141,12 @@ impl Document {
             line_ending: detect_line_ending(text),
             selections: SelectionSet::single(0),
             composing: None,
+            auto_closed: Vec::new(),
+            snippets: Vec::new(),
+            auto_indented: None,
             history: UndoHistory::default(),
             find: FindState::default(),
-            folded_lines: BTreeSet::new(),
+            folds: FoldSet::default(),
             file_path: None,
             pending_edits: Vec::new(),
             wrap_maps: Vec::new(),
@@ -210,19 +228,93 @@ impl Document {
         self.find.matches()
     }
 
-    pub fn folded_lines(&self) -> &BTreeSet<u32> {
-        &self.folded_lines
-    }
-
     pub fn is_folded(&self, line: u32) -> bool {
-        self.folded_lines.contains(&line)
+        self.folds.is_folded(line as usize)
     }
 
-    pub fn toggle_fold(&mut self, line: u32) {
-        if !self.folded_lines.remove(&line) {
-            self.folded_lines.insert(line);
+    /// En `line` empieza un bloque que se puede plegar.
+    pub fn is_foldable(&self, line: u32, tab_size: u32) -> bool {
+        is_foldable(&self.rope, line as usize, tab_size)
+    }
+
+    /// Pliega o despliega el bloque que empieza en `line`.
+    pub fn toggle_fold(&mut self, line: u32, tab_size: u32) {
+        let line = line as usize;
+        if line >= self.rope.len_lines() {
+            return;
         }
+        if !self.folds.remove(|f| f.header == line) {
+            let Some(block) = block_at(&self.rope, line, tab_size) else { return };
+            self.folds.add(block);
+        }
+        self.after_folding();
+    }
+
+    /// VS Code `Ctrl+Shift+[`: pliega el bloque abierto más cercano a cada cursor.
+    pub fn fold_at_cursors(&mut self, tab_size: u32) {
+        for line in self.cursor_lines() {
+            if let Some(block) = innermost_open_block(&self.rope, line, tab_size, &self.folds) {
+                self.folds.add(block);
+            }
+        }
+        self.after_folding();
+    }
+
+    /// VS Code `Ctrl+Shift+]`.
+    pub fn unfold_at_cursors(&mut self) {
+        let lines = self.cursor_lines();
+        self.folds.remove(|f| lines.contains(&f.header));
+        self.after_folding();
+    }
+
+    pub fn fold_all(&mut self, tab_size: u32) {
+        self.folds.set(all_blocks(&self.rope, tab_size));
+        self.after_folding();
+    }
+
+    pub fn unfold_all(&mut self) {
+        self.folds.set(Vec::new());
+        self.after_folding();
+    }
+
+    fn cursor_lines(&self) -> Vec<usize> {
+        self.selections.ranges.iter().map(|s| self.byte_to_line_col(s.head.0).0).collect()
+    }
+
+    /// Un cursor dentro de lo que se acaba de plegar pasa al final de la línea que queda a la vista.
+    fn after_folding(&mut self) {
+        let mut ranges = std::mem::take(&mut self.selections.ranges);
+        for sel in &mut ranges {
+            let hidden = [sel.head.0, sel.anchor.0]
+                .into_iter()
+                .find_map(|byte| self.folds.hidden_around(self.byte_to_line_col(byte).0));
+            if let Some(hidden) = hidden {
+                *sel = Selection::caret(self.line_end_byte(hidden.start - 1));
+            }
+        }
+        self.selections.ranges = ranges;
+        self.selections.normalize();
+        self.sync_hidden_rows();
         self.version += 1;
+    }
+
+    fn sync_hidden_rows(&mut self) {
+        for map in &mut self.wrap_maps {
+            map.set_hidden(self.folds.hidden());
+        }
+    }
+
+    fn line_end_byte(&self, line: usize) -> usize {
+        self.rope.line_to_byte(line) + line_content_byte_len(self.rope.line(line))
+    }
+
+    /// Mover el cursor a los lados salta lo plegado en vez de entrar en ello.
+    fn skip_hidden(&self, byte: usize, forward: bool) -> usize {
+        match self.folds.hidden_around(self.byte_to_line_col(byte).0) {
+            Some(hidden) if forward && hidden.end < self.rope.len_lines() => self.rope.line_to_byte(hidden.end),
+            Some(hidden) => self.line_end_byte(hidden.start - 1),
+            None => byte,
+        }
     }
 
     /// Returns the line text without its trailing `\n` or `\r\n`, if `line_idx` is valid.
@@ -320,6 +412,71 @@ impl Document {
             });
         }
         self.apply_edits_as_transaction(text_edits, now_ms, false);
+    }
+
+    /// Como [`Self::apply_line_col_edits`], pero los cursores se quedan junto a su texto.
+    pub fn apply_edits_elsewhere(&mut self, edits: &[(u32, u32, u32, u32, String)], now_ms: u64) {
+        if edits.is_empty() {
+            return;
+        }
+        let edits = edits.iter().map(|(start_line, start_col, end_line, end_col, text)| {
+            let start = self.line_col_utf16_to_byte(*start_line as usize, *start_col);
+            let end = self.line_col_utf16_to_byte(*end_line as usize, *end_col).max(start);
+            TextEdit { start_byte: start, deleted: self.slice_bytes_to_string(start, end), inserted: text.clone() }
+        });
+        self.edit_around_cursors(edits.collect(), now_ms);
+    }
+
+    /// Aplica `edits` y deja cada cursor junto al texto que tenía al lado.
+    fn edit_around_cursors(&mut self, edits: Vec<TextEdit>, now_ms: u64) {
+        if edits.is_empty() {
+            return;
+        }
+        let moved = |at: usize| {
+            let before = edits.iter().filter(|edit| edit.start_byte < at || (edit.deleted.is_empty() && edit.start_byte == at));
+            before.fold(at, |now, edit| {
+                // Si está dentro de lo que cambia, avanza lo mismo, sin salirse.
+                let passed = (at - edit.start_byte).min(edit.deleted.len());
+                let mut kept = if passed == edit.deleted.len() { edit.inserted.len() } else { passed.min(edit.inserted.len()) };
+                while !edit.inserted.is_char_boundary(kept) {
+                    kept -= 1;
+                }
+                now + kept - passed
+            })
+        };
+        let ranges = self.selections.ranges.iter().map(|sel| Selection::new(moved(sel.anchor.0), moved(sel.head.0))).collect();
+        let selected = SelectionSet { ranges, primary_index: self.selections.primary_index };
+        self.apply_edits_as_transaction(edits, now_ms, false);
+        self.history.amend_selection(&selected);
+        self.selections = selected;
+    }
+
+    /// `Esc`: se olvida de los huecos de una plantilla o, si no hay, de los demás cursores y de la selección.
+    pub fn cancel(&mut self) {
+        self.finish_composing_text();
+        if self.leave_snippets() {
+            return;
+        }
+        let primary = self.selections.primary();
+        let keeps_selection = self.selections.ranges.len() > 1;
+        self.selections = if keeps_selection { SelectionSet::single_range(primary.anchor.0, primary.head.0) } else { SelectionSet::single(primary.head.0) };
+    }
+
+    /// Las palabras de más de una letra de los `max_bytes` que rodean al cursor, sin la que se está escribiendo.
+    pub fn words_around_cursor(&self, max_bytes: usize) -> std::collections::HashSet<String> {
+        let head = self.selections.primary().head.0;
+        let (start, end) = (head.saturating_sub(max_bytes / 2), head + max_bytes / 2);
+        let text = self.slice_bytes_to_string(start, end);
+        let at = head - start.min(head);
+        let mut words = std::collections::HashSet::new();
+        for word in text.split(|c| !selection::is_word_char(c)) {
+            let from = word.as_ptr() as usize - text.as_ptr() as usize;
+            let is_current = (from..=from + word.len()).contains(&at);
+            if !is_current && word.len() > 1 && !word.starts_with(|c: char| c.is_ascii_digit()) && !words.contains(word) {
+                words.insert(word.to_owned());
+            }
+        }
+        words
     }
 
     /// Cambia el contenido por `text` como una sola edición que se puede deshacer. Solo toca el tramo
@@ -463,12 +620,24 @@ impl Document {
 
     /// Deletes one grapheme cluster (or line break) backward at each cursor, or deletes selections.
     pub fn backspace(&mut self, now_ms: u64) {
+        self.delete_backward(now_ms, |_, _| None);
+    }
+
+    /// La tecla Retroceso: además se lleva la pareja recién cerrada y borra el sangrado por niveles.
+    pub fn type_backspace(&mut self, tab_size: u8, now_ms: u64) {
+        self.delete_backward(now_ms, |doc, at| doc.backspace_range(at, tab_size));
+    }
+
+    /// `special` puede decidir qué borrar en un cursor.
+    fn delete_backward(&mut self, now_ms: u64, special: impl Fn(&Self, usize) -> Option<(usize, usize)>) {
         self.finish_composing_text();
         let mut edits = Vec::with_capacity(self.selections.ranges.len());
 
         for sel in &self.selections.ranges {
             let (del_start, del_end) = if !sel.is_empty() {
                 (sel.start(), sel.end())
+            } else if let Some(range) = special(self, sel.start()) {
+                range
             } else {
                 let pos = sel.start().min(self.rope.len_bytes());
                 if pos == 0 {
@@ -504,6 +673,11 @@ impl Document {
 
     /// Deletes one grapheme cluster (or line break) forward at each cursor, or deletes selections.
     pub fn delete_forward(&mut self, now_ms: u64) {
+        self.delete_after(now_ms, |_, _| None);
+    }
+
+    /// `special` puede decidir qué borrar en un cursor.
+    fn delete_after(&mut self, now_ms: u64, special: impl Fn(&Self, usize) -> Option<(usize, usize)>) {
         self.finish_composing_text();
         let total_bytes = self.rope.len_bytes();
         let mut edits = Vec::with_capacity(self.selections.ranges.len());
@@ -511,6 +685,8 @@ impl Document {
         for sel in &self.selections.ranges {
             let (del_start, del_end) = if !sel.is_empty() {
                 (sel.start(), sel.end())
+            } else if let Some(range) = special(self, sel.start()) {
+                range
             } else {
                 let pos = sel.start().min(total_bytes);
                 if pos >= total_bytes {
@@ -604,7 +780,7 @@ impl Document {
                         let line_start = self.rope.line_to_byte(line_idx);
                         let line_str = self.line_text(line_idx).unwrap_or_default();
                         let next_b = if by_word {
-                            prev_word_boundary(&line_str, byte_in_line)
+                            word_left(&line_str, byte_in_line)
                         } else {
                             prev_grapheme_byte(&line_str, byte_in_line)
                         };
@@ -625,7 +801,7 @@ impl Document {
                         let line_start = self.rope.line_to_byte(line_idx);
                         let line_str = self.line_text(line_idx).unwrap_or_default();
                         let next_b = if by_word {
-                            next_word_boundary(&line_str, byte_in_line)
+                            word_right(&line_str, byte_in_line)
                         } else {
                             next_grapheme_byte(&line_str, byte_in_line)
                         };
@@ -683,6 +859,11 @@ impl Document {
                 }
             };
 
+            let new_head = match dir {
+                MoveDirection::Left => self.skip_hidden(new_head, false),
+                MoveDirection::Right => self.skip_hidden(new_head, true),
+                _ => new_head,
+            };
             let new_anchor = if extend { sel.anchor.0 } else { new_head };
             new_ranges.push(Selection {
                 anchor: ByteOffset(new_anchor),
@@ -937,78 +1118,26 @@ impl Document {
         self.version += 1;
     }
 
-    /// Indents or outdents selected lines (or inserts spaces/tab when single empty selection).
-    pub fn indent_lines(&mut self, indent: bool, tab_size: u8, insert_spaces: bool, now_ms: u64) {
-        self.finish_composing_text();
-        if indent && self.selections.ranges.len() == 1 && self.selections.primary().is_empty() {
-            let indent_str = if insert_spaces {
-                " ".repeat(tab_size.max(1) as usize)
-            } else {
-                "\t".to_owned()
-            };
-            self.insert_text(&indent_str, now_ms);
-            return;
-        }
-        self.indent_lines_strict(indent, tab_size, insert_spaces, now_ms);
-    }
-
-    /// Always indents or outdents the whole covered lines (`Ctrl+]` / `Ctrl+[`).
-    pub fn indent_lines_strict(
-        &mut self,
-        indent: bool,
-        tab_size: u8,
-        insert_spaces: bool,
-        now_ms: u64,
-    ) {
-        self.finish_composing_text();
-        let indent_str = if insert_spaces {
-            " ".repeat(tab_size.max(1) as usize)
-        } else {
-            "\t".to_owned()
-        };
-
-        let target_lines = self.covered_line_indices();
-        let mut edits = Vec::new();
-        for line_idx in target_lines {
-            let line_start = self.rope.line_to_byte(line_idx);
-            if indent {
-                edits.push(TextEdit {
-                    start_byte: line_start,
-                    deleted: String::new(),
-                    inserted: indent_str.clone(),
-                });
-            } else {
-                let txt = self.line_text(line_idx).unwrap_or_default();
-                let remove_len = if txt.starts_with('\t') {
-                    1
-                } else {
-                    txt.bytes()
-                        .take(tab_size.max(1) as usize)
-                        .take_while(|&b| b == b' ')
-                        .count()
-                };
-                if remove_len > 0 {
-                    edits.push(TextEdit {
-                        start_byte: line_start,
-                        deleted: txt[..remove_len].to_owned(),
-                        inserted: String::new(),
-                    });
-                }
-            }
-        }
-        if !edits.is_empty() {
-            self.apply_edits_as_transaction(edits, now_ms, false);
-        }
-    }
-
     /// Deja listo el reparto en filas para `metrics`: recorre el texto solo la primera vez.
     pub fn prepare_rows(&mut self, metrics: RowMetrics) {
-        if metrics.wrap_cols == 0 {
+        // El cursor llegó a una línea escondida (buscar, ir a línea, deshacer): se abre para verlo.
+        for line in self.cursor_lines() {
+            if self.folds.reveal(line) {
+                self.sync_hidden_rows();
+                self.version += 1;
+            }
+        }
+        if metrics.wrap_cols == 0 && self.folds.is_empty() {
+            self.wrap_maps.retain(|w| w.metrics().wrap_cols > 0);
             return;
         }
         let map = match self.wrap_maps.iter().position(|w| w.metrics() == metrics) {
             Some(idx) => self.wrap_maps.remove(idx),
-            None => WrapMap::new(&self.rope, metrics),
+            None => {
+                let mut map = WrapMap::new(&self.rope, metrics);
+                map.set_hidden(self.folds.hidden());
+                map
+            }
         };
         if self.wrap_maps.len() == MAX_WRAP_MAPS {
             self.wrap_maps.remove(0);
@@ -1270,7 +1399,9 @@ impl Document {
             self.selections.ranges.last().copied()
         };
         let Some(sel) = source else { return };
-        let layout = self.rows(RowMetrics { tab_size, wrap_cols: 0 });
+        let metrics = RowMetrics { tab_size, wrap_cols: 0 };
+        self.prepare_rows(metrics);
+        let layout = self.rows(metrics);
         let (byte, Some(goal_cell)) = self.vertical_target(&layout, &sel, i64::from(delta.signum()))
         else {
             return;
@@ -1554,7 +1685,6 @@ impl Document {
     }
 
     fn match_bracket_bytes(&self) -> Option<(usize, usize)> {
-        const MAX_SCAN_BYTES: usize = 32 * 1024;
         let len = self.rope.len_bytes();
         if len == 0 {
             return None;
@@ -1594,18 +1724,23 @@ impl Document {
                 }
             }
         } else {
-            let mut bytes = self.rope.bytes_at(origin);
-            let mut walked = 0usize;
-            while walked < MAX_SCAN_BYTES {
-                let Some(b) = bytes.prev() else { break };
-                walked += 1;
-                if b == close_ch {
-                    depth += 1;
-                } else if b == open_ch {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some((origin, origin - walked));
-                    }
+            return self.bracket_before(origin, open_ch, close_ch).map(|open| (origin, open));
+        }
+        None
+    }
+
+    /// Dónde se abrió lo que se cierra en `at`.
+    fn bracket_before(&self, at: usize, open: u8, close: u8) -> Option<usize> {
+        let mut depth = 1i32;
+        let mut bytes = self.rope.bytes_at(at);
+        for walked in 1..=MAX_SCAN_BYTES {
+            let byte = bytes.prev()?;
+            if byte == close {
+                depth += 1;
+            } else if byte == open {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at - walked);
                 }
             }
         }
@@ -1649,6 +1784,11 @@ impl Document {
         for map in &mut self.wrap_maps {
             map.apply_edit(&edit, &self.rope);
         }
+        if self.folds.apply_edit(&edit) {
+            self.sync_hidden_rows();
+        }
+        self.auto_closed.retain_mut(|closed| closed.apply_edit(s, e, new_end_byte));
+        self.snippets.iter_mut().for_each(|snippet| snippet.apply_edit(s, e, new_end_byte));
         self.pending_edits.push(edit);
     }
 
@@ -2020,9 +2160,10 @@ mod tests {
 
         // Strict indent & outdent mid-line
         doc.click_at(0, 4, 4, false, false, 1);
-        doc.indent_lines_strict(true, 4, true, 140);
-        assert_eq!(doc.line_text(0).as_deref(), Some("      one"));
-        doc.indent_lines_strict(false, 4, true, 150);
+        let two = indentation::Indentation { tab_size: 2, insert_spaces: true };
+        doc.shift_lines(1, two, 140);
+        assert_eq!(doc.line_text(0).as_deref(), Some("    one"));
+        doc.shift_lines(-1, two, 150);
         assert_eq!(doc.line_text(0).as_deref(), Some("  one"));
 
         // Delete line

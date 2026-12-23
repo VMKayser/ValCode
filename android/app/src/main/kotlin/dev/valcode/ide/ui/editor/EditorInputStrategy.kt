@@ -24,6 +24,9 @@ interface EditorSurfaceHost {
     fun isOverGutter(xPx: Float): Boolean
     fun isOverBreakpointGutter(xPx: Float): Boolean
     fun isOverMinimap(xPx: Float): Boolean
+
+    /** Línea plegada cuyo «⋯» está en ese punto. */
+    fun foldMarkerAt(xPx: Float, yPx: Float): Int?
     fun dispatchCoreAction(action: CoreEditorAction)
     fun dispatchKeyCommand(command: KeyCommand)
     fun onChordHint(hint: String?)

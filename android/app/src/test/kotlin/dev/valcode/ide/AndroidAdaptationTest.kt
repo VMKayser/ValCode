@@ -12,6 +12,7 @@ import dev.valcode.ide.ui.workbench.WorkbenchLayout
 import dev.valcode.ide.workspace.SampleWorkspaceSeeder
 import dev.valcode.ide.workspace.documentRealPath
 import java.io.File
+import kotlin.io.path.createTempDirectory
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -136,17 +137,20 @@ class AndroidAdaptationTest {
     }
 
     @Test
-    fun `la configuracion de la demo solo se corrige si nadie la toco`() {
-        val file = File.createTempFile("settings", ".json").apply { deleteOnExit() }
+    fun `la configuracion de la demo solo se quita si nadie la toco`() {
+        val dir = createTempDirectory("demo").toFile()
+        val file = File(dir, ".vscode/settings.json").apply { parentFile!!.mkdirs() }
         val seeded = "{\n  \"editor.fontSize\": 14,\n  \"editor.tabSize\": 4,\n" +
-            "  \"editor.minimap.enabled\": true,\n  \"valcode.inputMode\": \"desktop\"\n}\n"
-        file.writeText(seeded)
-        SampleWorkspaceSeeder.refreshUntouchedSettings(file)
-        assertEquals(seeded.replace("desktop", "auto"), file.readText())
+            "  \"editor.minimap.enabled\": true,\n  \"valcode.inputMode\": \"auto\"\n}\n"
 
         val customized = seeded.replace("14", "18")
         file.writeText(customized)
-        SampleWorkspaceSeeder.refreshUntouchedSettings(file)
+        SampleWorkspaceSeeder.removeUntouchedSettings(file)
         assertEquals(customized, file.readText())
+
+        file.writeText(seeded)
+        SampleWorkspaceSeeder.removeUntouchedSettings(file)
+        assertEquals(emptyList<String>(), dir.list()!!.toList())
+        dir.delete()
     }
 }

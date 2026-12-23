@@ -11,7 +11,7 @@ flowchart TB
     FileOpen["Archivo abierto (nombre, extensión, shebang, settings.json)"] --> LangDetect["core-languages: Resolver LanguageId"]
     LangDetect --> Tier1Check{"¿Existe gramática Tree-sitter estática?"}
     Tier1Check -- "Sí (18+ principales)" --> Tier1["Nivel 1: Tree-sitter Incremental (< 1 ms, Fold, Outline, Indent)"]
-    Tier1Check -- "No" --> Tier2["Nivel 2: syntect pure-Rust regex-fancy (100+ TextMate / .vsix)"]
+    Tier1Check -- "No" --> Tier2["Nivel 2: motor TextMate propio (gramáticas de VS Code y de extensiones)"]
     Tier1 --> BaseSpans["Spans Sintácticos Base"]
     Tier2 --> BaseSpans
     LangDetect --> LspCheck{"¿LSP configurado e instalado en Termux?"}
@@ -63,18 +63,31 @@ Para que **cualquier tema de VS Code** coloree los lenguajes de Nivel 1 de forma
 
 ---
 
-## 3. Nivel 2 — Motor Dinámico TextMate (`syntect` en Rust Puro)
+## 3. Nivel 2 — Motor TextMate (`core-syntax/src/textmate/`)
 
-- **Configuración en `Cargo.toml`:**
-  ```toml
-  syntect = { version = "5.3", default-features = false, features = ["regex-fancy", "parsing", "syntax-highlighting"] }
-  ```
-  El uso de `regex-fancy` elimina la librería C `Oniguruma`, logrando compilación cruzada sin fricciones hacia `aarch64-linux-android` y permitiendo cargar gramáticas en runtime desde disco con cumplimiento estricto de `W^X`.
-- **Cobertura inmediata:** Más de **100 lenguajes adicionales** listos desde el primer día (Dart, Swift, Vue, Svelte, Astro, Lua, Elixir, Erlang, Haskell, Scala, Clojure, R, Julia, LaTeX, GraphQL, Protobuf, Dockerfile, Makefile, Nix, Terraform/HCL, Nginx, SQL variantes, Assembly, etc.).
-- **Estrategia de Checkpoints para Cero Lag:**
-  - `core-syntax` guarda un snapshot `ParseState` de `syntect` cada **128 líneas**.
-  - Al editar la línea $L$, solo se invalida desde el checkpoint inmediatamente anterior a $L$ y se re-tokeniza sincrónicamente únicamente hasta cubrir el viewport visible; el resto del archivo se actualiza de manera asíncrona en background si es necesario.
-- **Ampliación sin recompilar:** El usuario puede importar cualquier archivo `.tmLanguage.json`, `.sublime-syntax` o un paquete de lenguaje `.vsix` para agregar soporte sintáctico a lenguajes de nicho o propietarios al instante.
+- **Mismo recorrido que `vscode-textmate`:** reglas `begin`/`end`/`while`, capturas con sus propias reglas, nombres con `$1`, inyecciones (`injectTo`, `injectionSelector`), `$self`, `$base` y gramáticas que incluyen a otras. Da los mismos ámbitos en los mismos sitios.
+- **Expresiones de Oniguruma en Rust puro:** `pattern.rs` las traduce a `fancy-regex` (llamadas a grupos `\g<n>`, comprobaciones hacia atrás de largo variable, `\G`, `(?~…)`). Cada una se compila la primera vez que se usa. `cargo test -p core-syntax list_unsupported -- --ignored --nocapture` lista las que no se pueden escribir; una regla así se ignora.
+- **Gramáticas de fábrica:** `assets/grammars/vscode.zip` trae las de VS Code y sus `language-configuration.json`; las licencias están en `LICENSES.md`, al lado. Se actualizan con `scripts/update-grammars.py`.
+- **Extensiones:** los lenguajes y gramáticas que declara un `.vsix` se usan en cuanto se instala, también en los archivos ya abiertos. Lo que diga `languages.toml` de un archivo conocido manda sobre las extensiones.
+- **Sin tirones:** se guarda con qué bloques abiertos empieza cada línea. Tras editar se analiza desde la línea cambiada hasta la primera que empieza igual que antes. Un fotograma dedica como mucho `HIGHLIGHT_BUDGET` a líneas sin ver; si no alcanza, colorea de forma aproximada y `ViewportFrame.is_highlight_pending` pide otro.
+- Las líneas de más de 20 000 bytes no se analizan, como en VS Code.
+
+### 3.1 Sugerencias y snippets
+
+La lista la arma `uniffi-bridge/src/suggest.rs`; Kotlin solo la dibuja y le pasa las teclas (`SuggestController`).
+
+| Origen | Cuándo |
+| :--- | :--- |
+| Servidor de lenguaje | Si hay uno en marcha. Se le vuelve a preguntar solo cuando avisa de que su lista está incompleta. |
+| Snippets | Siempre, salvo tras un carácter del servidor (`.`, `::`). |
+| Palabras | Si el servidor no da nada, según `editor.wordBasedSuggestions`. |
+
+- **Se abre sola** al escribir una letra al final de una palabra, en código: ni en textos, ni en comentarios, ni en números, ni en Markdown.
+- **Orden:** parecido con lo escrito, `sortText` y nombre. La primera letra que coincide tiene que empezar una palabra (`contador`, `mi_contador`, `miContador`).
+- **La pregunta al servidor no bloquea:** mientras contesta se ven los snippets, y su respuesta se descarta si la lista ya es otra.
+- **Las plantillas** (`core-buffer/src/snippet.rs`) siguen la gramática de TextMate que usa VS Code. Un `Tab` sale del snippet al pasar el último hueco, y también se da por acabado si el cursor se va de todos.
+- **`$CLIPBOARD` queda vacío:** Android avisa cada vez que una app lee el portapapeles.
+- **Tras cambiar de versión de VS Code**, `scripts/update-grammars.py` trae también sus snippets.
 
 ---
 
@@ -192,7 +205,7 @@ ValCode respeta la precedencia estándar de VS Code:
 ```json
 {
   "workbench.colorTheme": "Dark Modern",
-  "workbench.iconTheme": "codicons-default",
+  "workbench.iconTheme": "vs-seti",
   "workbench.activityBar.location": "side",
   "workbench.sideBar.location": "left",
   "workbench.editor.enablePreview": true,
@@ -205,6 +218,10 @@ ValCode respeta la precedencia estándar de VS Code:
   "editor.wordWrap": "off",
   "editor.minimap.enabled": true,
   "editor.stickyScroll.enabled": true,
+  "editor.autoClosingBrackets": "languageDefined",
+  "editor.autoClosingQuotes": "languageDefined",
+  "editor.autoSurround": "languageDefined",
+  "editor.autoIndent": "full",
   "editor.bracketPairColorization.enabled": true,
   "editor.semanticHighlighting.enabled": true,
   "editor.cursorBlinking": "smooth",
@@ -242,8 +259,15 @@ Un archivo `.vsix` es un paquete Open Packaging Conventions (`.zip`). `core-synt
    - Límite duro de **500 entradas** y **50 MB** totales descomprimidos en streaming.
    - Rechazar cualquier ruta relativa que contenga `..`, rutas absolutas o enlaces simbólicos.
 3. **Allowlist estricta de recursos pasivos:**
-   - **Permitido:** `extension/package.json`, `*.json` (temas, gramáticas, icon themes), `*.tmLanguage`, `*.plist`, `*.svg`, `*.ttf`, `*.woff`, `*.woff2`, `*.png`.
+   - **Permitido:** `extension/package.json`, `README.md`, `CHANGELOG.md`, `*.json` (temas, gramáticas, icon themes), `*.tmLanguage`, `*.plist`, `*.svg`, `*.ttf`, `*.woff`, `*.woff2`, `*.png`.
    - **Descartado e ignorado estrictamente:** `*.js`, `*.mjs`, `*.cjs`, `*.ts`, `*.wasm`, `*.node`, ejecutables ELF/PE/Mach-O o scripts shell. Si el `.vsix` solo contiene código sin contribuciones pasivas (`themes`, `grammars`, `iconThemes`), se informa claramente al usuario que esa extensión requiere Node.js y no aporta recursos pasivos importables.
+
+#### Instalación y ficha
+
+- Cada extensión vive en una carpeta con su `editor.nombre`. Se prepara aparte y se cambia de una vez: si algo falla a medias, la versión anterior sigue entera.
+- Un recurso roto se salta sin invalidar los demás. Los textos `%clave%` salen de `package.nls.es.json` o `package.nls.json`.
+- `core-syntax::manifest` describe lo que aporta una extensión y marca lo que ValCode usa. Con eso la ficha avisa y la tienda no baja un paquete del que nada serviría.
+- `core-markdown` convierte README y registro de cambios en bloques con estilo, con el HTML habitual (`<img>`, `<p align="center">`, `<table>`) y sin ejecutar nada; Kotlin los dibuja con componentes nativos.
 
 ### 6.2 Mapeo de Tokens de Color VS Code → Jetpack Compose (`ValCodeThemeTokens`)
 Todos los paneles del Workbench leen desde una única instancia inmutable `ValCodeThemeTokens` generada en Rust al cargar el tema activo:

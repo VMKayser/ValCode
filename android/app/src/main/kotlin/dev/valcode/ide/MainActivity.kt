@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
+import android.net.http.HttpResponseCache
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -31,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.IntentCompat
+import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreAgentReconnect
 import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreDapAction
@@ -41,7 +43,7 @@ import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.NativeValCodeCoreClient
 import dev.valcode.ide.bridge.reason
-import dev.valcode.ide.marketplace.MarketplaceExtension
+import dev.valcode.ide.marketplace.ExtensionPages
 import dev.valcode.ide.marketplace.OpenVsxClient
 import dev.valcode.ide.session.PendingTermuxSession
 import dev.valcode.ide.session.SessionManager
@@ -56,12 +58,19 @@ import dev.valcode.ide.ui.editor.KeyMatchResult
 import dev.valcode.ide.ui.editor.KeyStroke
 import dev.valcode.ide.ui.editor.KeybindingEngine
 import dev.valcode.ide.ui.editor.buildMoveCursorAction
+import dev.valcode.ide.ui.icons.ProvideFileIcons
 import dev.valcode.ide.ui.icons.SvgIconCache
 import dev.valcode.ide.ui.terminal.TerminalMirror
 import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
-import dev.valcode.ide.ui.workbench.ExtensionsSubTab
+import dev.valcode.ide.ui.workbench.ExplorerActions
+import dev.valcode.ide.ui.workbench.EditorPage
+import dev.valcode.ide.ui.workbench.ExtensionActions
+import dev.valcode.ide.ui.workbench.ExtensionItem
+import dev.valcode.ide.ui.workbench.ExtensionPageState
+import dev.valcode.ide.ui.workbench.ExtensionQuery
+import dev.valcode.ide.ui.workbench.ExtensionsState
 import dev.valcode.ide.ui.workbench.FocusTarget
 import dev.valcode.ide.ui.workbench.OpenTab
 import dev.valcode.ide.ui.workbench.TerminalTabState
@@ -69,9 +78,12 @@ import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import dev.valcode.ide.ui.workbench.WorkbenchShell
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
+import dev.valcode.ide.ui.workbench.isUseful
+import dev.valcode.ide.ui.workbench.supportNote
 import dev.valcode.ide.workspace.SampleWorkspaceSeeder
 import dev.valcode.ide.workspace.documentRealPath
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -79,8 +91,15 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.concurrent.thread
 
 class MainActivity : ComponentActivity() {
 
@@ -90,6 +109,8 @@ class MainActivity : ComponentActivity() {
         private const val TERMINAL_FLOOD_FRAME_MS = 100L
         private const val TERMINAL_FLOOD_LINES = 100
         private const val AGENT_HEARTBEAT_MS = 15_000L
+        private const val DIAGNOSTICS_WAIT_MS = 60_000
+        private const val DIAGNOSTICS_PAUSE_MS = 100L
         private const val DISK_REFRESH_QUIET_MS = 600L
         private const val DISK_REFRESH_GAP_MS = 5_000L
         /** Ctrl+C, Ctrl+D y Enter: lo que lanza o termina un comando. */
@@ -107,6 +128,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var controller: WorkbenchController
     private var uiState by mutableStateOf<WorkbenchUiState?>(null)
     private val activeSurfaces = mutableMapOf<Int, EditorSurfaceView>()
+
+    /** Se pidió el foco para un editor que aún no se ha dibujado. */
+    private var editorWantsFocus = false
     private val globalKeybindings = KeybindingEngine()
 
     /** Carpeta que se abrirá en cuanto el usuario conceda acceso a los archivos. */
@@ -116,6 +140,7 @@ class MainActivity : ComponentActivity() {
 
     private val termuxRpcExecutor = Executors.newSingleThreadExecutor()
     private val marketplaceExecutor = Executors.newSingleThreadExecutor()
+    private var extensionSearch: Job? = null
     private val ptyPollerExecutor = Executors.newSingleThreadScheduledExecutor()
 
     /** Entrada del usuario a la terminal: nunca espera detrás de RPC lentas (árbol, git, LSP). */
@@ -140,6 +165,7 @@ class MainActivity : ComponentActivity() {
 
     @Volatile
     private var ptyReaderThread: Thread? = null
+    private var diagnosticsWatcher: Thread? = null
 
     @Volatile
     private var ptyReaderRunning = false
@@ -206,27 +232,10 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri == null) return@registerForActivityResult
-        val current = uiState ?: return@registerForActivityResult
-        val tempVsix = File(cacheDir, "import_temp.vsix")
-        runCatching {
-            contentResolver.openInputStream(uri)?.use { input ->
-                tempVsix.outputStream().use { out -> input.copyTo(out) }
-            }
-            extensionStorageDir.mkdirs()
-            val imported = controller.importVsix(current, tempVsix.absolutePath, extensionStorageDir.absolutePath)
-            val installed = runCatching {
-                coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
-            }.getOrNull()
-            uiState = if (installed != null) {
-                controller.updateInstalledExtensions(imported, installed)
-            } else {
-                imported
-            }
-            activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-        }.onFailure { err ->
-            uiState = controller.setStatusMessage(current, "Error leyendo .vsix: ${err.reason}")
+        installVsix(id = null, name = resolveDocumentDisplayName(uri, fallback = "extension.vsix")) { dest ->
+            val input = contentResolver.openInputStream(uri) ?: throw IOException("no se pudo abrir el archivo")
+            input.use { from -> dest.outputStream().use { from.copyTo(it) } }
         }
-        tempVsix.delete()
     }
 
     private val wasmPickerLauncher = registerForActivityResult(
@@ -262,6 +271,8 @@ class MainActivity : ComponentActivity() {
         coreClient = NativeValCodeCoreClient()
         controller = WorkbenchController(coreClient)
 
+        // Iconos y capturas de extensiones: no se vuelven a bajar mientras el servidor diga que valen.
+        runCatching { HttpResponseCache.install(File(cacheDir, "http"), 24L * 1024 * 1024) }
         extensionStorageDir.mkdirs()
         wasmPluginsDir.mkdirs()
         val restoredExtensions = runCatching {
@@ -277,6 +288,7 @@ class MainActivity : ComponentActivity() {
         val savedLocalRoot = savedSession?.workspaceRoot?.takeIf { root ->
             !savedSession.isTermuxWorkspace && File(root).isDirectory && File(root).canRead()
         }
+        SampleWorkspaceSeeder.removeOldSettings(this)
         val starterWorkspace = savedLocalRoot ?: SampleWorkspaceSeeder.ensureDemoWorkspace(this)
         val globalSettings = File(filesDir, "settings.json").absolutePath
         val initialEnv = TermuxBridgeManager.inspectEnvironment(this)
@@ -361,23 +373,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            ValCodeTheme(tokens = state.theme) { ExactTextInput {
+            // Editar a mano un `settings.json` surte efecto al guardarlo.
+            val unsavedSettings = state.allTabs().filter { controller.isSettingsFile(state, it.path) }.associate { it.docId to it.isDirty }
+            LaunchedEffect(unsavedSettings) {
+                if (unsavedSettings.containsValue(false)) uiState = uiState?.let { withInputMode(controller.reloadSettings(it)) }
+            }
+            ValCodeTheme(tokens = state.theme) { ExactTextInput { ProvideFileIcons(coreClient, state.settings.iconTheme, state.iconThemesList) {
                 WorkbenchShell(
                     state = state,
                     coreClient = coreClient,
-                    onRegisterSurface = { paneId, view -> activeSurfaces[paneId] = view },
+                    languageWorker = termuxRpcExecutor,
+                    onRegisterSurface = { paneId, view ->
+                        activeSurfaces[paneId] = view
+                        if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
+                            editorWantsFocus = false
+                            view.post { view.requestEditorFocus() }
+                        }
+                    },
                     onToggleTheme = { uiState = controller.toggleTheme(state) },
                     onSelectTheme = { name -> uiState = controller.setThemeByName(state, name) },
+                    onPreviewTheme = { name -> uiState = uiState?.let { controller.previewTheme(it, name) } },
                     onSelectActivity = { sec ->
-                        val next = controller.selectActivity(state, sec)
-                        uiState = next
-                        if (sec == ActivitySection.LANGUAGES &&
-                            next.isSidebarVisible &&
-                            next.marketplaceResults.isEmpty() &&
-                            !next.isLoadingMarketplace
-                        ) {
-                            runMarketplaceSearchAsync(next.marketplaceQuery, next.marketplaceCategory)
-                        }
+                        uiState = controller.selectActivity(state, sec)
                     },
                     onToggleSidebar = { uiState = controller.toggleSidebar(state) },
                     onResizeSidebar = { deltaDp -> uiState = controller.resizeSidebar(state, deltaDp) },
@@ -394,25 +411,8 @@ class MainActivity : ComponentActivity() {
                             hideSoftKeyboard()
                         }
                     },
-                    onOpenFile = { path -> openFilePossiblyRemote(path) },
-                    onToggleDir = { dir -> toggleDirPossiblyRemote(dir) },
-                    onOpenNewEntryDialog = { isDir ->
-                        uiState = controller.setOverlay(
-                            state,
-                            WorkbenchOverlay.NewEntryDialog(isDir, state.workspaceRoot),
-                        )
-                    },
-                    onCreateEntry = { parent, name, isDir ->
-                        if (state.isTermuxWorkspace || parent.startsWith("/data/data/com.termux/")) {
-                            termuxRpcExecutor.execute {
-                                val updated = controller.createWorkspaceEntry(state, parent, name, isDir)
-                                runOnUiThread { uiState = updated }
-                            }
-                        } else {
-                            uiState = controller.createWorkspaceEntry(state, parent, name, isDir)
-                        }
-                    },
-                    onOpenSdcard = { handleOpenSdcard() },
+                    explorer = explorerActions,
+                    extensions = extensionActions,
                     onSelectTab = { paneId, docId ->
                         uiState = controller.selectTab(state, paneId, docId)
                         refreshGitMarkersAsync()
@@ -424,7 +424,8 @@ class MainActivity : ComponentActivity() {
                         releaseClosedDocuments(state, next)
                     },
                     onToggleSplit = { uiState = controller.toggleSplitEditor(state) },
-                    onFocusPane = { paneId -> uiState = controller.focusPane(state, paneId) },
+                    // Llega junto con otros cambios (un atajo, un aviso): sobre [state] los desharía.
+                    onFocusPane = { paneId -> uiState = uiState?.let { controller.focusPane(it, paneId) } },
                     onKeyCommand = { cmd -> dispatchCommand(cmd) },
                     onChordHint = { hint -> uiState?.let { uiState = controller.setStatusMessage(it, hint) } },
                     onViewportUpdated = { paneId, docId, ver, ln, col, sym, find ->
@@ -455,9 +456,13 @@ class MainActivity : ComponentActivity() {
                     },
                     onCloseFind = { paneId -> closeFind(paneId) },
                     onOpenQuickOpen = { openQuickOpenAsync() },
-                    onQuickOpenQueryChange = { q -> uiState = controller.updateQuickOpenQuery(state, q) },
+                    onQuickInputChange = { input ->
+                        val next = controller.updateQuickInput(state, input)
+                        uiState = next
+                        val startsFiles = state.overlay !is WorkbenchOverlay.QuickOpen && next.overlay is WorkbenchOverlay.QuickOpen
+                        if (startsFiles) loadQuickOpenAsync(next)
+                    },
                     onOpenCommandPalette = { uiState = controller.openCommandPalette(state) },
-                    onCommandPaletteQueryChange = { q -> uiState = controller.updateCommandPaletteQuery(state, q) },
                     onContextMenu = { x, y ->
                         uiState = controller.setOverlay(state, WorkbenchOverlay.ContextMenu(x, y))
                     },
@@ -465,8 +470,15 @@ class MainActivity : ComponentActivity() {
                     onImportVsix = { vsixPickerLauncher.launch(arrayOf("*/*")) },
                     onToggleMinimap = { uiState = controller.toggleMinimap(state) },
                     onAdjustFontSize = { delta -> uiState = controller.adjustFontSize(state, delta) },
-                    onOpenSettingsFile = { uiState = controller.openSettingsFile(state) },
-                    onOpenTermuxHome = { openTermuxHomeAsync() },
+                    onChangeSetting = { key, value, inWorkspace ->
+                        uiState = withInputMode(controller.changeSetting(state, key, value, inWorkspace))
+                        // Puede estar abierto en otra pestaña.
+                        refreshFromDiskAsync()
+                    },
+                    onOpenSettingsFile = { inWorkspace ->
+                        uiState = controller.openSettingsFile(state, inWorkspace)
+                        focusEditor()
+                    },
                     onConnectTermux = { connectTermuxAsync() },
                     onDisconnectTermux = { disconnectTermuxAsync() },
                     onRequestTermuxPermission = {
@@ -542,33 +554,14 @@ class MainActivity : ComponentActivity() {
                         uiState?.let { uiState = controller.setOverlay(it, WorkbenchOverlay.LanguagePicker("")) }
                     },
                     onSelectLanguage = { langId -> selectDocumentLanguageAsync(langId) },
+                    onChangeIndentation = { action ->
+                        uiState = uiState?.let { controller.changeIndentation(it, action) }
+                        activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+                    },
+                    onPickIndentSize = { spaces ->
+                        uiState = uiState?.let { controller.setOverlay(it, WorkbenchOverlay.IndentationPicker(insertSpaces = spaces)) }
+                    },
                     onInstallLanguageTool = { cmd -> installLanguageToolInTerminal(cmd) },
-                    onInsertCompletion = { txt -> insertCompletionText(txt) },
-                    onSelectExtensionsSubTab = { subTab ->
-                        val cur = uiState ?: return@WorkbenchShell
-                        val next = controller.selectExtensionsSubTab(cur, subTab)
-                        uiState = next
-                        if (subTab == ExtensionsSubTab.MARKETPLACE &&
-                            next.marketplaceResults.isEmpty() &&
-                            !next.isLoadingMarketplace
-                        ) {
-                            runMarketplaceSearchAsync(next.marketplaceQuery, next.marketplaceCategory)
-                        }
-                    },
-                    onMarketplaceQueryChange = { q ->
-                        uiState?.let { cur ->
-                            uiState = controller.updateMarketplaceState(cur, query = q)
-                        }
-                    },
-                    onRunMarketplaceSearch = { q, cat ->
-                        runMarketplaceSearchAsync(q, cat)
-                    },
-                    onInstallMarketplaceExtension = { ext ->
-                        installMarketplaceExtensionAsync(ext)
-                    },
-                    onUninstallExtension = { slug ->
-                        uninstallExtensionAsync(slug)
-                    },
                     onToggleBreakpoint = { path, line0 -> toggleBreakpointAsync(path, line0) },
                     onStartDebug = { startDebugSessionAsync() },
                     onDapAction = { action -> runDapActionAsync(action) },
@@ -599,10 +592,6 @@ class MainActivity : ComponentActivity() {
                             uiState = controller.setIconThemeByName(st, name)
                         }
                     },
-                    onInstallWasmPlugin = {
-                        wasmPickerLauncher.launch(arrayOf("application/wasm", "text/plain", "application/octet-stream", "*/*"))
-                    },
-                    onUninstallWasmPlugin = { pid -> uninstallWasmPluginAsync(pid) },
                     onRunWasmPlugin = { pid, cmdId -> runWasmPluginAsync(pid, cmdId) },
                     onCycleInputMode = {
                         uiState?.let { st ->
@@ -610,6 +599,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onTouchInsertText = { txt -> injectTouchText(txt) },
+                    onEscape = { escapeFromEditor() },
                     onTouchMoveCursor = { dir -> injectTouchMoveCursor(dir) },
                     onTouchShowKeyboard = { showTouchKeyboard() },
                     onSelectTopMenu = { cat -> uiState = controller.setTopMenu(state, cat) },
@@ -623,20 +613,11 @@ class MainActivity : ComponentActivity() {
                     },
                     onGoToLine = { ln1, col1 -> jumpToLineInActive(ln1, col1) },
                     onGoToSymbolJump = { ln0, colU16 -> jumpToLineInActive(ln0 + 1, colU16 + 1) },
-                    onOpenRenameDialog = { path, name, isDir ->
-                        uiState = controller.setOverlay(state, WorkbenchOverlay.RenameEntryDialog(path, name, isDir))
-                    },
-                    onRenameEntry = { oldPath, newName, isDir -> renameEntryPossiblyRemote(oldPath, newName, isDir) },
-                    onOpenDeleteDialog = { path, name, isDir ->
-                        uiState = controller.setOverlay(state, WorkbenchOverlay.ConfirmDeleteDialog(path, name, isDir))
-                    },
                     onDeleteEntry = { path, isDir -> deleteEntryPossiblyRemote(path, isDir) },
                     onToggleStickyScroll = {
                         uiState = controller.toggleStickyScroll(state)
                         activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
                     },
-                    onToggleWordWrap = { uiState = controller.toggleWordWrap(state) },
-                    onToggleKeyboardSuggestions = { uiState = controller.toggleKeyboardSuggestions(state) },
                     onToggleAutoSave = { uiState = controller.toggleAutoSave(state) },
                     onOpenKeybindings = {
                         uiState = controller.setOverlay(state, WorkbenchOverlay.KeyboardShortcuts(""))
@@ -660,7 +641,6 @@ class MainActivity : ComponentActivity() {
                         uiState?.let { uiState = controller.applyWindowLayout(it, sidebarAsDrawer) }
                     },
                     isTerminalFocused = isTerminalFocused,
-                    onOpenFolder = { pickFolder() },
                     onSaveAndClose = { dialog -> saveAndCloseAsync(dialog) },
                     onResolveConflict = { docId, keepMine -> resolveConflictAsync(docId, keepMine) },
                     onDiscardAndClose = { dialog ->
@@ -672,7 +652,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onSaveAs = { dialog, name -> saveAsPossiblyRemote(dialog, name) },
                 )
-            } }
+            } } }
         }
     }
 
@@ -683,6 +663,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** `valcode.inputMode` pudo cambiar: «auto» depende de si hay un teclado conectado. */
+    private fun withInputMode(state: WorkbenchUiState): WorkbenchUiState =
+        controller.applyHardwareKeyboardState(state, hasHardwareKeyboard())
+
     override fun onStart() {
         super.onStart()
         isActivityStarted = true
@@ -690,6 +674,7 @@ class MainActivity : ComponentActivity() {
         // Lo recuperado de la sesión anterior se guarda sin esperar a otra edición.
         scheduleAutoSave()
         ensurePtyReader()
+        ensureDiagnosticsWatcher()
         if (st != null && st.dapSnapshot.state in setOf("initializing", "running", "stopped")) {
             scheduleNextDapPoll(250L)
         }
@@ -821,13 +806,7 @@ class MainActivity : ComponentActivity() {
                 }
                 return super.dispatchKeyEvent(event)
             }
-            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
-                val searching = uiState?.focusedPane()?.takeIf { it.findVisible }
-                if (searching != null) {
-                    closeFind(searching.paneId)
-                    return true
-                }
-            }
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && escapeFromEditor()) return true
             // Intercept global workbench shortcuts when editor surface doesn't already own focus
             val isDebugOrNavFunctionKey =
                 event.keyCode == KeyEvent.KEYCODE_F1 ||
@@ -950,6 +929,7 @@ class MainActivity : ComponentActivity() {
 
     private fun afterAgentConnected(previous: WorkbenchUiState) {
         ensurePtyReader()
+        ensureDiagnosticsWatcher()
         probeTermuxToolsAsync()
         refreshGitStatusAsync()
         previous.activeTab()?.docId?.let { syncDocLspSoon(it) }
@@ -1054,6 +1034,7 @@ class MainActivity : ComponentActivity() {
                         val cur = uiState ?: return@runOnUiThread
                         val next = controller.onAgentResumed(cur, resumed.status, resumed.lostChannels)
                         uiState = withActiveTerminal(next)
+                        ensureDiagnosticsWatcher()
                         next.activeTab()?.docId?.let { syncDocLspSoon(it) }
                     }
                     return@execute
@@ -1285,21 +1266,114 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun toggleDirPossiblyRemote(dirPath: String) {
+    private val extensionActions = ExtensionActions(
+        search = ::searchExtensions,
+        loadPopular = ::loadPopularExtensions,
+        open = { id ->
+            uiState = uiState?.let { controller.openPage(it, EditorPage.Extension(id, it.extensions.item(id).name)) }
+        },
+        reload = ::loadExtensionPage,
+        install = ::installExtension,
+        uninstall = ::uninstallExtension,
+        importVsix = { vsixPickerLauncher.launch(arrayOf("*/*")) },
+        pickTheme = { extension -> uiState = uiState?.let { controller.pickTheme(it, extension.themes) } },
+        pickIconTheme = { extension -> uiState = uiState?.let { controller.pickIconTheme(it, extension.iconThemes) } },
+        installWasm = {
+            wasmPickerLauncher.launch(arrayOf("application/wasm", "text/plain", "application/octet-stream", "*/*"))
+        },
+        uninstallWasm = ::uninstallWasmPluginAsync,
+        runWasm = ::runWasmPluginAsync,
+        probeTools = ::probeTermuxToolsAsync,
+        installTool = ::installLanguageToolInTerminal,
+    )
+
+    private val explorerActions = ExplorerActions(
+        openFile = { path, focusEditor ->
+            openFilePossiblyRemote(path)
+            if (focusEditor) focusEditor()
+        },
+        toggleDir = { dir ->
+            uiState?.expandedDirs?.let { showExpandedDirs(if (dir in it) it - dir else it + dir) }
+        },
+        collapseAll = { uiState?.let { showExpandedDirs(setOf(it.workspaceRoot)) } },
+        refresh = ::refreshFromDiskAsync,
+        create = ::createEntryPossiblyRemote,
+        rename = ::renameEntryPossiblyRemote,
+        askDelete = { path, name, isDir ->
+            uiState = uiState?.let { controller.setOverlay(it, WorkbenchOverlay.ConfirmDeleteDialog(path, name, isDir)) }
+        },
+        openFolder = ::pickFolder,
+        openSdcard = ::handleOpenSdcard,
+        openTermuxHome = ::openTermuxHomeAsync,
+    )
+
+    /** Tras el próximo dibujado: si era la primera pestaña, el editor aún no existe. */
+    private fun focusEditor() {
+        window.decorView.post {
+            val surface = activeSurfaces[uiState?.focusedPaneId]?.takeIf { it.isAttachedToWindow }
+            if (surface != null) surface.requestEditorFocus() else editorWantsFocus = true
+        }
+    }
+
+    private fun showExpandedDirs(expandedDirs: Set<String>) {
         val st = uiState ?: return
         if (!st.isTermuxWorkspace) {
-            uiState = controller.toggleDirectory(st, dirPath)
+            uiState = controller.showExpandedDirs(st, expandedDirs)
             return
         }
-        val nextExpanded = st.expandedDirs.toMutableSet()
-        if (!nextExpanded.add(dirPath)) nextExpanded.remove(dirPath)
+        // Se anota ya: si se abre otra carpeta antes de que Termux conteste, no se pierde esta.
+        uiState = st.copy(expandedDirs = expandedDirs)
         termuxRpcExecutor.execute {
-            val tree = controller.buildFileTree(st.workspaceRoot, nextExpanded, useTermux = true)
+            val tree = controller.buildFileTree(st.workspaceRoot, expandedDirs, useTermux = true)
             runOnUiThread {
-                uiState?.let { cur ->
-                    uiState = cur.copy(expandedDirs = nextExpanded, fileTree = tree)
+                val cur = uiState ?: return@runOnUiThread
+                if (cur.workspaceRoot == st.workspaceRoot && cur.expandedDirs == expandedDirs) {
+                    uiState = cur.copy(fileTree = tree)
                 }
             }
+        }
+    }
+
+    private fun createEntryPossiblyRemote(parentDir: String, name: String, isDir: Boolean) {
+        changeEntry(parentDir, { controller.createWorkspaceEntry(it, parentDir, name, isDir) }) {
+            if (!isDir) focusEditor()
+        }
+    }
+
+    private fun renameEntryPossiblyRemote(oldPath: String, newName: String) {
+        changeEntry(oldPath, { controller.renameWorkspaceEntry(it, oldPath, newName) }) { before ->
+            val oldPaths = before.allTabs().associate { it.docId to it.path }
+            uiState?.allTabs()?.filter { oldPaths[it.docId] != it.path }?.forEach { syncDocLspSoon(it.docId) }
+        }
+    }
+
+    private fun deleteEntryPossiblyRemote(path: String, isDir: Boolean) {
+        uiState = uiState?.let { controller.setOverlay(it, WorkbenchOverlay.None) }
+        changeEntry(path, { controller.deleteWorkspaceEntry(it, path, isDir) }) { before ->
+            uiState?.let { releaseClosedDocuments(before, it) }
+        }
+    }
+
+    /** Crea, renombra o borra en disco, sin parar la pantalla si es en Termux, y luego lo muestra. */
+    private fun changeEntry(
+        path: String,
+        change: (WorkbenchUiState) -> (WorkbenchUiState) -> WorkbenchUiState,
+        afterShown: (before: WorkbenchUiState) -> Unit,
+    ) {
+        val st = uiState ?: return
+        fun show(result: (WorkbenchUiState) -> WorkbenchUiState) {
+            val before = uiState ?: return
+            uiState = result(before)
+            afterShown(before)
+            refreshGitStatusAsync()
+        }
+        if (st.isTermuxWorkspace || isTermuxPath(path)) {
+            termuxRpcExecutor.execute {
+                val result = change(st)
+                runOnUiThread { show(result) }
+            }
+        } else {
+            show(change(st))
         }
     }
 
@@ -1677,53 +1751,37 @@ class MainActivity : ComponentActivity() {
         if (!st.agentStatus.connected) return
         val ws = st.workspaceRoot
         termuxRpcExecutor.execute {
-            val ok = runCatching { coreClient.lspSyncDocument(docId, ws) }.getOrDefault(false)
-            if (ok) {
-                refreshLspDiagnosticsOnWorker()
-            }
+            val isNews = runCatching { coreClient.lspSyncDocument(docId, ws) }.getOrDefault(false)
+            if (isNews) refreshLspServersOnWorker()
         }
     }
 
-    private fun refreshLspDiagnosticsOnWorker() {
-        val diags = runCatching { coreClient.lspGetDiagnostics() }.getOrDefault(emptyList())
-        val srvs = runCatching { coreClient.lspActiveServers() }.getOrDefault(emptyList())
-        runOnUiThread {
-            uiState?.let { cur ->
-                uiState = controller.updateLspState(cur, diags, srvs)
-            }
-            activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-        }
-    }
-
-    private fun triggerLspCompletionAsync() {
-        val st = uiState ?: return
-        val docId = st.activeTab()?.docId ?: return
-        val line0 = (st.cursorLine - 1).coerceAtLeast(0)
-        val col0 = (st.cursorCol - 1).coerceAtLeast(0)
-        termuxRpcExecutor.execute {
-            val res = runCatching { coreClient.lspCompletion(docId, line0, col0) }
-            runOnUiThread {
-                val cur = uiState ?: return@runOnUiThread
-                res.onSuccess { items ->
-                    uiState = controller.setOverlay(cur, WorkbenchOverlay.CompletionPopup(items))
-                }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, err.message)
+    /**
+     * Los servidores mandan los errores cuando los tienen, no cuando se les pregunta: un hilo duerme
+     * hasta que lleguen, sin gastar nada mientras tanto.
+     */
+    private fun ensureDiagnosticsWatcher() {
+        if (!isActivityStarted || diagnosticsWatcher?.isAlive == true) return
+        diagnosticsWatcher = thread(name = "ValCodeDiagnostics", isDaemon = true) {
+            var seen = -1L
+            while (isActivityStarted && uiState?.agentStatus?.connected == true) {
+                val current = runCatching { coreClient.lspWaitDiagnostics(seen, DIAGNOSTICS_WAIT_MS) }.getOrNull() ?: break
+                if (current == seen) continue
+                seen = current
+                val found = runCatching { coreClient.lspGetDiagnostics() }.getOrDefault(emptyList())
+                runOnUiThread {
+                    uiState?.let { uiState = controller.updateDiagnostics(it, found) }
+                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
                 }
+                // Lo que llegue mientras tanto se muestra junto.
+                Thread.sleep(DIAGNOSTICS_PAUSE_MS)
             }
         }
     }
 
-    private fun insertCompletionText(insertText: String) {
-        val st = uiState ?: return
-        val docId = st.activeTab()?.docId ?: return
-        coreClient.applyAction(docId, CoreEditorAction.InsertText(insertText, System.currentTimeMillis()))
-        val meta = coreClient.getDocumentMeta(docId)
-        uiState = st.copy(
-            primaryPane = st.primaryPane.copy(tabs = st.primaryPane.tabs.map { if (it.docId == docId) it.copy(isDirty = meta.isDirty, version = it.version + 1) else it }),
-            mutationTick = st.mutationTick + 1,
-        )
-        activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-        syncDocLspSoon(docId)
+    private fun refreshLspServersOnWorker() {
+        val servers = runCatching { coreClient.lspActiveServers() }.getOrDefault(emptyList())
+        runOnUiThread { uiState?.let { uiState = controller.updateLspServers(it, servers) } }
     }
 
     private fun triggerLspHoverAsync() {
@@ -1791,6 +1849,12 @@ class MainActivity : ComponentActivity() {
     private fun dispatchCommand(cmd: KeyCommand) {
         val raw = uiState ?: return
         val current = if (raw.activeTopMenu != null) controller.setTopMenu(raw, null) else raw
+        val surface = activeSurfaces[current.focusedPaneId]?.takeIf { it.isAttachedToWindow }
+        if (surface?.takesCommand(cmd) == true) {
+            uiState = uiState?.copy(activeTopMenu = null)
+            surface.requestEditorFocus()
+            return
+        }
         when (cmd) {
             KeyCommand.NEW_TERMINAL -> {
                 val opened = controller.selectPanelTab(current, BottomPanelTab.TERMINAL)
@@ -1833,11 +1897,6 @@ class MainActivity : ComponentActivity() {
                     surf.scrollToLine((next.cursorLine - 1).coerceAtLeast(0))
                     surf.invalidateFrameFromExternalMutation()
                 }
-                return
-            }
-            KeyCommand.TRIGGER_COMPLETION -> {
-                uiState = current
-                triggerLspCompletionAsync()
                 return
             }
             KeyCommand.GOTO_DEFINITION -> {
@@ -1977,6 +2036,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Lo siguiente que cierra `Esc` cuando no hay menús ni cuadros: las sugerencias, la búsqueda, los cursores… */
+    private fun escapeFromEditor(): Boolean {
+        val pane = uiState?.focusedPane() ?: return false
+        val surface = activeSurfaces[pane.paneId]?.takeIf { it.isAttachedToWindow }
+        when {
+            surface?.suggest?.close() == true -> Unit
+            pane.findVisible -> closeFind(pane.paneId)
+            surface?.isFocused == true -> surface.dispatchCoreAction(CoreEditorAction.Cancel)
+            else -> return false
+        }
+        return true
+    }
+
     private fun closeFind(paneId: Int) {
         uiState = uiState?.let { controller.closeFind(it, paneId) }
         activeSurfaces[paneId]?.requestEditorFocus()
@@ -2018,39 +2090,6 @@ class MainActivity : ComponentActivity() {
         activeSurfaces[next.focusedPaneId]?.let { surf ->
             surf.scrollToLine((next.cursorLine - 1).coerceAtLeast(0))
             surf.invalidateFrameFromExternalMutation()
-        }
-    }
-
-    private fun renameEntryPossiblyRemote(oldPath: String, newName: String, isDir: Boolean) {
-        val st = uiState ?: return
-        if (st.isTermuxWorkspace || oldPath.startsWith("/data/data/com.termux/")) {
-            termuxRpcExecutor.execute {
-                val updated = controller.renameWorkspaceEntry(st, oldPath, newName, isDir)
-                runOnUiThread {
-                    uiState = updated
-                    refreshGitStatusAsync()
-                }
-            }
-        } else {
-            uiState = controller.renameWorkspaceEntry(st, oldPath, newName, isDir)
-            refreshGitStatusAsync()
-        }
-    }
-
-    private fun deleteEntryPossiblyRemote(path: String, isDir: Boolean) {
-        val st = uiState ?: return
-        val dismissed = controller.setOverlay(st, WorkbenchOverlay.None)
-        if (dismissed.isTermuxWorkspace || path.startsWith("/data/data/com.termux/")) {
-            termuxRpcExecutor.execute {
-                val updated = controller.deleteWorkspaceEntry(dismissed, path, isDir)
-                runOnUiThread {
-                    uiState = updated
-                    refreshGitStatusAsync()
-                }
-            }
-        } else {
-            uiState = controller.deleteWorkspaceEntry(dismissed, path, isDir)
-            refreshGitStatusAsync()
         }
     }
 
@@ -2148,6 +2187,10 @@ class MainActivity : ComponentActivity() {
     private fun openQuickOpenAsync() {
         val st = controller.openQuickOpen(uiState ?: return)
         uiState = st
+        loadQuickOpenAsync(st)
+    }
+
+    private fun loadQuickOpenAsync(st: WorkbenchUiState) {
         val executor = if (st.isTermuxWorkspace) termuxRpcExecutor else localFilesExecutor
         executor.execute {
             val res = runCatching { coreClient.quickOpenLoad(st.workspaceRoot, st.isTermuxWorkspace) }
@@ -2254,7 +2297,6 @@ class MainActivity : ComponentActivity() {
         if (!before.agentStatus.connected) return
         termuxRpcExecutor.execute {
             closed.forEach { docId -> runCatching { coreClient.lspCloseDocument(docId) } }
-            refreshLspDiagnosticsOnWorker()
         }
     }
 
@@ -2488,132 +2530,126 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun runMarketplaceSearchAsync(query: String, category: String?) {
-        val current = uiState ?: return
-        uiState = controller.updateMarketplaceState(
-            state = current,
-            query = query,
-            category = category,
-            loading = true,
-        )
-        marketplaceExecutor.execute {
-            val res = runCatching {
-                OpenVsxClient.search(query = query, category = category, size = 25)
-            }
-            runOnUiThread {
-                val cur = uiState ?: return@runOnUiThread
-                res.onSuccess { items ->
-                    uiState = controller.updateMarketplaceState(
-                        state = cur,
-                        loading = false,
-                        results = items,
-                    ).copy(statusMessage = "${items.size} extensiones en Open VSX")
-                }.onFailure { err ->
-                    uiState = controller.updateMarketplaceState(
-                        state = cur,
-                        loading = false,
-                    ).copy(statusMessage = "Error buscando en Open VSX: ${err.reason}")
-                }
+    private fun updateExtensions(change: (ExtensionsState) -> ExtensionsState) {
+        uiState = uiState?.let { controller.updateExtensions(it, change) }
+    }
+
+    private fun searchExtensions(text: String) {
+        val query = ExtensionQuery.parse(text)
+        val asksStore = text.isNotBlank() && !query.onlyInstalled
+        extensionSearch?.cancel()
+        uiState = uiState?.copy(isSidebarVisible = true, activeActivity = ActivitySection.LANGUAGES)
+        updateExtensions { it.copy(query = text, results = if (asksStore) it.results else emptyList(), isLoading = asksStore, error = null) }
+        if (!asksStore) return
+        extensionSearch = lifecycleScope.launch {
+            // Espera a que se deje de escribir.
+            delay(400)
+            val found = withContext(Dispatchers.IO) { runCatching { OpenVsxClient.search(query.words, query.category, size = 50) } }
+            updateExtensions { it.copy(results = found.getOrDefault(emptyList()), isLoading = false, error = storeError(found)) }
+        }
+    }
+
+    private fun loadPopularExtensions() {
+        if (uiState?.extensions?.let { it.query.isNotBlank() || it.isLoading } != false) return
+        updateExtensions { it.copy(isLoading = true, error = null) }
+        extensionSearch = lifecycleScope.launch {
+            val useful = async(Dispatchers.IO) { runCatching { OpenVsxClient.search("", "themes", size = 12) } }
+            val found = withContext(Dispatchers.IO) { runCatching { OpenVsxClient.search("", size = 30) } }
+            val recommended = useful.await()
+            updateExtensions {
+                it.copy(
+                    recommended = recommended.getOrDefault(it.recommended),
+                    popular = found.getOrDefault(it.popular),
+                    isLoading = false,
+                    error = storeError(found),
+                )
             }
         }
     }
 
-    private fun installMarketplaceExtensionAsync(ext: MarketplaceExtension) {
+    private fun storeError(result: Result<*>): String? =
+        result.exceptionOrNull()?.let { "No se pudo consultar Open VSX: ${it.reason}" }
+
+    private fun loadExtensionPage(id: String) {
+        fun show(page: ExtensionPageState) = updateExtensions { it.copy(pages = it.pages + (id to page)) }
+        val installed = uiState?.extensions?.installedById(id)
+        show(ExtensionPageState.Loading)
+        lifecycleScope.launch {
+            val content = runCatching { ExtensionPages.load(id, installed, coreClient) }
+            show(content.fold({ ExtensionPageState.Ready(it) }, { ExtensionPageState.Failed(it.reason) }))
+        }
+    }
+
+    private fun installExtension(item: ExtensionItem) {
+        val store = item.store ?: return
+        installVsix(store.id, store.displayName) { dest ->
+            // Antes de bajar decenas de megas se mira si algo de ella sirve aquí.
+            val details = ExtensionPages.loadDetails(store, installed = null, coreClient)
+            if (!details.isUseful()) throw NotUsefulException(supportNote(details).orEmpty())
+            OpenVsxClient.downloadVsix(store.downloadUrl, dest)
+        }
+    }
+
+    /** Instala el paquete que [fetch] deja en el archivo que recibe. */
+    private fun installVsix(id: String?, name: String, fetch: (File) -> Unit) {
         val current = uiState ?: return
-        if (current.installingExtensionId != null) return
+        if (current.extensions.busyId != null) {
+            uiState = controller.setStatusMessage(current, "Espera a que termine la extensión anterior")
+            return
+        }
         uiState = controller.setStatusMessage(
-            controller.setInstallingExtension(current, ext.id),
-            "Descargando ${ext.displayName} v${ext.version}...",
+            controller.updateExtensions(current) { it.copy(busyId = id.orEmpty()) },
+            "Instalando $name...",
         )
-        marketplaceExecutor.execute {
-            extensionStorageDir.mkdirs()
-            val safeSlug = "${ext.namespace}.${ext.name}".replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val tempVsix = File(cacheDir, "vsix_${safeSlug}_${System.currentTimeMillis()}.vsix")
-            val result = try {
-                OpenVsxClient.downloadVsix(ext.downloadUrl, tempVsix)
-                val summary = coreClient.importVsixFile(tempVsix.absolutePath, extensionStorageDir.absolutePath)
-                val installed = coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
-                val themes = coreClient.listThemes()
-                Result.success(Triple(summary, installed, themes))
-            } catch (err: Throwable) {
-                Result.failure(err)
-            } finally {
-                tempVsix.delete()
-            }
-
-            runOnUiThread {
-                val cur = uiState ?: return@runOnUiThread
-                val cleared = controller.setInstallingExtension(cur, null)
-                result.onSuccess { (summary, installed, themes) ->
-                    var next = controller.updateInstalledExtensions(cleared, installed)
-                        .copy(themesList = themes)
-                    summary.importedThemes.firstOrNull()?.let { themeName ->
-                        runCatching { controller.setThemeByName(next, themeName) }.getOrNull()?.let { applied ->
-                            next = applied
-                        }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val vsix = File.createTempFile("extension", ".vsix", cacheDir)
+                try {
+                    runCatching {
+                        fetch(vsix)
+                        val summary = coreClient.importVsixFile(vsix.absolutePath, extensionStorageDir.absolutePath)
+                        summary to coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
                     }
-                    summary.importedIconThemes.firstOrNull()?.let { iconThemeName ->
-                        SvgIconCache.clear()
-                        next = controller.setIconThemeByName(next, iconThemeName)
-                    }
-                    val statusMsg = if (
-                        summary.importedThemes.isEmpty() &&
-                        summary.importedGrammars.isEmpty() &&
-                        summary.importedIconThemes.isEmpty() &&
-                        summary.ignoredScriptsCount > 0
-                    ) {
-                        "Instalada '${summary.extensionName}' (${summary.ignoredScriptsCount} scripts JS omitidos — usa Plugins WASM o LSP Termux)"
-                    } else {
-                        val parts = buildList {
-                            if (summary.importedThemes.isNotEmpty()) add("${summary.importedThemes.size} temas")
-                            if (summary.importedGrammars.isNotEmpty()) add("${summary.importedGrammars.size} gramáticas")
-                            if (summary.importedIconThemes.isNotEmpty()) add("${summary.importedIconThemes.size} iconos SVG")
-                        }.joinToString(", ").ifEmpty { "0 recursos" }
-                        val baseMsg = "Instalada '${summary.extensionName}': $parts"
-                        if (summary.ignoredScriptsCount > 0) {
-                            "$baseMsg (${summary.ignoredScriptsCount} scripts JS omitidos)"
-                        } else {
-                            baseMsg
-                        }
-                    }
-                    uiState = controller.setStatusMessage(next, statusMsg)
-                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-                }.onFailure { err ->
-                    uiState = controller.setStatusMessage(
-                        cleared,
-                        "Error instalando ${ext.displayName}: ${err.reason}",
-                    )
+                } finally {
+                    vsix.delete()
                 }
+            }
+            val before = uiState ?: return@launch
+            result.onSuccess { (summary, installed) ->
+                SvgIconCache.clear()
+                uiState = controller.extensionInstalled(before, summary, installed)
+                activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+            }.onFailure { error ->
+                updateExtensions { it.copy(busyId = null) }
+                uiState = uiState?.let { controller.setStatusMessage(it, "No se instaló $name: ${error.reason}") }
+                // La ficha explica por qué no sirve.
+                if (error is NotUsefulException && id != null) extensionActions.open(id)
             }
         }
     }
 
-    private fun uninstallExtensionAsync(slug: String) {
-        marketplaceExecutor.execute {
-            val res = runCatching {
-                val remaining = coreClient.uninstallExtension(extensionStorageDir.absolutePath, slug)
-                val themes = coreClient.listThemes()
-                remaining to themes
+    private class NotUsefulException(message: String) : IOException(message)
+
+    private fun uninstallExtension(extension: CoreInstalledExtension) {
+        if (uiState?.extensions?.busyId != null) return
+        updateExtensions { it.copy(busyId = extension.id) }
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { coreClient.uninstallExtension(extensionStorageDir.absolutePath, extension.slug) }
             }
-            runOnUiThread {
-                val cur = uiState ?: return@runOnUiThread
-                res.onSuccess { (remaining, themes) ->
-                    var next = controller.updateInstalledExtensions(cur, remaining)
-                        .copy(themesList = themes)
-                    if (!themes.contains(next.settings.colorTheme)) {
-                        runCatching { controller.setThemeByName(next, "Dark Modern") }.getOrNull()?.let { fallback ->
-                            next = fallback
-                        }
-                    }
-                    if (!next.iconThemesList.contains(next.settings.iconTheme)) {
-                        next = controller.setIconThemeByName(next, "codicons-default")
-                    }
-                    SvgIconCache.clear()
-                    uiState = controller.setStatusMessage(next, "Extensión desinstalada: $slug")
-                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-                }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, "Error desinstalando: ${err.reason}")
+            updateExtensions { it.copy(busyId = null) }
+            val before = uiState ?: return@launch
+            result.onSuccess { remaining ->
+                var next = controller.updateInstalledExtensions(before, remaining)
+                if (next.settings.colorTheme !in next.themesList) {
+                    next = runCatching { controller.setThemeByName(next, "Dark Modern") }.getOrDefault(next)
                 }
+                if (next.settings.iconTheme !in next.iconThemesList) next = controller.setIconThemeByName(next, "vs-seti")
+                SvgIconCache.clear()
+                uiState = controller.setStatusMessage(next, "${extension.name} desinstalada")
+                activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+            }.onFailure { error ->
+                uiState = controller.setStatusMessage(before, "No se pudo desinstalar ${extension.name}: ${error.reason}")
             }
         }
     }
@@ -2882,16 +2918,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun injectTouchText(text: String) {
-        val st = uiState ?: return
-        val docId = st.activeTab()?.docId ?: return
-        coreClient.applyAction(docId, CoreEditorAction.InsertText(text, System.currentTimeMillis()))
-        val meta = runCatching { coreClient.getDocumentMeta(docId) }.getOrNull()
-        val synced = if (meta != null) syncTabMetaSilently(st, meta) else st
-        uiState = synced.copy(mutationTick = st.mutationTick + 1)
-        activeSurfaces[st.focusedPaneId]?.let { surface ->
-            surface.requestEditorFocus()
-            surface.revealCursor()
-        }
+        val surface = activeSurfaces[uiState?.focusedPaneId]?.takeIf { it.isAttachedToWindow } ?: return
+        surface.requestEditorFocus()
+        surface.dispatchCoreAction(CoreEditorAction.TypeText(text, SystemClock.uptimeMillis()))
     }
 
     private fun injectTouchMoveCursor(dir: CoreMoveDir) {

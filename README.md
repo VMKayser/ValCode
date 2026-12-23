@@ -1,38 +1,80 @@
 # ValCode
 
-IDE nativo, **offline-first** y de ultra bajo consumo de RAM para tablets Android, con una interfaz fiel a **Visual Studio Code**, núcleo de alto rendimiento en **Rust (`UniFFI`)**, frontend nativo en **Kotlin + Jetpack Compose** y ejecución de compiladores/LSP a velocidad nativa ARM64 mediante un agente ligero en **Termux** (sin Electron, sin Node.js en el host y sin PRoot).
+[![CI](https://github.com/VMKayser/ValCode/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/VMKayser/ValCode/actions/workflows/ci.yml)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
 
-> **Dispositivo de referencia:** Xiaomi Pad 7 Pro (Snapdragon 8s Gen 3, 8/12 GB LPDDR5X, pantalla 11.2" 3.2K 3:2 a 144Hz, UFS 4.0, teclado físico + ratón/trackpad y HyperOS Workstation).
-> **Estado actual:** Commit fundacional de arquitectura, reglas de ingeniería y especificaciones técnicas detalladas (previo al andamiaje de código en Fase 0).
+Editor de código nativo para Android, en tablets y teléfonos, con una interfaz al estilo de Visual Studio Code. El núcleo está escrito en **Rust**, la interfaz en **Kotlin con Jetpack Compose**, y los compiladores y servidores de lenguaje corren en **Termux**. No usa Electron ni un navegador por dentro.
 
----
+ValCode es un proyecto independiente. No es un port de VS Code ni tiene relación con Microsoft.
 
-## Pilares del Proyecto
+## Estado
 
-- **Modo Ordenador primero (`InputMode::Desktop`):** Enfoque prioritario en teclado físico (acordes estilo VS Code, teclas muertas en español `á, é, í, ó, ú, ñ`) y ratón/trackpad (`PointerIcon`, rueda, clic derecho, multi-cursor `Alt+Click`). La capa de entrada está abstraída mediante `EditorInputStrategy` para incorporar **`InputMode::Touch`** como opción futura sin refactorizar el núcleo ni el renderizador.
-- **Motor Universal Multilenguaje en 3 Niveles:**
-  1. **Nivel 1 (`Tree-sitter` nativo estático):** 18+ lenguajes principales enlazados estáticamente en `libvalcode_core.so` (sin `dlopen`, cumpliendo `W^X` de Android) para resaltado incremental `< 1 ms`, code folding, outline y breadcrumbs.
-  2. **Nivel 2 (`syntect` con `regex-fancy` en Rust puro):** 100+ lenguajes adicionales vía gramáticas TextMate (`.tmLanguage.json` / `.sublime-syntax`) sin dependencias C de Oniguruma, ampliable en caliente desde paquetes `.vsix`.
-  3. **Nivel 3 (Cliente Genérico LSP / DAP / Semantic Tokens):** Soporte declarativo vía `languages.toml` y `settings.json` conectado a servidores LSP nativos en Termux (`rust-analyzer`, `pyright`, `typescript-language-server`, `clangd`, `gopls`, `jdtls`, etc.).
-- **Fidelidad Visual a VS Code e Importación `.vsix`:** Anatomía completa del Workbench (Title Bar + Command Center, Activity Bar, Sidebar, Tabs, Breadcrumbs, Split View, Panel, Status Bar), iconos oficiales `codicon.ttf` (`CC-BY-4.0`) y temas `.vsix` sin ejecutar JavaScript.
-- **Máxima Eficiencia de Batería y RAM:** Renderizado **100% guiado por eventos** (0% CPU/GPU en reposo), cero duplicación del texto en la JVM, presupuesto base **< 150 MB PSS** y apagado automático por inactividad de servidores LSP y del agente Termux.
+Versión 0.4.0, en desarrollo. Las fases 0 a 10 de la [hoja de ruta](docs/ROADMAP.md) están implementadas y la 11, que busca parecerse a VS Code en los detalles, está en curso. Se prueba en una Xiaomi Pad 7 Pro y en un emulador con tamaño de teléfono. Todavía no hay una versión publicada en tiendas.
 
----
+## Qué hace
 
-## Índice de Documentación
-
-| Documento | Propósito |
+| Área | Qué hay |
 | :--- | :--- |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Arquitectura global, diagrama del sistema, modelo de hilos, presupuesto de RAM/batería y por qué Termux nativo supera a PRoot |
-| [docs/DESIGN_RULES.md](docs/DESIGN_RULES.md) | Reglas de ingeniería no negociables (`R-01` a `R-12`): memoria, UTF-8/UTF-16, batería, seguridad `.vsix` y calidad |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Hoja de ruta incremental desde la Fase 0 (herramientas y andamiaje) hasta la Fase 4 (DAP, WASM, Touch Mode y CI/CD) |
-| [docs/specs/01_termux_agent_protocol.md](docs/specs/01_termux_agent_protocol.md) | **Bloque A:** Protocolo binario multiplexado, seguridad loopback + token 256-bit, `RUN_COMMAND`, PTY/FS/LSP y resiliencia HyperOS |
-| [docs/specs/02_editor_surface_viewport.md](docs/specs/02_editor_surface_viewport.md) | **Bloque B:** Internos de `core-buffer`, contrato UTF-8/UTF-16/grafemas, API `ViewportFrame` por lotes, pipeline Canvas 144Hz e `InputMode` |
-| [docs/specs/03_languages_themes_vsix.md](docs/specs/03_languages_themes_vsix.md) | **Bloque C:** Motor multilenguaje en 3 niveles, `languages.toml`, Semantic Tokens, `settings.json`, importador seguro `.vsix` y `codicon.ttf` |
+| Edición | Multicursor, vista dividida, plegado, ajuste de línea, búsqueda y reemplazo con expresiones regulares, y sangría detectada en cada archivo |
+| Escritura | Sugerencias junto al cursor, snippets de VS Code, y paréntesis y comillas que se cierran solos |
+| Lenguajes | Tree-sitter para 14 lenguajes. Para el resto, las gramáticas TextMate de VS Code (67) o de una extensión, con un motor propio en Rust |
+| Teclado y ratón | Atajos de VS Code, incluidos los de dos pasos, y teclas muertas en español. También hay un modo táctil |
+| Terminal | Varias pestañas, con la shell de Termux o con la de Android, que no necesita instalar nada |
+| Inteligencia de código | Sugerencias del servidor de lenguaje, información al pasar el ratón, ir a la definición, diagnósticos y formato mediante LSP |
+| Depuración | Puntos de interrupción, variables, pila de llamadas y consola mediante DAP |
+| Git | Estado, preparar, descartar y confirmar cambios, con marcas en el margen |
+| Extensiones | Temas, iconos, gramáticas y snippets de Open VSX o de un `.vsix`, sin ejecutar su JavaScript. Plugins WebAssembly aislados |
+| Configuración | Pestaña con buscador que respeta tu `settings.json`, comentarios incluidos |
 
----
+La edición, las sugerencias, los snippets y la terminal de Android funcionan sin conexión y sin instalar nada más. El LSP, la depuración y los compiladores necesitan Termux y las herramientas de cada lenguaje.
 
-## Licencia y Atribuciones
+## Cómo está organizado
 
-- El código fuente de ValCode se distribuye bajo la licencia [MIT](LICENSE).
-- Consulta [NOTICE](NOTICE) para detalles sobre la atribución `CC-BY-4.0` de `vscode-codicons`, fuentes de terceros y avisos de marcas registradas.
+```
+android/app            Interfaz en Kotlin y Jetpack Compose
+android/rust-bridge    Módulo que compila el núcleo y genera los enlaces de Kotlin
+rust/crates/
+  core-buffer          Texto, cursores, historial y conversión entre UTF-8 y UTF-16
+  core-syntax          Tree-sitter, TextMate, temas, ajustes y carga de paquetes .vsix
+  core-languages       Definición de lenguajes
+  core-markdown        README de las extensiones
+  core-terminal        Emulador de terminal
+  core-pty             Procesos y terminales del sistema
+  core-lsp, core-dap   Clientes de LSP y de depuración
+  core-plugins         Entorno aislado para plugins WebAssembly
+  core-protocol        Protocolo entre la app y el agente
+  termux-agent         Agente que corre en Termux: terminal, archivos y procesos
+  uniffi-bridge        Puente entre Rust y Kotlin
+```
+
+La app y el agente se comunican por `127.0.0.1` con un protocolo binario propio, autenticado con un token aleatorio de 256 bits. La interfaz pide al núcleo todo lo visible en una sola llamada por cuadro, para no cruzar el puente en cada línea.
+
+## Compilar
+
+Hace falta Rust estable con el destino `aarch64-linux-android`, `cargo-ndk`, JDK 21, el SDK 35 de Android y el NDK `28.2.13676358`.
+
+```bash
+# Pruebas del núcleo
+cargo test --workspace
+
+# Núcleo, agente, pruebas de la app y APK de depuración
+cd android
+./gradlew :rust-bridge:buildRustDebug \
+          :rust-bridge:buildTermuxAgentArm64 \
+          :rust-bridge:generateUniFFIBindings \
+          :app:testDebugUnitTest \
+          :app:assembleDebug
+```
+
+El APK queda en `android/app/build/outputs/apk/debug/`. Requiere Android 9 o posterior y se compila para ARM64; con `-Pvalcode.abis=arm64-v8a,armeabi-v7a,x86_64` salen también las demás arquitecturas. Cada ejecución de CI también publica el APK como artefacto `valcode-arm64-debug`.
+
+## Documentación
+
+- [Arquitectura](docs/ARCHITECTURE.md): componentes, hilos y presupuesto de memoria.
+- [Reglas de diseño](docs/DESIGN_RULES.md): memoria, codificación de texto, batería, seguridad y calidad.
+- [Hoja de ruta](docs/ROADMAP.md): qué incluye cada fase y cómo se verificó.
+- Especificaciones: [protocolo del agente](docs/specs/01_termux_agent_protocol.md), [superficie de edición](docs/specs/02_editor_surface_viewport.md) y [lenguajes, temas y `.vsix`](docs/specs/03_languages_themes_vsix.md).
+
+## Licencia
+
+El código se distribuye bajo la licencia [MIT](LICENSE). Los iconos, fuentes y demás recursos de terceros están detallados en [NOTICE](NOTICE).
