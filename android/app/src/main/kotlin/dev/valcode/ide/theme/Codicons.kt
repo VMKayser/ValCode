@@ -48,6 +48,8 @@ object Codicons {
     const val CHECK = "\uEAB2"
     const val ELLIPSIS = "\uEA7C"
     const val CIRCLE_FILLED = "\uEA71"
+    const val SETTINGS = "\uEB52"
+    const val GO_TO_FILE = "\uEA94"
     const val SYMBOL_METHOD = "\uEA8C"
     const val SYMBOL_CLASS = "\uEB5B"
     const val SYMBOL_ENUM = "\uEA95"

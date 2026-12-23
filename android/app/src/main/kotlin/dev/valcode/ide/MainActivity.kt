@@ -109,6 +109,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var controller: WorkbenchController
     private var uiState by mutableStateOf<WorkbenchUiState?>(null)
     private val activeSurfaces = mutableMapOf<Int, EditorSurfaceView>()
+
+    /** Se pidió el foco para un editor que aún no se ha dibujado. */
+    private var editorWantsFocus = false
     private val globalKeybindings = KeybindingEngine()
 
     /** Carpeta que se abrirá en cuanto el usuario conceda acceso a los archivos. */
@@ -279,6 +282,7 @@ class MainActivity : ComponentActivity() {
         val savedLocalRoot = savedSession?.workspaceRoot?.takeIf { root ->
             !savedSession.isTermuxWorkspace && File(root).isDirectory && File(root).canRead()
         }
+        SampleWorkspaceSeeder.removeOldSettings(this)
         val starterWorkspace = savedLocalRoot ?: SampleWorkspaceSeeder.ensureDemoWorkspace(this)
         val globalSettings = File(filesDir, "settings.json").absolutePath
         val initialEnv = TermuxBridgeManager.inspectEnvironment(this)
@@ -363,11 +367,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Editar a mano un `settings.json` surte efecto al guardarlo.
+            val unsavedSettings = state.allTabs().filter { controller.isSettingsFile(state, it.path) }.associate { it.docId to it.isDirty }
+            LaunchedEffect(unsavedSettings) {
+                if (unsavedSettings.containsValue(false)) uiState = uiState?.let { withInputMode(controller.reloadSettings(it)) }
+            }
             ValCodeTheme(tokens = state.theme) { ExactTextInput { ProvideFileIcons(coreClient, state.settings.iconTheme, state.iconThemesList) {
                 WorkbenchShell(
                     state = state,
                     coreClient = coreClient,
-                    onRegisterSurface = { paneId, view -> activeSurfaces[paneId] = view },
+                    onRegisterSurface = { paneId, view ->
+                        activeSurfaces[paneId] = view
+                        if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
+                            editorWantsFocus = false
+                            view.post { view.requestEditorFocus() }
+                        }
+                    },
                     onToggleTheme = { uiState = controller.toggleTheme(state) },
                     onSelectTheme = { name -> uiState = controller.setThemeByName(state, name) },
                     onPreviewTheme = { name -> uiState = uiState?.let { controller.previewTheme(it, name) } },
@@ -455,7 +470,15 @@ class MainActivity : ComponentActivity() {
                     onImportVsix = { vsixPickerLauncher.launch(arrayOf("*/*")) },
                     onToggleMinimap = { uiState = controller.toggleMinimap(state) },
                     onAdjustFontSize = { delta -> uiState = controller.adjustFontSize(state, delta) },
-                    onOpenSettingsFile = { uiState = controller.openSettingsFile(state) },
+                    onChangeSetting = { key, value, inWorkspace ->
+                        uiState = withInputMode(controller.changeSetting(state, key, value, inWorkspace))
+                        // Puede estar abierto en otra pestaña.
+                        refreshFromDiskAsync()
+                    },
+                    onOpenSettingsFile = { inWorkspace ->
+                        uiState = controller.openSettingsFile(state, inWorkspace)
+                        focusEditor()
+                    },
                     onConnectTermux = { connectTermuxAsync() },
                     onDisconnectTermux = { disconnectTermuxAsync() },
                     onRequestTermuxPermission = {
@@ -617,8 +640,6 @@ class MainActivity : ComponentActivity() {
                         uiState = controller.toggleStickyScroll(state)
                         activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
                     },
-                    onToggleWordWrap = { uiState = controller.toggleWordWrap(state) },
-                    onToggleKeyboardSuggestions = { uiState = controller.toggleKeyboardSuggestions(state) },
                     onToggleAutoSave = { uiState = controller.toggleAutoSave(state) },
                     onOpenKeybindings = {
                         uiState = controller.setOverlay(state, WorkbenchOverlay.KeyboardShortcuts(""))
@@ -663,6 +684,10 @@ class MainActivity : ComponentActivity() {
             uiState = controller.applyHardwareKeyboardState(st, hasHardwareKeyboard(newConfig))
         }
     }
+
+    /** `valcode.inputMode` pudo cambiar: «auto» depende de si hay un teclado conectado. */
+    private fun withInputMode(state: WorkbenchUiState): WorkbenchUiState =
+        controller.applyHardwareKeyboardState(state, hasHardwareKeyboard())
 
     override fun onStart() {
         super.onStart()
@@ -1288,7 +1313,10 @@ class MainActivity : ComponentActivity() {
 
     /** Tras el próximo dibujado: si era la primera pestaña, el editor aún no existe. */
     private fun focusEditor() {
-        window.decorView.post { uiState?.let { activeSurfaces[it.focusedPaneId]?.requestEditorFocus() } }
+        window.decorView.post {
+            val surface = activeSurfaces[uiState?.focusedPaneId]?.takeIf { it.isAttachedToWindow }
+            if (surface != null) surface.requestEditorFocus() else editorWantsFocus = true
+        }
     }
 
     private fun showExpandedDirs(expandedDirs: Set<String>) {

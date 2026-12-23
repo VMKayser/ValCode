@@ -1,0 +1,296 @@
+//! `settings.json` admite comentarios y comas finales. Aquí se lee, y se cambia una clave dejando
+//! el resto del archivo como lo escribió su dueño.
+
+use serde_json::{Map, Value};
+use std::ops::Range;
+
+pub fn parse_object(text: &str) -> Result<Map<String, Value>, String> {
+    parse_plain(&to_plain_json(text))
+}
+
+/// Pone `key` a `value`, o la quita si es `None`. Falla, sin inventar nada, si `text` no se entiende.
+pub fn set_property(text: &str, key: &str, value: Option<&Value>) -> Result<String, String> {
+    let text = if to_plain_json(text).trim().is_empty() { "{\n}\n" } else { text };
+    let plain = to_plain_json(text);
+    let mut expected = parse_plain(&plain)?;
+    let properties = properties(&plain).ok_or("no es un objeto JSON")?;
+    let found = properties.iter().rposition(|p| p.key == key);
+    let candidates = match (value, found) {
+        (None, None) => return Ok(text.to_owned()),
+        (None, Some(at)) => {
+            expected.remove(key);
+            without_property(text, &plain, &properties, at)
+        }
+        (Some(value), Some(at)) => {
+            expected.insert(key.to_owned(), value.clone());
+            vec![spliced(text, properties[at].value.clone(), &value.to_string())]
+        }
+        (Some(value), None) => {
+            expected.insert(key.to_owned(), value.clone());
+            with_new_property(text, &plain, &properties, &format!("{}: {value}", Value::from(key)))
+        }
+    };
+    // Mejor no escribir que estropear el archivo: se comprueba que solo cambió lo pedido.
+    candidates
+        .into_iter()
+        .find(|c| parse_object(c).is_ok_and(|parsed| parsed == expected))
+        .ok_or_else(|| format!("no se pudo cambiar «{key}» sin tocar lo demás"))
+}
+
+struct Property {
+    key: String,
+    start: usize,
+    value: Range<usize>,
+}
+
+fn parse_plain(plain: &str) -> Result<Map<String, Value>, String> {
+    if plain.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    serde_json::from_str(plain).map_err(|e| e.to_string())
+}
+
+/// Espacios en lugar de comentarios y comas finales: es JSON, y cada byte sigue en su sitio.
+fn to_plain_json(text: &str) -> String {
+    let mut out = text.as_bytes().to_vec();
+    if text.starts_with('\u{feff}') {
+        out[..3].fill(b' ');
+    }
+    let mut last_comma = None;
+    let mut i = 0;
+    while i < out.len() {
+        match (out[i], out.get(i + 1)) {
+            (b'"', _) => {
+                last_comma = None;
+                i = string_end(&out, i);
+                continue;
+            }
+            (b'/', Some(b'/')) => {
+                while i < out.len() && out[i] != b'\n' {
+                    out[i] = b' ';
+                    i += 1;
+                }
+                continue;
+            }
+            (b'/', Some(b'*')) => {
+                let end = text[i + 2..].find("*/").map_or(out.len(), |at| i + 2 + at + 2);
+                out[i..end].iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
+                i = end;
+                continue;
+            }
+            (b',', _) => last_comma = Some(i),
+            (b'}' | b']', _) => {
+                if let Some(comma) = last_comma.take() {
+                    out[comma] = b' ';
+                }
+            }
+            (b, _) if b.is_ascii_whitespace() => {}
+            _ => last_comma = None,
+        }
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// Posición tras la comilla que cierra la cadena que empieza en `start`.
+fn string_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'"' => return i + 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// Las claves del primer nivel, en orden. `plain` ya se sabe válido.
+fn properties(plain: &str) -> Option<Vec<Property>> {
+    let bytes = plain.as_bytes();
+    let next = |from: usize, skip: &[u8]| (from..bytes.len()).find(|&i| !bytes[i].is_ascii_whitespace() && !skip.contains(&bytes[i]));
+    let mut found = Vec::new();
+    let mut i = next(0, b"")?;
+    if bytes[i] != b'{' {
+        return None;
+    }
+    i += 1;
+    loop {
+        let start = next(i, b",")?;
+        if bytes[start] == b'}' {
+            return Some(found);
+        }
+        let key_end = string_end(bytes, start);
+        let key = serde_json::from_str(plain.get(start..key_end)?).ok()?;
+        let value_start = next(key_end, b":")?;
+        let value_end = value_end(bytes, value_start);
+        found.push(Property { key, start, value: value_start..value_end });
+        i = value_end;
+    }
+}
+
+fn value_end(bytes: &[u8], start: usize) -> usize {
+    let mut depth = 0usize;
+    let mut i = start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i = string_end(bytes, i);
+                if depth == 0 {
+                    return i;
+                }
+                continue;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' if depth == 0 => return i,
+            b'}' | b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            b',' if depth == 0 => return i,
+            b if depth == 0 && b.is_ascii_whitespace() => return i,
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn spliced(text: &str, range: Range<usize>, with: &str) -> String {
+    format!("{}{with}{}", &text[..range.start], &text[range.end..])
+}
+
+fn line_start(text: &str, at: usize) -> usize {
+    text[..at].rfind('\n').map_or(0, |i| i + 1)
+}
+
+/// Dónde acaba la línea de `at`, sin su salto.
+fn line_end(text: &str, at: usize) -> usize {
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    if text[at..end].ends_with('\r') { end - 1 } else { end }
+}
+
+/// Formas de añadir una clave al final, de la que mejor queda a la más simple.
+fn with_new_property(text: &str, plain: &str, properties: &[Property], entry: &str) -> Vec<String> {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let indent = properties
+        .first()
+        .map(|p| &text[line_start(text, p.start)..p.start])
+        .filter(|before| !before.is_empty() && before.trim().is_empty())
+        .unwrap_or("    ");
+    let line = format!("{eol}{indent}{entry}");
+    let Some(last) = properties.last() else {
+        let open = plain.find('{').map_or(0, |i| i + 1);
+        let close = plain.rfind('}').unwrap_or(open);
+        let tail = if text[open..close].contains('\n') { "" } else { eol };
+        return vec![spliced(text, open..open, &format!("{line}{tail}"))];
+    };
+    let end = last.value.end;
+    let mut options = Vec::new();
+    // Detrás del comentario de su línea, que sigue hablando de la clave de antes.
+    let after_comment = line_end(text, end);
+    if plain[end..after_comment].trim().is_empty() {
+        let rest = &text[end..after_comment];
+        let has_comma = rest.trim_start().starts_with(',');
+        let comma = if has_comma { "" } else { "," };
+        options.push(spliced(text, end..after_comment, &format!("{comma}{rest}{line}")));
+    }
+    options.push(spliced(text, end..end, &format!(",{line}")));
+    options.push(spliced(text, end..end, &format!(", {entry}")));
+    // Ya había una coma final más abajo: sobra la que se añade.
+    options.push(spliced(text, end..end, &format!(",{line}")).replacen(&format!("{line},"), &line, 1));
+    options
+}
+
+/// Sin la clave y, si estaba sola, sin su línea; o solo sin la clave, si la línea abre un comentario.
+fn without_property(text: &str, plain: &str, properties: &[Property], at: usize) -> Vec<String> {
+    let property = &properties[at];
+    let bytes = plain.as_bytes();
+    let is_last = at + 1 == properties.len();
+    let own_comma = (property.value.end..text.len())
+        .find(|&i| !text.as_bytes()[i].is_ascii_whitespace())
+        .filter(|&i| text.as_bytes()[i] == b',');
+    let range = property.start..own_comma.map_or(property.value.end, |i| i + 1);
+    let mut ranges = vec![range.clone()];
+    // La línea entera, si no había nada más en ella.
+    let (from, to) = (line_start(text, range.start), line_end(text, range.end));
+    if text[from..range.start].trim().is_empty() && plain[range.end..to].trim().is_empty() {
+        let newline = text[to..].find('\n').map_or(to, |i| to + i + 1);
+        ranges.insert(0, from..newline);
+    }
+    // La última se lleva también la coma que la separaba de la anterior.
+    let previous_comma = (is_last && own_comma.is_none() && at > 0)
+        .then(|| (properties[at - 1].value.end..property.start).find(|&i| bytes[i] == b','))
+        .flatten();
+    ranges
+        .into_iter()
+        .map(|range| {
+            let mut out = spliced(text, range, "");
+            if let Some(comma) = previous_comma {
+                out.remove(comma);
+            }
+            out
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const FILE: &str = "// Mis ajustes\n{\n  \"editor.fontSize\": 14, // grande\n  /* tema */\n  \"workbench.colorTheme\": \"Uno // no es comentario\",\n  \"[rust]\": { \"editor.tabSize\": 2, },\n  \"otra.extension\": [1, 2,], // final\n}\n";
+
+    #[test]
+    fn reads_comments_and_trailing_commas() {
+        let map = parse_object(FILE).unwrap();
+        assert_eq!(map["editor.fontSize"], 14);
+        assert_eq!(map["workbench.colorTheme"], "Uno // no es comentario");
+        assert_eq!(map["[rust]"], json!({"editor.tabSize": 2}));
+        assert!(parse_object("").unwrap().is_empty());
+        assert!(parse_object("{ \"a\": }").is_err());
+        assert!(parse_object("\u{feff}{\"a\": 1}").is_ok());
+        assert!(parse_object("{ /* sin cerrar").is_err());
+    }
+
+    #[test]
+    fn changing_a_key_leaves_the_rest_as_written() {
+        let changed = set_property(FILE, "editor.fontSize", Some(&json!(18))).unwrap();
+        assert_eq!(changed, FILE.replace("14", "18"));
+
+        let added = set_property(FILE, "files.autoSave", Some(&json!("off"))).unwrap();
+        assert_eq!(added, FILE.replace("// final\n", "// final\n  \"files.autoSave\": \"off\"\n"));
+        assert_eq!(set_property(&added, "files.autoSave", None).unwrap(), FILE.replace("2,], //", "2,] //"));
+
+        let no_comma = "{\n    \"a\": 1 // uno\n}\n";
+        let added = set_property(no_comma, "b", Some(&json!(true))).unwrap();
+        assert_eq!(added, "{\n    \"a\": 1, // uno\n    \"b\": true\n}\n");
+        assert_eq!(set_property(&added, "b", None).unwrap(), no_comma);
+        assert_eq!(set_property(&added, "a", None).unwrap(), "{\n    \"b\": true\n}\n");
+    }
+
+    #[test]
+    fn odd_shapes_stay_valid_or_are_left_alone() {
+        let one = json!(1);
+        for (before, after) in [
+            ("", "{\n    \"x\": 1\n}\n"),
+            ("{}", "{\n    \"x\": 1\n}"),
+            ("{ \"a\": 1 }", "{ \"a\": 1,\n    \"x\": 1 }"),
+            ("{\r\n\t\"a\": {}\r\n}\r\n", "{\r\n\t\"a\": {},\r\n\t\"x\": 1\r\n}\r\n"),
+        ] {
+            assert_eq!(set_property(before, "x", Some(&one)).unwrap(), after);
+        }
+        for text in ["{\n  \"a\": 1 /* sigue\n  aquí */\n}", "{\n  \"a\": 1\n  , \"b\": [\"}\", {\"c\": \"\\\"\"}]\n  ,\n}", "{ // nada\n}"] {
+            let with = set_property(text, "x", Some(&one)).unwrap();
+            let mut expected = parse_object(text).unwrap();
+            expected.insert("x".to_owned(), one.clone());
+            assert_eq!(parse_object(&with).unwrap(), expected);
+            assert_eq!(parse_object(&set_property(&with, "x", None).unwrap()), parse_object(text));
+        }
+        assert!(set_property("{ \"a\": 1", "x", Some(&one)).is_err());
+        assert!(set_property("[1]", "x", Some(&one)).is_err());
+    }
+}

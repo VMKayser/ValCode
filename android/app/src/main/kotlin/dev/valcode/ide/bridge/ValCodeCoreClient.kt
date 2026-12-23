@@ -1,5 +1,7 @@
 package dev.valcode.ide.bridge
 
+import dev.valcode.ide.rust.SettingKindDto
+import dev.valcode.ide.rust.SettingValueDto
 import dev.valcode.ide.rust.AgentStatusDto
 import dev.valcode.ide.rust.BufferProbeResult
 import dev.valcode.ide.rust.CursorVisual
@@ -609,6 +611,38 @@ data class CoreEditorSettings(
     val keyboardSuggestions: Boolean = false,
 )
 
+/** Un ajuste de `settings.json` y lo que vale en cada sitio donde puede estar escrito. */
+data class CoreSetting(
+    val key: String,
+    val group: String,
+    val description: String,
+    val kind: CoreSettingKind,
+    val defaultValue: CoreSettingValue?,
+    val userValue: CoreSettingValue? = null,
+    val workspaceValue: CoreSettingValue? = null,
+)
+
+sealed interface CoreSettingKind {
+    data object Toggle : CoreSettingKind
+    data class Number(val min: Int, val max: Int) : CoreSettingKind
+    data class Choice(val options: List<CoreSettingOption>) : CoreSettingKind
+}
+
+data class CoreSettingOption(val value: String, val description: String)
+
+/** Al convertirlo en texto queda como en el JSON, salvo las comillas. */
+sealed interface CoreSettingValue {
+    data class Toggle(val on: Boolean) : CoreSettingValue {
+        override fun toString(): String = on.toString()
+    }
+    data class Number(val value: Double) : CoreSettingValue {
+        override fun toString(): String = value.toString().removeSuffix(".0")
+    }
+    data class Text(val value: String) : CoreSettingValue {
+        override fun toString(): String = value
+    }
+}
+
 data class CoreTheme(
     val name: String,
     val isDark: Boolean,
@@ -688,10 +722,8 @@ interface ValCodeCoreClient {
     fun engineInfo(): CoreEngineInfo
     fun loadTheme(name: String): CoreTheme
     fun listThemes(): List<String>
+    /** Pinta con otro tema. Para elegirlo hay que guardarlo con [updateSettings]. */
     fun setTheme(name: String): CoreTheme
-
-    /** Pinta con otro tema sin guardarlo en la configuración. */
-    fun previewTheme(name: String): CoreTheme
     fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary
     fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension>
     fun uninstallExtension(storageDir: String, slug: String): List<CoreInstalledExtension>
@@ -777,7 +809,13 @@ interface ValCodeCoreClient {
     fun quickOpenSearch(query: String, maxResults: Int = 40): List<CoreQuickOpenMatch>
 
     fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings
-    fun updateSettings(settings: CoreEditorSettings)
+
+    /** Guarda lo que cambie, sin tocar lo demás de los `settings.json`, y devuelve lo que queda. */
+    fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings
+    fun listSettings(): List<CoreSetting>
+
+    /** Cambia un ajuste en el `settings.json` del usuario o del proyecto; sin valor, lo quita. */
+    fun changeSetting(key: String, value: CoreSettingValue?, inWorkspace: Boolean): CoreEditorSettings
 
     fun termuxGenerateSessionHex(): String
     fun termuxConnectAgent(port: Int, sessionHex: String): CoreAgentStatus
@@ -895,7 +933,6 @@ class NativeValCodeCoreClient(
     override fun loadTheme(name: String): CoreTheme = engine.loadBuiltinTheme(name).toCore()
     override fun listThemes(): List<String> = engine.listThemes()
     override fun setTheme(name: String): CoreTheme = engine.setTheme(name).toCore()
-    override fun previewTheme(name: String): CoreTheme = engine.previewTheme(name).toCore()
 
     override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary =
         engine.importVsixFile(vsixPath, storageDir).toCore()
@@ -1034,8 +1071,28 @@ class NativeValCodeCoreClient(
     override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings =
         engine.loadSettings(globalPath, workspaceRoot).toCore()
 
-    override fun updateSettings(settings: CoreEditorSettings) =
-        engine.updateSettings(settings.toRust())
+    override fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings =
+        engine.updateSettings(settings.toRust()).toCore()
+
+    override fun listSettings(): List<CoreSetting> = engine.listSettings().map { dto ->
+        CoreSetting(
+            key = dto.key,
+            group = dto.group,
+            description = dto.description,
+            kind = when (val kind = dto.kind) {
+                SettingKindDto.Toggle -> CoreSettingKind.Toggle
+                is SettingKindDto.Number -> CoreSettingKind.Number(kind.min.toInt(), kind.max.toInt())
+                is SettingKindDto.Choice ->
+                    CoreSettingKind.Choice(kind.options.map { CoreSettingOption(it.value, it.description) })
+            },
+            defaultValue = dto.defaultValue?.toCore(),
+            userValue = dto.userValue?.toCore(),
+            workspaceValue = dto.workspaceValue?.toCore(),
+        )
+    }
+
+    override fun changeSetting(key: String, value: CoreSettingValue?, inWorkspace: Boolean): CoreEditorSettings =
+        engine.changeSetting(key, value?.toRust(), inWorkspace).toCore()
 
     override fun termuxGenerateSessionHex(): String = engine.termuxGenerateSessionHex()
 
@@ -1783,3 +1840,15 @@ private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     buttonBg = buttonBg,
     buttonFg = buttonFg,
 )
+
+private fun SettingValueDto.toCore(): CoreSettingValue = when (this) {
+    is SettingValueDto.Toggle -> CoreSettingValue.Toggle(on)
+    is SettingValueDto.Number -> CoreSettingValue.Number(value)
+    is SettingValueDto.Text -> CoreSettingValue.Text(value)
+}
+
+private fun CoreSettingValue.toRust(): SettingValueDto = when (this) {
+    is CoreSettingValue.Toggle -> SettingValueDto.Toggle(on)
+    is CoreSettingValue.Number -> SettingValueDto.Number(value)
+    is CoreSettingValue.Text -> SettingValueDto.Text(value)
+}

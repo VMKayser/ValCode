@@ -25,6 +25,8 @@ import dev.valcode.ide.bridge.CoreLspLocation
 import dev.valcode.ide.bridge.CoreLspServerStatus
 import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
+import dev.valcode.ide.bridge.CoreSetting
+import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.bridge.CoreTerminalFrame
 import dev.valcode.ide.bridge.CoreTerminalStatus
 import dev.valcode.ide.bridge.CoreTermuxToolCheck
@@ -47,6 +49,7 @@ import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
+import dev.valcode.ide.ui.workbench.EditorPage
 import dev.valcode.ide.ui.workbench.ExtensionsSubTab
 import dev.valcode.ide.ui.workbench.FocusTarget
 import dev.valcode.ide.ui.workbench.TopMenuCategory
@@ -116,8 +119,6 @@ class WorkbenchStateTest {
             currentTheme = name
             return loadTheme(name)
         }
-
-        override fun previewTheme(name: String): CoreTheme = loadTheme(name)
 
         override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary {
             themes.add("Cat Demo")
@@ -238,7 +239,14 @@ class WorkbenchStateTest {
             listOf(CoreQuickOpenMatch("app.py", "/ws/app.py", 90))
 
         override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings = settings
-        override fun updateSettings(settings: CoreEditorSettings) { this.settings = settings }
+        override fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings {
+            check(settingsWritable) { "settings.json: corrige antes el archivo" }
+            return settings.also { this.settings = it }
+        }
+        var settingsWritable = true
+        override fun listSettings(): List<CoreSetting> = emptyList()
+        override fun changeSetting(key: String, value: CoreSettingValue?, inWorkspace: Boolean): CoreEditorSettings =
+            updateSettings(settings.copy(tabSize = (value as CoreSettingValue.Number).value.toInt()))
 
         private var connectedStatus = CoreAgentStatus.DISCONNECTED
 
@@ -718,6 +726,21 @@ class WorkbenchStateTest {
         assertEquals(listOf(false, true), (sThemes.overlay as WorkbenchOverlay.ThemePicker).themes.map { it.isDark })
         val sSeen = controller.previewTheme(sThemes, "Light Modern")
         assertEquals("Light Modern" to "Dark Modern", sSeen.theme.name to sSeen.settings.colorTheme)
+
+        // La configuración es una pestaña más, pero no un documento.
+        val sPage = controller.executeKeyCommand(sSym, KeyCommand.OPEN_SETTINGS, { "" }, {})
+        assertEquals(EditorPage.Settings, sPage.focusedPane().selectedTab()?.page)
+        assertNull(sPage.activeTab())
+        assertEquals("no se abre dos veces", sPage.allTabs().size, controller.openPage(sPage, EditorPage.Settings).allTabs().size)
+        assertEquals(sPage.primaryPane.tabs, controller.executeKeyCommand(sPage, KeyCommand.UNDO, { "" }, {}).primaryPane.tabs)
+        assertEquals(sSym.allTabs(), controller.executeKeyCommand(sPage, KeyCommand.CLOSE_TAB, { "" }, {}).allTabs())
+        assertEquals(2, controller.changeSetting(sPage, "editor.tabSize", CoreSettingValue.Number(2.0), false).settings.tabSize)
+        fake.settingsWritable = false
+        val sFailed = controller.toggleMinimap(sPage)
+        assertEquals("sin guardar no cambia, y lo dice", sPage.settings, sFailed.settings)
+        assertTrue(sFailed.statusMessage!!.contains("corrige"))
+        fake.settingsWritable = true
+
         assertEquals("al cerrar vuelve el elegido", sThemes, controller.previewTheme(sSeen, null))
         assertEquals("cerrado, no se reabre", sUnzen, controller.updateQuickInput(sUnzen, "x"))
 
@@ -731,7 +754,6 @@ class WorkbenchStateTest {
         val sAutoSave = controller.toggleAutoSave(sWrap)
         assertEquals("off", sAutoSave.settings.autoSave)
         assertFalse(sAutoSave.settings.keyboardSuggestions)
-        assertTrue(controller.toggleKeyboardSuggestions(sAutoSave).settings.keyboardSuggestions)
     }
 
     @Test

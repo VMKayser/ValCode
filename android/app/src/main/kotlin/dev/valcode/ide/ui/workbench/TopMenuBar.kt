@@ -274,10 +274,10 @@ private fun buildMenuEntries(
             ),
             TopMenuEntry.Divider,
             cmd("Reabrir pestaña cerrada", "Ctrl+Shift+T", KeyCommand.REOPEN_CLOSED_TAB, enabled = state.closedTabPaths.isNotEmpty()),
-            cmd("Cerrar pestaña", "Ctrl+W", KeyCommand.CLOSE_TAB, enabled = hasDoc),
+            cmd("Cerrar pestaña", "Ctrl+W", KeyCommand.CLOSE_TAB, enabled = state.focusedPane().selectedTab() != null),
             cmd("Cerrar todas las pestañas", "Ctrl+K Ctrl+W", KeyCommand.CLOSE_ALL_TABS, enabled = state.focusedPane().tabs.isNotEmpty()),
             TopMenuEntry.Divider,
-            cmd("Preferencias (settings.json)", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
+            cmd("Configuración", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
         )
 
         TopMenuCategory.EDIT -> listOf(

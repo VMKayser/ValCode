@@ -9,14 +9,14 @@ import java.io.File
  */
 object SampleWorkspaceSeeder {
 
+    private fun demoDir(context: Context) = File(context.filesDir, "workspace/ValCodeDemo")
+
+    fun removeOldSettings(context: Context) = removeUntouchedSettings(File(demoDir(context), ".vscode/settings.json"))
+
     fun ensureDemoWorkspace(context: Context): String {
-        val workspaceDir = File(context.filesDir, "workspace/ValCodeDemo")
-        if (workspaceDir.exists()) {
-            refreshUntouchedSettings(File(workspaceDir, ".vscode/settings.json"))
-            return workspaceDir.absolutePath
-        }
+        val workspaceDir = demoDir(context)
+        if (workspaceDir.exists()) return workspaceDir.absolutePath
         File(workspaceDir, "src").mkdirs()
-        File(workspaceDir, ".vscode").mkdirs()
 
         File(workspaceDir, "src/main.rs").writeText(
             """
@@ -87,10 +87,6 @@ object SampleWorkspaceSeeder {
             """.trimIndent() + "\n",
         )
 
-        File(workspaceDir, ".vscode/settings.json").writeText(
-            demoSettings(inputMode = "auto"),
-        )
-
         return workspaceDir.absolutePath
     }
 
@@ -105,13 +101,15 @@ object SampleWorkspaceSeeder {
         """.trimIndent() + "\n"
 
     /**
-     * Las primeras versiones fijaban el modo de escritorio aquí, y en un equipo sin teclado eso
-     * dejaba sin teclas táctiles. Solo se cambia si el archivo sigue tal como lo creó ValCode.
+     * Las primeras versiones dejaban aquí una configuración, que mandaba sobre la que eligiera el
+     * usuario. Solo se quita si sigue tal como la creó ValCode.
      */
-    internal fun refreshUntouchedSettings(file: File) {
+    internal fun removeUntouchedSettings(file: File) {
         runCatching {
-            if (file.readText() == demoSettings(inputMode = "desktop")) {
-                file.writeText(demoSettings(inputMode = "auto"))
+            if (file.readText() in listOf(demoSettings(inputMode = "auto"), demoSettings(inputMode = "desktop"))) {
+                file.delete()
+                // Solo si quedó vacía.
+                file.parentFile?.delete()
             }
         }
     }

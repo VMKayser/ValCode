@@ -253,6 +253,8 @@ impl ThemeRegistry {
             return Ok(exact.clone());
         }
         let normalized = name.trim().to_ascii_lowercase().replace('_', " ");
+        // En un `settings.json` de VS Code los de fábrica se llaman «Default Dark Modern».
+        let normalized = normalized.strip_prefix("default ").unwrap_or(&normalized);
         self.themes
             .values()
             .find(|t| t.name.to_ascii_lowercase() == normalized)

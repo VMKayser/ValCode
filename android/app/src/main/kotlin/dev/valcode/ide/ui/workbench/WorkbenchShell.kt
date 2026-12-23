@@ -1,5 +1,6 @@
 package dev.valcode.ide.ui.workbench
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -85,6 +86,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.bridge.CoreDapAction
 import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
@@ -144,7 +146,8 @@ fun WorkbenchShell(
     onImportVsix: () -> Unit,
     onToggleMinimap: () -> Unit,
     onAdjustFontSize: (Int) -> Unit,
-    onOpenSettingsFile: () -> Unit,
+    onChangeSetting: (key: String, value: CoreSettingValue?, inWorkspace: Boolean) -> Unit,
+    onOpenSettingsFile: (inWorkspace: Boolean) -> Unit,
     onConnectTermux: () -> Unit,
     onDisconnectTermux: () -> Unit,
     onRequestTermuxPermission: () -> Unit,
@@ -208,8 +211,6 @@ fun WorkbenchShell(
     onGoToSymbolJump: (Int, Int) -> Unit = { _, _ -> },
     onDeleteEntry: (path: String, isDir: Boolean) -> Unit = { _, _ -> },
     onToggleStickyScroll: () -> Unit = {},
-    onToggleWordWrap: () -> Unit = {},
-    onToggleKeyboardSuggestions: () -> Unit = {},
     onToggleAutoSave: () -> Unit = {},
     onOpenKeybindings: () -> Unit = {},
     onResizeBottomPanel: (Float) -> Unit = {},
@@ -257,7 +258,8 @@ fun WorkbenchShell(
             ActivityBar(
                 active = state.activeActivity,
                 onSelect = onSelectActivity,
-                onOpenSettings = { onSelectActivity(ActivitySection.SETTINGS) },
+                touch = touch,
+                onKeyCommand = onKeyCommand,
             )
         }
         val sideBar = @Composable { modifier: Modifier ->
@@ -270,14 +272,6 @@ fun WorkbenchShell(
                 onSelectTheme = onSelectTheme,
                 onSelectIconTheme = onSelectIconTheme,
                 onImportVsix = onImportVsix,
-                onToggleMinimap = onToggleMinimap,
-                onToggleStickyScroll = onToggleStickyScroll,
-                onToggleWordWrap = onToggleWordWrap,
-                onToggleKeyboardSuggestions = onToggleKeyboardSuggestions,
-                onToggleAutoSave = onToggleAutoSave,
-                onOpenKeybindings = onOpenKeybindings,
-                onAdjustFontSize = onAdjustFontSize,
-                onOpenSettingsFile = onOpenSettingsFile,
                 onFocusTaken = onFocusTaken,
                 onSearchQueryChange = onSearchQueryChange,
                 onToggleSearchCaseSensitive = onToggleSearchCaseSensitive,
@@ -307,7 +301,6 @@ fun WorkbenchShell(
                 onInstallWasmPlugin = onInstallWasmPlugin,
                 onUninstallWasmPlugin = onUninstallWasmPlugin,
                 onRunWasmPlugin = onRunWasmPlugin,
-                onCycleInputMode = onCycleInputMode,
             )
         }
 
@@ -396,6 +389,8 @@ fun WorkbenchShell(
                                 onContextMenu = onContextMenu,
                                 onAdjustFontSize = onAdjustFontSize,
                                 onToggleBreakpoint = onToggleBreakpoint,
+                                onChangeSetting = onChangeSetting,
+                                onOpenSettingsFile = onOpenSettingsFile,
                             ) },
                             secondary = state.secondaryPane?.let { secPane -> { paneModifier ->
                                 EditorPaneColumn(
@@ -426,6 +421,8 @@ fun WorkbenchShell(
                                     onContextMenu = onContextMenu,
                                     onAdjustFontSize = onAdjustFontSize,
                                     onToggleBreakpoint = onToggleBreakpoint,
+                                    onChangeSetting = onChangeSetting,
+                                    onOpenSettingsFile = onOpenSettingsFile,
                                 )
                             } },
                         )
@@ -871,7 +868,8 @@ private fun TitleActionIcon(glyph: String, description: String, size: Dp = 26.dp
 private fun ActivityBar(
     active: ActivitySection,
     onSelect: (ActivitySection) -> Unit,
-    onOpenSettings: () -> Unit,
+    touch: Boolean,
+    onKeyCommand: (KeyCommand) -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val items = listOf(
@@ -917,27 +915,32 @@ private fun ActivityBar(
 
         Spacer(Modifier.weight(1f))
 
+        var isMenuOpen by remember { mutableStateOf(false) }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .clickable(onClick = onOpenSettings),
+                .clickable(role = Role.Button) { isMenuOpen = true }
+                .semantics { contentDescription = "Administrar" },
             contentAlignment = Alignment.Center,
         ) {
-            if (active == ActivitySection.SETTINGS) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .background(colors.activityBarActiveBorder),
+            CodiconGlyph(Codicons.SETTINGS_GEAR, colors.activityBarInactiveFg, size = 20.sp)
+            if (isMenuOpen) {
+                fun entry(label: String, shortcut: String, command: KeyCommand) =
+                    TopMenuEntry.Action(label, shortcut) { onKeyCommand(command) }
+                val entries = listOf(
+                    entry("Paleta de comandos...", "Ctrl+Shift+P", KeyCommand.COMMAND_PALETTE),
+                    TopMenuEntry.Divider,
+                    entry("Configuración", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
+                    entry("Extensiones", "Ctrl+Shift+X", KeyCommand.SHOW_EXTENSIONS),
+                    entry("Métodos abreviados de teclado", "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
+                    TopMenuEntry.Divider,
+                    entry("Tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
+                    entry("Tema de icono de archivo", "", KeyCommand.OPEN_ICON_THEME_PICKER),
                 )
+                val barWidth = with(LocalDensity.current) { 48.dp.toPx() }
+                PointerMenu(Offset(barWidth, 0f), entries, touch) { isMenuOpen = false }
             }
-            CodiconGlyph(
-                Codicons.SETTINGS_GEAR,
-                if (active == ActivitySection.SETTINGS) colors.activityBarFg else colors.activityBarInactiveFg,
-                size = 20.sp,
-            )
         }
     }
 }
@@ -952,14 +955,6 @@ private fun SideBar(
     onSelectTheme: (String) -> Unit,
     onSelectIconTheme: (String) -> Unit,
     onImportVsix: () -> Unit,
-    onToggleMinimap: () -> Unit,
-    onToggleStickyScroll: () -> Unit,
-    onToggleWordWrap: () -> Unit,
-    onToggleKeyboardSuggestions: () -> Unit,
-    onToggleAutoSave: () -> Unit,
-    onOpenKeybindings: () -> Unit,
-    onAdjustFontSize: (Int) -> Unit,
-    onOpenSettingsFile: () -> Unit,
     onFocusTaken: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onToggleSearchCaseSensitive: () -> Unit,
@@ -989,7 +984,6 @@ private fun SideBar(
     onInstallWasmPlugin: () -> Unit,
     onUninstallWasmPlugin: (pluginId: String) -> Unit,
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
-    onCycleInputMode: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     Column(
@@ -1034,94 +1028,6 @@ private fun SideBar(
                     onSelectLanguage = onSelectLanguage,
                     onInstallLanguageTool = onInstallLanguageTool,
                 )
-            }
-
-            ActivitySection.SETTINGS -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    SettingToggleRow("Minimap", if (state.settings.minimapEnabled) "Activo" else "Oculto", onToggleMinimap)
-                    SettingToggleRow("Sticky Scroll", if (state.settings.stickyScrollEnabled) "Activo" else "Oculto", onToggleStickyScroll)
-                    SettingToggleRow("Ajuste de línea (Alt+Z)", state.settings.wordWrap, onToggleWordWrap)
-                    SettingToggleRow(
-                        "Sugerencias del teclado",
-                        if (state.settings.keyboardSuggestions) "Activas" else "Desactivadas",
-                        onToggleKeyboardSuggestions,
-                    )
-                    SettingToggleRow(
-                        "Auto-guardado",
-                        if (state.settings.autoSave == "afterDelay") "Tras pausa" else "Manual",
-                        onToggleAutoSave,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Fuente (${state.settings.fontSize}sp)", color = colors.sideBarFg, fontSize = 12.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(colors.inputBg)
-                                    .clickable { onAdjustFontSize(-1) }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            ) { Text("-", color = colors.inputFg, fontSize = 12.sp) }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(colors.inputBg)
-                                    .clickable { onAdjustFontSize(1) }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            ) { Text("+", color = colors.inputFg, fontSize = 12.sp) }
-                        }
-                    }
-                    SettingToggleRow(
-                        label = "Modo de entrada",
-                        value = "${state.settings.inputMode.uppercase()} (${if (state.effectiveInputMode == InputMode.TOUCH) "Táctil" else "Desktop"})",
-                        onClick = onCycleInputMode,
-                    )
-                    SettingToggleRow(
-                        label = "Tema de icono de archivo",
-                        value = iconThemeLabel(state.settings.iconTheme),
-                        onClick = {
-                            val list = state.iconThemesList
-                            if (list.size > 1) {
-                                val nextIdx = (list.indexOf(state.settings.iconTheme) + 1) % list.size
-                                onSelectIconTheme(list[nextIdx])
-                            } else {
-                                onSelectExtensionsSubTab(ExtensionsSubTab.INSTALLED)
-                            }
-                        },
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(colors.inputBg)
-                            .border(1.dp, colors.panelBorder, RoundedCornerShape(4.dp))
-                            .clickable(onClick = onOpenKeybindings)
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("Atajos de teclado (Ctrl+K Ctrl+R)", color = colors.sideBarFg, fontSize = 11.5.sp)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(colors.buttonBg)
-                            .clickable(onClick = onOpenSettingsFile)
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("Abrir settings.json", color = colors.buttonFg, fontSize = 12.sp)
-                    }
-                }
             }
 
             ActivitySection.SEARCH -> {
@@ -1669,21 +1575,6 @@ private fun formatDownloads(count: Long): String = when {
 }
 
 @Composable
-private fun SettingToggleRow(label: String, value: String, onClick: () -> Unit) {
-    val colors = ValCodeTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(label, color = colors.sideBarFg, fontSize = 12.sp)
-        Text(value, color = colors.tabActiveBorderTop, fontSize = 12.sp, fontFamily = JetBrainsMonoFamily)
-    }
-}
-
-@Composable
 private fun SidebarRoadmapNote(msg: String) {
     Text(
         text = msg,
@@ -1721,9 +1612,12 @@ private fun EditorPaneColumn(
     onContextMenu: (Float, Float) -> Unit,
     onAdjustFontSize: (Int) -> Unit,
     onToggleBreakpoint: (path: String, line0Based: Int) -> Unit,
+    onChangeSetting: (key: String, value: CoreSettingValue?, inWorkspace: Boolean) -> Unit,
+    onOpenSettingsFile: (inWorkspace: Boolean) -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     val activeTab = pane.activeTab()
+    val page = pane.selectedTab()?.page
     val touch = state.effectiveInputMode == InputMode.TOUCH
 
     Column(modifier = modifier.background(colors.editorBg)) {
@@ -1767,7 +1661,10 @@ private fun EditorPaneColumn(
                             .padding(start = 10.dp, end = if (touch) 2.dp else 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        FileIcon(tab.title, languageId = tab.languageId)
+                        when (tab.page) {
+                            EditorPage.Settings -> CodiconGlyph(Codicons.SETTINGS, colors.sideBarFg, size = 16.sp)
+                            null -> FileIcon(tab.title, languageId = tab.languageId)
+                        }
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = tab.title,
@@ -1836,7 +1733,17 @@ private fun EditorPaneColumn(
             Column(Modifier.fillMaxSize()) {
                 if (pane.findVisible && findDocked) findWidget(Modifier.fillMaxWidth())
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (activeTab == null) {
+                    if (page == EditorPage.Settings) {
+                        SettingsPage(
+                            settings = remember(state.settings, state.mutationTick) { coreClient.listSettings() },
+                            touch = touch,
+                            hasWorkspaceFile = !state.isTermuxWorkspace,
+                            takeFocus = isFocused && state.pendingFocus == FocusTarget.FIND,
+                            onFocusTaken = onFocusTaken,
+                            onChange = onChangeSetting,
+                            onOpenJson = onOpenSettingsFile,
+                        )
+                    } else if (activeTab == null) {
                         EmptyEditorHints(touch = touch, onKeyCommand = {
                             onFocusPane()
                             onKeyCommand(it)

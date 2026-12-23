@@ -46,8 +46,8 @@ class SessionManager(
         dir.mkdirs()
         val saved = mutableMapOf<Long, SavedTab>()
         fun savePane(pane: EditorPaneState) = SavedPane(
-            tabs = pane.tabs.map { tab -> saved.getOrPut(tab.docId) { saveTab(tab) } },
-            activeDocKey = pane.activeDocId,
+            tabs = pane.tabs.filter { it.page == null }.map { tab -> saved.getOrPut(tab.docId) { saveTab(tab) } },
+            activeDocKey = pane.activeTab()?.docId,
         )
 
         var primary = savePane(state.primaryPane)

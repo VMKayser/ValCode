@@ -9,6 +9,7 @@ import dev.valcode.ide.bridge.CoreDocumentRefresh
 import dev.valcode.ide.bridge.CoreDocumentSymbol
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
+import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
@@ -41,7 +42,6 @@ enum class ActivitySection(val title: String) {
     SOURCE_CONTROL("CONTROL DE CÓDIGO FUENTE"),
     RUN_DEBUG("EJECUTAR Y DEPURAR"),
     LANGUAGES("EXTENSIONES"),
-    SETTINGS("CONFIGURACIÓN"),
 }
 
 enum class ExtensionsSubTab(val label: String) {
@@ -66,7 +66,20 @@ data class OpenTab(
     val isDirty: Boolean,
     val lineEnding: String,
     val version: Long = 1L,
+    /** Lo que muestra si no es un documento; su [docId] es negativo y el motor no lo conoce. */
+    val page: EditorPage? = null,
 )
+
+/** Pestañas del editor que no son archivos. */
+sealed interface EditorPage {
+    val tabId: Long
+    val title: String
+
+    data object Settings : EditorPage {
+        override val tabId = -1L
+        override val title = "Configuración"
+    }
+}
 
 data class EditorPaneState(
     val paneId: Int,
@@ -79,7 +92,11 @@ data class EditorPaneState(
     val findStatus: CoreFindStatus = CoreFindStatus(),
     val breadcrumbSymbol: String? = null,
 ) {
-    fun activeTab(): OpenTab? = tabs.find { it.docId == activeDocId }
+    /** La pestaña a la vista, sea o no un documento. */
+    fun selectedTab(): OpenTab? = tabs.find { it.docId == activeDocId }
+
+    /** El documento a la vista. */
+    fun activeTab(): OpenTab? = selectedTab()?.takeIf { it.page == null }
 }
 
 /** Campo que debe recibir el foco en cuanto se dibuje. */
@@ -279,7 +296,9 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         openStarterFile: Boolean = true,
     ): WorkbenchUiState {
         val settings = coreClient.loadSettings(globalSettingsPath, workspaceRoot)
-        val themeTokens = ValCodeThemeTokens.fromCoreTheme(coreClient.setTheme(settings.colorTheme))
+        // Puede nombrar un tema que aquí no está instalado.
+        val theme = runCatching { coreClient.setTheme(settings.colorTheme) }.getOrElse { coreClient.setTheme("Dark Modern") }
+        val themeTokens = ValCodeThemeTokens.fromCoreTheme(theme)
         val expanded = expandedDirs.ifEmpty { setOf(workspaceRoot, "$workspaceRoot/src") }
         val tree = buildFileTree(workspaceRoot, expanded)
 
@@ -354,13 +373,9 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun openWorkspaceRoot(state: WorkbenchUiState, newRoot: String): WorkbenchUiState {
         val expanded = setOf(newRoot)
         val tree = buildFileTree(newRoot, expanded, useTermux = false)
-        val settings = coreClient.loadSettings(state.globalSettingsPath, newRoot)
-        return state.copy(
-            workspaceRoot = newRoot,
-            isTermuxWorkspace = false,
+        return reloadSettings(state.copy(workspaceRoot = newRoot, isTermuxWorkspace = false)).copy(
             expandedDirs = expanded,
             fileTree = tree,
-            settings = settings,
             activeActivity = ActivitySection.EXPLORER,
             isSidebarVisible = true,
             statusMessage = "Abierto ${File(newRoot).name}",
@@ -381,9 +396,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             )
         }
         val tree = preloadedTree ?: buildFileTree(root, expandedDirs, useTermux = true)
-        return state.copy(
-            workspaceRoot = root,
-            isTermuxWorkspace = true,
+        return reloadSettings(state.copy(workspaceRoot = root, isTermuxWorkspace = true)).copy(
             expandedDirs = expandedDirs,
             fileTree = tree,
             activeActivity = ActivitySection.EXPLORER,
@@ -485,7 +498,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 focusedPaneId = 1,
             )
         }
-        val currentTab = state.focusedPane().activeTab()
+        val currentTab = state.focusedPane().selectedTab()
         val second = if (currentTab != null) {
             EditorPaneState(paneId = 2, tabs = listOf(currentTab), activeDocId = currentTab.docId)
         } else {
@@ -605,7 +618,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         clipboardWriter: (String) -> Unit,
     ): WorkbenchUiState {
         val pane = state.focusedPane()
-        val docId = pane.activeDocId
+        val docId = pane.activeTab()?.docId
         val now = System.currentTimeMillis()
 
         return when (cmd) {
@@ -712,11 +725,11 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.TOGGLE_ZEN_MODE -> toggleZenMode(state)
             KeyCommand.TOGGLE_WORD_WRAP -> toggleWordWrap(state)
             KeyCommand.CLOSE_TAB ->
-                if (docId != null) requestCloseTabs(state, pane.paneId, listOf(docId)) else state
+                pane.activeDocId?.let { requestCloseTabs(state, pane.paneId, listOf(it)) } ?: state
             KeyCommand.NEXT_TAB -> {
-                if (pane.tabs.size <= 1 || docId == null) state
+                if (pane.tabs.size <= 1) state
                 else {
-                    val idx = pane.tabs.indexOfFirst { it.docId == docId }
+                    val idx = pane.tabs.indexOfFirst { it.docId == pane.activeDocId }
                     val next = pane.tabs[(idx + 1) % pane.tabs.size]
                     selectTab(state, pane.paneId, next.docId)
                 }
@@ -724,7 +737,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.ZOOM_IN -> adjustFontSize(state, 1)
             KeyCommand.ZOOM_OUT -> adjustFontSize(state, -1)
             KeyCommand.ZOOM_RESET -> resetFontSize(state)
-            KeyCommand.OPEN_SETTINGS -> openSettingsFile(state)
+            KeyCommand.OPEN_SETTINGS -> openPage(state, EditorPage.Settings)
+            KeyCommand.OPEN_SETTINGS_JSON -> openSettingsFile(state, inWorkspace = false)
             KeyCommand.OPEN_KEYBINDINGS -> state.copy(overlay = WorkbenchOverlay.KeyboardShortcuts(""))
             KeyCommand.OPEN_ABOUT -> state.copy(overlay = WorkbenchOverlay.AboutValCode)
             KeyCommand.OPEN_THEME_PICKER -> {
@@ -740,7 +754,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 activeActivity = ActivitySection.SEARCH,
                 isSidebarVisible = true,
                 overlay = WorkbenchOverlay.None,
-                searchQuery = searchSeed(pane.activeDocId) ?: state.searchQuery,
+                searchQuery = searchSeed(docId) ?: state.searchQuery,
                 pendingFocus = FocusTarget.WORKSPACE_SEARCH,
             )
             KeyCommand.CHANGE_LANGUAGE_MODE -> state.copy(
@@ -762,6 +776,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     /** Abre «Buscar» y pone el foco en él; con algo seleccionado, busca eso. */
     fun openFind(state: WorkbenchUiState, paneId: Int, replace: Boolean): WorkbenchUiState {
         val pane = paneById(state, paneId) ?: return state
+        // Una página busca con su propio campo.
+        if (pane.selectedTab()?.page != null) return state.copy(pendingFocus = FocusTarget.FIND)
         val seed = searchSeed(pane.activeDocId)
         return updatePane(
             state,
@@ -795,7 +811,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     private fun goToMatch(state: WorkbenchUiState, paneId: Int, move: CoreFindMove): WorkbenchUiState {
         val pane = paneById(state, paneId) ?: return state
-        val docId = pane.activeDocId ?: return state
+        val docId = pane.activeTab()?.docId ?: return state
         val status = coreClient.findInDocument(docId, pane.find, move)
         return updatePane(state, pane.copy(findStatus = status)).copy(mutationTick = state.mutationTick + 1)
     }
@@ -807,7 +823,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     fun replaceInActive(state: WorkbenchUiState, paneId: Int, replaceAll: Boolean): WorkbenchUiState {
         val pane = paneById(state, paneId) ?: return state
-        val docId = pane.activeDocId ?: return state
+        val docId = pane.activeTab()?.docId ?: return state
         val replaced = coreClient.replaceInDocument(
             docId = docId,
             query = pane.find,
@@ -915,22 +931,50 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         }
     }
 
-    fun setThemeByName(state: WorkbenchUiState, name: String): WorkbenchUiState {
-        val tokens = ValCodeThemeTokens.fromCoreTheme(coreClient.setTheme(name))
-        val updatedSettings = state.settings.copy(colorTheme = tokens.name)
-        coreClient.updateSettings(updatedSettings)
-        return state.copy(
-            theme = tokens,
-            settings = updatedSettings,
-            overlay = WorkbenchOverlay.None,
+    fun setThemeByName(state: WorkbenchUiState, name: String): WorkbenchUiState =
+        saveSettings(state, state.settings.copy(colorTheme = name)).copy(overlay = WorkbenchOverlay.None)
+
+    /** Guarda [settings] en los `settings.json` y lo pone en uso; si no se puede, dice por qué. */
+    private fun saveSettings(state: WorkbenchUiState, settings: CoreEditorSettings): WorkbenchUiState =
+        runCatching { coreClient.updateSettings(settings) }.fold(
+            onSuccess = { applySettings(state, it) },
+            onFailure = { setStatusMessage(state, it.reason) },
         )
+
+    fun changeSetting(state: WorkbenchUiState, key: String, value: CoreSettingValue?, inWorkspace: Boolean): WorkbenchUiState =
+        runCatching { coreClient.changeSetting(key, value, inWorkspace) }.fold(
+            onSuccess = { applySettings(state, it) },
+            onFailure = { setStatusMessage(state, it.reason) },
+        )
+
+    /** Vuelve a leer los `settings.json`: se editaron a mano o cambió el proyecto. */
+    fun reloadSettings(state: WorkbenchUiState): WorkbenchUiState =
+        applySettings(state, coreClient.loadSettings(state.globalSettingsPath, state.workspaceRoot.takeUnless { state.isTermuxWorkspace }))
+
+    private fun applySettings(state: WorkbenchUiState, settings: CoreEditorSettings): WorkbenchUiState =
+        previewTheme(state.copy(settings = settings, mutationTick = state.mutationTick + 1), null)
+
+    fun isSettingsFile(state: WorkbenchUiState, path: String?): Boolean =
+        path != null && (path == state.globalSettingsPath || (!state.isTermuxWorkspace && path == workspaceSettingsPath(state)))
+
+    private fun workspaceSettingsPath(state: WorkbenchUiState): String = "${state.workspaceRoot}/.vscode/settings.json"
+
+    /** Abre una pestaña que no es un documento, o va a ella si ya estaba. */
+    fun openPage(state: WorkbenchUiState, page: EditorPage): WorkbenchUiState {
+        val holder = listOfNotNull(state.focusedPane(), state.primaryPane, state.secondaryPane)
+            .find { pane -> pane.tabs.any { it.docId == page.tabId } }
+        val pane = holder ?: state.focusedPane()
+        val tab = OpenTab(page.tabId, page.title, path = null, languageId = "", isDirty = false, lineEnding = "", page = page)
+        val tabs = if (holder != null) pane.tabs else pane.tabs + tab
+        return updatePane(state, pane.copy(tabs = tabs, activeDocId = page.tabId)).withDrawerClosed()
+            .copy(focusedPaneId = pane.paneId, overlay = WorkbenchOverlay.None, activeTopMenu = null)
     }
 
     /** Pinta con [name] sin elegirlo; sin nombre, vuelve al tema elegido. */
     fun previewTheme(state: WorkbenchUiState, name: String?): WorkbenchUiState {
         val wanted = name ?: state.settings.colorTheme
         if (state.theme.name == wanted) return state
-        val theme = runCatching { coreClient.previewTheme(wanted) }.getOrElse { return state }
+        val theme = runCatching { coreClient.setTheme(wanted) }.getOrElse { return state }
         return state.copy(theme = ValCodeThemeTokens.fromCoreTheme(theme))
     }
 
@@ -966,63 +1010,24 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         )
     }
 
-    fun toggleMinimap(state: WorkbenchUiState): WorkbenchUiState {
-        val next = state.settings.copy(minimapEnabled = !state.settings.minimapEnabled)
-        coreClient.updateSettings(next)
-        return state.copy(settings = next, overlay = WorkbenchOverlay.None)
-    }
+    fun toggleMinimap(state: WorkbenchUiState): WorkbenchUiState =
+        saveSettings(state, state.settings.copy(minimapEnabled = !state.settings.minimapEnabled))
+            .copy(overlay = WorkbenchOverlay.None)
 
-    fun adjustFontSize(state: WorkbenchUiState, deltaSp: Int): WorkbenchUiState {
-        val nextSize = (state.settings.fontSize + deltaSp).coerceIn(8, 36)
-        val next = state.settings.copy(fontSize = nextSize)
-        coreClient.updateSettings(next)
-        return state.copy(settings = next)
-    }
+    fun adjustFontSize(state: WorkbenchUiState, deltaSp: Int): WorkbenchUiState =
+        saveSettings(state, state.settings.copy(fontSize = (state.settings.fontSize + deltaSp).coerceIn(8, 36)))
 
-    fun toggleStickyScroll(state: WorkbenchUiState): WorkbenchUiState {
-        val next = state.settings.copy(stickyScrollEnabled = !state.settings.stickyScrollEnabled)
-        coreClient.updateSettings(next)
-        return state.copy(
-            settings = next,
-            mutationTick = state.mutationTick + 1,
-            statusMessage = "Sticky Scroll: ${if (next.stickyScrollEnabled) "activado" else "oculto"}",
-        )
-    }
+    fun toggleStickyScroll(state: WorkbenchUiState): WorkbenchUiState =
+        saveSettings(state, state.settings.copy(stickyScrollEnabled = !state.settings.stickyScrollEnabled))
 
-    fun toggleWordWrap(state: WorkbenchUiState): WorkbenchUiState {
-        val wrapped = if (state.settings.wordWrap == "on") "off" else "on"
-        val next = state.settings.copy(wordWrap = wrapped)
-        coreClient.updateSettings(next)
-        return state.copy(
-            settings = next,
-            statusMessage = "Ajuste de línea: ${if (wrapped == "on") "activado" else "desactivado"}",
-        )
-    }
+    fun toggleWordWrap(state: WorkbenchUiState): WorkbenchUiState =
+        saveSettings(state, state.settings.copy(wordWrap = if (state.settings.wordWrap == "on") "off" else "on"))
 
-    fun toggleKeyboardSuggestions(state: WorkbenchUiState): WorkbenchUiState {
-        val next = state.settings.copy(keyboardSuggestions = !state.settings.keyboardSuggestions)
-        coreClient.updateSettings(next)
-        return state.copy(
-            settings = next,
-            statusMessage = "Sugerencias del teclado: ${if (next.keyboardSuggestions) "activadas" else "desactivadas"}",
-        )
-    }
+    fun toggleAutoSave(state: WorkbenchUiState): WorkbenchUiState =
+        saveSettings(state, state.settings.copy(autoSave = if (state.settings.autoSave == "afterDelay") "off" else "afterDelay"))
 
-    fun toggleAutoSave(state: WorkbenchUiState): WorkbenchUiState {
-        val mode = if (state.settings.autoSave == "afterDelay") "off" else "afterDelay"
-        val next = state.settings.copy(autoSave = mode)
-        coreClient.updateSettings(next)
-        return state.copy(
-            settings = next,
-            statusMessage = "Auto-guardado: ${if (mode == "afterDelay") "tras pausa" else "manual"}",
-        )
-    }
-
-    fun resetFontSize(state: WorkbenchUiState): WorkbenchUiState {
-        val next = state.settings.copy(fontSize = 14)
-        coreClient.updateSettings(next)
-        return state.copy(settings = next, statusMessage = "Zoom restablecido (14sp)")
-    }
+    fun resetFontSize(state: WorkbenchUiState): WorkbenchUiState =
+        saveSettings(state, state.settings.copy(fontSize = 14))
 
     fun setTopMenu(state: WorkbenchUiState, category: TopMenuCategory?): WorkbenchUiState =
         state.copy(activeTopMenu = category)
@@ -1229,23 +1234,14 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         }
     }
 
-    fun openSettingsFile(state: WorkbenchUiState): WorkbenchUiState {
-        val path = state.globalSettingsPath ?: "${state.workspaceRoot}/.vscode/settings.json"
-        val f = File(path)
-        if (!f.exists()) {
-            f.parentFile?.mkdirs()
-            f.writeText(
-                """
-                {
-                  "workbench.colorTheme": "${state.theme.name}",
-                  "workbench.iconTheme": "${state.settings.iconTheme}",
-                  "editor.fontSize": ${state.settings.fontSize},
-                  "editor.tabSize": ${state.settings.tabSize},
-                  "editor.minimap.enabled": ${state.settings.minimapEnabled},
-                  "valcode.inputMode": "${state.settings.inputMode}"
-                }
-                """.trimIndent() + "\n",
-            )
+    fun openSettingsFile(state: WorkbenchUiState, inWorkspace: Boolean): WorkbenchUiState {
+        val path = if (inWorkspace) workspaceSettingsPath(state) else state.globalSettingsPath ?: return state
+        val file = File(path)
+        if (!file.exists()) {
+            runCatching {
+                file.parentFile?.mkdirs()
+                file.writeText("{\n}\n")
+            }.onFailure { return setStatusMessage(state, "No se pudo crear ${file.name}: ${it.reason}") }
         }
         return openFile(state, path)
     }
@@ -1656,33 +1652,21 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             "touch" -> "auto"
             else -> "desktop"
         }
-        val updatedSettings = state.settings.copy(inputMode = nextMode)
-        coreClient.updateSettings(updatedSettings)
-        val effective = resolveEffectiveInputMode(nextMode, hardwareKeyboardAttached)
+        val saved = saveSettings(state, state.settings.copy(inputMode = nextMode))
         val label = when (nextMode) {
-            "touch" -> "Táctil (Touch)"
-            "auto" -> "Auto (${if (effective == InputMode.DESKTOP) "Desktop" else "Táctil"})"
-            else -> "Ordenador (Desktop)"
+            "touch" -> "táctil"
+            "desktop" -> "escritorio"
+            else -> "automático"
         }
-        return state.copy(
-            settings = updatedSettings,
-            effectiveInputMode = effective,
-            overlay = WorkbenchOverlay.None,
-            statusMessage = "Modo de entrada: $label",
-        )
+        return applyHardwareKeyboardState(saved, hardwareKeyboardAttached)
+            .copy(overlay = WorkbenchOverlay.None, statusMessage = "Modo de entrada: $label")
     }
 
     fun setIconThemeByName(state: WorkbenchUiState, name: String): WorkbenchUiState {
         val resolved = runCatching { coreClient.setIconTheme(name) }.getOrElse { err ->
             return state.copy(statusMessage = "Icon theme error: ${err.reason}")
         }
-        val updatedSettings = state.settings.copy(iconTheme = resolved)
-        coreClient.updateSettings(updatedSettings)
-        return state.copy(
-            settings = updatedSettings,
-            mutationTick = state.mutationTick + 1,
-            overlay = WorkbenchOverlay.None,
-        )
+        return saveSettings(state, state.settings.copy(iconTheme = resolved)).copy(overlay = WorkbenchOverlay.None)
     }
 
     fun updateDapSnapshot(state: WorkbenchUiState, snap: CoreDapSnapshot): WorkbenchUiState =

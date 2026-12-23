@@ -74,6 +74,7 @@ enum class KeyCommand {
     ZOOM_OUT,
     ZOOM_RESET,
     OPEN_SETTINGS,
+    OPEN_SETTINGS_JSON,
     OPEN_KEYBINDINGS,
     OPEN_THEME_PICKER,
     OPEN_ICON_THEME_PICKER,
@@ -110,7 +111,7 @@ object KeybindingCatalog {
         ShortcutDescriptor("Archivo", "Reabrir pestaña cerrada", "Ctrl+Shift+T", KeyCommand.REOPEN_CLOSED_TAB),
         ShortcutDescriptor("Archivo", "Cerrar pestaña", "Ctrl+W", KeyCommand.CLOSE_TAB),
         ShortcutDescriptor("Archivo", "Cerrar todas las pestañas", "Ctrl+K Ctrl+W", KeyCommand.CLOSE_ALL_TABS),
-        ShortcutDescriptor("Archivo", "Abrir Preferencias (settings.json)", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
+        ShortcutDescriptor("Archivo", "Abrir configuración", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
 
         ShortcutDescriptor("Editar", "Deshacer", "Ctrl+Z", KeyCommand.UNDO),
         ShortcutDescriptor("Editar", "Rehacer", "Ctrl+Y", KeyCommand.REDO),

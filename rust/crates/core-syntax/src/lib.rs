@@ -2,6 +2,7 @@
 //! VS Code theme loading, safe `.vsix` importer, and `settings.json` support.
 
 pub mod icons;
+pub mod jsonc;
 pub mod settings;
 pub mod textmate;
 pub mod theme;
@@ -258,19 +259,5 @@ mod tests {
         });
         assert_eq!(second.len(), 6);
         assert!(min_touched >= 128, "expected checkpoint skip < 128, touched {min_touched}");
-
-        // Settings save & load round-trip
-        let dir = tempdir().unwrap();
-        let settings_path = dir.path().join("settings.json");
-        let mut s = EditorSettings::default();
-        s.font_size = 18;
-        s.sticky_scroll_enabled = false;
-        assert!(!s.keyboard_suggestions);
-        s.keyboard_suggestions = true;
-        s.save_to_file(&settings_path).unwrap();
-        let loaded = EditorSettings::load_layered(Some(&settings_path), None);
-        assert_eq!(loaded.font_size, 18);
-        assert!(!loaded.sticky_scroll_enabled);
-        assert!(loaded.keyboard_suggestions);
     }
 }

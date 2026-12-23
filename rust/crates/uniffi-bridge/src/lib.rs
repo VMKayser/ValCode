@@ -25,6 +25,7 @@ use core_syntax::{
     DocumentSymbol, EditorSettings, FileIcon, IconThemeRegistry, TextMateDocCache, TextMateEngine,
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors, STYLE_BOLD,
 };
+use core_syntax::settings::{SettingKind, SETTINGS};
 use ignore::WalkBuilder;
 use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
@@ -34,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write as _;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -49,8 +50,10 @@ const QUICK_OPEN_MAX_FILES: u32 = 20_000;
 static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 mod git;
+mod settings_files;
 mod terminals;
 use git::{parse_git_status_porcelain_v2, parse_unified_diff_markers};
+use settings_files::SettingsFiles;
 use terminals::{LocalShellSpec, TerminalHub, TerminalSession};
 
 uniffi::setup_scaffolding!();
@@ -851,6 +854,58 @@ pub struct EditorSettingsDto {
     pub keyboard_suggestions: bool,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SettingDto {
+    pub key: String,
+    pub group: String,
+    pub description: String,
+    pub kind: SettingKindDto,
+    pub default_value: Option<SettingValueDto>,
+    pub user_value: Option<SettingValueDto>,
+    pub workspace_value: Option<SettingValueDto>,
+}
+
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum SettingKindDto {
+    Toggle,
+    Number { min: u32, max: u32 },
+    Choice { options: Vec<SettingOptionDto> },
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SettingOptionDto {
+    pub value: String,
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum SettingValueDto {
+    Toggle { on: bool },
+    Number { value: f64 },
+    Text { value: String },
+}
+
+impl SettingValueDto {
+    fn from_json(value: &serde_json::Value) -> Option<Self> {
+        match value {
+            serde_json::Value::Bool(on) => Some(Self::Toggle { on: *on }),
+            serde_json::Value::Number(n) => n.as_f64().map(|value| Self::Number { value }),
+            serde_json::Value::String(text) => Some(Self::Text { value: text.clone() }),
+            _ => None,
+        }
+    }
+
+    fn into_json(self) -> serde_json::Value {
+        match self {
+            Self::Toggle { on } => on.into(),
+            Self::Number { value } if value.fract() == 0.0 => (value as i64).into(),
+            Self::Number { value } => value.into(),
+            Self::Text { value } => value.into(),
+        }
+    }
+}
+
 impl From<&EditorSettings> for EditorSettingsDto {
     fn from(s: &EditorSettings) -> Self {
         Self {
@@ -891,7 +946,7 @@ struct EngineState {
     icon_themes: IconThemeRegistry,
     active_theme: WorkbenchThemeColors,
     settings: EditorSettings,
-    global_settings_path: Option<String>,
+    settings_files: SettingsFiles,
     ts_registry: TreeSitterRegistry,
     tm_engine: TextMateEngine,
     plugins: PluginRegistry,
@@ -954,7 +1009,7 @@ impl ValCodeEngine {
                 icon_themes: IconThemeRegistry::new_with_builtins(),
                 active_theme,
                 settings: EditorSettings::default(),
-                global_settings_path: None,
+                settings_files: SettingsFiles::default(),
                 ts_registry: TreeSitterRegistry::new(),
                 tm_engine: TextMateEngine::new(),
                 plugins: PluginRegistry::new_with_builtins(),
@@ -1010,19 +1065,8 @@ impl ValCodeEngine {
         guard.themes.list_names()
     }
 
+    /// Pinta con otro tema. No cambia la configuración: de eso se encarga [`Self::update_settings`].
     pub fn set_theme(&self, name: String) -> Result<ThemeTokens, ValCodeError> {
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let colors = guard.themes.get(&name).map_err(|e| ValCodeError::ThemeError {
-            detail: e.to_string(),
-        })?;
-        guard.active_theme = colors.clone();
-        guard.settings.color_theme = colors.name.clone();
-        persist_global_settings(&guard);
-        Ok(ThemeTokens::from(&colors))
-    }
-
-    /// Pinta con otro tema sin elegirlo: la configuración guardada no cambia.
-    pub fn preview_theme(&self, name: String) -> Result<ThemeTokens, ValCodeError> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let colors = guard.themes.get(&name).map_err(|e| ValCodeError::ThemeError {
             detail: e.to_string(),
@@ -1165,8 +1209,6 @@ impl ValCodeEngine {
         let resolved = guard.icon_themes.set_active(&name).map_err(|e| ValCodeError::ThemeError {
             detail: e.to_string(),
         })?;
-        guard.settings.icon_theme = resolved.clone();
-        persist_global_settings(&guard);
         Ok(resolved)
     }
 
@@ -2512,29 +2554,19 @@ impl ValCodeEngine {
         workspace_root: Option<String>,
     ) -> EditorSettingsDto {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let merged = EditorSettings::load_layered(
-            global_path.as_deref().map(Path::new),
-            workspace_root.as_deref().map(Path::new),
-        );
-        guard.global_settings_path = global_path;
-        if let Ok(theme) = guard.themes.get(&merged.color_theme) {
-            guard.active_theme = theme;
-        }
-        let icon_pref = merged.icon_theme.clone();
-        let _ = guard.icon_themes.set_active(&icon_pref);
-        guard.icon_themes.ensure_active_valid();
-        guard.settings = merged.clone();
-        EditorSettingsDto::from(&merged)
+        guard.settings_files =
+            SettingsFiles::open(global_path.map(PathBuf::from), workspace_root.as_deref().map(Path::new));
+        apply_settings(&mut guard)
     }
 
-    pub fn update_settings(&self, dto: EditorSettingsDto) {
+    /// Guarda lo que cambie respecto a los `settings.json`, sin tocar lo demás que haya en ellos.
+    pub fn update_settings(&self, dto: EditorSettingsDto) -> Result<EditorSettingsDto, ValCodeError> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = guard.icon_themes.set_active(&dto.icon_theme);
-        guard.settings = EditorSettings {
+        guard.settings_files.update_to(&EditorSettings {
             color_theme: dto.color_theme,
             icon_theme: dto.icon_theme,
-            font_size: dto.font_size.clamp(8, 36),
-            tab_size: dto.tab_size.clamp(1, 16),
+            font_size: dto.font_size,
+            tab_size: dto.tab_size,
             insert_spaces: dto.insert_spaces,
             word_wrap: dto.word_wrap,
             minimap_enabled: dto.minimap_enabled,
@@ -2543,8 +2575,58 @@ impl ValCodeEngine {
             auto_save: dto.auto_save,
             input_mode: dto.input_mode,
             keyboard_suggestions: dto.keyboard_suggestions,
-        };
-        persist_global_settings(&guard);
+        })?;
+        Ok(apply_settings(&mut guard))
+    }
+
+    /// Los ajustes que ValCode entiende, con su valor en cada `settings.json`.
+    pub fn list_settings(&self) -> Vec<SettingDto> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let defaults = EditorSettings::default().to_layer();
+        let plain = |value: String| SettingOptionDto { label: value.clone(), value, description: String::new() };
+        SETTINGS
+            .iter()
+            .map(|def| SettingDto {
+                key: def.key.to_owned(),
+                group: def.group.to_owned(),
+                description: def.description.to_owned(),
+                kind: match def.kind {
+                    SettingKind::Toggle => SettingKindDto::Toggle,
+                    SettingKind::Number { min, max } => SettingKindDto::Number { min, max },
+                    SettingKind::Choice(options) => SettingKindDto::Choice {
+                        options: options
+                            .iter()
+                            .map(|(value, description)| SettingOptionDto {
+                                value: (*value).to_owned(),
+                                label: (*value).to_owned(),
+                                description: (*description).to_owned(),
+                            })
+                            .collect(),
+                    },
+                    SettingKind::ColorTheme => SettingKindDto::Choice {
+                        options: guard.themes.list_names().into_iter().map(plain).collect(),
+                    },
+                    SettingKind::IconTheme => SettingKindDto::Choice {
+                        options: guard.icon_themes.list_names().into_iter().map(plain).collect(),
+                    },
+                },
+                default_value: defaults.get(def.key).and_then(SettingValueDto::from_json),
+                user_value: guard.settings_files.user_value(def.key).and_then(SettingValueDto::from_json),
+                workspace_value: guard.settings_files.workspace_value(def.key).and_then(SettingValueDto::from_json),
+            })
+            .collect()
+    }
+
+    /// Cambia un ajuste en el `settings.json` del usuario o del proyecto; sin valor, lo quita.
+    pub fn change_setting(
+        &self,
+        key: String,
+        value: Option<SettingValueDto>,
+        in_workspace: bool,
+    ) -> Result<EditorSettingsDto, ValCodeError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.settings_files.set(&key, value.map(SettingValueDto::into_json), in_workspace)?;
+        Ok(apply_settings(&mut guard))
     }
 
     fn open_internal(
@@ -4253,10 +4335,16 @@ fn truncate_utf8_char_safe(s: &str, max_bytes: usize) -> String {
     s[..end].to_string()
 }
 
-fn persist_global_settings(guard: &EngineState) {
-    if let Some(ref gp) = guard.global_settings_path {
-        let _ = guard.settings.save_to_file(Path::new(gp));
+/// Pone en uso lo que digan los `settings.json`.
+fn apply_settings(state: &mut EngineState) -> EditorSettingsDto {
+    let merged = state.settings_files.merged();
+    if let Ok(theme) = state.themes.get(&merged.color_theme) {
+        state.active_theme = theme;
     }
+    let _ = state.icon_themes.set_active(&merged.icon_theme);
+    state.icon_themes.ensure_active_valid();
+    state.settings = merged;
+    EditorSettingsDto::from(&state.settings)
 }
 
 fn sync_syntax_incremental(ts_registry: &TreeSitterRegistry, entry: &mut OpenDocumentEntry) {
@@ -5508,8 +5596,15 @@ mod tests {
             None,
         );
         loaded_cfg.font_size = 16;
-        engine.update_settings(loaded_cfg);
-        assert!(settings_file.exists());
+        engine.update_settings(loaded_cfg).unwrap();
+        assert_eq!(fs::read_to_string(&settings_file).unwrap(), "{\n    \"editor.fontSize\": 16\n}\n");
+        let theme = SettingValueDto::Text { value: "Light Modern".to_owned() };
+        let changed = engine.change_setting("workbench.colorTheme".to_owned(), Some(theme.clone()), false).unwrap();
+        assert_eq!((changed.color_theme.as_str(), changed.font_size), ("Light Modern", 16));
+        let listed = engine.list_settings();
+        let color = listed.iter().find(|s| s.key == "workbench.colorTheme").unwrap();
+        assert_eq!((color.user_value.clone(), color.workspace_value.clone()), (Some(theme), None));
+        assert!(matches!(&color.kind, SettingKindDto::Choice { options } if options.iter().any(|o| o.value == "Dark Modern")));
         let reloaded_engine = ValCodeEngine::new().unwrap();
         let reloaded_cfg = reloaded_engine.load_settings(
             Some(settings_file.to_string_lossy().into_owned()),
