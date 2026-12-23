@@ -269,7 +269,7 @@ pub fn explain_failure(stdout: &str, stderr: &str) -> GitFailure {
     let text = if stderr.trim().is_empty() { stdout } else { stderr };
     let lines = || text.lines().map(str::trim).filter(|line| !line.is_empty());
     let told = lines().find_map(|line| line.strip_prefix("fatal: ").or_else(|| line.strip_prefix("error: ")));
-    GitFailure::Other(told.or_else(|| lines().last()).unwrap_or("Git no dijo qué falló.").to_owned())
+    GitFailure::Other(told.or_else(|| lines().next_back()).unwrap_or("Git no dijo qué falló.").to_owned())
 }
 
 /// La carpeta en la que Git no confía por ser de otro dueño, como las del almacenamiento compartido.
