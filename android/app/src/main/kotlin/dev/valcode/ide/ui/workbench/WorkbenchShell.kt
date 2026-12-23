@@ -564,7 +564,6 @@ fun WorkbenchShell(
             engineInfo = state.engineInfo,
             themesCount = state.themesList.size,
             installedExtensionsCount = state.extensions.installed.size,
-            activeInputModeLabel = if (state.effectiveInputMode == InputMode.TOUCH) "Táctil" else "Desktop",
             onDismiss = onDismissOverlay,
             onQuickInputChange = onQuickInputChange,
             onOpenFile = { explorer.openFile(it, true) },

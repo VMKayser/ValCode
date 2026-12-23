@@ -755,6 +755,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.CHANGE_LANGUAGE_MODE -> state.copy(
                 overlay = WorkbenchOverlay.LanguagePicker(""),
             )
+            KeyCommand.OPEN_LICENSES,
             KeyCommand.TRIGGER_COMPLETION,
             KeyCommand.GOTO_DEFINITION,
             KeyCommand.SHOW_HOVER,
