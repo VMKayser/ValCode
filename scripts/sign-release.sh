@@ -13,6 +13,10 @@ PASS_FILE=${VALCODE_KEYSTORE_PASS_FILE:-$HOME/.local/share/valcode-firma/clave.t
 SDK=${ANDROID_HOME:-$HOME/Android/Sdk}
 APKSIGNER=$(find "$SDK/build-tools" -name apksigner | sort -V | tail -n 1)
 
+# Al salir de esta carpeta, `gh` ya no sabría de qué repositorio se habla.
+GH_REPO=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+export GH_REPO
+
 DIST=$(mktemp -d)
 trap 'rm -rf "$DIST"' EXIT
 gh release download "$TAG" --dir "$DIST"
