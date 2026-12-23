@@ -1,5 +1,6 @@
 package dev.valcode.ide.ui.overlays
 
+import android.os.Build
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,6 +44,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -89,7 +91,6 @@ fun WorkbenchOverlayHost(
     engineInfo: CoreEngineInfo? = null,
     themesCount: Int = 0,
     installedExtensionsCount: Int = 0,
-    activeInputModeLabel: String = "Desktop",
     onDismiss: () -> Unit,
     onQuickInputChange: (String) -> Unit,
     onOpenFile: (String) -> Unit,
@@ -286,7 +287,10 @@ fun WorkbenchOverlayHost(
                 themesCount = themesCount,
                 extensionsCount = installedExtensionsCount,
                 wasmPluginsCount = wasmPlugins.size,
-                inputModeLabel = activeInputModeLabel,
+                onShowLicenses = {
+                    onDismiss()
+                    onExecuteCommand(KeyCommand.OPEN_LICENSES)
+                },
                 onDismiss = onDismiss,
             )
 
@@ -400,6 +404,7 @@ private fun paletteCommands(
         PaletteActionItem(KeyCommand.ZOOM_OUT, "zoom_out", "Ver: Reducir tamaño de fuente", "Ctrl+-"),
         PaletteActionItem(KeyCommand.ZOOM_RESET, "zoom_reset", "Ver: Restablecer tamaño de fuente", "Ctrl+0"),
         PaletteActionItem(KeyCommand.OPEN_ABOUT, "about", "Ayuda: Acerca de ValCode", ""),
+        PaletteActionItem(KeyCommand.OPEN_LICENSES, "licenses", "Ayuda: Licencias de terceros", ""),
     )
     return builtin + wasmPlugins.flatMap { plugin ->
         plugin.commands.map { cmd ->
@@ -689,12 +694,12 @@ private fun AboutValCodeModal(
     themesCount: Int,
     extensionsCount: Int,
     wasmPluginsCount: Int,
-    inputModeLabel: String,
+    onShowLicenses: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
-    val rt = Runtime.getRuntime()
-    val jvmUsedMb = ((rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)).coerceAtLeast(1)
+    val context = LocalContext.current
+    val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
@@ -712,29 +717,38 @@ private fun AboutValCodeModal(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "ValCode IDE",
+                text = "ValCode",
                 color = colors.tabActiveBorderTop,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "IDE nativo y sin conexión para Android (Rust + UniFFI + Compose + Termux)",
+                text = "Editor de código abierto para Android. No está afiliado a Microsoft.",
                 color = colors.sideBarFg,
                 fontSize = 12.sp,
             )
             Text(
                 text = buildString {
-                    appendLine("Core Rust: v${engineInfo?.coreVersion ?: "0.1.0"} (${engineInfo?.targetArch ?: "aarch64"})")
-                    appendLine("Lenguajes: $languagesCount (Tree-sitter ${engineInfo?.treeSitterCount ?: 0} + TextMate 100+)")
-                    appendLine("Temas cargados: $themesCount · VSIX instalados: $extensionsCount · WASM: $wasmPluginsCount")
-                    appendLine("Modo de entrada: $inputModeLabel · Heap JVM usado: ${jvmUsedMb} MB")
-                    append("Seguridad: Sandbox W^X WASM (sin ejecución de JS .vsix)")
+                    appendLine("Versión: $version (${engineInfo?.targetArch.orEmpty()})")
+                    appendLine("Android: ${Build.VERSION.RELEASE} · ${Build.MANUFACTURER} ${Build.MODEL}")
+                    appendLine("Lenguajes: $languagesCount · Temas: $themesCount")
+                    append("Extensiones: $extensionsCount · Plugins WASM: $wasmPluginsCount")
                 },
                 color = colors.editorFg,
                 fontSize = 11.sp,
                 fontFamily = JetBrainsMonoFamily,
             )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Licencias de terceros",
+                    color = colors.tabActiveBorderTop,
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable(onClick = onShowLicenses).padding(vertical = 6.dp),
+                )
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))

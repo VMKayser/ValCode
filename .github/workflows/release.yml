@@ -51,6 +51,7 @@ jobs:
             :app:assembleRelease
 
       - name: Sign Release APKs (if keystore configured) & Compute Checksums
+        id: sign
         env:
           KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
@@ -87,9 +88,12 @@ jobs:
           done
           rm -f release.keystore
           (cd dist && sha256sum * > SHA256SUMS.txt)
+          echo "signed=$SIGN" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          generate_release_notes: true
+          # Sin firma no se puede instalar: queda en borrador hasta pasarle scripts/sign-release.sh.
+          draft: ${{ steps.sign.outputs.signed != 'yes' }}
+          body_path: CHANGELOG.md
