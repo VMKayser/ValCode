@@ -37,7 +37,7 @@ insert_spaces = true
 command = "pyright-langserver"
 args = ["--stdio"]
 root_markers = ["pyproject.toml", "requirements.txt", ".git"]
-termux_install = "npm i -g pyright"
+termux_install = "command -v npm || pkg install -y nodejs-lts && npm i -g pyright"
 [language.dap]
 command = "python3"
 args = ["-m", "debugpy.adapter"]
@@ -58,7 +58,7 @@ insert_spaces = true
 command = "typescript-language-server"
 args = ["--stdio"]
 root_markers = ["package.json", "tsconfig.json"]
-termux_install = "npm i -g typescript typescript-language-server"
+termux_install = "command -v npm || pkg install -y nodejs-lts && npm i -g typescript@6 typescript-language-server"
 [language.dap]
 command = "node"
 args = []
@@ -79,7 +79,7 @@ insert_spaces = true
 command = "typescript-language-server"
 args = ["--stdio"]
 root_markers = ["package.json"]
-termux_install = "npm i -g typescript typescript-language-server"
+termux_install = "command -v npm || pkg install -y nodejs-lts && npm i -g typescript@6 typescript-language-server"
 [language.dap]
 command = "node"
 args = []
@@ -100,7 +100,7 @@ insert_spaces = true
 command = "typescript-language-server"
 args = ["--stdio"]
 root_markers = ["package.json", "tsconfig.json"]
-termux_install = "npm i -g typescript typescript-language-server"
+termux_install = "command -v npm || pkg install -y nodejs-lts && npm i -g typescript@6 typescript-language-server"
 [language.dap]
 command = "node"
 args = []
@@ -121,7 +121,7 @@ insert_spaces = true
 command = "typescript-language-server"
 args = ["--stdio"]
 root_markers = ["package.json"]
-termux_install = "npm i -g typescript typescript-language-server"
+termux_install = "command -v npm || pkg install -y nodejs-lts && npm i -g typescript@6 typescript-language-server"
 [language.dap]
 command = "node"
 args = []
@@ -301,7 +301,7 @@ insert_spaces = true
 command = "bash-language-server"
 args = ["start"]
 root_markers = [".git"]
-termux_install = "npm i -g bash-language-server"
+termux_install = "command -v npm || pkg install -y nodejs-lts && npm i -g bash-language-server"
 
 [[language]]
 id = "html"
@@ -317,7 +317,7 @@ insert_spaces = true
 command = "vscode-html-language-server"
 args = ["--stdio"]
 root_markers = ["package.json"]
-termux_install = "npm i -g vscode-langservers-extracted"
+termux_install = "command -v npm || pkg install -y nodejs-lts && npm i -g vscode-langservers-extracted"
 
 [[language]]
 id = "css"
@@ -333,7 +333,7 @@ insert_spaces = true
 command = "vscode-css-language-server"
 args = ["--stdio"]
 root_markers = ["package.json"]
-termux_install = "npm i -g vscode-langservers-extracted"
+termux_install = "command -v npm || pkg install -y nodejs-lts && npm i -g vscode-langservers-extracted"
 
 [[language]]
 id = "json"
@@ -349,7 +349,7 @@ insert_spaces = true
 command = "vscode-json-language-server"
 args = ["--stdio"]
 root_markers = ["package.json"]
-termux_install = "npm i -g vscode-langservers-extracted"
+termux_install = "command -v npm || pkg install -y nodejs-lts && npm i -g vscode-langservers-extracted"
 
 [[language]]
 id = "yaml"
@@ -365,7 +365,7 @@ insert_spaces = true
 command = "yaml-language-server"
 args = ["--stdio"]
 root_markers = [".git"]
-termux_install = "npm i -g yaml-language-server"
+termux_install = "command -v npm || pkg install -y nodejs-lts && npm i -g yaml-language-server"
 
 [[language]]
 id = "toml"
@@ -458,7 +458,7 @@ insert_spaces = true
 command = "docker-langserver"
 args = ["--stdio"]
 root_markers = ["Dockerfile"]
-termux_install = "npm i -g dockerfile-language-server-nodejs"
+termux_install = "command -v npm || pkg install -y nodejs-lts && npm i -g dockerfile-language-server-nodejs"
 
 [[language]]
 id = "makefile"

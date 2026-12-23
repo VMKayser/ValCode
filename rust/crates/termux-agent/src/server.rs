@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -22,7 +23,7 @@ use tokio::sync::{mpsc, watch, Mutex, Notify};
 use tokio::time::{sleep, timeout};
 
 use crate::pty::{
-    read_pty_chunk, resize_pty, resolve_executable, signal_pty, spawn_pty, wait_pty_exit,
+    missing_interpreter, read_pty_chunk, resize_pty, resolve_executable, signal_pty, spawn_pty, wait_pty_exit,
     write_pty_all, PtyMasterFd,
 };
 
@@ -38,6 +39,11 @@ const PTY_KILL_GRACE: Duration = Duration::from_secs(3);
 /// Por defecto, un PTY huérfano (sin cliente) sigue vivo 30 min: deja correr `npm run dev`
 /// o una compilación larga mientras ValCode está en segundo plano o HyperOS lo reinicia.
 pub const DEFAULT_ORPHAN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Segundos de silencio antes de comprobar que el cliente sigue ahí, y entre intentos.
+const KEEPALIVE_IDLE_SECS: libc::c_int = 60;
+const KEEPALIVE_RETRY_SECS: libc::c_int = 15;
+const KEEPALIVE_RETRIES: libc::c_int = 4;
 
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(TMP_COUNTER_INIT);
 
@@ -337,8 +343,33 @@ async fn cleanup_all_children(state: &AgentServerState) {
     }
 }
 
+/// Hace que el núcleo compruebe cada tanto que el otro lado sigue ahí. Android corta las conexiones
+/// de una app congelada o cerrada sin avisar a este lado: sin esto el agente la daría por conectada
+/// para siempre, y no se apagarían ni él ni sus servidores de lenguaje.
+fn notice_lost_peer(stream: &TcpStream) {
+    let options = [
+        (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, KEEPALIVE_IDLE_SECS),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, KEEPALIVE_RETRY_SECS),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPCNT, KEEPALIVE_RETRIES),
+    ];
+    for (level, name, value) in options {
+        // SAFETY: `stream` mantiene abierto el descriptor, y se pasa el tamaño real de `value`.
+        unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                level,
+                name,
+                std::ptr::from_ref(&value).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+    }
+}
+
 async fn handle_connection(mut stream: TcpStream, state: Arc<AgentServerState>) {
     let _ = stream.set_nodelay(true);
+    notice_lost_peer(&stream);
 
     let failures = state.active_auth_failures.load(Ordering::Acquire);
     if failures >= 5 {
@@ -1287,7 +1318,7 @@ async fn handle_lsp_spawn(
     spec: core_protocol::ProcessSpawnSpec,
 ) -> Result<ProcessSpawnResult, (i32, String)> {
     let channel_id = state.next_channel_id.fetch_add(1, Ordering::Relaxed);
-    let mut cmd = Command::new(&spec.cmd);
+    let mut cmd = command_for(&spec.cmd, &spec.env);
     cmd.args(&spec.args)
         .current_dir(&spec.cwd)
         .envs(&spec.env)
@@ -1363,10 +1394,19 @@ async fn handle_lsp_spawn(
     Ok(ProcessSpawnResult { channel_id, pid })
 }
 
+fn command_for(cmd: &str, env: &BTreeMap<String, String>) -> Command {
+    let Some((interpreter, leading_args)) = missing_interpreter(cmd, env.get("PATH").map(String::as_str)) else {
+        return Command::new(cmd);
+    };
+    let mut command = Command::new(interpreter);
+    command.args(leading_args);
+    command
+}
+
 async fn handle_exec_oneshot(
     spec: core_protocol::OneshotSpec,
 ) -> Result<OneshotOutput, (i32, String)> {
-    let mut cmd = Command::new(&spec.cmd);
+    let mut cmd = command_for(&spec.cmd, &spec.env);
     cmd.args(&spec.args)
         .envs(&spec.env)
         .stdin(if spec.stdin_data.is_some() {
@@ -1412,4 +1452,28 @@ pub fn print_ready_banner(port: u16, pid: u32, _started: Instant) -> String {
         "version": env!("CARGO_PKG_VERSION"),
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_kernel_checks_that_the_client_is_still_there() {
+        let listener = bind_loopback_sync(0).unwrap();
+        let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        notice_lost_peer(&stream);
+        let option = |level, name| {
+            let (mut value, mut size) = (0 as libc::c_int, size_of::<libc::c_int>() as libc::socklen_t);
+            // SAFETY: `value` y `size` viven durante la llamada, y `size` es el tamaño de `value`.
+            let result = unsafe { libc::getsockopt(stream.as_raw_fd(), level, name, std::ptr::from_mut(&mut value).cast(), &mut size) };
+            assert_eq!(result, 0);
+            value
+        };
+        assert_eq!(option(libc::SOL_SOCKET, libc::SO_KEEPALIVE), 1);
+        assert_eq!(option(libc::IPPROTO_TCP, libc::TCP_KEEPIDLE), KEEPALIVE_IDLE_SECS);
+        assert_eq!(option(libc::IPPROTO_TCP, libc::TCP_KEEPINTVL), KEEPALIVE_RETRY_SECS);
+        assert_eq!(option(libc::IPPROTO_TCP, libc::TCP_KEEPCNT), KEEPALIVE_RETRIES);
+    }
 }
