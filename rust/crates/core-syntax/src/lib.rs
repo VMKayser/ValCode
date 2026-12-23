@@ -384,6 +384,12 @@ mod tests {
         assert_eq!(doc.brackets_in(0..source.len(), &pairs).len(), 4);
 
         let source = "let a = \"x{y}\"; // z\nlet b = /* c */ 'd';";
+        // El analizador cierra el objeto donde falta la coma, pero la llave escrita sigue teniendo pareja.
+        let source = "{\n  \"a\": \"b\"\n  \"c\": [false],\n}\n";
+        let doc = registry.parse_document("json", source).unwrap();
+        let found: Vec<_> = doc.brackets_in(0..source.len(), &pairs).into_iter().map(|b| (&source[b.range], b.level)).collect();
+        assert_eq!(found, [("{", Some(0)), ("[", Some(1)), ("]", Some(1)), ("}", Some(0))]);
+
         let doc = registry.parse_document("rust", source).unwrap();
         let kind = |text: &str| {
             let at = source.find(text).unwrap() + text.len();

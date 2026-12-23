@@ -298,7 +298,9 @@ pub struct TreeSitterDoc {
 /// Los signos sueltos. `<` y `>` solo van por parejas alrededor de tipos, y nunca dentro de `=>`.
 fn is_bracket_token(node: Node) -> bool {
     let kind = node.kind();
+    // Lo que el analizador supone que falta no está en el texto.
     !node.is_named()
+        && !node.is_missing()
         && !kind.bytes().any(|b| b.is_ascii_alphanumeric())
         && (!kind.contains(['<', '>']) || kind.len() == 1 && node.parent().is_some_and(|parent| parent.kind().starts_with("type_")))
 }
