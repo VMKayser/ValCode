@@ -1,6 +1,8 @@
 //! Markdown a bloques con estilo, para dibujarlo con componentes nativos. Entiende también el HTML
 //! que se usa en los README (`<img>`, `<p align="center">`, `<table>`…) y descarta el resto.
 
+use std::collections::HashMap;
+
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 const MAX_BYTES: usize = 512 * 1024;
@@ -45,23 +47,69 @@ pub struct Block {
     pub marker: Option<String>,
     pub quoted: bool,
     pub centered: bool,
+    /// Línea del texto en la que empieza, desde 0.
+    pub line: u32,
 }
 
+/// Un documento entero y los sitios a los que se puede ir con un enlace `#nombre`.
+#[derive(Clone, Debug, Default)]
+pub struct Document {
+    pub blocks: Vec<Block>,
+    /// El nombre y el bloque en el que está, en el orden del documento.
+    pub anchors: Vec<(String, usize)>,
+}
+
+/// Los bloques de un texto que llega de fuera; lo que pase de un tamaño razonable no se mira.
 pub fn parse(text: &str) -> Vec<Block> {
     let mut end = text.len().min(MAX_BYTES);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
+    build(&text[..end], MAX_BLOCKS).blocks
+}
+
+pub fn parse_document(text: &str) -> Document {
+    build(text, usize::MAX)
+}
+
+fn build(text: &str, max_blocks: usize) -> Document {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_GFM;
-    let mut builder = Builder::default();
-    for event in Parser::new_ext(&text[..end], options) {
+    let line_ends: Vec<usize> = text.match_indices('\n').map(|(at, _)| at).collect();
+    let mut builder = Builder { line_ends, ..Builder::default() };
+    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+        builder.at = range.start;
         builder.event(event);
-        if builder.blocks.len() >= MAX_BLOCKS {
+        if builder.blocks.len() >= max_blocks {
             break;
         }
     }
     builder.flush();
-    builder.blocks
+    let Builder { blocks, mut anchors, .. } = builder;
+    anchors.retain(|(_, block)| *block < blocks.len());
+    anchors.extend(heading_anchors(&blocks));
+    anchors.sort_by_key(|(_, block)| *block);
+    Document { blocks, anchors }
+}
+
+/// Los nombres de los títulos, como los de GitHub y VS Code: `Cómo se usa` es `cómo-se-usa`.
+fn heading_anchors(blocks: &[Block]) -> Vec<(String, usize)> {
+    let mut times: HashMap<String, usize> = HashMap::new();
+    let mut anchors = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        let BlockKind::Heading(_, spans) = &block.kind else { continue };
+        let title: String = spans.iter().filter(|span| span.image.is_none()).map(|span| span.text.as_str()).collect();
+        let name: String = title
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+            .map(|c| if c == ' ' { '-' } else { c })
+            .collect();
+        let repeated = times.entry(name.clone()).or_default();
+        anchors.push((if *repeated == 0 { name } else { format!("{name}-{repeated}") }, index));
+        *repeated += 1;
+    }
+    anchors
 }
 
 #[derive(Default)]
@@ -72,7 +120,13 @@ struct Table {
 
 #[derive(Default)]
 struct Builder {
+    line_ends: Vec<usize>,
+    /// Dónde está en el texto lo que se lee, y dónde empezó el bloque en curso.
+    at: usize,
+    began: usize,
     blocks: Vec<Block>,
+    /// Los que pone el HTML: `<a name="uso">`, `<h2 id="uso">`.
+    anchors: Vec<(String, usize)>,
     spans: Vec<Span>,
     bold: usize,
     italic: usize,
@@ -115,6 +169,7 @@ impl Builder {
             Event::HardBreak => self.text("\n"),
             Event::Rule => {
                 self.flush();
+                self.began = self.at;
                 self.push(BlockKind::Rule);
             }
             Event::TaskListMarker(done) => self.marker = Some(if done { "☑" } else { "☐" }.to_owned()),
@@ -146,6 +201,7 @@ impl Builder {
                     CodeBlockKind::Fenced(info) => info.split([' ', ',']).next().unwrap_or_default().to_owned(),
                     CodeBlockKind::Indented => String::new(),
                 };
+                self.began = self.at;
                 self.code_block = Some((language, String::new()));
             }
             Tag::HtmlBlock => self.html_block = Some(String::new()),
@@ -162,7 +218,7 @@ impl Builder {
             // El texto que describe la imagen llega después, como texto normal.
             Tag::Image { dest_url, .. } => {
                 let image = Image { source: dest_url.into_string(), width: None };
-                self.spans.push(Span { image: Some(image), link: self.links.last().cloned(), ..Default::default() });
+                self.add(Span { image: Some(image), link: self.links.last().cloned(), ..Default::default() });
             }
             _ => {}
         }
@@ -201,7 +257,7 @@ impl Builder {
                 self.links.pop();
             }
             // Cierra la imagen: lo que siga ya no la describe.
-            TagEnd::Image => self.spans.push(Span::default()),
+            TagEnd::Image => self.add(Span::default()),
             _ => {}
         }
     }
@@ -222,9 +278,22 @@ impl Builder {
             link: self.links.last().cloned(),
             image: None,
         };
+        self.mark_start();
         match self.spans.last_mut() {
             Some(last) if same_style(last, &span) => last.text.push_str(text),
-            _ => self.spans.push(span),
+            _ => self.add(span),
+        }
+    }
+
+    fn add(&mut self, span: Span) {
+        self.mark_start();
+        self.spans.push(span);
+    }
+
+    /// Un párrafo empieza en lo primero que se ve; una tabla, en la tabla y no en cada celda.
+    fn mark_start(&mut self) {
+        if self.table.is_none() && self.spans.iter().all(is_blank) {
+            self.began = self.at;
         }
     }
 
@@ -253,6 +322,7 @@ impl Builder {
             marker: self.marker.take(),
             quoted: self.quotes > 0,
             centered: self.containers.iter().any(|(_, centered)| *centered),
+            line: self.line_ends.partition_point(|end| *end < self.began) as u32,
         });
     }
 
@@ -279,7 +349,10 @@ impl Builder {
 
     fn start_table(&mut self) {
         self.flush();
-        self.table.get_or_insert_with(Table::default);
+        if self.table.is_none() {
+            self.began = self.at;
+            self.table = Some(Table::default());
+        }
     }
 
     fn end_cell(&mut self) {
@@ -308,8 +381,10 @@ impl Builder {
     }
 
     fn html(&mut self, html: &str) {
+        let start = self.at;
         let mut rest = html;
         while !rest.is_empty() {
+            self.at = start + html.len() - rest.len();
             let Some(open) = rest.find('<') else {
                 self.html_text(rest);
                 return;
@@ -366,8 +441,8 @@ impl Builder {
                     let width = attribute(tag, "width").and_then(|width| width.trim_end_matches("px").parse().ok());
                     let text = attribute(tag, "alt").unwrap_or_default();
                     let link = self.links.last().cloned();
-                    self.spans.push(Span { text, link, image: Some(Image { source, width }), ..Default::default() });
-                    self.spans.push(Span::default());
+                    self.add(Span { text, link, image: Some(Image { source, width }), ..Default::default() });
+                    self.add(Span::default());
                 }
             }
             "a" => self.links.push(attribute(tag, "href").unwrap_or_default()),
@@ -380,6 +455,9 @@ impl Builder {
             "li" => self.start_item(),
             "table" => self.start_table(),
             _ => {}
+        }
+        for name in ["id", "name"].into_iter().filter_map(|key| attribute(tag, key)) {
+            self.anchors.push((name, self.blocks.len()));
         }
     }
 
@@ -591,6 +669,17 @@ mod tests {
         assert!(matches!(&blocks[2].kind, BlockKind::Paragraph(spans) if spans[0].text == "Nota" && spans[0].bold));
         assert!(blocks[3].quoted);
         assert_eq!(blocks[4].kind, BlockKind::Rule);
+    }
+
+    #[test]
+    fn blocks_know_their_line_and_titles_their_name() {
+        let text = "# Cómo se usa\n\nUno\ndos\n\n- a\n- b\n\n```sh\nls\n```\n\n| a |\n|---|\n| 1 |\n\n---\n\n\
+                    <p>\n\n<a name=\"sitio\"></a>\n\n## Cómo se usa\n\n<div>\n  <h2 id=\"uso\">Uso (rápido)</h2>\n</div>\n";
+        let document = parse_document(text);
+        let lines: Vec<u32> = document.blocks.iter().map(|block| block.line).collect();
+        assert_eq!(lines, [0, 2, 5, 6, 8, 12, 16, 22, 25]);
+        let anchors: Vec<(&str, usize)> = document.anchors.iter().map(|(name, block)| (name.as_str(), *block)).collect();
+        assert_eq!(anchors, [("cómo-se-usa", 0), ("sitio", 7), ("cómo-se-usa-1", 7), ("uso", 8), ("uso-rápido", 8)]);
     }
 
     #[test]

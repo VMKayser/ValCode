@@ -17,6 +17,9 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import dev.valcode.ide.R
 import dev.valcode.ide.bridge.CoreCellRect
@@ -58,6 +61,12 @@ class EditorScrollPosition(
 /** Recuerda por dónde iba cada archivo al cambiar de pestaña, dividir, girar o cerrar la división. */
 class EditorScrollMemory {
     private val byPane = mutableMapOf<Pair<Int, Long>, EditorScrollPosition>()
+
+    /** El documento que se movió por última vez y su primera línea a la vista, desde 0. */
+    var shown by mutableStateOf<Pair<Long, Int>?>(null)
+
+    /** Por dónde va un documento, esté o no a la vista. */
+    fun topLine(docId: Long): Int? = shown?.takeIf { it.first == docId }?.second ?: find(0, docId)?.line
 
     fun save(paneId: Int, docId: Long, position: EditorScrollPosition) {
         byPane[paneId to docId] = position
@@ -168,6 +177,8 @@ class EditorSurfaceView(
     private var findQuery: CoreFindQuery? = null
     private var lastReportedFind: CoreFindStatus = CoreFindStatus()
     private var lastStickyLines: List<CoreStickyLine> = emptyList()
+    private var lastReportedTop = -1
+    private var lastReportedTopOf = -1L
     private var lastReportedVersion: Long = -1L
     private var lastReportedLine: Int = -1
     private var lastReportedCol: Int = -1
@@ -817,6 +828,12 @@ class EditorSurfaceView(
     }
 
     private fun reportStateIfNeeded(id: Long, frame: CoreViewportFrame) {
+        val top = frame.lines.firstOrNull()?.lineNumber
+        if (top != null && (top != lastReportedTop || id != lastReportedTopOf)) {
+            lastReportedTop = top
+            lastReportedTopOf = id
+            scrollMemory.shown = id to top
+        }
         if (frame.docVersion != lastReportedVersion ||
             frame.primaryLine != lastReportedLine ||
             frame.primaryVisualCol != lastReportedCol ||

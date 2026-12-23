@@ -337,6 +337,7 @@ private fun buildMenuEntries(
             cmd("Problemas", "Ctrl+Shift+M", KeyCommand.SHOW_PROBLEMS),
             cmd("Consola de depuración", "Ctrl+Shift+Y", KeyCommand.SHOW_DEBUG_CONSOLE),
             cmd("Dividir editor", "Ctrl+\\", KeyCommand.SPLIT_EDITOR, checked = state.secondaryPane != null),
+            cmd("Vista previa de Markdown", "Ctrl+Shift+V", KeyCommand.MARKDOWN_PREVIEW),
             TopMenuEntry.Divider,
             cmd("Modo Zen", "Ctrl+K Z", KeyCommand.TOGGLE_ZEN_MODE, checked = state.isZenMode),
             TopMenuEntry.Action("Minimap", checked = state.settings.minimapEnabled, onClick = onToggleMinimap),

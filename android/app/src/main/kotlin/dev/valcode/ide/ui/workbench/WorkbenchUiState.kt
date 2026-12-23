@@ -69,6 +69,7 @@ data class OpenTab(
     val wordWrap: Boolean = false,
     val minimap: Boolean = true,
     val stickyScroll: Boolean = true,
+    val hasPreview: Boolean = false,
     val version: Long = 1L,
     /** Lo que muestra si no es un documento; su [docId] es negativo y el motor no lo conoce. */
     val page: EditorPage? = null,
@@ -102,6 +103,16 @@ sealed interface EditorPage {
             is CoreCompareSource.Unstaged -> "$name (cambios)"
             is CoreCompareSource.Disk -> "$name (disco y editor)"
         }
+    }
+
+    /** Un documento con su formato. Sin [path] aún no se guardó y solo lo conoce el motor, por [docId]. */
+    data class MarkdownPreview(val path: String?, val docId: Long?, val name: String, val anchor: String? = null) : EditorPage {
+        override val tabId = -(1L shl 34) - ((path ?: "$docId").hashCode().toLong() and 0xFFFFFFFFL)
+        override val title = "Vista previa de $name"
+
+        /** La pestaña con el texto, si está abierto. */
+        fun sourceIn(state: WorkbenchUiState): OpenTab? =
+            state.allTabs().find { it.page == null && (if (path != null) it.path == path else it.docId == docId) }
     }
 }
 
@@ -825,6 +836,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 overlay = WorkbenchOverlay.None,
             )
             KeyCommand.SPLIT_EDITOR -> toggleSplitEditor(state)
+            KeyCommand.MARKDOWN_PREVIEW -> previewMarkdown(state, beside = false)
+            KeyCommand.MARKDOWN_PREVIEW_BESIDE -> previewMarkdown(state, beside = true)
             KeyCommand.TOGGLE_ZEN_MODE -> toggleZenMode(state)
             KeyCommand.TOGGLE_WORD_WRAP -> toggleWordWrap(state)
             KeyCommand.CLOSE_TAB ->
@@ -1098,11 +1111,33 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun openPage(state: WorkbenchUiState, page: EditorPage): WorkbenchUiState {
         val holder = listOfNotNull(state.focusedPane(), state.primaryPane, state.secondaryPane)
             .find { pane -> pane.tabs.any { it.docId == page.tabId } }
-        val pane = holder ?: state.focusedPane()
-        val tab = OpenTab(page.tabId, page.title, path = null, languageId = "", isDirty = false, lineEnding = "", page = page)
-        val tabs = if (holder != null) pane.tabs else pane.tabs + tab
-        return updatePane(state, pane.copy(tabs = tabs, activeDocId = page.tabId)).withDrawerClosed()
+        val pane = (holder ?: state.focusedPane()).withPage(page)
+        return updatePane(state, pane).withDrawerClosed()
             .copy(focusedPaneId = pane.paneId, overlay = WorkbenchOverlay.None, activeTopMenu = null)
+    }
+
+    private fun EditorPaneState.withPage(page: EditorPage): EditorPaneState {
+        val tab = OpenTab(page.tabId, page.title, path = null, languageId = "", isDirty = false, lineEnding = "", page = page)
+        val isOpen = tabs.any { it.docId == tab.docId }
+        return copy(tabs = if (isOpen) tabs.map { if (it.docId == tab.docId) tab else it } else tabs + tab, activeDocId = tab.docId)
+    }
+
+    /** Enseña con su formato el documento activo; [beside], en el otro panel y sin dejar de escribir en este. */
+    fun previewMarkdown(state: WorkbenchUiState, beside: Boolean): WorkbenchUiState {
+        val tab = state.activeTab()?.takeIf { it.hasPreview } ?: return state
+        val page = EditorPage.MarkdownPreview(tab.path, tab.docId, tab.title)
+        if (!beside) return openPage(state, page)
+        val here = state.focusedPane().let { pane -> pane.copy(tabs = pane.tabs.filterNot { it.docId == page.tabId }) }
+        val other = if (here.paneId == 1) state.secondaryPane ?: EditorPaneState(paneId = 2) else state.primaryPane
+        return updatePane(updatePane(state.copy(secondaryPane = state.secondaryPane ?: other), here), other.withPage(page))
+            .withDrawerClosed().copy(overlay = WorkbenchOverlay.None, activeTopMenu = null)
+    }
+
+    /** Va a la pestaña con el texto de [page]; null si no está abierta. */
+    fun showSource(state: WorkbenchUiState, page: EditorPage.MarkdownPreview): WorkbenchUiState? {
+        val source = page.sourceIn(state) ?: return null
+        val pane = listOfNotNull(state.focusedPane(), state.primaryPane, state.secondaryPane).first { source in it.tabs }
+        return selectTab(focusPane(state, pane.paneId), pane.paneId, source.docId)
     }
 
     /** Ya se eligió qué versión de un documento se queda: no hay nada que comparar. */
@@ -1844,6 +1879,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         wordWrap = meta.wordWrap,
         minimap = meta.minimap,
         stickyScroll = meta.stickyScroll,
+        hasPreview = meta.hasPreview,
     )
 
     private fun mutateDoc(
@@ -1881,6 +1917,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                     wordWrap = meta.wordWrap,
                     minimap = meta.minimap,
                     stickyScroll = meta.stickyScroll,
+                    hasPreview = meta.hasPreview,
                     version = t.version + 1,
                 )
             } else t

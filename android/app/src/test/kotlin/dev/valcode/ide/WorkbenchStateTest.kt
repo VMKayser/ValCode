@@ -16,6 +16,7 @@ import dev.valcode.ide.bridge.CoreGitAvailability
 import dev.valcode.ide.bridge.CoreGitBranch
 import dev.valcode.ide.bridge.CoreGitOutcome
 import dev.valcode.ide.bridge.CoreGitOutcomeKind
+import dev.valcode.ide.bridge.CoreMarkdownPreview
 import dev.valcode.ide.bridge.CoreOutline
 import dev.valcode.ide.bridge.CoreOutlineItem
 import dev.valcode.ide.bridge.CoreReference
@@ -162,6 +163,11 @@ class WorkbenchStateTest {
             CoreExtensionDetails("", "", "", "", emptyList(), false, emptyList())
 
         override fun parseMarkdown(text: String): List<CoreMarkdownBlock> = emptyList()
+        override fun openMarkdownPreview(docId: Long?, path: String?, known: Long?): CoreMarkdownPreview? = null
+        override fun markdownPreviewBlocks(id: Long, first: Int, count: Int): List<CoreMarkdownBlock> = emptyList()
+        override fun closeMarkdownPreview(id: Long) = Unit
+        override fun hasPreview(path: String): Boolean = path.endsWith(".md")
+        override fun readProjectFile(path: String, maxBytes: Long): ByteArray = ByteArray(0)
 
         override fun listLanguages() = listOf(
             CoreLanguage("rust", "Rust", "tree-sitter", "rs", "rust-analyzer"),

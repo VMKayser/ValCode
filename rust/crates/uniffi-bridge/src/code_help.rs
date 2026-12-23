@@ -13,7 +13,7 @@ use core_buffer::Document;
 use core_lsp::{LspClient, LspCodeAction, LspFileEdits, LspRange, LspSignatureHelp, RenameTarget};
 use core_protocol::AgentClient;
 
-use crate::extension_page::MarkdownBlockDto;
+use crate::extension_page::{Links, MarkdownBlockDto};
 use crate::suggest::{caret, edits_of, word_start};
 use crate::{agent_error, now_unix_ms, strip_root_prefix, sync_syntax_incremental, DocumentServer, EngineState, Indentation, ValCodeEngine, ValCodeError};
 
@@ -148,7 +148,7 @@ fn word_at(text: &str, col: usize) -> Option<&str> {
 }
 
 fn markdown(text: Option<&str>) -> Vec<MarkdownBlockDto> {
-    text.map(core_markdown::parse).into_iter().flatten().map(MarkdownBlockDto::from).collect()
+    text.map(core_markdown::parse).into_iter().flatten().map(|block| MarkdownBlockDto::new(block, Links::Web)).collect()
 }
 
 impl From<LspSignatureHelp> for SignatureHelpDto {

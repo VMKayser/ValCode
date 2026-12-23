@@ -1,7 +1,7 @@
 //! Las sugerencias que salen junto al cursor al escribir: las del servidor de lenguaje, los snippets y,
 //! si el servidor no da ninguna, las palabras de los archivos abiertos. Es el mismo reparto que hace VS Code.
 
-use crate::extension_page::MarkdownBlockDto;
+use crate::extension_page::{Links, MarkdownBlockDto};
 use crate::snippet_variables::SnippetVariables;
 use crate::{sync_syntax_incremental, token_kind_at, DocumentServer, EngineState, OpenDocumentEntry, ValCodeEngine, ValCodeError};
 use core_buffer::snippet::{Snippet, SnippetPlace};
@@ -681,21 +681,24 @@ impl ValCodeEngine {
 
     /// Lo que se cuenta de la que está en ese puesto.
     pub fn suggestion_details(&self, doc_id: u64, index: u32) -> Option<SuggestionDetailsDto> {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = guard.docs.get(&doc_id)?;
-        let open = entry.suggestions.as_ref()?;
-        let item = open.items.get(*open.shown.get(index as usize)?)?;
-        let documentation = if item.source == Source::Snippet {
-            // Un snippet de Markdown puede traer su propio bloque de código.
-            format!("``````{}\n{}\n``````", entry.language_id, Snippet::parse(&item.insert).preview())
-        } else {
-            item.documentation.clone()
+        let (detail, documentation) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.docs.get(&doc_id)?;
+            let open = entry.suggestions.as_ref()?;
+            let item = open.items.get(*open.shown.get(index as usize)?)?;
+            let documentation = if item.source == Source::Snippet {
+                // Un snippet de Markdown puede traer su propio bloque de código.
+                format!("``````{}\n{}\n``````", entry.language_id, Snippet::parse(&item.insert).preview())
+            } else {
+                item.documentation.clone()
+            };
+            (item.detail.clone(), documentation)
         };
-        if item.detail.is_empty() && documentation.is_empty() {
+        if detail.is_empty() && documentation.is_empty() {
             return None;
         }
-        let documentation = core_markdown::parse(&documentation).into_iter().map(MarkdownBlockDto::from).collect();
-        Some(SuggestionDetailsDto { detail: item.detail.clone(), documentation })
+        let documentation = self.colored(core_markdown::parse(&documentation), Links::Web);
+        Some(SuggestionDetailsDto { detail, documentation })
     }
 }
 

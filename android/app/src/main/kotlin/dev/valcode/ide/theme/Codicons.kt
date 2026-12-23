@@ -52,6 +52,8 @@ object Codicons {
     const val CIRCLE_FILLED = "\uEA71"
     const val SETTINGS = "\uEB52"
     const val GO_TO_FILE = "\uEA94"
+    const val OPEN_PREVIEW = "\uEB28"
+    const val PREVIEW = "\uEB2F"
     const val SYMBOL_METHOD = "\uEA8C"
     const val SYMBOL_CLASS = "\uEB5B"
     const val SYMBOL_ENUM = "\uEA95"

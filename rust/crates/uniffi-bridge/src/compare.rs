@@ -471,7 +471,7 @@ impl ValCodeEngine {
     }
 
     /// Lo que se ve de un archivo: si está abierto, con lo que aún no se guardó.
-    fn current_text(&self, path: &str) -> Result<String, ValCodeError> {
+    pub(crate) fn current_text(&self, path: &str) -> Result<String, ValCodeError> {
         let open = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             guard.docs.values().find(|entry| entry.doc.file_path() == Some(path)).map(|entry| entry.doc.full_text())
@@ -480,14 +480,20 @@ impl ValCodeEngine {
     }
 
     fn read_text(&self, path: &str) -> Result<String, ValCodeError> {
-        let bytes = match self.require_agent() {
-            Ok((runtime, agent)) => {
-                let read = runtime.block_on(agent.fs_read_all(path));
-                read.map_err(|e| ValCodeError::AgentError { detail: e.to_string() })?.bytes
-            }
-            Err(_) => std::fs::read(path).map_err(|e| compare_error(format!("No se pudo leer '{path}': {e}")))?,
+        String::from_utf8(self.read_bytes(path)?).map_err(|_| compare_error("No es un archivo de texto"))
+    }
+
+    /// Un archivo de la app o, si ella no lo alcanza, de Termux.
+    pub(crate) fn read_bytes(&self, path: &str) -> Result<Vec<u8>, ValCodeError> {
+        let error = match std::fs::read(path) {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => error,
         };
-        String::from_utf8(bytes).map_err(|_| compare_error("No es un archivo de texto: no se puede comparar"))
+        let Ok((runtime, agent)) = self.require_agent() else {
+            return Err(ValCodeError::IoError { detail: format!("No se pudo leer '{path}': {error}") });
+        };
+        let read = runtime.block_on(agent.fs_read_all(path));
+        Ok(read.map_err(|e| ValCodeError::AgentError { detail: e.to_string() })?.bytes)
     }
 }
 

@@ -60,6 +60,7 @@ mod compare;
 mod extension_page;
 mod git;
 mod json_documents;
+mod markdown_preview;
 mod outline;
 mod settings_files;
 mod settings_page;
@@ -68,7 +69,7 @@ mod source_control;
 mod suggest;
 mod terminals;
 mod user_snippets;
-use extension_page::{ExtensionDetailsDto, MarkdownBlockDto};
+use extension_page::{ExtensionDetailsDto, Links, MarkdownBlockDto};
 use settings_files::{ActiveSettings, Disk, SettingsFiles};
 use terminals::{LocalShellSpec, TerminalHub, TerminalSession};
 
@@ -583,6 +584,8 @@ pub struct DocumentMeta {
     pub word_wrap: bool,
     pub minimap: bool,
     pub sticky_scroll: bool,
+    /// Se puede ver con su formato, como un Markdown.
+    pub has_preview: bool,
 }
 
 /// Datos para volver a enlazar una copia de seguridad con su archivo de origen.
@@ -989,6 +992,7 @@ struct EngineState {
     docs: HashMap<u64, OpenDocumentEntry>,
     /// Las que se están enseñando. Sus documentos están también en `docs`.
     comparisons: HashMap<u64, compare::Comparison>,
+    previews: HashMap<u64, markdown_preview::Preview>,
     /// Antes que `runtime`: al soltarse termina las shells locales que el runtime espera.
     terminals: Arc<TerminalHub>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -1104,6 +1108,7 @@ impl ValCodeEngine {
             state: Mutex::new(EngineState {
                 next_doc_id: 1,
                 comparisons: HashMap::new(),
+                previews: HashMap::new(),
                 languages,
                 themes,
                 icon_themes: IconThemeRegistry::new_with_builtins(),
@@ -1249,7 +1254,7 @@ impl ValCodeEngine {
     }
 
     pub fn parse_markdown(&self, text: String) -> Vec<MarkdownBlockDto> {
-        core_markdown::parse(&text).into_iter().map(MarkdownBlockDto::from).collect()
+        self.colored(core_markdown::parse(&text), Links::Web)
     }
 
     pub fn list_icon_themes(&self) -> Vec<String> {
@@ -4292,6 +4297,7 @@ fn meta_from_entry(entry: &OpenDocumentEntry) -> DocumentMeta {
         word_wrap: entry.look.word_wrap,
         minimap: entry.look.minimap,
         sticky_scroll: entry.look.sticky_scroll,
+        has_preview: markdown_preview::is_previewable(&entry.language_id),
     }
 }
 

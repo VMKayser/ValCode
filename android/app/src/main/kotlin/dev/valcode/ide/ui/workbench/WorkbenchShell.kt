@@ -191,6 +191,7 @@ fun WorkbenchShell(
     sourceControl: SourceControlActions,
     codeHelp: CodeHelp,
     comparisons: ComparisonActions,
+    previews: MarkdownPreviewActions,
     onCompareWithDisk: (docId: Long, title: String) -> Unit,
     onOpenLanguagePicker: () -> Unit,
     onChangeIndentation: (CoreEditorAction) -> Unit,
@@ -388,6 +389,7 @@ fun WorkbenchShell(
                                 onSettingsFound = onSettingsFound,
                                 extensions = extensions,
                                 comparisons = comparisons,
+                                previews = previews,
                             ) },
                             secondary = state.secondaryPane?.let { secPane -> { paneModifier ->
                                 EditorPaneColumn(
@@ -423,6 +425,7 @@ fun WorkbenchShell(
                                     onSettingsFound = onSettingsFound,
                                     extensions = extensions,
                                     comparisons = comparisons,
+                                    previews = previews,
                                 )
                             } },
                         )
@@ -1107,6 +1110,7 @@ private fun EditorPaneColumn(
     onSettingsFound: () -> Unit,
     extensions: ExtensionActions,
     comparisons: ComparisonActions,
+    previews: MarkdownPreviewActions,
 ) {
     val colors = ValCodeTheme.colors
     val activeTab = pane.activeTab()
@@ -1122,6 +1126,9 @@ private fun EditorPaneColumn(
         knownPages.clear()
         knownPages += openPages
     }
+
+    // La línea del texto por la que va cada vista previa, para volver a él por ahí.
+    val previewLines = remember { mutableMapOf<Long, Int>() }
 
     Column(modifier = modifier.background(colors.editorBg)) {
         // Tab bar
@@ -1168,6 +1175,7 @@ private fun EditorPaneColumn(
                             EditorPage.Settings -> CodiconGlyph(Codicons.SETTINGS, colors.sideBarFg, size = 16.sp)
                             is EditorPage.Extension -> CodiconGlyph(Codicons.EXTENSIONS, colors.sideBarFg, size = 16.sp)
                             is EditorPage.Comparison -> FileIcon(tabPage.name)
+                            is EditorPage.MarkdownPreview -> CodiconGlyph(Codicons.PREVIEW, colors.sideBarFg, size = 16.sp)
                             null -> FileIcon(tab.title, languageId = tab.languageId)
                         }
                         Spacer(Modifier.width(6.dp))
@@ -1190,9 +1198,23 @@ private fun EditorPaneColumn(
                 VerticalDividerLine(colors.tabBorder)
             }
             Spacer(Modifier.weight(1f))
+            val actionSize = if (touch) 32.dp else 22.dp
+            if (activeTab?.hasPreview == true) {
+                // En un teléfono los paneles van uno sobre otro y no queda sitio para leer.
+                val command = if (layout.stackSplitEditors) KeyCommand.MARKDOWN_PREVIEW else KeyCommand.MARKDOWN_PREVIEW_BESIDE
+                IconAction(Codicons.OPEN_PREVIEW, "Abrir vista previa", actionSize, colors.tabInactiveFg) {
+                    onFocusPane()
+                    onKeyCommand(command)
+                }
+            }
+            if (page is EditorPage.MarkdownPreview) {
+                IconAction(Codicons.GO_TO_FILE, "Mostrar el texto", actionSize, colors.tabInactiveFg) {
+                    previews.showSource(page, previewLines[page.tabId] ?: 0)
+                }
+            }
             Box(
                 modifier = Modifier
-                    .padding(end = 8.dp)
+                    .padding(horizontal = 8.dp)
                     .clickable(onClick = onToggleSplit),
             ) {
                 CodiconGlyph(
@@ -1258,6 +1280,19 @@ private fun EditorPaneColumn(
                                 )
                                 is EditorPage.Extension -> ExtensionPage(page.id, state.extensions, touch, extensions)
                                 is EditorPage.Comparison -> ComparisonPage(page, state, coreClient, languageWorker, touch, comparisons)
+                                is EditorPage.MarkdownPreview -> {
+                                    val other = if (pane.paneId == 1) state.secondaryPane else state.primaryPane
+                                    MarkdownPreviewPage(
+                                        page = page,
+                                        state = state,
+                                        core = coreClient,
+                                        worker = languageWorker,
+                                        scrollMemory = scrollMemory,
+                                        isBeside = other?.activeDocId != null && other.activeDocId == page.sourceIn(state)?.docId,
+                                        onTopLine = { previewLines[page.tabId] = it },
+                                        actions = previews,
+                                    )
+                                }
                             }
                         }
                     } else if (activeTab == null) {

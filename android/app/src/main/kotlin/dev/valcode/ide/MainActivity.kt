@@ -81,6 +81,7 @@ import dev.valcode.ide.ui.workbench.ExtensionPageState
 import dev.valcode.ide.ui.workbench.ExtensionQuery
 import dev.valcode.ide.ui.workbench.ExtensionsState
 import dev.valcode.ide.ui.workbench.FocusTarget
+import dev.valcode.ide.ui.workbench.MarkdownPreviewActions
 import dev.valcode.ide.ui.workbench.OpenTab
 import dev.valcode.ide.ui.workbench.SourceControlActions
 import dev.valcode.ide.ui.workbench.TerminalTabState
@@ -89,6 +90,7 @@ import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import dev.valcode.ide.ui.workbench.WorkbenchShell
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
 import dev.valcode.ide.ui.workbench.isUseful
+import dev.valcode.ide.ui.workbench.lineOfAnchor
 import dev.valcode.ide.ui.workbench.supportNote
 import dev.valcode.ide.workspace.SampleWorkspaceSeeder
 import dev.valcode.ide.workspace.documentRealPath
@@ -548,6 +550,7 @@ class MainActivity : ComponentActivity() {
                     sourceControl = sourceControlActions,
                     codeHelp = codeHelp,
                     comparisons = comparisonActions,
+                    previews = previewActions,
                     onCompareWithDisk = { docId, title ->
                         uiState = uiState?.let { controller.openPage(it, EditorPage.Comparison(title, CoreCompareSource.Disk(docId), it.workspaceRoot)) }
                     },
@@ -840,6 +843,8 @@ class MainActivity : ComponentActivity() {
                         if (isTextFieldEditCmd) {
                             return super.dispatchKeyEvent(event)
                         }
+                        // En la terminal es pegar.
+                        if (res.command == KeyCommand.MARKDOWN_PREVIEW && super.dispatchKeyEvent(event)) return true
                         dispatchCommand(res.command)
                         return true
                     }
@@ -1462,6 +1467,32 @@ class MainActivity : ComponentActivity() {
             resolveConflictAsync(docId, keepMine)
         },
     )
+
+    private val previewActions = MarkdownPreviewActions(
+        showSource = { page, line ->
+            uiState?.let { showPreviewSource(it, page, line) }
+        },
+        openFile = { path, anchor ->
+            if (coreClient.hasPreview(path)) {
+                val page = EditorPage.MarkdownPreview(path, docId = null, name = path.substringAfterLast('/'), anchor = anchor)
+                uiState = uiState?.let { controller.openPage(it, page) }
+            } else {
+                jumpToLocationAsync(path, lineOfAnchor(anchor) ?: 0, 0)
+            }
+        },
+    )
+
+    private fun showPreviewSource(state: WorkbenchUiState, page: EditorPage.MarkdownPreview, line: Int) {
+        val shown = controller.showSource(state, page)
+        if (shown == null) {
+            page.path?.let { jumpToLocationAsync(it, line, 0) }
+            return
+        }
+        // Si el texto no estaba a la vista, su panel aún se está creando: empezará por ahí.
+        shown.activeTab()?.let { scrollMemory.returnTo(shown.focusedPaneId, it.docId, line) }
+        uiState = shown
+        activeSurfaces[shown.focusedPaneId]?.takeIf { it.isAttachedToWindow }?.scrollToLine(line)
+    }
 
     private val explorerActions = ExplorerActions(
         openFile = { path, focusEditor ->

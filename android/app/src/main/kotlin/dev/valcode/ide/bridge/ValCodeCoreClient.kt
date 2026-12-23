@@ -123,6 +123,8 @@ data class CoreDocumentMeta(
     val wordWrap: Boolean = false,
     val minimap: Boolean = true,
     val stickyScroll: Boolean = true,
+    /** Se puede ver con su formato, como un Markdown. */
+    val hasPreview: Boolean = false,
 )
 
 data class CoreViewportQuery(
@@ -783,11 +785,24 @@ data class CoreMarkdownBlock(
 sealed interface CoreMarkdownContent {
     data class Paragraph(val spans: List<CoreMarkdownSpan>) : CoreMarkdownContent
     data class Heading(val level: Int, val spans: List<CoreMarkdownSpan>) : CoreMarkdownContent
-    data class Code(val language: String, val text: String) : CoreMarkdownContent
+
+    /** Las columnas de [colors] cuentan desde el principio de [text], saltos de línea incluidos. */
+    data class Code(val language: String, val text: String, val colors: List<CoreStyledSpan> = emptyList()) : CoreMarkdownContent
 
     /** Filas de celdas; la primera es la cabecera. */
     data class Table(val rows: List<List<List<CoreMarkdownSpan>>>) : CoreMarkdownContent
     data object Rule : CoreMarkdownContent
+}
+
+/** Una vista previa abierta en el motor. */
+data class CoreMarkdownPreview(
+    val id: Long,
+    /** La línea del archivo en la que empieza cada bloque, desde 0. */
+    val lines: List<Int>,
+    /** Los sitios a los que se va con un enlace `#nombre`, y su bloque. */
+    val anchors: Map<String, Int>,
+) {
+    fun blockOf(anchor: String): Int? = anchors[anchor] ?: anchors[anchor.lowercase()]
 }
 
 data class CoreMarkdownSpan(
@@ -1083,6 +1098,20 @@ interface ValCodeCoreClient {
     /** [strings] son los textos traducidos del `package.json`, el idioma preferido primero. */
     fun describeExtension(manifest: String, strings: List<String>): CoreExtensionDetails
     fun parseMarkdown(text: String): List<CoreMarkdownBlock>
+
+    /**
+     * Interpreta el documento [docId], con lo que aún no se guardó, o el archivo [path]. Hay que
+     * cerrarla con [closeMarkdownPreview]. Es null si nada cambió desde la vista [known].
+     */
+    fun openMarkdownPreview(docId: Long?, path: String?, known: Long?): CoreMarkdownPreview?
+    fun markdownPreviewBlocks(id: Long, first: Int, count: Int): List<CoreMarkdownBlock>
+    fun closeMarkdownPreview(id: Long)
+
+    /** Si el archivo [path] tendría vista previa al abrirlo. */
+    fun hasPreview(path: String): Boolean
+
+    /** Un archivo del proyecto que no se abre en el editor, como una imagen. */
+    fun readProjectFile(path: String, maxBytes: Long): ByteArray
     fun listLanguages(): List<CoreLanguage>
     fun detectLanguage(filename: String, firstLine: String? = null): String
     fun probeBuffer(sampleText: String): CoreBufferProbe
@@ -1385,6 +1414,23 @@ class NativeValCodeCoreClient(
         }
 
     override fun parseMarkdown(text: String): List<CoreMarkdownBlock> = engine.parseMarkdown(text).map { it.toCore() }
+
+    override fun openMarkdownPreview(docId: Long?, path: String?, known: Long?): CoreMarkdownPreview? =
+        engine.openMarkdownPreview(docId?.toULong(), path, known?.toULong())?.let { preview ->
+            CoreMarkdownPreview(
+                id = preview.id.toLong(),
+                lines = preview.lines.map { it.toInt() },
+                // Con dos iguales manda el primero, como en un navegador.
+                anchors = preview.anchors.asReversed().associate { it.name to it.block.toInt() },
+            )
+        }
+
+    override fun markdownPreviewBlocks(id: Long, first: Int, count: Int): List<CoreMarkdownBlock> =
+        engine.markdownPreviewBlocks(id.toULong(), first.toUInt(), count.toUInt()).map { it.toCore() }
+
+    override fun closeMarkdownPreview(id: Long) = engine.closeMarkdownPreview(id.toULong())
+    override fun hasPreview(path: String): Boolean = engine.hasPreview(path)
+    override fun readProjectFile(path: String, maxBytes: Long): ByteArray = engine.readProjectFile(path, maxBytes.toULong())
 
     override fun listLanguages(): List<CoreLanguage> = engine.listLanguages().map { it.toCore() }
     override fun detectLanguage(filename: String, firstLine: String?): String =
@@ -1919,6 +1965,7 @@ private fun DocumentMeta.toCore(): CoreDocumentMeta = CoreDocumentMeta(
     wordWrap = wordWrap,
     minimap = minimap,
     stickyScroll = stickyScroll,
+    hasPreview = hasPreview,
 )
 
 private fun CoreViewportQuery.toRust(): ViewportQuery = ViewportQuery(
@@ -2318,7 +2365,7 @@ private fun MarkdownBlockDto.toCore(): CoreMarkdownBlock = CoreMarkdownBlock(
     content = when (val kind = kind) {
         is MarkdownKindDto.Paragraph -> CoreMarkdownContent.Paragraph(kind.spans.map { it.toCore() })
         is MarkdownKindDto.Heading -> CoreMarkdownContent.Heading(kind.level.toInt(), kind.spans.map { it.toCore() })
-        is MarkdownKindDto.Code -> CoreMarkdownContent.Code(kind.language, kind.text)
+        is MarkdownKindDto.Code -> CoreMarkdownContent.Code(kind.language, kind.text, kind.colors.map { it.toCore() })
         is MarkdownKindDto.Table -> CoreMarkdownContent.Table(kind.rows.map { row -> row.map { cell -> cell.map { it.toCore() } } })
         MarkdownKindDto.Rule -> CoreMarkdownContent.Rule
     },

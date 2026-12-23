@@ -7,6 +7,7 @@ import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.caverock.androidsvg.SVG
@@ -46,9 +47,12 @@ object RemoteImages {
 
     fun cached(source: String): RemoteImage? = memory.get(source)
 
-    suspend fun load(source: String): RemoteImage? = cached(source) ?: withContext(io) {
+    /** Las del disco se vuelven a leer la próxima vez: pudieron cambiar. */
+    fun forgetFiles() = memory.snapshot().keys.filter { it.startsWith('/') }.forEach(memory::remove)
+
+    suspend fun load(source: String, readFile: (String) -> ByteArray): RemoteImage? = cached(source) ?: withContext(io) {
         runCatching {
-            val bytes = if (source.startsWith('/')) File(source).readBytes() else OpenVsxClient.getBytes(source, MAX_BYTES)
+            val bytes = if (source.startsWith('/')) readFile(source) else OpenVsxClient.getBytes(source, MAX_BYTES)
             decode(bytes)
         }.getOrNull()?.also { memory.put(source, it) }
     }
@@ -88,12 +92,16 @@ object RemoteImages {
     }
 }
 
+/** Cómo se lee una imagen del disco: la app no alcanza las de Termux. */
+val LocalFileReader = staticCompositionLocalOf<(String) -> ByteArray> { { path -> File(path).readBytes() } }
+
 @Composable
 fun rememberRemoteImage(source: String?): State<RemoteImageState> {
     val cached = source?.let(RemoteImages::cached)
     val initial = if (cached != null) RemoteImageState.Ready(cached) else RemoteImageState.Loading
+    val readFile = LocalFileReader.current
     return produceState(initial, source) {
-        val image = source?.let { RemoteImages.load(it) }
+        val image = source?.let { RemoteImages.load(it, readFile) }
         value = if (image != null) RemoteImageState.Ready(image) else RemoteImageState.Failed
     }
 }
