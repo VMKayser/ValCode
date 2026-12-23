@@ -29,6 +29,8 @@ pub fn set_property(text: &str, key: &str, value: Option<&Value>) -> Result<Stri
     let mut expected = parse_plain(&plain)?;
     let properties = properties(&plain).ok_or("no es un objeto JSON")?;
     let found = properties.iter().rposition(|p| p.key == key);
+    let indent = indent_of(text, &properties);
+    let written = |value: &Value| written(value, indent, indent, eol_of(text));
     let candidates = match (value, found) {
         (None, None) => return Ok(text.to_owned()),
         (None, Some(at)) => {
@@ -37,11 +39,13 @@ pub fn set_property(text: &str, key: &str, value: Option<&Value>) -> Result<Stri
         }
         (Some(value), Some(at)) => {
             expected.insert(key.to_owned(), value.clone());
-            vec![spliced(text, properties[at].value.clone(), &value.to_string())]
+            let range = properties[at].value.clone();
+            let inside = with_changes_inside(&text[range.clone()], value);
+            inside.into_iter().chain([written(value)]).map(|value| spliced(text, range.clone(), &value)).collect()
         }
         (Some(value), None) => {
             expected.insert(key.to_owned(), value.clone());
-            with_new_property(text, &plain, &properties, &format!("{}: {value}", Value::from(key)))
+            with_new_property(text, &plain, &properties, indent, &format!("{}: {}", Value::from(key), written(value)))
         }
     };
     // Mejor no escribir que estropear el archivo: se comprueba que solo cambió lo pedido.
@@ -49,6 +53,26 @@ pub fn set_property(text: &str, key: &str, value: Option<&Value>) -> Result<Stri
         .into_iter()
         .find(|c| parse_object(c).is_ok_and(|parsed| parsed == expected))
         .ok_or_else(|| format!("no se pudo cambiar «{key}» sin tocar lo demás"))
+}
+
+/// Un valor como lo escribe VS Code: los objetos, con una clave por línea.
+fn written(value: &Value, indent: &str, unit: &str, eol: &str) -> String {
+    let Some(object) = value.as_object().filter(|object| !object.is_empty()) else { return value.to_string() };
+    let deeper = format!("{indent}{unit}");
+    let line = |(key, value): (&String, &Value)| format!("{eol}{deeper}{}: {}", Value::from(key.as_str()), written(value, &deeper, unit, eol));
+    let lines: Vec<String> = object.iter().map(line).collect();
+    format!("{{{}{eol}{indent}}}", lines.join(","))
+}
+
+/// `text`, un objeto de varias líneas, cambiado clave a clave para conservar sus comentarios.
+fn with_changes_inside(text: &str, wanted: &Value) -> Option<String> {
+    let (wanted, before) = (wanted.as_object()?, parse_object(text).ok()?);
+    if before.is_empty() || !text.contains('\n') {
+        return None;
+    }
+    let gone = before.keys().filter(|key| !wanted.contains_key(*key)).map(|key| (key, None));
+    let changed = wanted.iter().filter(|(key, value)| before.get(*key) != Some(value)).map(|(key, value)| (key, Some(value)));
+    changed.chain(gone).try_fold(text.to_owned(), |text, (key, value)| set_property(&text, key, value)).ok()
 }
 
 struct Property {
@@ -187,14 +211,18 @@ fn line_end(text: &str, at: usize) -> usize {
     if text[at..end].ends_with('\r') { end - 1 } else { end }
 }
 
+fn eol_of(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+fn indent_of<'t>(text: &'t str, properties: &[Property]) -> &'t str {
+    let before = properties.first().map(|p| &text[line_start(text, p.start)..p.start]);
+    before.filter(|before| !before.is_empty() && before.trim().is_empty()).unwrap_or("    ")
+}
+
 /// Formas de añadir una clave al final, de la que mejor queda a la más simple.
-fn with_new_property(text: &str, plain: &str, properties: &[Property], entry: &str) -> Vec<String> {
-    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let indent = properties
-        .first()
-        .map(|p| &text[line_start(text, p.start)..p.start])
-        .filter(|before| !before.is_empty() && before.trim().is_empty())
-        .unwrap_or("    ");
+fn with_new_property(text: &str, plain: &str, properties: &[Property], indent: &str, entry: &str) -> Vec<String> {
+    let eol = eol_of(text);
     let line = format!("{eol}{indent}{entry}");
     let Some(last) = properties.last() else {
         let open = plain.find('{').map_or(0, |i| i + 1);
@@ -284,6 +312,18 @@ mod tests {
         assert_eq!(added, "{\n    \"a\": 1, // uno\n    \"b\": true\n}\n");
         assert_eq!(set_property(&added, "b", None).unwrap(), no_comma);
         assert_eq!(set_property(&added, "a", None).unwrap(), "{\n    \"b\": true\n}\n");
+    }
+
+    #[test]
+    fn an_object_is_written_by_lines_and_keeps_its_comments() {
+        let one = set_property("{\n  \"a\": 1\n}\n", "x", Some(&json!({ "**/*.pyc": true, "**/*.js": { "when": "b" }, "vacío": {} }))).unwrap();
+        let shown = "{\n  \"a\": 1,\n  \"x\": {\n    \"**/*.js\": {\n      \"when\": \"b\"\n    },\n    \"**/*.pyc\": true,\n    \"vacío\": {}\n  }\n}\n";
+        assert_eq!(one, shown);
+
+        let commented = "{\n    \"x\": {\n        // compilados\n        \"**/*.pyc\": true, // de Python\n        \"b\": true\n    }\n}\n";
+        let more = set_property(commented, "x", Some(&json!({ "**/*.pyc": false, "c": true }))).unwrap();
+        assert_eq!(more, "{\n    \"x\": {\n        // compilados\n        \"**/*.pyc\": false, // de Python\n        \"c\": true\n    }\n}\n");
+        assert_eq!(set_property("{ \"x\": { \"a\": 1 } }", "x", Some(&json!({ "b": 2 }))).unwrap(), "{ \"x\": {\n        \"b\": 2\n    } }");
     }
 
     #[test]

@@ -17,7 +17,7 @@ use crate::framing::{
     decode_msgpack, encode_msgpack, read_frame, write_frame, Frame, FrameType, ProtocolError,
 };
 use crate::rpc::{
-    DirEntryMeta, FileChunk, FileSnapshot, FileStatInfo, GrepFileMatch, GrepSearchReq,
+    DirEntryMeta, ExcludeRule, FileChunk, FileSnapshot, FileStatInfo, GrepFileMatch, GrepSearchReq,
     OneshotOutput, OneshotSpec, ProcessSpawnSpec, PtyInfo, PtySpawnSpec, RpcEvent, RpcMethod,
     RpcOutcome, RpcRequest, RpcResponse, RpcResult, SysEnvInfo,
 };
@@ -447,8 +447,8 @@ impl AgentClient {
         }
     }
 
-    pub async fn fs_list_files(&self, root: &str, max_files: u32) -> Result<Vec<String>, ProtocolError> {
-        let method = RpcMethod::FsListFiles { root: root.to_string(), max_files };
+    pub async fn fs_list_files(&self, root: &str, max_files: u32, exclude: Vec<ExcludeRule>) -> Result<Vec<String>, ProtocolError> {
+        let method = RpcMethod::FsListFiles { root: root.to_string(), max_files, exclude };
         match self.call(method).await? {
             RpcResult::FileList(files) => Ok(files),
             _ => Err(ProtocolError::Decode("Respuesta inválida para FsListFiles".into())),

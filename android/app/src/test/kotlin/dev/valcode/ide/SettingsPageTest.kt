@@ -6,8 +6,11 @@ import dev.valcode.ide.bridge.CoreSettingOption
 import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.ui.workbench.matches
 import dev.valcode.ide.ui.workbench.numberProblem
+import dev.valcode.ide.ui.workbench.patternsIn
 import dev.valcode.ide.ui.workbench.settingTitle
 import dev.valcode.ide.ui.workbench.valueIn
+import dev.valcode.ide.ui.workbench.withPattern
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -47,6 +50,28 @@ class SettingsPageTest {
         val user = wrap.copy(userValue = CoreSettingValue.Text("on"))
         assertTrue(user.matches("@modified word", false))
         assertFalse("en el proyecto no se ha tocado", user.matches("@modified", true))
+    }
+
+    @Test
+    fun patternsAddUpFromEachFile() {
+        fun json(text: String) = CoreSettingValue.Json(text)
+        val exclude = wrap.copy(
+            key = "files.exclude",
+            kind = CoreSettingKind.Patterns,
+            defaultValue = json("""{"**/.git": true}"""),
+            userValue = json("""{"**/*.js": {"when": "$(basename).ts"}, "tmp": true}"""),
+            workspaceValue = json("""{"tmp": false, "dist": true}"""),
+        )
+        assertEquals(listOf("**/.git" to null, "**/*.js" to "$(basename).ts", "tmp" to null), exclude.patternsIn(workspace = false))
+        assertEquals(listOf("**/.git", "**/*.js", "dist"), exclude.patternsIn(workspace = true).map { it.first })
+
+        fun written(glob: String, isOn: Boolean, workspace: Boolean) =
+            exclude.withPattern(glob, isOn, workspace)?.let { JSONObject(it.toString()).toString() }
+        fun same(expected: String, actual: String?) = assertEquals(JSONObject(expected).toString(), actual)
+        same("""{"**/*.js": {"when": "$(basename).ts"}}""", written("tmp", isOn = false, workspace = false))
+        same("""{"**/*.js": {"when": "$(basename).ts"}, "tmp": true, "**/.git": false}""", written("**/.git", isOn = false, workspace = false))
+        same("""{"dist": true}""", written("tmp", isOn = true, workspace = true))
+        assertNull("nada que decir", wrap.copy(defaultValue = json("""{"a": true}"""), userValue = json("""{"a": false}""")).withPattern("a", true, false))
     }
 
     @Test

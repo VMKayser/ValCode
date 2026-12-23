@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 core-protocol = { path = "../core-protocol" }
 core-pty = { path = "../core-pty" }
+core-search = { path = "../core-search" }
 ignore.workspace = true
 libc.workspace = true
 serde.workspace = true

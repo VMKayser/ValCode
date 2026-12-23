@@ -1,5 +1,7 @@
 package dev.valcode.ide.session
 
+import dev.valcode.ide.bridge.CoreDocumentMeta
+import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.ui.workbench.EditorPaneState
 import dev.valcode.ide.ui.workbench.OpenTab
@@ -12,11 +14,14 @@ data class PendingTermuxSession(
     val workspaceRoot: String?,
     val expandedDirs: List<String>,
     val tabs: List<SavedTab>,
+    val activeDocKey: Long? = null,
 )
 
 data class RestoredSession(
     val state: WorkbenchUiState,
     val pendingTermux: PendingTermuxSession?,
+    /** La línea que había arriba del todo, por panel y documento. */
+    val topLines: Map<Pair<Int, Long>, Int>,
 )
 
 /**
@@ -42,11 +47,13 @@ class SessionManager(
      * Primero las copias, después el índice y al final la limpieza: un corte en cualquier punto
      * deja una sesión anterior completa y utilizable.
      */
-    fun persist(state: WorkbenchUiState, pending: PendingTermuxSession? = null) {
+    fun persist(state: WorkbenchUiState, pending: PendingTermuxSession? = null, topLines: Map<Pair<Int, Long>, Int> = emptyMap()) {
         dir.mkdirs()
         val saved = mutableMapOf<Long, SavedTab>()
         fun savePane(pane: EditorPaneState) = SavedPane(
-            tabs = pane.tabs.filter { it.page == null }.map { tab -> saved.getOrPut(tab.docId) { saveTab(tab) } },
+            tabs = pane.tabs.filter { it.page == null }.map { tab ->
+                saved.getOrPut(tab.docId) { saveTab(tab) }.copy(topLine = topLines[pane.paneId to tab.docId] ?: 0)
+            },
             activeDocKey = pane.activeTab()?.docId,
         )
 
@@ -60,8 +67,9 @@ class SessionManager(
             val openPaths = saved.values.mapNotNull { it.path }.toSet()
             // Su docKey es de otro proceso y puede repetir el de una pestaña de este: los negativos no chocan.
             val waiting = pending.tabs.filter { it.path !in openPaths }
-                .mapIndexed { i, tab -> tab.copy(docKey = -(i + 1L)) }
-            primary = primary.copy(tabs = primary.tabs + waiting)
+            val renamed = waiting.mapIndexed { i, tab -> tab.copy(docKey = -(i + 1L)) }
+            val active = renamed.getOrNull(waiting.indexOfFirst { it.docKey == pending.activeDocKey })
+            primary = primary.copy(tabs = primary.tabs + renamed, activeDocKey = primary.activeDocKey ?: active?.docKey)
             if (pending.workspaceRoot != null) {
                 root = pending.workspaceRoot
                 isTermux = true
@@ -76,8 +84,6 @@ class SessionManager(
             primary = primary,
             secondary = secondary,
             focusedPaneId = state.focusedPaneId,
-            cursorLine = state.cursorLine,
-            cursorCol = state.cursorCol,
             sidebarVisible = if (state.sidebarIsDrawer) state.dockedSidebarVisible else state.isSidebarVisible,
             untitledSeq = state.untitledSeq,
         )
@@ -90,12 +96,16 @@ class SessionManager(
     }
 
     private fun saveTab(tab: OpenTab): SavedTab {
+        val cursor = coreClient.cursorPosition(tab.docId)
         val base = SavedTab(
             docKey = tab.docId,
             title = tab.title,
             path = tab.path,
             languageId = tab.languageId,
             isRemote = isTermuxPath(tab.path),
+            line = cursor?.line ?: 0,
+            colUtf16 = cursor?.colUtf16 ?: 0,
+            wordWrap = tab.wordWrap,
         )
         if (!tab.isDirty) return base
         val name = "$processTag-${tab.docId}$BACKUP_SUFFIX"
@@ -116,21 +126,25 @@ class SessionManager(
         val opened = mutableMapOf<Long, OpenTab>()
         val pendingTabs = mutableListOf<SavedTab>()
         var recovered = 0
+        fun open(tab: SavedTab, meta: CoreDocumentMeta) {
+            opened[tab.docKey] = controller.tabFromMeta(returnTo(tab, meta))
+        }
         for (tab in session.allTabs().distinctBy { it.docKey }) {
             val backup = tab.backupFile?.let { File(dir, it) }?.takeIf { it.isFile }
             when {
-                backup != null -> restoreFromBackup(controller, tab, backup)?.let {
-                    opened[tab.docKey] = it
+                backup != null -> restoreFromBackup(tab, backup)?.let {
+                    open(tab, it)
                     recovered++
                 }
                 tab.isRemote -> pendingTabs += tab
                 tab.path != null && File(tab.path).isFile ->
-                    runCatching { coreClient.openFile(tab.path) }.getOrNull()
-                        ?.let { opened[tab.docKey] = controller.tabFromMeta(it) }
+                    runCatching { coreClient.openFile(tab.path) }.getOrNull()?.let { open(tab, it) }
             }
         }
 
+        val topLines = mutableMapOf<Pair<Int, Long>, Int>()
         fun rebuild(paneId: Int, pane: SavedPane): EditorPaneState {
+            pane.tabs.forEach { tab -> opened[tab.docKey]?.let { topLines[paneId to it.docId] = tab.topLine } }
             val tabs = pane.tabs.mapNotNull { opened[it.docKey] }.distinctBy { it.docId }
             val active = pane.activeDocKey?.let { opened[it] } ?: tabs.lastOrNull()
             return EditorPaneState(paneId = paneId, tabs = tabs, activeDocId = active?.docId)
@@ -143,15 +157,8 @@ class SessionManager(
             focusedPaneId = if (secondary != null) session.focusedPaneId else 1,
             untitledSeq = maxOf(base.untitledSeq, session.untitledSeq),
         )
-        state.activeTab()?.let { tab ->
-            runCatching {
-                coreClient.jumpToLocation(
-                    tab.docId,
-                    (session.cursorLine - 1).coerceAtLeast(0),
-                    (session.cursorCol - 1).coerceAtLeast(0),
-                )
-            }
-            state = state.copy(cursorLine = session.cursorLine, cursorCol = session.cursorCol)
+        state.activeTab()?.let { coreClient.cursorPosition(it.docId) }?.let { cursor ->
+            state = state.copy(cursorLine = cursor.line + 1, cursorCol = cursor.visualCol + 1)
         }
 
         val pending = if (session.isTermuxWorkspace || pendingTabs.isNotEmpty()) {
@@ -159,6 +166,7 @@ class SessionManager(
                 workspaceRoot = session.workspaceRoot.takeIf { session.isTermuxWorkspace },
                 expandedDirs = session.expandedDirs,
                 tabs = pendingTabs,
+                activeDocKey = (if (session.focusedPaneId == 2) session.secondary else session.primary)?.activeDocKey,
             )
         } else {
             null
@@ -170,11 +178,20 @@ class SessionManager(
             pending != null -> "Conecta Termux para reabrir tu proyecto"
             else -> state.statusMessage
         }
-        return RestoredSession(state.copy(statusMessage = message), pending)
+        return RestoredSession(state.copy(statusMessage = message), pending, topLines)
     }
 
+    /** Deja un documento recién abierto como en la sesión: el cursor en su sitio y las líneas ajustadas o no. */
+    fun returnTo(tab: SavedTab, meta: CoreDocumentMeta): CoreDocumentMeta = runCatching {
+        coreClient.jumpToLocation(meta.docId, tab.line, tab.colUtf16)
+        if (tab.wordWrap != null && tab.wordWrap != meta.wordWrap) {
+            coreClient.applyAction(meta.docId, CoreEditorAction.ToggleWordWrap)
+        }
+        coreClient.getDocumentMeta(meta.docId)
+    }.getOrDefault(meta)
+
     /** Si el archivo cambió después de la copia, guardar no lo pisa: se pregunta qué versión queda. */
-    private fun restoreFromBackup(controller: WorkbenchController, tab: SavedTab, backup: File): OpenTab? =
+    private fun restoreFromBackup(tab: SavedTab, backup: File): CoreDocumentMeta? =
         runCatching {
             coreClient.restoreDocument(
                 title = tab.title,
@@ -184,7 +201,7 @@ class SessionManager(
                 isRemote = tab.isRemote,
                 diskMtimeNs = tab.diskMtimeNs,
             )
-        }.getOrNull()?.let(controller::tabFromMeta)
+        }.getOrNull()
 
     companion object {
         private const val BACKUP_SUFFIX = ".bak"

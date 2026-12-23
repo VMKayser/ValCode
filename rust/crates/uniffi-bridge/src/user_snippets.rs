@@ -62,7 +62,7 @@ fn template(language: Option<&str>) -> String {
 
 impl EngineState {
     fn workspace_snippets_dir(&self) -> Option<PathBuf> {
-        self.workspace_root.as_deref().map(|root| Path::new(root).join(".vscode"))
+        self.workspace_root.as_deref().filter(|_| !self.is_workspace_in_termux).map(|root| Path::new(root).join(".vscode"))
     }
 
     pub(crate) fn is_snippet_file(&self, path: &str) -> bool {
@@ -161,7 +161,7 @@ mod tests {
         let project = dir.path().join("proyecto");
         fs::create_dir_all(&project).unwrap();
         let engine = ValCodeEngine::new().unwrap();
-        engine.load_settings(Some(dir.path().join("settings.json").to_string_lossy().into_owned()), Some(project.to_string_lossy().into_owned()));
+        engine.load_settings(Some(dir.path().join("settings.json").to_string_lossy().into_owned()), Some(project.to_string_lossy().into_owned()), false);
         let listed = engine.list_snippet_files();
         assert!(listed.iter().all(|file| file.path.is_empty()));
         assert!(listed.iter().any(|file| file.language_id == "shellscript") && listed.iter().any(|file| file.label == "Python"));

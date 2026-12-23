@@ -47,6 +47,7 @@ rust/crates/
   core-terminal        Emulador de terminal
   core-pty             Procesos y terminales del sistema
   core-lsp, core-dap   Clientes de LSP y de depuración
+  core-search          Lista de archivos, búsqueda y exclusiones
   core-plugins         Entorno aislado para plugins WebAssembly
   core-protocol        Protocolo entre la app y el agente
   termux-agent         Agente que corre en Termux: terminal, archivos y procesos

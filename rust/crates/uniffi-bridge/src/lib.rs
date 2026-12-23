@@ -16,12 +16,13 @@ use core_languages::{canonical_id, vscode_id, LanguageDefinition, LanguageRegist
 use core_lsp::LspManager;
 use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
-    decode_hex, generate_session_token, rename_without_replacing, AgentClient, GrepSearchReq, OutputSignal,
+    decode_hex, generate_session_token, rename_without_replacing, AgentClient, GrepFileMatch, GrepLineMatch, GrepSearchReq, OutputSignal,
     ProcessSpawnSpec, ProtocolError, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
 use core_buffer::indentation::Indentation;
 use core_buffer::typing::{AutoClosing, Typing};
 use core_languages::configuration::TokenKind;
+use core_search::Excluded;
 use core_syntax::{
     bundled_languages, bundled_snippets, Bracket, HighlightRequest, SnippetLibrary,
     describe_extension, import_vsix_file, scan_installed_extensions, ContributedLanguage, GrammarSource, uninstall_extension_dir, ByteStyleSpan,
@@ -30,7 +31,6 @@ use core_syntax::{
 };
 use core_syntax::extension_settings::ExtensionSetting;
 use core_syntax::jsonc::allows_comments;
-use ignore::WalkBuilder;
 use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
     Config as NucleoConfig, Matcher, Utf32Str,
@@ -69,7 +69,7 @@ mod suggest;
 mod terminals;
 mod user_snippets;
 use extension_page::{ExtensionDetailsDto, MarkdownBlockDto};
-use settings_files::SettingsFiles;
+use settings_files::{ActiveSettings, Disk, SettingsFiles};
 use terminals::{LocalShellSpec, TerminalHub, TerminalSession};
 
 uniffi::setup_scaffolding!();
@@ -580,6 +580,9 @@ pub struct DocumentMeta {
     pub line_ending: String,
     pub tab_size: u32,
     pub insert_spaces: bool,
+    pub word_wrap: bool,
+    pub minimap: bool,
+    pub sticky_scroll: bool,
 }
 
 /// Datos para volver a enlazar una copia de seguridad con su archivo de origen.
@@ -650,6 +653,8 @@ pub enum EditorAction {
     DetectIndentation,
     /// Rehace la sangría que ya hay.
     ConvertIndentation { insert_spaces: bool, timestamp_ms: u64 },
+    /// Solo en este archivo, digan lo que digan los ajustes.
+    ToggleWordWrap,
     MoveLines { delta: i32, timestamp_ms: u64 },
     Indent { timestamp_ms: u64 },
     Outdent { timestamp_ms: u64 },
@@ -921,6 +926,14 @@ struct DocumentServer {
     is_news: bool,
 }
 
+/// Cómo se enseña un documento, que puede depender de su lenguaje.
+#[derive(Clone, Copy, Default)]
+struct DocumentLook {
+    word_wrap: bool,
+    minimap: bool,
+    sticky_scroll: bool,
+}
+
 struct OpenDocumentEntry {
     doc: Document,
     title: String,
@@ -945,6 +958,9 @@ struct OpenDocumentEntry {
     indentation: Indentation,
     /// La eligió la persona: no cambia con los ajustes.
     is_indentation_chosen: bool,
+    look: DocumentLook,
+    /// También la eligió la persona.
+    is_word_wrap_chosen: bool,
     /// Sus palabras y la revisión de la que salen.
     words: (u64, Vec<String>),
 }
@@ -955,13 +971,17 @@ struct EngineState {
     themes: ThemeRegistry,
     icon_themes: IconThemeRegistry,
     active_theme: WorkbenchThemeColors,
-    settings: EditorSettings,
+    settings: ActiveSettings,
     settings_files: SettingsFiles,
+    /// Lo que no se enseña en el explorador.
+    excluded: Excluded,
     /// Los que declaran las extensiones instaladas.
     extension_settings: Arc<[ExtensionSetting]>,
     /// Los fragmentos de código del usuario, junto a su `settings.json`.
     snippets_dir: Option<PathBuf>,
     workspace_root: Option<String>,
+    /// Sus archivos solo los alcanza el agente.
+    is_workspace_in_termux: bool,
     snippets: SnippetLibrary,
     ts_registry: TreeSitterRegistry,
     tm_engine: TextMateEngine,
@@ -1018,8 +1038,20 @@ impl EngineState {
                 let path = entry.doc.file_path().unwrap_or(&entry.title);
                 entry.language_id = self.languages.detect(path, text.lines().next()).to_owned();
                 entry.ts_doc = self.ts_registry.parse_document(&entry.language_id, &text);
+                entry.follow(&self.settings);
             }
         }
+    }
+
+    /// Quita de una carpeta lo que esconde `files.exclude`.
+    fn without_excluded(&self, mut entries: Vec<DirEntry>) -> Vec<DirEntry> {
+        let root = Path::new(self.workspace_root.as_deref().unwrap_or_default());
+        let names: HashSet<String> = entries.iter().map(|entry| entry.name.clone()).collect();
+        entries.retain(|entry| {
+            let relative = Path::new(&entry.path).strip_prefix(root).unwrap_or(Path::new(&entry.name));
+            !self.excluded.hides(relative, |name| names.contains(name))
+        });
+        entries
     }
 
     fn use_themes(&mut self, extension: &InstalledExtensionInfo) {
@@ -1043,6 +1075,8 @@ struct QuickOpenIndex {
 #[derive(uniffi::Object)]
 pub struct ValCodeEngine {
     state: Mutex<EngineState>,
+    /// Quien lee o escribe los `settings.json`, de uno en uno: en Termux tarda, y no puede ser con `state`.
+    settings_turn: Mutex<()>,
 }
 
 #[uniffi::export]
@@ -1066,6 +1100,7 @@ impl ValCodeEngine {
             })?;
         let pty_output_signal = OutputSignal::new();
         Ok(Arc::new(Self {
+            settings_turn: Mutex::default(),
             state: Mutex::new(EngineState {
                 next_doc_id: 1,
                 comparisons: HashMap::new(),
@@ -1073,11 +1108,13 @@ impl ValCodeEngine {
                 themes,
                 icon_themes: IconThemeRegistry::new_with_builtins(),
                 active_theme,
-                settings: EditorSettings::default(),
+                settings: SettingsFiles::default().active(),
                 settings_files: SettingsFiles::default(),
+                excluded: Excluded::default(),
                 extension_settings: Arc::default(),
                 snippets_dir: None,
                 workspace_root: None,
+                is_workspace_in_termux: false,
                 snippets: SnippetLibrary::new(bundled_snippets()),
                 ts_registry: TreeSitterRegistry::new(),
                 tm_engine: TextMateEngine::new(),
@@ -1194,12 +1231,12 @@ impl ValCodeEngine {
         if guard.themes.get(&current_name).is_err() {
             if let Ok(fallback) = guard.themes.get("Dark Modern") {
                 guard.active_theme = fallback;
-                guard.settings.color_theme = "Dark Modern".to_owned();
+                guard.settings.general.color_theme = "Dark Modern".to_owned();
             }
         }
         // Si la extensión quitada era la de los iconos, quedan los de fábrica.
         let _ = guard.icon_themes.set_active(&icon_theme);
-        guard.settings.icon_theme = guard.icon_themes.active_name().to_owned();
+        guard.settings.general.icon_theme = guard.icon_themes.active_name().to_owned();
         Ok(infos.iter().map(InstalledExtensionDto::from).collect())
     }
 
@@ -1711,6 +1748,7 @@ impl ValCodeEngine {
             let entry = docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
                 detail: doc_id.to_string(),
             })?;
+            let settings = settings.of(&entry.language_id);
             match action {
                 EditorAction::InsertText { text, timestamp_ms } => {
                     entry.doc.insert_text(&text, timestamp_ms);
@@ -1891,6 +1929,10 @@ impl ValCodeEngine {
                     entry.doc.convert_indentation(entry.indentation, timestamp_ms);
                     text_mutated = true;
                 }
+                EditorAction::ToggleWordWrap => {
+                    entry.look.word_wrap = !entry.look.word_wrap;
+                    entry.is_word_wrap_chosen = true;
+                }
                 EditorAction::JumpToMatchingBracket => {
                     let _ = entry.doc.jump_to_matching_bracket();
                 }
@@ -1944,8 +1986,8 @@ impl ValCodeEngine {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let theme = guard.active_theme.clone();
         let tab_size = guard.docs.get(&query.doc_id).map_or(4, |entry| entry.indentation.tab_size.into());
-        let bracket_colors_enabled = guard.settings.bracket_pair_colorization;
-        let sticky_scroll_enabled = guard.settings.sticky_scroll_enabled;
+        let settings = guard.settings.of(guard.docs.get(&query.doc_id).map_or("", |entry| &entry.language_id));
+        let (bracket_colors_enabled, sticky_scroll_enabled) = (settings.bracket_pair_colorization, settings.sticky_scroll_enabled);
 
         let (use_textmate, total_lines, doc_bp_lines, debug_active_line) = {
             let entry = guard.docs.get(&query.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
@@ -2511,7 +2553,7 @@ impl ValCodeEngine {
                 .cmp(&a.is_dir)
                 .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
         });
-        Ok(entries)
+        Ok(guard.without_excluded(entries))
     }
 
     pub fn create_file(&self, path: String) -> Result<(), ValCodeError> {
@@ -2560,13 +2602,16 @@ impl ValCodeEngine {
     /// Lee la lista de archivos del proyecto para «Ir a archivo» y devuelve cuántos hay. Recorrer
     /// el proyecto es lo lento: se hace una vez al abrir el buscador y no en cada tecla.
     pub fn quick_open_load(&self, workspace_root: String, use_termux: bool) -> Result<u32, ValCodeError> {
+        let exclude = self.state.lock().unwrap_or_else(|p| p.into_inner()).settings.unsearched();
         let mut files = if use_termux {
             let (runtime, client) = self.require_agent()?;
             runtime
-                .block_on(client.fs_list_files(&workspace_root, QUICK_OPEN_MAX_FILES))
+                .block_on(client.fs_list_files(&workspace_root, QUICK_OPEN_MAX_FILES, exclude))
                 .map_err(|e| ValCodeError::AgentError { detail: e.to_string() })?
+        } else if Path::new(&workspace_root).is_dir() {
+            core_search::list_files(&workspace_root, &exclude, QUICK_OPEN_MAX_FILES as usize)
         } else {
-            list_local_files(&workspace_root)?
+            return Err(ValCodeError::IoError { detail: format!("workspace root not a directory: '{workspace_root}'") });
         };
         files.sort_unstable();
         let count = files.len() as u32;
@@ -2607,20 +2652,36 @@ impl ValCodeEngine {
         &self,
         global_path: Option<String>,
         workspace_root: Option<String>,
+        in_termux: bool,
     ) -> EditorSettingsDto {
+        let _turn = self.settings_turn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut files = self.connected_settings_files();
+        let user = global_path.map(PathBuf::from);
+        let snippets_dir = user.as_deref().and_then(|path| Some(path.parent()?.join("snippets")));
+        let disk = if in_termux { Disk::Termux(self.require_agent().ok()) } else { Disk::Local };
+        files.open(user, workspace_root.as_deref().map(Path::new), disk);
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.settings_files =
-            SettingsFiles::open(global_path.as_ref().map(PathBuf::from), workspace_root.as_deref().map(Path::new));
-        guard.snippets_dir = global_path.as_deref().and_then(|path| Some(Path::new(path).parent()?.join("snippets")));
+        guard.settings_files = files;
+        guard.snippets_dir = snippets_dir;
         guard.workspace_root = workspace_root;
+        guard.is_workspace_in_termux = in_termux;
         guard.reload_user_snippets();
         apply_settings(&mut guard)
     }
 
+    /// Vuelve a leer los `settings.json`, que pudo cambiar otro programa. Nada si siguen igual.
+    pub fn refresh_settings(&self) -> Option<EditorSettingsDto> {
+        let _turn = self.settings_turn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut files = self.connected_settings_files();
+        let is_changed = files.reload();
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.settings_files = files;
+        is_changed.then(|| apply_settings(&mut guard))
+    }
+
     /// Guarda lo que cambie respecto a los `settings.json`, sin tocar lo demás que haya en ellos.
     pub fn update_settings(&self, dto: EditorSettingsDto) -> Result<EditorSettingsDto, ValCodeError> {
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let settings = EditorSettings {
+        self.change_settings_files(|files| files.update_to(&EditorSettings {
             color_theme: dto.color_theme,
             icon_theme: dto.icon_theme,
             font_size: dto.font_size,
@@ -2634,10 +2695,8 @@ impl ValCodeEngine {
             input_mode: dto.input_mode,
             keyboard_suggestions: dto.keyboard_suggestions,
             // Los que solo se cambian desde la configuración.
-            ..guard.settings.clone()
-        };
-        guard.settings_files.update_to(&settings)?;
-        Ok(apply_settings(&mut guard))
+            ..files.merged()
+        }))
     }
 
     fn open_internal(
@@ -2673,9 +2732,8 @@ impl ValCodeEngine {
         let mut doc = Document::from_str(doc_id, &content);
         doc.set_file_path(path);
         let ts_doc = guard.ts_registry.parse_document(&language_id, &content);
-        let indentation = indentation_of(&doc, &guard.settings);
 
-        let entry = OpenDocumentEntry {
+        let mut entry = OpenDocumentEntry {
             doc,
             title,
             language_id,
@@ -2691,9 +2749,12 @@ impl ValCodeEngine {
             accepted: None,
             outline: None,
             words: (0, Vec::new()),
-            indentation,
+            indentation: Indentation { tab_size: 4, insert_spaces: true },
             is_indentation_chosen: false,
+            look: DocumentLook::default(),
+            is_word_wrap_chosen: false,
         };
+        entry.follow(&guard.settings);
         let meta = meta_from_entry(&entry);
         guard.docs.insert(doc_id, entry);
         Ok(meta)
@@ -2977,7 +3038,7 @@ impl ValCodeEngine {
                 .cmp(&a.is_dir)
                 .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
         });
-        Ok(entries)
+        Ok(guard.without_excluded(entries))
     }
 
     pub fn termux_open_file(&self, remote_path: String) -> Result<DocumentMeta, ValCodeError> {
@@ -3111,14 +3172,24 @@ impl ValCodeEngine {
             entry.doc.full_text()
         };
         let ts_doc = guard.ts_registry.parse_document(&language_id, &text);
-        let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+        let EngineState { docs, settings, .. } = &mut *guard;
+        let entry = docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
         entry.language_id = language_id;
         entry.ts_doc = ts_doc;
         entry.tm_cache = TextMateDocCache::default();
         entry.lsp_opened = false;
+        entry.follow(settings);
         Ok(meta_from_entry(entry))
+    }
+
+    /// Dónde está el cursor principal, si el documento sigue abierto.
+    pub fn cursor_position(&self, doc_id: u64) -> Option<TextPosition> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = guard.docs.get(&doc_id)?;
+        let (line, col_utf16, visual_col) = entry.doc.primary_cursor_position(entry.indentation.tab_size.into());
+        Some(TextPosition { line, visual_col, col_utf16 })
     }
 
     pub fn jump_to_location(
@@ -3146,92 +3217,25 @@ impl ValCodeEngine {
         if query.is_empty() {
             return Ok(Vec::new());
         }
-        let root_prefix = root.trim_end_matches('/');
-        if use_termux {
+        let exclude = self.state.lock().unwrap_or_else(|p| p.into_inner()).settings.unsearched();
+        let max_results = max_results.max(1);
+        let request = GrepSearchReq { root, query, regex: false, case_sensitive, max_results, exclude };
+        let root = request.root.trim_end_matches('/').to_owned();
+        let found = if use_termux {
             let (runtime, client) = self.require_agent()?;
-            let remote = runtime
-                .block_on(client.grep_search(GrepSearchReq {
-                    root: root.clone(),
-                    query,
-                    regex: false,
-                    case_sensitive,
-                    max_results: max_results.max(1),
-                }))
-                .map_err(|e| ValCodeError::AgentError {
-                    detail: e.to_string(),
-                })?;
-            return Ok(remote
-                .into_iter()
-                .map(|f| WorkspaceSearchFileDto {
-                    relative_path: strip_root_prefix(&f.path, root_prefix),
-                    path: f.path,
-                    matches: f
-                        .matches
-                        .into_iter()
-                        .map(|m| WorkspaceSearchHitDto {
-                            line_number: m.line_number,
-                            line_text: m.line_text,
-                        })
-                        .collect(),
-                })
-                .collect());
-        }
-
-        let root_path = Path::new(&root);
-        if !root_path.is_dir() {
-            return Err(ValCodeError::IoError {
-                detail: format!("directorio inválido para búsqueda: '{root}'"),
-            });
-        }
-        let max_total = max_results.max(1) as usize;
-        let query_lower = query.to_lowercase();
-        let mut results = Vec::new();
-        let mut total_hits = 0usize;
-
-        for dent in WalkBuilder::new(root_path).max_depth(Some(8)).build().flatten() {
-            if total_hits >= max_total {
-                break;
-            }
-            if !dent.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
-                continue;
-            }
-            let p = dent.path();
-            if p.components().any(|c| c.as_os_str() == ".git") {
-                continue;
-            }
-            let Ok(meta) = dent.metadata() else { continue };
-            if meta.len() > 2 * 1024 * 1024 {
-                continue;
-            }
-            let Ok(content) = fs::read_to_string(p) else { continue };
-            let mut hits = Vec::new();
-            for (idx, line) in content.lines().enumerate() {
-                let matched = if case_sensitive {
-                    line.contains(&query)
-                } else {
-                    line.to_lowercase().contains(&query_lower)
-                };
-                if matched {
-                    hits.push(WorkspaceSearchHitDto {
-                        line_number: (idx + 1) as u32,
-                        line_text: truncate_utf8_char_safe(line, 240),
-                    });
-                    total_hits += 1;
-                    if total_hits >= max_total {
-                        break;
-                    }
-                }
-            }
-            if !hits.is_empty() {
-                let full_str = p.to_string_lossy().into_owned();
-                results.push(WorkspaceSearchFileDto {
-                    relative_path: strip_root_prefix(&full_str, root_prefix),
-                    path: full_str,
-                    matches: hits,
-                });
-            }
-        }
-        Ok(results)
+            runtime.block_on(client.grep_search(request)).map_err(|e| agent_error(e.to_string()))?
+        } else if Path::new(&root).is_dir() {
+            core_search::search(&request)
+        } else {
+            return Err(ValCodeError::IoError { detail: format!("directorio inválido para búsqueda: '{root}'") });
+        };
+        let hit = |hit: GrepLineMatch| WorkspaceSearchHitDto { line_number: hit.line_number, line_text: hit.line_text };
+        let file = |file: GrepFileMatch| WorkspaceSearchFileDto {
+            relative_path: strip_root_prefix(&file.path, &root),
+            path: file.path,
+            matches: file.matches.into_iter().map(hit).collect(),
+        };
+        Ok(found.into_iter().map(file).collect())
     }
 
     /// Le cuenta al servidor de lenguaje cómo va un documento, y lo arranca si hace falta. Devuelve si
@@ -3844,6 +3848,26 @@ impl ValCodeEngine {
         })
     }
 
+    /// Los `settings.json`, listos para leerlos y escribirlos. Quien llama tiene el turno.
+    fn connected_settings_files(&self) -> SettingsFiles {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut files = guard.settings_files.clone();
+        files.reconnect(&guard.runtime, guard.agent.as_ref().filter(|agent| agent.is_connected()));
+        files
+    }
+
+    /// Cambia los `settings.json` y pone en uso lo que digan. Mientras escribe no retiene el motor.
+    fn change_settings_files(&self, change: impl FnOnce(&mut SettingsFiles) -> Result<(), ValCodeError>) -> Result<EditorSettingsDto, ValCodeError> {
+        let _turn = self.settings_turn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut files = self.connected_settings_files();
+        let done = change(&mut files);
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        // Aunque algo no se pudiera escribir, lo anterior sí.
+        guard.settings_files = files;
+        let settings = apply_settings(&mut guard);
+        done.map(|()| settings)
+    }
+
     fn require_agent(&self) -> Result<(Arc<tokio::runtime::Runtime>, Arc<AgentClient>), ValCodeError> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let client = guard
@@ -3991,17 +4015,6 @@ fn strip_root_prefix(full_path: &str, root_trimmed: &str) -> String {
     }
 }
 
-fn truncate_utf8_char_safe(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
-}
-
 /// La sangría de un archivo: la que ya use, si se pide detectarla, o la de los ajustes.
 fn indentation_of(doc: &Document, settings: &EditorSettings) -> Indentation {
     let wanted = Indentation { tab_size: settings.tab_size.clamp(1, 255) as u8, insert_spaces: settings.insert_spaces };
@@ -4010,18 +4023,34 @@ fn indentation_of(doc: &Document, settings: &EditorSettings) -> Indentation {
 
 /// Pone en uso lo que digan los `settings.json`.
 fn apply_settings(state: &mut EngineState) -> EditorSettingsDto {
-    let merged = state.settings_files.merged();
-    if let Ok(theme) = state.themes.get(&merged.color_theme) {
+    let active = state.settings_files.active();
+    if let Ok(theme) = state.themes.get(&active.general.color_theme) {
         state.active_theme = theme;
     }
-    let _ = state.icon_themes.set_active(&merged.icon_theme);
+    let _ = state.icon_themes.set_active(&active.general.icon_theme);
     state.icon_themes.ensure_active_valid();
-    state.settings = merged;
-    for entry in state.docs.values_mut().filter(|entry| !entry.is_indentation_chosen) {
-        entry.indentation = indentation_of(&entry.doc, &state.settings);
+    state.settings = active;
+    state.excluded = Excluded::new(&state.settings.hidden());
+    for entry in state.docs.values_mut() {
+        entry.follow(&state.settings);
     }
     settings_page::share_with_servers(state);
-    EditorSettingsDto::from(&state.settings)
+    EditorSettingsDto::from(&state.settings.general)
+}
+
+impl OpenDocumentEntry {
+    /// Toma lo que digan los ajustes para su lenguaje, menos lo que se eligió a mano.
+    fn follow(&mut self, settings: &ActiveSettings) {
+        let settings = settings.of(&self.language_id);
+        if !self.is_indentation_chosen {
+            self.indentation = indentation_of(&self.doc, settings);
+        }
+        self.look = DocumentLook {
+            word_wrap: if self.is_word_wrap_chosen { self.look.word_wrap } else { settings.word_wrap != "off" },
+            minimap: settings.minimap_enabled,
+            sticky_scroll: settings.sticky_scroll_enabled,
+        };
+    }
 }
 
 /// En qué clase de texto está cada cursor, si `text` es algo que dependa de ello.
@@ -4130,23 +4159,6 @@ fn sync_syntax_incremental(ts_registry: &TreeSitterRegistry, entry: &mut OpenDoc
     }
 }
 
-fn list_local_files(root: &str) -> Result<Vec<String>, ValCodeError> {
-    if !Path::new(root).is_dir() {
-        return Err(ValCodeError::IoError {
-            detail: format!("workspace root not a directory: '{root}'"),
-        });
-    }
-    Ok(WalkBuilder::new(root)
-        .hidden(false)
-        .filter_entry(|e| e.file_name() != ".git")
-        .build()
-        .flatten()
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-        .filter_map(|e| Some(e.path().strip_prefix(root).ok()?.to_string_lossy().into_owned()))
-        .take(QUICK_OPEN_MAX_FILES as usize)
-        .collect())
-}
-
 fn agent_error(detail: String) -> ValCodeError {
     ValCodeError::AgentError { detail }
 }
@@ -4240,6 +4252,7 @@ fn set_document_path(state: &mut EngineState, doc_id: u64, path: String) -> Resu
         entry.ts_doc = state.ts_registry.parse_document(language, &text);
         entry.tm_cache = TextMateDocCache::default();
         entry.language_id = language.to_owned();
+        entry.follow(&state.settings);
     }
     entry.title = Path::new(&path)
         .file_name()
@@ -4276,6 +4289,9 @@ fn meta_from_entry(entry: &OpenDocumentEntry) -> DocumentMeta {
         line_ending: entry.doc.line_ending().label().to_owned(),
         tab_size: entry.indentation.tab_size.into(),
         insert_spaces: entry.indentation.insert_spaces,
+        word_wrap: entry.look.word_wrap,
+        minimap: entry.look.minimap,
+        sticky_scroll: entry.look.sticky_scroll,
     }
 }
 
@@ -5166,6 +5182,124 @@ pub(crate) mod tests {
         assert_eq!(document_text(&engine, doc), text);
     }
 
+    /// Un agente de verdad, como el de Termux, en otro hilo.
+    fn connect_agent(engine: &ValCodeEngine) {
+        let key_hex = engine.termux_generate_session_hex().unwrap();
+        let key = decode_hex(&key_hex).unwrap();
+        let (port_tx, port_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async move {
+                let listener = termux_agent::server::bind_loopback_sync(0).unwrap();
+                port_tx.send(listener.local_addr().unwrap().port()).unwrap();
+                let _ = termux_agent::server::serve_listener(listener, key, None, None).await;
+            });
+        });
+        engine.termux_connect_agent(port_rx.recv().unwrap(), key_hex).unwrap();
+    }
+
+    #[test]
+    fn a_termux_project_has_its_own_settings() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("proyecto");
+        let user = dir.path().join("settings.json");
+        let workspace = root.join(".vscode/settings.json");
+        fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+        fs::write(&user, "{ \"editor.tabSize\": 3 }").unwrap();
+        fs::write(&workspace, "{\n    \"editor.fontSize\": 20,\n    \"files.exclude\": { \"**/*.pyc\": true }\n}\n").unwrap();
+        fs::write(root.join("a.py"), "hola").unwrap();
+        fs::write(root.join("a.pyc"), "hola").unwrap();
+        let engine = ValCodeEngine::new().unwrap();
+        let load = || {
+            let path = |path: &Path| Some(path.to_string_lossy().into_owned());
+            engine.load_settings(path(&user), path(&root), true)
+        };
+        assert_eq!((load().font_size, load().tab_size), (14, 3), "sin agente no se alcanza el del proyecto");
+        connect_agent(&engine);
+        assert_eq!((load().font_size, load().tab_size), (20, 3));
+
+        let listed = engine.termux_list_directory(root.to_string_lossy().into_owned(), true).unwrap();
+        assert_eq!(listed.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), [".vscode", "a.py"]);
+        assert_eq!(engine.quick_open_load(root.to_string_lossy().into_owned(), true).unwrap(), 2);
+        let found = engine.workspace_search(root.to_string_lossy().into_owned(), "hola".into(), false, 10, true).unwrap();
+        assert_eq!(found.iter().map(|file| file.relative_path.as_str()).collect::<Vec<_>>(), ["a.py"]);
+
+        // Un botón de la interfaz cambia el archivo que decide, y la configuración, el que se elija.
+        let settings = engine.update_settings(EditorSettingsDto { font_size: 18, ..load() }).unwrap();
+        assert_eq!(settings.font_size, 18);
+        let two = Some(SettingValueDto::Number { value: 2.0 });
+        assert_eq!(engine.change_setting("editor.tabSize".into(), two, true).unwrap().tab_size, 2);
+        let written = fs::read_to_string(&workspace).unwrap();
+        assert!(written.contains("\"editor.fontSize\": 18,\n") && written.contains("\"editor.tabSize\": 2\n"), "{written}");
+        assert_eq!(fs::read_to_string(&user).unwrap(), "{ \"editor.tabSize\": 3 }");
+
+        let created = engine.create_workspace_settings().unwrap();
+        assert_eq!((created.as_str(), fs::read_to_string(&workspace).unwrap()), (&*workspace.to_string_lossy(), written));
+        fs::remove_file(&workspace).unwrap();
+        engine.create_workspace_settings().unwrap();
+        assert_eq!(fs::read_to_string(&workspace).unwrap(), "{\n}\n");
+        engine.refresh_settings();
+
+        // Lo que cambia la terminal se nota al volver a mirar.
+        assert!(engine.refresh_settings().is_none());
+        fs::write(&workspace, "{ \"editor.fontSize\": 11 }").unwrap();
+        assert_eq!(engine.refresh_settings().unwrap().font_size, 11);
+        // Sin agente vale lo último que se supo, y no se puede escribir.
+        engine.termux_disconnect_agent(false);
+        assert!(engine.refresh_settings().is_none());
+        assert_eq!(load().font_size, 11);
+        assert!(engine.update_settings(EditorSettingsDto { font_size: 30, ..load() }).is_err());
+        assert_eq!(engine.update_settings(EditorSettingsDto { tab_size: 5, ..load() }).unwrap().tab_size, 5);
+    }
+
+    #[test]
+    fn each_language_has_its_settings() {
+        let dir = tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        fs::write(&settings, "{ \"[python]\": { \"editor.tabSize\": 2, \"editor.minimap.enabled\": false }, \"[makefile]\": { \"editor.tabSize\": 8 } }").unwrap();
+        let engine = ValCodeEngine::new().unwrap();
+        engine.load_settings(Some(settings.to_string_lossy().into_owned()), None, false);
+        let open = |name: &str| engine.open_scratch(name.to_owned(), String::new(), None).unwrap();
+        let python = open("a.py");
+        assert_eq!((python.tab_size, python.minimap, python.sticky_scroll, python.word_wrap), (2, false, true, false));
+        let make = open("Makefile");
+        assert_eq!((make.tab_size, make.insert_spaces, make.minimap), (8, false, true));
+        assert!(open("LEEME.md").word_wrap, "como en VS Code");
+        engine.apply_action(make.doc_id, EditorAction::InsertText { text: "a\n\tñ𝄞".to_owned(), timestamp_ms: 1 }).unwrap();
+        assert_eq!(engine.cursor_position(make.doc_id), Some(TextPosition { line: 1, visual_col: 10, col_utf16: 4 }));
+
+        // Al cambiar de lenguaje vale lo del nuevo, salvo lo elegido a mano en ese archivo.
+        engine.apply_action(python.doc_id, EditorAction::ToggleWordWrap).unwrap();
+        let now = engine.set_document_language(python.doc_id, "go".to_owned()).unwrap();
+        assert_eq!((now.tab_size, now.insert_spaces, now.minimap, now.word_wrap), (4, false, true, true));
+        fs::write(&settings, "{ \"[go]\": { \"editor.insertSpaces\": true, \"editor.wordWrap\": \"off\" } }").unwrap();
+        engine.refresh_settings().unwrap();
+        let now = engine.get_document_meta(python.doc_id).unwrap();
+        assert_eq!((now.insert_spaces, now.word_wrap), (true, true));
+    }
+
+    #[test]
+    fn the_explorer_hides_what_the_settings_say() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        for name in [".git/config", "dist/a.js", "src/dist/b.js", "src/uno.ts", "src/uno.js", "src/dos.js"] {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        let engine = ValCodeEngine::new().unwrap();
+        let names = |folder: &str| {
+            let listed = engine.list_directory(format!("{root}{folder}"), true).unwrap();
+            listed.into_iter().map(|entry| entry.name).collect::<Vec<_>>()
+        };
+        engine.load_settings(None, Some(root.clone()), false);
+        assert_eq!(names(""), ["dist", "src"]);
+        let pattern = "{ \"dist\": true, \"**/.git\": false, \"**/*.js\": { \"when\": \"$(basename).ts\" } }";
+        engine.change_setting("files.exclude".into(), Some(SettingValueDto::Json { text: pattern.into() }), true).unwrap();
+        assert_eq!(names(""), [".git", ".vscode", "src"]);
+        assert_eq!(names("/src"), ["dist", "dos.js", "uno.ts"]);
+    }
+
     #[test]
     fn termux_files_are_protected_and_listed_through_the_agent() {
         let dir = tempdir().unwrap();
@@ -5180,18 +5314,7 @@ pub(crate) mod tests {
         fs::write(&file, "a = 1\n").unwrap();
 
         let engine = ValCodeEngine::new().unwrap();
-        let key_hex = engine.termux_generate_session_hex().unwrap();
-        let key = decode_hex(&key_hex).unwrap();
-        let (port_tx, port_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let runtime = tokio::runtime::Runtime::new().unwrap();
-            runtime.block_on(async move {
-                let listener = termux_agent::server::bind_loopback_sync(0).unwrap();
-                port_tx.send(listener.local_addr().unwrap().port()).unwrap();
-                let _ = termux_agent::server::serve_listener(listener, key, None, None).await;
-            });
-        });
-        engine.termux_connect_agent(port_rx.recv().unwrap(), key_hex).unwrap();
+        connect_agent(&engine);
 
         assert_eq!(engine.quick_open_load(root.clone(), true).unwrap(), 2, ".gitignore y src/app.py");
         let found = engine.quick_open_search("app".to_owned(), 10);
@@ -5378,6 +5501,7 @@ pub(crate) mod tests {
         let mut loaded_cfg = engine.load_settings(
             Some(settings_file.to_string_lossy().into_owned()),
             None,
+            false,
         );
         loaded_cfg.font_size = 16;
         engine.update_settings(loaded_cfg).unwrap();
@@ -5393,6 +5517,7 @@ pub(crate) mod tests {
         let reloaded_cfg = reloaded_engine.load_settings(
             Some(settings_file.to_string_lossy().into_owned()),
             None,
+            false,
         );
         assert_eq!(reloaded_cfg.font_size, 16);
 

@@ -300,7 +300,7 @@ impl ValCodeEngine {
     /// Si lo que se acaba de teclear pide enseñar los parámetros de una llamada.
     pub fn signature_opens(&self, doc_id: u64, typed: String) -> bool {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = guard.docs.get(&doc_id).filter(|_| guard.settings.parameter_hints);
+        let entry = guard.docs.get(&doc_id).filter(|entry| guard.settings.of(&entry.language_id).parameter_hints);
         entry.is_some_and(|entry| !typed.is_empty() && entry.signature_triggers.iter().any(|trigger| typed.ends_with(trigger.as_str())))
     }
 
@@ -319,7 +319,7 @@ impl ValCodeEngine {
     /// Si a ese documento hay que darle formato al guardarlo, y alguien sabe.
     pub fn formats_on_save(&self, doc_id: u64) -> bool {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.settings.format_on_save && guard.docs.get(&doc_id).is_some_and(|entry| entry.lsp_opened)
+        guard.docs.get(&doc_id).is_some_and(|entry| entry.lsp_opened && guard.settings.of(&entry.language_id).format_on_save)
     }
 
     /// Da formato antes de guardar. Un servidor lento o que falta no impide guardar.
@@ -579,7 +579,7 @@ mod tests {
     #[test]
     fn references_are_grouped_and_read_from_the_editor_first() {
         let engine = ValCodeEngine::new().unwrap();
-        engine.load_settings(None, Some("/ws/".into()));
+        engine.load_settings(None, Some("/ws/".into()), false);
         let disk = FakeDisk::default();
         disk.0.borrow_mut().insert("/ws/src/b.rs".into(), "x\n  total()\n".into());
         let at = |path: &str, line: u32, from: u32| LspRange { path: path.into(), start_line: line, start_col_utf16: from, end_line: line, end_col_utf16: from + 5 };

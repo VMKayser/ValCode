@@ -341,7 +341,7 @@ private fun buildMenuEntries(
             cmd("Modo Zen", "Ctrl+K Z", KeyCommand.TOGGLE_ZEN_MODE, checked = state.isZenMode),
             TopMenuEntry.Action("Minimap", checked = state.settings.minimapEnabled, onClick = onToggleMinimap),
             TopMenuEntry.Action("Sticky Scroll", checked = state.settings.stickyScrollEnabled, onClick = onToggleStickyScroll),
-            cmd("Ajuste de línea", "Alt+Z", KeyCommand.TOGGLE_WORD_WRAP, checked = state.settings.wordWrap == "on"),
+            cmd("Ajuste de línea", "Alt+Z", KeyCommand.TOGGLE_WORD_WRAP, checked = state.activeTab()?.wordWrap == true),
             TopMenuEntry.Divider,
             cmd("Aumentar zoom", "Ctrl++", KeyCommand.ZOOM_IN),
             cmd("Reducir zoom", "Ctrl+-", KeyCommand.ZOOM_OUT),

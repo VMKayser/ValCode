@@ -120,6 +120,9 @@ data class CoreDocumentMeta(
     val lineEnding: String,
     val tabSize: Int = 4,
     val insertSpaces: Boolean = true,
+    val wordWrap: Boolean = false,
+    val minimap: Boolean = true,
+    val stickyScroll: Boolean = true,
 )
 
 data class CoreViewportQuery(
@@ -691,6 +694,9 @@ sealed interface CoreEditorAction {
 
     /** Rehace la sangría que ya hay. */
     data class ConvertIndentation(val insertSpaces: Boolean, val timestampMs: Long) : CoreEditorAction
+
+    /** Solo en este archivo, digan lo que digan los ajustes. */
+    data object ToggleWordWrap : CoreEditorAction
     data class MoveLines(val delta: Int, val timestampMs: Long) : CoreEditorAction
     data class Indent(val timestampMs: Long) : CoreEditorAction
     data class Outdent(val timestampMs: Long) : CoreEditorAction
@@ -953,6 +959,9 @@ sealed interface CoreSettingKind {
     data object Text : CoreSettingKind
     data class Choice(val options: List<CoreSettingOption>) : CoreSettingKind
 
+    /** Un objeto de globs con `true`, `false` o `{ "when": … }`. Cada archivo se suma a los de abajo. */
+    data object Patterns : CoreSettingKind
+
     /** Solo se edita en `settings.json`. */
     data object Json : CoreSettingKind
 }
@@ -1159,7 +1168,14 @@ interface ValCodeCoreClient {
     fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean): Int
     fun quickOpenSearch(query: String, maxResults: Int = 40): List<CoreQuickOpenMatch>
 
-    fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings
+    /** Con [inTermux], el `settings.json` del proyecto se lee por el agente. */
+    fun loadSettings(globalPath: String?, workspaceRoot: String?, inTermux: Boolean): CoreEditorSettings
+
+    /** Vuelve a leer los `settings.json`, que pudo cambiar otro programa. Null si siguen igual. */
+    fun refreshSettings(): CoreEditorSettings?
+
+    /** La ruta del `settings.json` del proyecto, que se crea vacío si no existe. */
+    fun createWorkspaceSettings(): String
 
     /** Guarda lo que cambie, sin tocar lo demás de los `settings.json`, y devuelve lo que queda. */
     fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings
@@ -1236,6 +1252,9 @@ interface ValCodeCoreClient {
 
     fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta
     fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long
+
+    /** Dónde está el cursor principal. Null si el documento ya no está abierto. */
+    fun cursorPosition(docId: Long): CoreTextPosition?
 
     fun termuxCreateFile(remotePath: String)
     fun termuxCreateDir(remotePath: String)
@@ -1495,8 +1514,12 @@ class NativeValCodeCoreClient(
     override fun quickOpenSearch(query: String, maxResults: Int): List<CoreQuickOpenMatch> =
         engine.quickOpenSearch(query, maxResults.toUInt()).map { it.toCore() }
 
-    override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings =
-        engine.loadSettings(globalPath, workspaceRoot).toCore()
+    override fun loadSettings(globalPath: String?, workspaceRoot: String?, inTermux: Boolean): CoreEditorSettings =
+        engine.loadSettings(globalPath, workspaceRoot, inTermux).toCore()
+
+    override fun refreshSettings(): CoreEditorSettings? = engine.refreshSettings()?.toCore()
+
+    override fun createWorkspaceSettings(): String = engine.createWorkspaceSettings()
 
     override fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings =
         engine.updateSettings(settings.toRust()).toCore()
@@ -1510,6 +1533,7 @@ class NativeValCodeCoreClient(
                 SettingKindDto.Toggle -> CoreSettingKind.Toggle
                 is SettingKindDto.Number -> CoreSettingKind.Number(kind.min, kind.max, kind.isInteger)
                 SettingKindDto.Text -> CoreSettingKind.Text
+                SettingKindDto.Patterns -> CoreSettingKind.Patterns
                 SettingKindDto.Json -> CoreSettingKind.Json
                 is SettingKindDto.Choice ->
                     CoreSettingKind.Choice(kind.options.map { CoreSettingOption(it.value, it.description) })
@@ -1610,6 +1634,8 @@ class NativeValCodeCoreClient(
 
     override fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta =
         engine.setDocumentLanguage(docId.toULong(), languageId).toCore()
+
+    override fun cursorPosition(docId: Long): CoreTextPosition? = engine.cursorPosition(docId.toULong())?.toCore()
 
     override fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long =
         engine.jumpToLocation(docId.toULong(), line.coerceAtLeast(0).toUInt(), colUtf16.coerceAtLeast(0).toUInt()).toLong()
@@ -1890,6 +1916,9 @@ private fun DocumentMeta.toCore(): CoreDocumentMeta = CoreDocumentMeta(
     lineEnding = lineEnding,
     tabSize = tabSize.toInt(),
     insertSpaces = insertSpaces,
+    wordWrap = wordWrap,
+    minimap = minimap,
+    stickyScroll = stickyScroll,
 )
 
 private fun CoreViewportQuery.toRust(): ViewportQuery = ViewportQuery(
@@ -2216,6 +2245,7 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
     is CoreEditorAction.SetIndentation -> EditorAction.SetIndentation(tabSize.toUInt(), insertSpaces)
     CoreEditorAction.DetectIndentation -> EditorAction.DetectIndentation
     is CoreEditorAction.ConvertIndentation -> EditorAction.ConvertIndentation(insertSpaces, timestampMs.toULong())
+    CoreEditorAction.ToggleWordWrap -> EditorAction.ToggleWordWrap
     is CoreEditorAction.MoveLines -> EditorAction.MoveLines(delta, timestampMs.toULong())
     is CoreEditorAction.Indent -> EditorAction.Indent(timestampMs.toULong())
     is CoreEditorAction.Outdent -> EditorAction.Outdent(timestampMs.toULong())

@@ -8,6 +8,7 @@ pub mod json_check;
 pub mod jsonc;
 pub mod manifest;
 pub mod outline;
+pub mod language_settings;
 pub mod settings;
 pub mod settings_check;
 pub mod snippets;

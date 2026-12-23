@@ -66,6 +66,9 @@ data class OpenTab(
     val lineEnding: String,
     val tabSize: Int = 4,
     val insertSpaces: Boolean = true,
+    val wordWrap: Boolean = false,
+    val minimap: Boolean = true,
+    val stickyScroll: Boolean = true,
     val version: Long = 1L,
     /** Lo que muestra si no es un documento; su [docId] es negativo y el motor no lo conoce. */
     val page: EditorPage? = null,
@@ -374,9 +377,6 @@ data class WorkbenchUiState(
         (primaryPane.tabs + secondaryPane?.tabs.orEmpty()).distinctBy { it.docId }
 }
 
-/** Lo que VS Code no enseña en el explorador si no se le pide (`files.exclude`). */
-private val EXCLUDED_FROM_EXPLORER = setOf(".git", ".svn", ".hg", ".DS_Store", "Thumbs.db")
-
 class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     fun initialState(
@@ -385,7 +385,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         expandedDirs: Set<String> = emptySet(),
         openStarterFile: Boolean = true,
     ): WorkbenchUiState {
-        val settings = coreClient.loadSettings(globalSettingsPath, workspaceRoot)
+        val settings = coreClient.loadSettings(globalSettingsPath, workspaceRoot, inTermux = false)
         // Puede nombrar un tema que aquí no está instalado.
         val theme = runCatching { coreClient.setTheme(settings.colorTheme) }.getOrElse { coreClient.setTheme("Dark Modern") }
         val themeTokens = ValCodeThemeTokens.fromCoreTheme(theme)
@@ -465,19 +465,24 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     fun openWorkspaceRoot(state: WorkbenchUiState, newRoot: String): WorkbenchUiState {
         val expanded = setOf(newRoot)
-        val tree = buildFileTree(newRoot, expanded, useTermux = false)
-        return reloadSettings(state.copy(workspaceRoot = newRoot, isTermuxWorkspace = false)).copy(
+        // Primero los ajustes: dicen qué se esconde en el explorador.
+        val opened = reloadSettings(state.copy(workspaceRoot = newRoot, isTermuxWorkspace = false))
+        return opened.copy(
             expandedDirs = expanded,
-            fileTree = tree,
+            fileTree = buildFileTree(newRoot, expanded, useTermux = false),
             activeActivity = ActivitySection.EXPLORER,
             isSidebarVisible = true,
             statusMessage = "Abierto ${File(newRoot).name}",
         )
     }
 
+    /** Los ajustes y los archivos de un proyecto de Termux. Tarda: no es para el hilo de la interfaz. */
+    fun readTermuxProject(globalSettingsPath: String?, root: String, expandedDirs: Set<String>): Pair<CoreEditorSettings, List<FileTreeNode>> =
+        coreClient.loadSettings(globalSettingsPath, root, inTermux = true) to buildFileTree(root, expandedDirs, useTermux = true)
+
     fun openTermuxWorkspace(
         state: WorkbenchUiState,
-        preloadedTree: List<FileTreeNode>? = null,
+        preloaded: Pair<CoreEditorSettings, List<FileTreeNode>>? = null,
         root: String = state.agentStatus.home,
         expandedDirs: Set<String> = setOf(root),
     ): WorkbenchUiState {
@@ -488,8 +493,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 statusMessage = "Conecta valcode-agent para explorar \$HOME en Termux",
             )
         }
-        val tree = preloadedTree ?: buildFileTree(root, expandedDirs, useTermux = true)
-        return reloadSettings(state.copy(workspaceRoot = root, isTermuxWorkspace = true)).copy(
+        val (settings, tree) = preloaded ?: readTermuxProject(state.globalSettingsPath, root, expandedDirs)
+        return applySettings(state.copy(workspaceRoot = root, isTermuxWorkspace = true), settings).copy(
             expandedDirs = expandedDirs,
             fileTree = tree,
             activeActivity = ActivitySection.EXPLORER,
@@ -838,7 +843,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.OPEN_SETTINGS -> openPage(state, EditorPage.Settings)
                 // Al buscador, como en VS Code. En táctil haría salir el teclado sin pedirlo.
                 .copy(pendingFocus = FocusTarget.FIND.takeIf { state.effectiveInputMode != InputMode.TOUCH })
-            KeyCommand.OPEN_SETTINGS_JSON -> openSettingsFile(state, inWorkspace = false)
+            KeyCommand.OPEN_SETTINGS_JSON -> openUserSettingsFile(state)
             KeyCommand.CONFIGURE_SNIPPETS -> state.copy(
                 overlay = WorkbenchOverlay.SnippetFilePicker(
                     query = "",
@@ -1065,9 +1070,9 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     /** Vuelve a leer los `settings.json`: se editaron a mano o cambió el proyecto. */
     fun reloadSettings(state: WorkbenchUiState): WorkbenchUiState =
-        applySettings(state, coreClient.loadSettings(state.globalSettingsPath, state.workspaceRoot.takeUnless { state.isTermuxWorkspace }))
+        applySettings(state, coreClient.loadSettings(state.globalSettingsPath, state.workspaceRoot, state.isTermuxWorkspace))
 
-    private fun applySettings(state: WorkbenchUiState, settings: CoreEditorSettings): WorkbenchUiState {
+    fun applySettings(state: WorkbenchUiState, settings: CoreEditorSettings): WorkbenchUiState {
         // La sangría de cada archivo puede depender de los ajustes.
         val metas = state.allTabs().filter { it.page == null }.map { it.docId }.distinct()
             .mapNotNull { runCatching { coreClient.getDocumentMeta(it) }.getOrNull() }
@@ -1087,9 +1092,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         mutateDoc(state, state.activeTab()?.docId, action).copy(overlay = WorkbenchOverlay.None)
 
     fun isSettingsFile(state: WorkbenchUiState, path: String?): Boolean =
-        path != null && (path == state.globalSettingsPath || (!state.isTermuxWorkspace && path == workspaceSettingsPath(state)))
-
-    private fun workspaceSettingsPath(state: WorkbenchUiState): String = "${state.workspaceRoot}/.vscode/settings.json"
+        path != null && (path == state.globalSettingsPath || path == "${state.workspaceRoot}/.vscode/settings.json")
 
     /** Abre una pestaña que no es un documento, o va a ella si ya estaba. */
     fun openPage(state: WorkbenchUiState, page: EditorPage): WorkbenchUiState {
@@ -1134,7 +1137,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         saveSettings(state, state.settings.copy(stickyScrollEnabled = !state.settings.stickyScrollEnabled))
 
     fun toggleWordWrap(state: WorkbenchUiState): WorkbenchUiState =
-        saveSettings(state, state.settings.copy(wordWrap = if (state.settings.wordWrap == "on") "off" else "on"))
+        if (state.activeTab()?.page != null) state else mutateDoc(state, state.activeTab()?.docId, CoreEditorAction.ToggleWordWrap)
 
     fun toggleAutoSave(state: WorkbenchUiState): WorkbenchUiState =
         saveSettings(state, state.settings.copy(autoSave = if (state.settings.autoSave == "afterDelay") "off" else "afterDelay"))
@@ -1347,8 +1350,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         }
     }
 
-    fun openSettingsFile(state: WorkbenchUiState, inWorkspace: Boolean): WorkbenchUiState {
-        val path = if (inWorkspace) workspaceSettingsPath(state) else state.globalSettingsPath ?: return state
+    fun openUserSettingsFile(state: WorkbenchUiState): WorkbenchUiState {
+        val path = state.globalSettingsPath ?: return state
         val file = File(path)
         if (!file.exists()) {
             runCatching {
@@ -1838,6 +1841,9 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         lineEnding = meta.lineEnding,
         tabSize = meta.tabSize,
         insertSpaces = meta.insertSpaces,
+        wordWrap = meta.wordWrap,
+        minimap = meta.minimap,
+        stickyScroll = meta.stickyScroll,
     )
 
     private fun mutateDoc(
@@ -1872,6 +1878,9 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                     lineEnding = meta.lineEnding,
                     tabSize = meta.tabSize,
                     insertSpaces = meta.insertSpaces,
+                    wordWrap = meta.wordWrap,
+                    minimap = meta.minimap,
+                    stickyScroll = meta.stickyScroll,
                     version = t.version + 1,
                 )
             } else t
@@ -1903,7 +1912,6 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
                 else coreClient.listDirectory(dirPath, showHidden = true)
             }.onFailure { onUnreadable() }.getOrDefault(emptyList())
             for (entry in entries) {
-                if (entry.name in EXCLUDED_FROM_EXPLORER) continue
                 val expanded = entry.isDir && expandedDirs.contains(entry.path)
                 out.add(FileTreeNode(depth = depth, entry = entry, isExpanded = expanded))
                 if (expanded) {

@@ -67,6 +67,11 @@ class EditorScrollMemory {
     fun find(paneId: Int, docId: Long): EditorScrollPosition? =
         byPane[paneId to docId] ?: byPane.entries.firstOrNull { it.key.second == docId }?.value
 
+    /** Lo que hay arriba del todo en cada panel y documento, para la próxima sesión. */
+    fun topLines(): Map<Pair<Int, Long>, Int> = byPane.mapValues { it.value.line }
+
+    fun returnTo(paneId: Int, docId: Long, topLine: Int) = save(paneId, docId, EditorScrollPosition(topLine, 0, 0f, 0f))
+
     /** Se cerró el panel [from] y sus pestañas pasan a [into]; lo que [into] ya recordaba manda. */
     fun mergePane(from: Int, into: Int) {
         for ((key, position) in byPane.filterKeys { it.first == from }) {
@@ -348,7 +353,7 @@ class EditorSurfaceView(
         invalidateFrameFromExternalMutation()
     }
 
-    private fun saveScrollPosition() {
+    fun saveScrollPosition() {
         val id = docId ?: return
         val top = cachedFrame?.lines?.firstOrNull() ?: return
         val rowsBelow = scrollYpx / lineHeightPx - top.row

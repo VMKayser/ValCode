@@ -131,6 +131,7 @@ fun WorkbenchShell(
     coreClient: ValCodeCoreClient,
     /** Donde se espera a los servidores de lenguaje. */
     languageWorker: Executor,
+    scrollMemory: EditorScrollMemory,
     onRegisterSurface: (Int, EditorSurfaceView) -> Unit,
     onToggleTheme: () -> Unit,
     onSelectTheme: (String) -> Unit,
@@ -257,7 +258,6 @@ fun WorkbenchShell(
             WorkbenchLayout.resolve(maxWidth.value, maxHeight.value, touch, keyboardOpen, typingInPanel)
         }
         LaunchedEffect(layout.sidebarAsDrawer) { onWindowLayout(layout.sidebarAsDrawer) }
-        val scrollMemory = remember { EditorScrollMemory() }
         val isSplit = state.secondaryPane != null
         LaunchedEffect(isSplit) { if (!isSplit) scrollMemory.mergePane(from = 2, into = 1) }
         // Hasta que el estado se entere del cambio de ancho no se dibuja la barra: evita que el
@@ -1249,7 +1249,6 @@ private fun EditorPaneColumn(
                                 EditorPage.Settings -> SettingsPage(
                                     settings = remember(state.settings, state.mutationTick) { coreClient.listSettings() },
                                     touch = touch,
-                                    hasWorkspaceFile = !state.isTermuxWorkspace,
                                     takeFocus = isFocused && state.pendingFocus == FocusTarget.FIND,
                                     onFocusTaken = onFocusTaken,
                                     wanted = state.wantedSettings.takeIf { isFocused },
@@ -1301,10 +1300,10 @@ private fun EditorPaneColumn(
                                         theme = state.theme,
                                         fontSize = state.settings.fontSize,
                                         tabSize = activeTab.tabSize,
-                                        minimap = state.settings.minimapEnabled,
+                                        minimap = activeTab.minimap,
                                         inputMode = state.effectiveInputMode,
-                                        stickyScroll = state.settings.stickyScrollEnabled,
-                                        wordWrap = state.settings.wordWrap != "off",
+                                        stickyScroll = activeTab.stickyScroll,
+                                        wordWrap = activeTab.wordWrap,
                                         keyboardSuggestions = state.settings.keyboardSuggestions,
                                         find = pane.find.takeIf { pane.findVisible },
                                     )

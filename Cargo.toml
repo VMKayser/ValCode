@@ -9,6 +9,7 @@ members = [
     "rust/crates/core-plugins",
     "rust/crates/core-protocol",
     "rust/crates/core-pty",
+    "rust/crates/core-search",
     "rust/crates/core-syntax",
     "rust/crates/core-terminal",
     "rust/crates/uniffi-bridge",
@@ -24,6 +25,7 @@ license = "MIT"
 [workspace.dependencies]
 async-trait = "0.1"
 hmac = "0.12"
+globset = "0.4"
 imara-diff = { version = "0.2", default-features = false }
 ignore = "0.4"
 libc = "0.2"

@@ -2,6 +2,7 @@ package dev.valcode.ide
 
 import dev.valcode.ide.bridge.CoreDocumentBackup
 import dev.valcode.ide.bridge.CoreDocumentMeta
+import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.rust.ValCodeException
 import dev.valcode.ide.ui.editor.KeyCommand
@@ -54,6 +55,11 @@ internal class MemoryCoreClient(
         add(name, null, content, dirty = false)
 
     override fun getDocumentMeta(docId: Long): CoreDocumentMeta = docs.getValue(docId).meta
+
+    override fun applyAction(docId: Long, action: CoreEditorAction): Long {
+        if (action == CoreEditorAction.ToggleWordWrap) update(docId) { it.copy(meta = it.meta.copy(wordWrap = !it.meta.wordWrap)) }
+        return 1
+    }
 
     override fun saveDocument(docId: Long): CoreDocumentMeta {
         val doc = docs.getValue(docId)
