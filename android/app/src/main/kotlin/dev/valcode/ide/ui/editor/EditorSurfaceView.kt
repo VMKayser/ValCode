@@ -117,6 +117,7 @@ class EditorSurfaceView(
         }
     }
 
+    private val restartKeyboard = Runnable { imm?.restartInput(this) }
     private var docId: Long? = null
     private var docVersion: Long = -1L
     private var minimapEnabled: Boolean = true
@@ -257,7 +258,7 @@ class EditorSurfaceView(
         stickyScrollEnabled = stickyScroll
         this.wordWrap = wordWrap
         findQuery = find
-        if (this.keyboardSuggestions != keyboardSuggestions) {
+        if (docChanged || this.keyboardSuggestions != keyboardSuggestions) {
             this.keyboardSuggestions = keyboardSuggestions
             imm?.restartInput(this)
         }
@@ -282,6 +283,23 @@ class EditorSurfaceView(
             resetCursorBlink()
             invalidate()
         }
+    }
+
+    /**
+     * El cursor o el texto cambiaron sin el teclado. Si no se le avisa, sigue con la palabra de antes, y
+     * al aceptar su sugerencia cambiaría lo que ahora hay ahí. Un aviso basta para una ráfaga de cambios.
+     */
+    fun forgetKeyboardWord() {
+        if (!keyboardSuggestions) return
+        removeCallbacks(restartKeyboard)
+        postDelayed(restartKeyboard, 80L)
+    }
+
+    /** La vista se retira y su documento puede estar cerrado: lo que aún le llegue ya no es para él. */
+    fun release() {
+        saveScrollPosition()
+        docId = null
+        cachedFrame = null
     }
 
     fun pauseTimers() {
@@ -385,6 +403,7 @@ class EditorSurfaceView(
     override fun onDetachedFromWindow() {
         suggest.close()
         pauseTimers()
+        removeCallbacks(restartKeyboard)
         saveScrollPosition()
         super.onDetachedFromWindow()
     }
@@ -419,8 +438,11 @@ class EditorSurfaceView(
         return ValCodeInputConnection(
             targetView = this,
             coreClient = coreClient,
-            docIdProvider = { docId },
-            apply = { id, action -> applyOrSuggest(id, action) },
+            docId = docId,
+            apply = { id, action ->
+                // Al cambiar de pestaña, el teclado termina su palabra en el documento anterior.
+                if (id == docId) applyOrSuggest(id, action) else coreClient.applyAction(id, action)
+            },
             onAfterMutation = { typed ->
                 if (typed) revealCursor() else invalidateFrameFromExternalMutation()
             },
@@ -429,10 +451,11 @@ class EditorSurfaceView(
 
     override fun onCheckIsTextEditor(): Boolean = true
 
-    /** El teclado en pantalla se queda con `Ctrl+Espacio` si no se atiende antes que él. */
+    /** El teclado en pantalla se queda con `Ctrl+Espacio`, `Ctrl+Z` y otros atajos si no se atienden antes que él. */
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode != KeyEvent.KEYCODE_SPACE || !event.isCtrlPressed) return super.onKeyPreIme(keyCode, event)
-        return if (event.action == KeyEvent.ACTION_DOWN) inputStrategy.onKeyDown(event) else true
+        val isShortcut = event.isCtrlPressed && !event.isAltPressed
+        val isTaken = isShortcut && event.action == KeyEvent.ACTION_DOWN && inputStrategy.onKeyDown(event)
+        return isTaken || super.onKeyPreIme(keyCode, event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -592,9 +615,12 @@ class EditorSurfaceView(
     override fun dispatchCoreAction(action: CoreEditorAction) {
         val id = docId ?: return
         val sized = if (action is CoreEditorAction.MoveCursor) action.copy(wrapCols = frameWrapCols) else action
-        applyOrSuggest(id, sized)
-        frameDirty = true
-        ensureCursorVisibleAfterAction(id)
+        ifDocumentOpen(Unit) {
+            applyOrSuggest(id, sized)
+            frameDirty = true
+            ensureCursorVisibleAfterAction(id)
+        }
+        if (action is CoreEditorAction.MoveCursor || action is CoreEditorAction.ClickAt) forgetKeyboardWord()
         resetCursorBlink()
         invalidate()
     }

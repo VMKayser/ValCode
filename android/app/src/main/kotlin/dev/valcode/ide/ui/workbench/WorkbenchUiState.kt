@@ -753,12 +753,12 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.TOGGLE_WORD_WRAP -> toggleWordWrap(state)
             KeyCommand.CLOSE_TAB ->
                 pane.activeDocId?.let { requestCloseTabs(state, pane.paneId, listOf(it)) } ?: state
-            KeyCommand.NEXT_TAB -> {
+            KeyCommand.NEXT_TAB, KeyCommand.PREV_TAB -> {
                 if (pane.tabs.size <= 1) state
                 else {
                     val idx = pane.tabs.indexOfFirst { it.docId == pane.activeDocId }
-                    val next = pane.tabs[(idx + 1) % pane.tabs.size]
-                    selectTab(state, pane.paneId, next.docId)
+                    val step = if (cmd == KeyCommand.NEXT_TAB) 1 else -1
+                    selectTab(state, pane.paneId, pane.tabs[(idx + step).mod(pane.tabs.size)].docId)
                 }
             }
             KeyCommand.ZOOM_IN -> adjustFontSize(state, 1)

@@ -50,6 +50,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1119,6 +1120,16 @@ private fun EditorPaneColumn(
     val page = pane.selectedTab()?.page
     val touch = state.effectiveInputMode == InputMode.TOUCH
 
+    // Lo buscado y lo desplazado en cada página siguen ahí al volver a su pestaña, hasta que se cierra.
+    val pageStates = rememberSaveableStateHolder()
+    val openPages = pane.tabs.mapNotNull { it.page?.tabId }
+    val knownPages = remember { mutableSetOf<Long>() }
+    LaunchedEffect(openPages) {
+        (knownPages - openPages.toSet()).forEach(pageStates::removeState)
+        knownPages.clear()
+        knownPages += openPages
+    }
+
     Column(modifier = modifier.background(colors.editorBg)) {
         // Tab bar
         if (layout.showTabs) Row(
@@ -1238,20 +1249,23 @@ private fun EditorPaneColumn(
                     LaunchedEffect(Unit) { keyboard?.hide() }
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    if (page == EditorPage.Settings) {
-                        SettingsPage(
-                            settings = remember(state.settings, state.mutationTick) { coreClient.listSettings() },
-                            touch = touch,
-                            hasWorkspaceFile = !state.isTermuxWorkspace,
-                            takeFocus = isFocused && state.pendingFocus == FocusTarget.FIND,
-                            onFocusTaken = onFocusTaken,
-                            wanted = state.wantedSettings.takeIf { isFocused },
-                            onWantedShown = onSettingsFound,
-                            onChange = onChangeSetting,
-                            onOpenJson = onOpenSettingsFile,
-                        )
-                    } else if (page is EditorPage.Extension) {
-                        ExtensionPage(page.id, state.extensions, touch, extensions)
+                    if (page != null) {
+                        pageStates.SaveableStateProvider(page.tabId) {
+                            when (page) {
+                                EditorPage.Settings -> SettingsPage(
+                                    settings = remember(state.settings, state.mutationTick) { coreClient.listSettings() },
+                                    touch = touch,
+                                    hasWorkspaceFile = !state.isTermuxWorkspace,
+                                    takeFocus = isFocused && state.pendingFocus == FocusTarget.FIND,
+                                    onFocusTaken = onFocusTaken,
+                                    wanted = state.wantedSettings.takeIf { isFocused },
+                                    onWantedShown = onSettingsFound,
+                                    onChange = onChangeSetting,
+                                    onOpenJson = onOpenSettingsFile,
+                                )
+                                is EditorPage.Extension -> ExtensionPage(page.id, state.extensions, touch, extensions)
+                            }
+                        }
                     } else if (activeTab == null) {
                         EmptyEditorHints(touch = touch, onKeyCommand = {
                             onFocusPane()
@@ -1299,6 +1313,7 @@ private fun EditorPaneColumn(
                                         find = pane.find.takeIf { pane.findVisible },
                                     )
                                 },
+                                onRelease = { view -> view.release() },
                                 // Sin alto (la terminal ocupa todo) seguiría pintando encima de lo que tenga al lado.
                                 modifier = Modifier.fillMaxSize().clipToBounds(),
                             )

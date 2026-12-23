@@ -2131,7 +2131,8 @@ class MainActivity : ComponentActivity() {
         uiState = next
         releaseClosedDocuments(current, next)
         activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-        if (cmd == KeyCommand.NEXT_TAB) tabSelected()
+        surface?.forgetKeyboardWord()
+        if (cmd == KeyCommand.NEXT_TAB || cmd == KeyCommand.PREV_TAB) tabSelected()
         if (cmd == KeyCommand.SAVE || cmd == KeyCommand.SAVE_ALL) {
             refreshGitStatusAsync()
             next.activeTab()?.docId?.let { syncDocLspSoon(it) }

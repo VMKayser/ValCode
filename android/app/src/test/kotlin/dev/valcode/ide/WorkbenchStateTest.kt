@@ -507,6 +507,23 @@ class WorkbenchStateTest {
     }
 
     @Test
+    fun next_and_previous_tab_go_around() {
+        val controller = WorkbenchController(FakeCoreClient())
+        fun WorkbenchUiState.run(cmd: KeyCommand) = controller.executeKeyCommand(this, cmd, { "" }, {})
+        val files = listOf("/ws/a.rs", "/ws/b.rs", "/ws/c.rs")
+        val start = files.fold(controller.initialState("/ws", null)) { state, path -> controller.openFile(state, path) }
+        val count = start.primaryPane.tabs.size
+        assertTrue(count >= 3)
+        val active = { state: WorkbenchUiState -> state.primaryPane.tabs.indexOfFirst { it.docId == state.primaryPane.activeDocId } }
+
+        assertEquals(count - 1, active(start))
+        val first = start.run(KeyCommand.NEXT_TAB)
+        assertEquals(0, active(first))
+        assertEquals(count - 1, active(first.run(KeyCommand.PREV_TAB)))
+        assertEquals(count - 2, active(start.run(KeyCommand.PREV_TAB)))
+    }
+
+    @Test
     fun find_opens_seeded_with_the_selection_and_steps_through_matches() {
         val core = FakeCoreClient()
         val controller = WorkbenchController(core)

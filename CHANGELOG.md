@@ -23,6 +23,12 @@
 - Atrás manda ValCode al fondo en todas las versiones de Android: en algunas lo cerraba, y con él la terminal.
 - La lista de sugerencias ya no se cierra cuando aparece el teclado en pantalla.
 - Al tocar una pestaña se escribe en ella, aunque antes se estuviera en la terminal.
+- ValCode ya no se cierra solo al cerrar un archivo que se estaba editando cuando detrás queda la configuración, la ficha de una extensión o ninguna pestaña.
+- La configuración recuerda lo que buscabas y por dónde ibas al volver a su pestaña.
+- Con las sugerencias del teclado activadas, el teclado ya no sigue con la palabra de antes al mover el cursor, deshacer o cambiar de pestaña.
+- Deshacer recupera lo que había seleccionado al escribir encima con un teclado que propone palabras, y ya no deja media palabra.
+- Con un teclado físico, Ctrl+Z y los demás atajos llegan siempre a ValCode: el teclado en pantalla se quedaba con algunos.
+- Ctrl+RePág y Ctrl+AvPág cambian de pestaña.
 - Al esconder el teclado, el texto vuelve a donde estaba en vez de dejar la primera línea medio tapada.
 - Con un proyecto de Termux abierto, `settings.json` ya se abre y se guarda bien.
 
