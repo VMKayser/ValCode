@@ -13,7 +13,6 @@ import dev.valcode.ide.rust.DapVariableDto
 import dev.valcode.ide.rust.DiagnosticSpanDto
 import dev.valcode.ide.rust.DirEntry
 import dev.valcode.ide.rust.DocumentMeta
-import dev.valcode.ide.rust.DocumentSymbolDto
 import dev.valcode.ide.rust.EditorAction
 import dev.valcode.ide.rust.EditorSettingsDto
 import dev.valcode.ide.rust.EngineInfo
@@ -43,7 +42,10 @@ import dev.valcode.ide.rust.SettingKindDto
 import dev.valcode.ide.rust.SettingValueDto
 import dev.valcode.ide.rust.StickyLineDto
 import dev.valcode.ide.rust.StyledSpan
+import dev.valcode.ide.rust.OutlineItemDto
 import dev.valcode.ide.rust.SuggestTrigger
+import dev.valcode.ide.rust.SuggestionDetailsDto
+import dev.valcode.ide.rust.SuggestionOutcome
 import dev.valcode.ide.rust.SuggestionsDto
 import dev.valcode.ide.rust.TerminalFrameDto
 import dev.valcode.ide.rust.TerminalLineDto
@@ -223,12 +225,26 @@ data class CoreStickyLine(
     val text: String,
 )
 
-data class CoreDocumentSymbol(
+/** Un elemento del esquema. Van en el orden del texto, con cada uno detrás del que lo contiene. */
+data class CoreOutlineItem(
     val name: String,
-    val kind: String,
+    /** Detrás del nombre, más apagado: los parámetros o el tipo, por ejemplo. */
+    val detail: String = "",
+    /** Un icono de VS Code, como `symbol-method`. */
+    val icon: String,
+    val depth: Int,
+    val startLine: Int,
+    val endLine: Int,
+    /** Dónde está el nombre. */
     val line: Int,
     val colUtf16: Int,
-    val endLine: Int,
+    val isDeprecated: Boolean = false,
+)
+
+data class CoreOutline(
+    val items: List<CoreOutlineItem>,
+    /** Falta preguntar al servidor de lenguaje. */
+    val needsServer: Boolean = false,
 )
 
 data class CoreViewportFrame(
@@ -305,7 +321,19 @@ data class CoreSuggestion(
     val matches: List<Int> = emptyList(),
     val isDeprecated: Boolean = false,
     val hasDetails: Boolean = false,
+    /** El servidor puede contar más de ella. */
+    val needsServer: Boolean = false,
 )
+
+/** Qué pasó al aceptar una sugerencia. */
+enum class CoreSuggestionOutcome {
+    /** No se escribió: con `Intro` depende de los ajustes. */
+    REJECTED,
+    WRITTEN,
+
+    /** Escrita, pero falta preguntar si trae un `import`. */
+    NEEDS_SERVER,
+}
 
 data class CoreSuggestionDetails(val detail: String, val documentation: List<CoreMarkdownBlock>)
 
@@ -883,7 +911,11 @@ interface ValCodeCoreClient {
 
     fun applyAction(docId: Long, action: CoreEditorAction): Long
     fun cutSelectionOrLine(docId: Long, timestampMs: Long): String
-    fun listDocumentSymbols(docId: Long): List<CoreDocumentSymbol>
+    /** El esquema del documento con lo que ya se sabe. */
+    fun documentOutline(docId: Long): CoreOutline
+
+    /** El del servidor de lenguaje, esperando a que conteste; null si no lo da. */
+    fun outlineFromServer(docId: Long): List<CoreOutlineItem>?
     fun getViewportFrame(query: CoreViewportQuery): CoreViewportFrame
 
     /** Posición del texto que se ve en una celda de la pantalla (para tocar y arrastrar). */
@@ -1012,10 +1044,16 @@ interface ValCodeCoreClient {
     /** Las del servidor de lenguaje, esperando a que conteste; null si para entonces la lista ya es otra. */
     fun suggestFromServer(docId: Long): CoreSuggestions?
 
-    /** Escribe la que está en ese puesto. `false` si no: con `Intro` depende de los ajustes. */
-    fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): Boolean
+    /** Escribe la que está en ese puesto. */
+    fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): CoreSuggestionOutcome
+
+    /** Pone el `import` de la que se acaba de aceptar, esperando al servidor. `true` si cambió algo. */
+    fun finishSuggestion(docId: Long): Boolean
     fun closeSuggestions(docId: Long)
     fun suggestionDetails(docId: Long, index: Int): CoreSuggestionDetails?
+
+    /** Los detalles, preguntando al servidor lo que no contó; null si no hay más. */
+    fun resolveSuggestion(docId: Long, index: Int): CoreSuggestionDetails?
 
     /** Pone al día al servidor de lenguaje, arrancándolo si hace falta; `true` si algo había cambiado. */
     fun lspSyncDocument(docId: Long, workspaceRoot: String): Boolean
@@ -1161,8 +1199,11 @@ class NativeValCodeCoreClient(
     override fun cutSelectionOrLine(docId: Long, timestampMs: Long): String =
         engine.cutSelectionOrLine(docId.toULong(), timestampMs.toULong())
 
-    override fun listDocumentSymbols(docId: Long): List<CoreDocumentSymbol> =
-        engine.listDocumentSymbols(docId.toULong()).map { it.toCore() }
+    override fun documentOutline(docId: Long): CoreOutline =
+        engine.documentOutline(docId.toULong()).let { found -> CoreOutline(found.items.map { it.toCore() }, found.needsServer) }
+
+    override fun outlineFromServer(docId: Long): List<CoreOutlineItem>? =
+        engine.outlineFromServer(docId.toULong())?.map { it.toCore() }
 
     override fun getViewportFrame(query: CoreViewportQuery): CoreViewportFrame =
         engine.getViewportFrame(query.toRust()).toCore()
@@ -1354,15 +1395,22 @@ class NativeValCodeCoreClient(
 
     override fun suggestFromServer(docId: Long): CoreSuggestions? = engine.suggestFromServer(docId.toULong())?.toCore()
 
-    override fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): Boolean =
-        engine.acceptSuggestion(docId.toULong(), index.toUInt(), byEnter, timestampMs.toULong())
+    override fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): CoreSuggestionOutcome =
+        when (engine.acceptSuggestion(docId.toULong(), index.toUInt(), byEnter, timestampMs.toULong())) {
+            SuggestionOutcome.REJECTED -> CoreSuggestionOutcome.REJECTED
+            SuggestionOutcome.WRITTEN -> CoreSuggestionOutcome.WRITTEN
+            SuggestionOutcome.NEEDS_SERVER -> CoreSuggestionOutcome.NEEDS_SERVER
+        }
+
+    override fun finishSuggestion(docId: Long): Boolean = engine.finishSuggestion(docId.toULong())
 
     override fun closeSuggestions(docId: Long) = engine.closeSuggestions(docId.toULong())
 
     override fun suggestionDetails(docId: Long, index: Int): CoreSuggestionDetails? =
-        engine.suggestionDetails(docId.toULong(), index.toUInt())?.let { found ->
-            CoreSuggestionDetails(found.detail, found.documentation.map { it.toCore() })
-        }
+        engine.suggestionDetails(docId.toULong(), index.toUInt())?.toCore()
+
+    override fun resolveSuggestion(docId: Long, index: Int): CoreSuggestionDetails? =
+        engine.resolveSuggestion(docId.toULong(), index.toUInt())?.toCore()
 
     override fun lspSyncDocument(docId: Long, workspaceRoot: String): Boolean =
         engine.lspSyncDocument(docId.toULong(), workspaceRoot)
@@ -1656,9 +1704,12 @@ private fun CoreSuggestTrigger.toRust(): SuggestTrigger = when (this) {
     CoreSuggestTrigger.SnippetStop -> SuggestTrigger.SnippetStop
 }
 
+private fun SuggestionDetailsDto.toCore(): CoreSuggestionDetails =
+    CoreSuggestionDetails(detail, documentation.map { it.toCore() })
+
 private fun SuggestionsDto.toCore(): CoreSuggestions = CoreSuggestions(
     items = items.map {
-        CoreSuggestion(it.label, it.icon, it.signature, it.note, it.detail, it.matchesUtf16.map(UInt::toInt), it.isDeprecated, it.hasDetails)
+        CoreSuggestion(it.label, it.icon, it.signature, it.note, it.detail, it.matchesUtf16.map(UInt::toInt), it.isDeprecated, it.hasDetails, it.needsServer)
     },
     selected = selected.toInt(),
     wordCells = wordCells.toInt(),
@@ -1713,12 +1764,16 @@ private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
     text = text,
 )
 
-private fun DocumentSymbolDto.toCore(): CoreDocumentSymbol = CoreDocumentSymbol(
+private fun OutlineItemDto.toCore(): CoreOutlineItem = CoreOutlineItem(
     name = name,
-    kind = kind,
+    detail = detail,
+    icon = icon,
+    depth = depth.toInt(),
+    startLine = startLine.toInt(),
+    endLine = endLine.toInt(),
     line = line.toInt(),
     colUtf16 = colUtf16.toInt(),
-    endLine = endLine.toInt(),
+    isDeprecated = isDeprecated,
 )
 
 private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(

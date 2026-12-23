@@ -13,7 +13,7 @@ use tokio::time::timeout;
 use crate::transport::{encode_lsp_message, LspFramingBuffer};
 use crate::types::{
     file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,
-    LspLocation, LspTextEdit,
+    LspLocation, LspSymbol, LspTextEdit,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
@@ -55,7 +55,8 @@ pub struct LspClient {
     owned_paths: Arc<StdMutex<Vec<String>>>,
     /// Los documentos que tiene abiertos y la revisión que conoce de cada uno.
     open_docs: StdMutex<HashMap<String, u64>>,
-    completion_triggers: OnceLock<Vec<String>>,
+    /// Lo que dijo al arrancar que sabe hacer.
+    capabilities: OnceLock<Value>,
     reader_task: tokio::task::JoinHandle<()>,
     writer_task: tokio::task::JoinHandle<()>,
 }
@@ -130,7 +131,7 @@ impl LspClient {
             diagnostics,
             owned_paths,
             open_docs: StdMutex::default(),
-            completion_triggers: OnceLock::new(),
+            capabilities: OnceLock::new(),
             reader_task,
             writer_task,
         });
@@ -204,6 +205,7 @@ impl LspClient {
                             "preselectSupport": true,
                             "labelDetailsSupport": true,
                             "tagSupport": { "valueSet": [1] },
+                            "resolveSupport": { "properties": ["documentation", "detail", "additionalTextEdits"] },
                             "documentationFormat": ["markdown", "plaintext"]
                         },
                         "completionItemKind": { "valueSet": (1..=25).collect::<Vec<u8>>() }
@@ -212,18 +214,21 @@ impl LspClient {
                         "contentFormat": ["markdown", "plaintext"]
                     },
                     "definition": { "linkSupport": true },
+                    "documentSymbol": {
+                        "hierarchicalDocumentSymbolSupport": true,
+                        "symbolKind": { "valueSet": (1..=26).collect::<Vec<u8>>() },
+                        "tagSupport": { "valueSet": [1] }
+                    },
                     "formatting": {},
                     "publishDiagnostics": { "relatedInformation": false }
                 }
             }
         });
 
-        let result = self
+        let mut result = self
             .send_request_with_timeout("initialize", params, INITIALIZE_TIMEOUT)
             .await?;
-        let triggers = result.pointer("/capabilities/completionProvider/triggerCharacters").and_then(Value::as_array);
-        let triggers = triggers.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-        let _ = self.completion_triggers.set(triggers);
+        let _ = self.capabilities.set(result["capabilities"].take());
         self.send_notification("initialized", json!({})).await?;
         Ok(())
     }
@@ -291,8 +296,18 @@ impl LspClient {
     }
 
     /// Lo que, al escribirlo, pide sugerencias: un punto, dos puntos…
-    pub fn completion_triggers(&self) -> &[String] {
-        self.completion_triggers.get().map_or(&[], Vec::as_slice)
+    pub fn completion_triggers(&self) -> Vec<String> {
+        let triggers = self.capability("/completionProvider/triggerCharacters").and_then(Value::as_array);
+        triggers.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+    }
+
+    fn capability(&self, pointer: &str) -> Option<&Value> {
+        self.capabilities.get()?.pointer(pointer)
+    }
+
+    /// Un proveedor puede venir como `true` o como sus opciones.
+    fn provides(&self, pointer: &str) -> bool {
+        self.capability(pointer).is_some_and(|found| found.is_object() || found.as_bool() == Some(true))
     }
 
     /// `trigger` es lo escrito que las pidió, si es uno de los [`Self::completion_triggers`].
@@ -318,7 +333,22 @@ impl LspClient {
             )
             .await?;
 
-        Ok(parse_completion_result(&result, line))
+        Ok(parse_completion_result(&result, line, self.provides("/completionProvider/resolveProvider")))
+    }
+
+    /// Lo que faltaba saber de una sugerencia. `item` es su [`LspCompletionItem::unresolved`].
+    pub async fn resolve_completion(&self, item: Value) -> Result<LspCompletionItem, LspError> {
+        let result = self.send_request("completionItem/resolve", item).await?;
+        parse_completion_item(&result, 0, false).ok_or_else(|| LspError::Protocol("sugerencia sin nombre".into()))
+    }
+
+    /// El esquema del documento, o nada si este servidor no lo sabe.
+    pub async fn document_symbols(&self, path: &str) -> Result<Option<Vec<LspSymbol>>, LspError> {
+        if !self.provides("/documentSymbolProvider") {
+            return Ok(None);
+        }
+        let result = self.send_request("textDocument/documentSymbol", json!({ "textDocument": { "uri": path_to_file_uri(path) } })).await?;
+        Ok(Some(parse_symbols(&result)))
     }
 
     pub async fn hover(
@@ -561,16 +591,16 @@ fn parse_diagnostics_list(path: &str, raw: Option<&Value>) -> Vec<LspDiagnostic>
 /// Más no caben en la lista ni ayudan a encontrar nada.
 const MAX_COMPLETIONS: usize = 3000;
 
-fn parse_completion_result(val: &Value, line: u32) -> LspCompletionList {
+fn parse_completion_result(val: &Value, line: u32, can_resolve: bool) -> LspCompletionList {
     let items = val.as_array().or_else(|| val.get("items")?.as_array());
-    let items = items.into_iter().flatten().take(MAX_COMPLETIONS).filter_map(|item| parse_completion_item(item, line));
+    let items = items.into_iter().flatten().take(MAX_COMPLETIONS).filter_map(|item| parse_completion_item(item, line, can_resolve));
     LspCompletionList {
         items: items.collect(),
         is_incomplete: val.get("isIncomplete").and_then(Value::as_bool).unwrap_or(false),
     }
 }
 
-fn parse_completion_item(item: &Value, line: u32) -> Option<LspCompletionItem> {
+fn parse_completion_item(item: &Value, line: u32, can_resolve: bool) -> Option<LspCompletionItem> {
     let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
     let is_on = |key: &str| item.get(key).and_then(Value::as_bool).unwrap_or(false);
     let label = text("label")?;
@@ -596,10 +626,58 @@ fn parse_completion_item(item: &Value, line: u32) -> Option<LspCompletionItem> {
             .filter(|edit| edit.start_line == line && edit.end_line == line)
             .map(|edit| (edit.start_col_utf16, edit.end_col_utf16)),
         additional_edits: item.get("additionalTextEdits").and_then(Value::as_array).into_iter().flatten().filter_map(parse_text_edit).collect(),
+        unresolved: can_resolve.then(|| item.clone()),
         label,
     })
 }
 
+/// Más no se recorren con la vista.
+const MAX_SYMBOLS: usize = 5000;
+
+fn parse_symbols(val: &Value) -> Vec<LspSymbol> {
+    fn collect(items: &[Value], depth: u32, found: &mut Vec<LspSymbol>) {
+        // Los servidores no prometen ningún orden.
+        let mut items: Vec<&Value> = items.iter().collect();
+        items.sort_by_key(|item| {
+            let start = item.get("range").or_else(|| item.pointer("/location/range")).and_then(|range| range.get("start"));
+            let at = |key: &str| start.and_then(|start| start.get(key)).and_then(Value::as_u64);
+            (at("line"), at("character"))
+        });
+        for item in items {
+            if found.len() >= MAX_SYMBOLS {
+                return;
+            }
+            let Some(symbol) = parse_symbol(item, depth) else { continue };
+            found.push(symbol);
+            // Un anidamiento absurdo agotaría la pila.
+            if let Some(children) = item.get("children").and_then(Value::as_array).filter(|_| depth < 64) {
+                collect(children, depth + 1, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    collect(val.as_array().map_or(&[], Vec::as_slice), 0, &mut found);
+    found
+}
+
+/// De un `DocumentSymbol` o, en los servidores más viejos, de un `SymbolInformation`.
+fn parse_symbol(item: &Value, depth: u32) -> Option<LspSymbol> {
+    let range = item.get("range").or_else(|| item.pointer("/location/range"))?;
+    let name = item.get("selectionRange").unwrap_or(range);
+    let at = |range: &Value, path: &str| range.pointer(path).and_then(Value::as_u64).map(|n| n as u32);
+    let tags = item.get("tags").and_then(Value::as_array);
+    Some(LspSymbol {
+        name: item.get("name")?.as_str()?.to_owned(),
+        detail: item.get("detail").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        kind: item.get("kind").and_then(Value::as_u64).map_or(13, |kind| kind.clamp(1, 26) as u8),
+        depth,
+        start_line: at(range, "/start/line")?,
+        end_line: at(range, "/end/line")?,
+        name_line: at(name, "/start/line")?,
+        name_col_utf16: at(name, "/start/character")?,
+        is_deprecated: tags.is_some_and(|tags| tags.iter().any(|tag| tag.as_u64() == Some(1))),
+    })
+}
 
 fn parse_hover_result(val: &Value) -> Option<LspHoverInfo> {
     if val.is_null() {

@@ -989,7 +989,7 @@ private fun SideBar(
         }
 
         when (state.activeActivity) {
-            ActivitySection.EXPLORER -> ExplorerView(state, touch, explorer)
+            ActivitySection.EXPLORER -> ExplorerPanes(coreClient, state, touch, explorer)
 
             ActivitySection.LANGUAGES -> ExtensionsView(state, touch, extensions, onFocusTaken)
 

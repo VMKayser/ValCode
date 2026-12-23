@@ -1,22 +1,13 @@
 //! Tier 1 built-in Tree-sitter incremental syntax highlighting, folding, and breadcrumbs.
 
 use crate::theme::WorkbenchThemeColors;
+use crate::outline::{outline_of_tree, OutlineSymbol};
 use crate::brackets::{marks_in, Bracket, Nesting};
 use crate::{flatten_byte_spans, ByteStyleSpan};
 use core_languages::configuration::{Pair, TokenKind};
 use std::collections::HashMap;
 use std::ops::Range;
 use tree_sitter::{InputEdit, Language, Node, Parser, Query, QueryCursor, StreamingIterator, TextProvider, Tree};
-
-/// Document outline symbol extracted from Tree-sitter AST (`Ctrl+Shift+O`).
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub struct DocumentSymbol {
-    pub name: String,
-    pub kind: String,
-    pub line: u32,
-    pub col_utf16: u32,
-    pub end_line: u32,
-}
 
 struct GrammarSpec {
     language: Language,
@@ -407,14 +398,9 @@ impl TreeSitterDoc {
         }
     }
 
-    /// Collects outline symbols (`fn`, `struct`, `impl`, `class`, ...) across the AST (max 500).
-    pub fn list_symbols_with<F>(&self, read_range: F) -> Vec<DocumentSymbol>
-    where
-        F: Fn(usize, usize) -> Option<String>,
-    {
-        let mut out = Vec::new();
-        collect_symbols(self.tree.root_node(), &read_range, &mut out);
-        out
+    /// El esquema del documento. `read` devuelve el texto entre dos bytes.
+    pub fn outline(&self, read: impl Fn(usize, usize) -> String) -> Vec<OutlineSymbol> {
+        outline_of_tree(&self.tree, read)
     }
 
     /// Collects 0-based header lines enclosing `top_line` (outermost to innermost) for Sticky Scroll.
@@ -434,56 +420,6 @@ fn extract_container_name_node(node: Node<'_>) -> Option<Node<'_>> {
     node.child_by_field_name("name")
         .or_else(|| node.child_by_field_name("declarator"))
         .or_else(|| node.child_by_field_name("type"))
-}
-
-fn symbol_kind_label(kind: &str) -> &'static str {
-    match kind {
-        "function_item" | "function_definition" | "function_declaration" => "fn",
-        "method_declaration" | "method_definition" => "method",
-        "struct_item" => "struct",
-        "impl_item" => "impl",
-        "enum_item" => "enum",
-        "trait_item" => "trait",
-        "class_definition" | "class_declaration" => "class",
-        "interface_declaration" => "interface",
-        "mod_item" => "mod",
-        "object_declaration" => "object",
-        "type_item" | "type_spec" => "type",
-        _ => "symbol",
-    }
-}
-
-fn collect_symbols<F>(node: Node<'_>, read_range: &F, out: &mut Vec<DocumentSymbol>)
-where
-    F: Fn(usize, usize) -> Option<String>,
-{
-    if out.len() >= 500 {
-        return;
-    }
-    if is_symbol_container(node.kind()) {
-        if let Some(name_node) = extract_container_name_node(node) {
-            if let Some(txt) = read_range(name_node.start_byte(), name_node.end_byte()) {
-                let clean = txt.split('(').next().unwrap_or(&txt).trim();
-                if !clean.is_empty() && clean.len() <= 64 {
-                    let pos = name_node.start_position();
-                    out.push(DocumentSymbol {
-                        name: clean.to_owned(),
-                        kind: symbol_kind_label(node.kind()).to_owned(),
-                        line: node.start_position().row as u32,
-                        col_utf16: pos.column as u32,
-                        end_line: node.end_position().row as u32,
-                    });
-                }
-            }
-        }
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        if out.len() >= 500 {
-            break;
-        }
-        collect_symbols(child, read_range, out);
-    }
 }
 
 fn collect_sticky_ancestors(node: Node<'_>, top_line: u32, out: &mut Vec<u32>) {

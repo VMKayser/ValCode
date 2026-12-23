@@ -5,6 +5,7 @@ pub mod brackets;
 pub mod icons;
 pub mod jsonc;
 pub mod manifest;
+pub mod outline;
 pub mod settings;
 pub mod snippets;
 pub mod textmate;
@@ -24,7 +25,8 @@ pub use theme::{
 };
 pub use brackets::Bracket;
 pub use snippets::{CodeSnippet, SnippetLibrary, SnippetSource};
-pub use treesitter::{DocumentSymbol, TreeSitterDoc, TreeSitterRegistry};
+pub use outline::{outline_of_markdown, OutlineSymbol};
+pub use treesitter::{TreeSitterDoc, TreeSitterRegistry};
 pub use vsix::{
     import_vsix_bytes, import_vsix_file, scan_installed_extensions, uninstall_extension_dir,
     InstalledExtensionInfo, VsixIconThemeRef, VsixImportReport,
@@ -295,15 +297,10 @@ mod tests {
     }
 
     #[test]
-    fn incremental_treesitter_symbols_sticky_scroll_and_textmate_checkpoint_work() {
+    fn incremental_treesitter_sticky_scroll_and_textmate_checkpoint_work() {
         let ts = TreeSitterRegistry::new();
         let src = "pub struct Engine {\n    x: i32,\n}\n\nimpl Engine {\n    pub fn run(&self) {\n        let a = 1;\n        let b = 2;\n    }\n}\n";
         let mut ts_doc = ts.parse_document("rust", src).unwrap();
-
-        let syms = ts_doc.list_symbols_with(|s, e| std::str::from_utf8(src.as_bytes().get(s..e)?).ok().map(str::to_owned));
-        assert!(syms.iter().any(|s| s.kind == "struct" && s.name == "Engine"));
-        assert!(syms.iter().any(|s| s.kind == "impl" && s.name == "Engine"));
-        assert!(syms.iter().any(|s| s.kind == "fn" && s.name == "run"));
 
         let sticky = ts_doc.sticky_header_lines(7, 3);
         assert_eq!(sticky, vec![4, 5]);

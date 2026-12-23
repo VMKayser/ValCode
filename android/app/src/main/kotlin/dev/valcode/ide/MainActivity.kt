@@ -1306,6 +1306,13 @@ class MainActivity : ComponentActivity() {
         openFolder = ::pickFolder,
         openSdcard = ::handleOpenSdcard,
         openTermuxHome = ::openTermuxHomeAsync,
+        jumpTo = { line, col, focusEditor ->
+            jumpToLineInActive(line + 1, col + 1)
+            if (focusEditor) {
+                uiState = uiState?.let(controller::closeDrawer)
+                focusEditor()
+            }
+        },
     )
 
     /** Tras el próximo dibujado: si era la primera pestaña, el editor aún no existe. */

@@ -9,7 +9,7 @@ pub use client::LspClient;
 pub use manager::{resolve_project_root, LspManager};
 pub use types::{
     file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,
-    LspLocation, LspServerStatus, LspTextEdit,
+    LspLocation, LspServerStatus, LspSymbol, LspTextEdit,
 };
 
 #[cfg(test)]
@@ -129,7 +129,7 @@ mod tests {
                         let id_val = msg.get("id").cloned();
                         match method {
                             "initialize" => {
-                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"capabilities":{"completionProvider":{},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true}}});
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"capabilities":{"documentSymbolProvider":{},"completionProvider":{"resolveProvider":true,"triggerCharacters":["."]},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true}}});
                                 let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
                             }
                             "textDocument/didOpen" => {
@@ -155,6 +155,23 @@ mod tests {
                                     "textEdit":{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":2}},"newText":"println!(\"$1\")"},
                                     "additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"use x;\n"}]
                                 }]}});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "completionItem/resolve" => {
+                                let mut item = msg["params"].clone();
+                                item["documentation"] = json!("Escribe una línea");
+                                item["additionalTextEdits"] = json!([{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"use y;\n"}]);
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":item});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/documentSymbol" => {
+                                let range = |line: u32| json!({"start":{"line":line,"character":0},"end":{"line":line + 2,"character":1}});
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":[
+                                    {"name":"viejo","kind":12,"location":{"uri":"file:///ws/main.rs","range":range(9)}},
+                                    {"name":"A","kind":23,"detail":"struct","range":range(1),"selectionRange":range(2),"children":[
+                                        {"name":"x","kind":8,"tags":[1],"range":range(2),"selectionRange":range(2)}
+                                    ]}
+                                ]});
                                 let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
                             }
                             "textDocument/hover" => {
@@ -248,6 +265,14 @@ mod tests {
         assert_eq!((item.label.as_str(), item.insert_text.as_str()), ("println!", "println!(\"$1\")"));
         assert_eq!((item.edit_cols_utf16, item.origin.as_deref(), item.additional_edits.len()), (Some((0, 2)), Some("std"), 1));
         assert!(completions.is_incomplete && item.is_snippet && item.is_deprecated);
+
+        assert_eq!(client.completion_triggers(), ["."]);
+        let resolved = client.resolve_completion(item.unresolved.clone().unwrap()).await.unwrap();
+        assert_eq!((resolved.documentation.as_deref(), resolved.additional_edits[0].new_text.as_str()), (Some("Escribe una línea"), "use y;\n"));
+
+        let symbols = client.document_symbols("/ws/main.rs").await.unwrap().unwrap();
+        let shown: Vec<_> = symbols.iter().map(|s| (s.name.as_str(), s.kind, s.depth, s.start_line, s.name_line, s.is_deprecated)).collect();
+        assert_eq!(shown, [("A", 23, 0, 1, 2, false), ("x", 8, 1, 2, 2, true), ("viejo", 12, 0, 9, 9, false)]);
 
         let hover = client.hover("/ws/main.rs", 0, 1).await.unwrap().unwrap();
         assert!(hover.markdown.contains("fn main()"));

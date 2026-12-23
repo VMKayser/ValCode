@@ -26,7 +26,7 @@ use core_languages::configuration::TokenKind;
 use core_syntax::{
     bundled_languages, bundled_snippets, Bracket, HighlightRequest, SnippetLibrary,
     describe_extension, import_vsix_file, scan_installed_extensions, ContributedLanguage, GrammarSource, uninstall_extension_dir, ByteStyleSpan,
-    DocumentSymbol, EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
+    EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors,
 };
 use core_syntax::settings::{SettingKind, SETTINGS};
@@ -57,6 +57,7 @@ static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 mod extension_page;
 mod git;
+mod outline;
 mod settings_files;
 mod snippet_variables;
 mod suggest;
@@ -541,15 +542,6 @@ pub struct StickyLineDto {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct DocumentSymbolDto {
-    pub name: String,
-    pub kind: String,
-    pub line: u32,
-    pub col_utf16: u32,
-    pub end_line: u32,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
 pub struct ViewportFrame {
     pub doc_version: u64,
     pub total_lines: u32,
@@ -992,6 +984,9 @@ struct OpenDocumentEntry {
     lsp_triggers: Vec<String>,
     /// La lista que se está enseñando.
     suggestions: Option<suggest::Suggestions>,
+    /// La que se acaba de aceptar sin saber aún qué más cambiaba.
+    accepted: Option<suggest::AcceptedSuggestion>,
+    outline: Option<outline::ServerOutline>,
     indentation: Indentation,
     /// La eligió la persona: no cambia con los ajustes.
     is_indentation_chosen: bool,
@@ -1968,45 +1963,6 @@ impl ValCodeEngine {
         Ok(cut)
     }
 
-    /// Lists Tree-sitter outline symbols (`Ctrl+Shift+O`) with 0-based line/UTF-16 coords.
-    pub fn list_document_symbols(
-        &self,
-        doc_id: u64,
-    ) -> Result<Vec<DocumentSymbolDto>, ValCodeError> {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-            detail: doc_id.to_string(),
-        })?;
-        let Some(ref ts_doc) = entry.ts_doc else {
-            return Ok(Vec::new());
-        };
-        let rope = entry.doc.rope();
-        let raw: Vec<DocumentSymbol> = ts_doc.list_symbols_with(|s, e| {
-            let s_c = rope.byte_to_char(s.min(rope.len_bytes()));
-            let e_c = rope.byte_to_char(e.min(rope.len_bytes()).max(s_c));
-            Some(rope.slice(s_c..e_c).to_string())
-        });
-        Ok(raw
-            .into_iter()
-            .map(|sym| {
-                let col_u16 = if (sym.line as usize) < rope.len_lines() {
-                    let slice = rope.line(sym.line as usize);
-                    let col_b = (sym.col_utf16 as usize).min(slice.len_bytes());
-                    line_byte_to_utf16(slice, col_b).map(|u| u.0).unwrap_or(0)
-                } else {
-                    sym.col_utf16
-                };
-                DocumentSymbolDto {
-                    name: sym.name,
-                    kind: sym.kind,
-                    line: sym.line,
-                    col_utf16: col_u16,
-                    end_line: sym.end_line,
-                }
-            })
-            .collect())
-    }
-
     /// Single batched FFI call building the entire visible viewport (Rule R-02).
     pub fn get_viewport_frame(&self, query: ViewportQuery) -> Result<ViewportFrame, ValCodeError> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -2803,6 +2759,8 @@ impl ValCodeEngine {
             lsp_opened: false,
             lsp_triggers: Vec::new(),
             suggestions: None,
+            accepted: None,
+            outline: None,
             words: (0, Vec::new()),
             indentation,
             is_indentation_chosen: false,
@@ -4169,7 +4127,7 @@ impl ValCodeEngine {
             detail: doc_id.to_string(),
         })?;
         entry.lsp_opened = true;
-        entry.lsp_triggers = client.completion_triggers().to_vec();
+        entry.lsp_triggers = client.completion_triggers();
         let (revision, rope) = (entry.doc.text_revision(), entry.doc.rope().clone());
         drop(guard);
         let is_news = runtime
@@ -5443,7 +5401,7 @@ pub(crate) mod tests {
         write_outside(&file, "// nuevo\nfn a() {}\nfn b() {}\nfn c() {}\n");
         assert_eq!(outcome(false), RefreshOutcome::Reloaded);
         assert!(!engine.get_document_meta(doc).unwrap().is_dirty);
-        assert_eq!(engine.list_document_symbols(doc).unwrap().len(), 3, "la sintaxis también se actualiza");
+        assert_eq!(engine.document_outline(doc).items.len(), 3, "la sintaxis también se actualiza");
         assert_eq!(outcome(false), RefreshOutcome::Unchanged);
 
         // Solo cambia la fecha (`touch`): ni recarga ni conflicto al guardar.
@@ -5706,9 +5664,9 @@ pub(crate) mod tests {
                 Some("rust".to_owned()),
             )
             .unwrap();
-        let syms = engine.list_document_symbols(sym_doc.doc_id).unwrap();
-        assert!(syms.iter().any(|s| s.kind == "struct" && s.name == "Foo"));
-        assert!(syms.iter().any(|s| s.kind == "fn" && s.name == "calc"));
+        let symbols = engine.document_outline(sym_doc.doc_id).items;
+        assert!(symbols.iter().any(|s| s.icon == "symbol-structure" && s.name == "Foo"));
+        assert!(symbols.iter().any(|s| s.icon == "symbol-method" && s.name == "calc"));
 
         engine.jump_to_location(sym_doc.doc_id, 6, 16).unwrap(); // on '(' in (1 + 2)
         let sym_frame = engine

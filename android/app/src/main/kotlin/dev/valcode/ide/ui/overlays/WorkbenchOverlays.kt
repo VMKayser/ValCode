@@ -200,8 +200,8 @@ fun WorkbenchOverlayHost(
                                     key = "$index",
                                     label = symbol.name,
                                     matches = wordMatches(symbol.name, overlay.query) ?: return@mapIndexedNotNull null,
-                                    detail = ":${symbol.line + 1}",
-                                    icon = { SymbolIcon(symbol.kind) },
+                                    detail = symbol.detail,
+                                    icon = { SymbolIcon(symbol.icon) },
                                     onPick = picking { onGoToSymbolJump(symbol.line, symbol.colUtf16) },
                                 )
                             }

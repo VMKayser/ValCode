@@ -7,7 +7,9 @@ import dev.valcode.ide.bridge.CoreDapBreakpoint
 import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
-import dev.valcode.ide.bridge.CoreDocumentSymbol
+import dev.valcode.ide.bridge.CoreOutline
+import dev.valcode.ide.bridge.CoreOutlineItem
+import dev.valcode.ide.bridge.CoreSuggestionOutcome
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
@@ -199,10 +201,11 @@ class WorkbenchStateTest {
             return "line_cut\n"
         }
 
-        override fun listDocumentSymbols(docId: Long): List<CoreDocumentSymbol> = listOf(
-            CoreDocumentSymbol("Engine", "struct", 0, 11, 5),
-            CoreDocumentSymbol("run", "fn", 2, 7, 4),
-        )
+        override fun outlineFromServer(docId: Long): List<CoreOutlineItem>? = null
+        override fun documentOutline(docId: Long) = CoreOutline(listOf(
+            CoreOutlineItem("Engine", icon = "symbol-structure", depth = 0, startLine = 0, endLine = 5, line = 0, colUtf16 = 11),
+            CoreOutlineItem("run", icon = "symbol-method", depth = 1, startLine = 2, endLine = 4, line = 2, colUtf16 = 7),
+        ))
 
         override fun getViewportFrame(query: CoreViewportQuery) = CoreViewportFrame(
             docVersion = 1L, totalLines = 10, totalRows = 10, maxLineCols = 80,
@@ -361,7 +364,7 @@ class WorkbenchStateTest {
         var suggestions: CoreSuggestions? = null
         var serverSuggestions: CoreSuggestions? = null
         val suggestLog = mutableListOf<String>()
-        var acceptsSuggestions = true
+        var suggestionOutcome = CoreSuggestionOutcome.WRITTEN
 
         override fun suggest(docId: Long, trigger: CoreSuggestTrigger): CoreSuggestions? {
             if (trigger == CoreSuggestTrigger.SnippetStop) return null
@@ -369,9 +372,17 @@ class WorkbenchStateTest {
             return suggestions
         }
         override fun suggestFromServer(docId: Long): CoreSuggestions? = serverSuggestions
-        override fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): Boolean {
+        override fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): CoreSuggestionOutcome {
             suggestLog += "accept $index"
-            return acceptsSuggestions
+            return suggestionOutcome
+        }
+        override fun finishSuggestion(docId: Long): Boolean {
+            suggestLog += "finish"
+            return true
+        }
+        override fun resolveSuggestion(docId: Long, index: Int): CoreSuggestionDetails? {
+            suggestLog += "resolve $index"
+            return CoreSuggestionDetails("del servidor $index", emptyList())
         }
         override fun closeSuggestions(docId: Long) { suggestLog += "close" }
         override fun suggestionDetails(docId: Long, index: Int) = CoreSuggestionDetails("detalle $index", emptyList())

@@ -6,7 +6,6 @@ import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreDocumentRefresh
-import dev.valcode.ide.bridge.CoreDocumentSymbol
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreSettingValue
@@ -24,6 +23,7 @@ import dev.valcode.ide.bridge.CoreRefreshOutcome
 import dev.valcode.ide.bridge.CoreVsixImportSummary
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
+import dev.valcode.ide.bridge.CoreOutlineItem
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.bridge.isFileChanged
 import dev.valcode.ide.bridge.reason
@@ -141,7 +141,7 @@ sealed interface WorkbenchOverlay {
     data class GoToLine(val query: String = "") : QuickInput {
         override val input get() = ":$query"
     }
-    data class GoToSymbol(val query: String = "", val symbols: List<CoreDocumentSymbol> = emptyList()) : QuickInput {
+    data class GoToSymbol(val query: String = "", val symbols: List<CoreOutlineItem> = emptyList()) : QuickInput {
         override val input get() = "@$query"
     }
     /** Con [insertSpaces] ya elegido falta el tamaño. */
@@ -337,6 +337,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     }
 
     /** Tras elegir algo en el cajón, se cierra para dejar ver el editor. */
+    fun closeDrawer(state: WorkbenchUiState): WorkbenchUiState = state.withDrawerClosed()
+
     private fun WorkbenchUiState.withDrawerClosed(): WorkbenchUiState =
         if (sidebarIsDrawer && isSidebarVisible) copy(isSidebarVisible = false) else this
 
@@ -1176,8 +1178,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         )
     }
 
-    private fun documentSymbols(state: WorkbenchUiState): List<CoreDocumentSymbol> =
-        state.activeTab()?.let { tab -> runCatching { coreClient.listDocumentSymbols(tab.docId) }.getOrNull() }.orEmpty()
+    private fun documentSymbols(state: WorkbenchUiState): List<CoreOutlineItem> =
+        state.activeTab()?.let { coreClient.documentOutline(it.docId).items }.orEmpty()
 
     fun renameWorkspaceEntry(
         state: WorkbenchUiState,

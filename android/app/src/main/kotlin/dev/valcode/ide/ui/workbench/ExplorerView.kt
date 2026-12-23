@@ -7,6 +7,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
@@ -29,6 +32,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,6 +54,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -62,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
@@ -82,18 +89,66 @@ class ExplorerActions(
     val openFolder: () -> Unit,
     val openSdcard: () -> Unit,
     val openTermuxHome: () -> Unit,
+    /** Va a esa línea y columna del documento a la vista, desde 0. */
+    val jumpTo: (line: Int, colUtf16: Int, focusEditor: Boolean) -> Unit,
 )
 
 /** Menú contextual abierto sobre una fila, o sobre el hueco de abajo si [node] es null. */
 private data class TreeMenu(val node: FileTreeNode?, val at: Offset)
 
+/** El explorador entero: los archivos y, debajo, el esquema del que está a la vista. */
 @Composable
-internal fun ExplorerView(state: WorkbenchUiState, touch: Boolean, actions: ExplorerActions) {
+internal fun ExplorerPanes(core: ValCodeCoreClient, state: WorkbenchUiState, touch: Boolean, actions: ExplorerActions) {
+    val colors = ValCodeTheme.colors
+    var hasFiles by rememberSaveable { mutableStateOf(true) }
+    var hasOutline by rememberSaveable { mutableStateOf(false) }
+    var outlineShare by rememberSaveable { mutableFloatStateOf(0.4f) }
+    var height by remember { mutableIntStateOf(1) }
+
+    Column(Modifier.fillMaxSize().onSizeChanged { height = it.height.coerceAtLeast(1) }) {
+        ExplorerView(
+            state = state,
+            touch = touch,
+            actions = actions,
+            isOpen = hasFiles,
+            onOpen = { hasFiles = it },
+            modifier = if (hasFiles) Modifier.weight(if (hasOutline) 1f - outlineShare else 1f) else Modifier,
+        )
+        val resize = rememberDraggableState { outlineShare = (outlineShare - it / height).coerceIn(0.15f, 0.85f) }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(if (hasFiles && hasOutline) 7.dp else 1.dp)
+                .draggable(resize, Orientation.Vertical, enabled = hasFiles && hasOutline),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.sideBarBorder))
+        }
+        OutlineView(
+            core = core,
+            state = state,
+            touch = touch,
+            isOpen = hasOutline,
+            onToggle = { hasOutline = !hasOutline },
+            onJump = actions.jumpTo,
+            modifier = if (hasOutline) Modifier.weight(if (hasFiles) outlineShare else 1f) else Modifier,
+        )
+    }
+}
+
+@Composable
+private fun ExplorerView(
+    state: WorkbenchUiState,
+    touch: Boolean,
+    actions: ExplorerActions,
+    isOpen: Boolean,
+    onOpen: (Boolean) -> Unit,
+    modifier: Modifier,
+) {
     val colors = ValCodeTheme.colors
     val tree = state.fileTree
     val root = state.workspaceRoot
     val activePath = state.activeTab()?.path
-    var isOpen by rememberSaveable { mutableStateOf(true) }
     var selected by remember(root) { mutableStateOf(activePath) }
     var edit by remember(root) { mutableStateOf<TreeEdit?>(null) }
     var menu by remember { mutableStateOf<TreeMenu?>(null) }
@@ -105,7 +160,7 @@ internal fun ExplorerView(state: WorkbenchUiState, touch: Boolean, actions: Expl
     LaunchedEffect(activePath) { if (activePath != null) selected = activePath }
 
     fun startCreating(dir: String, isDir: Boolean) {
-        isOpen = true
+        onOpen(true)
         if (dir != root && dir !in state.expandedDirs) actions.toggleDir(dir)
         edit = TreeEdit.Create(dir, isDir)
     }
@@ -169,12 +224,12 @@ internal fun ExplorerView(state: WorkbenchUiState, touch: Boolean, actions: Expl
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(modifier) {
         SideBarSectionHeader(
             title = root.substringAfterLast('/'),
             isOpen = isOpen,
             touch = touch,
-            onToggle = { isOpen = !isOpen },
+            onToggle = { onOpen(!isOpen) },
         ) {
             val buttonSize = if (touch) 34.dp else 22.dp
             IconAction(Codicons.NEW_FILE, "Nuevo archivo...", buttonSize) {
@@ -316,7 +371,7 @@ internal fun SideBarSectionHeader(
 }
 
 /** Medidas de las filas de VS Code; con el dedo son más altas y se separan más. */
-private class TreeMetrics(touch: Boolean) {
+internal class TreeMetrics(touch: Boolean) {
     val rowHeight: Dp = if (touch) 34.dp else 22.dp
     val indent: Dp = if (touch) 12.dp else 8.dp
     val arrow: Dp = 16.dp
@@ -326,7 +381,7 @@ private class TreeMetrics(touch: Boolean) {
 }
 
 /** Una raya por carpeta abierta, bajo el centro de su flecha. */
-private fun Modifier.indentGuides(depth: Int, metrics: TreeMetrics, color: Color): Modifier = drawBehind {
+internal fun Modifier.indentGuides(depth: Int, metrics: TreeMetrics, color: Color): Modifier = drawBehind {
     repeat(depth) { level ->
         val x = (metrics.start(level) + metrics.arrow / 2).toPx()
         drawLine(color, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
@@ -527,7 +582,7 @@ private fun TreeNameField(
 }
 
 /** Deja la fila a la vista sin mover la lista si ya lo estaba. */
-private suspend fun LazyListState.revealRow(index: Int) {
+internal suspend fun LazyListState.revealRow(index: Int) {
     if (index < 0) return
     val visible = layoutInfo.visibleItemsInfo
     val isWhole = visible.any {
