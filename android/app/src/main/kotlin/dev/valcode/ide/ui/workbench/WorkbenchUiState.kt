@@ -303,6 +303,9 @@ data class WorkbenchUiState(
         (primaryPane.tabs + secondaryPane?.tabs.orEmpty()).distinctBy { it.docId }
 }
 
+/** Lo que VS Code no enseña en el explorador si no se le pide (`files.exclude`). */
+private val EXCLUDED_FROM_EXPLORER = setOf(".git", ".svn", ".hg", ".DS_Store", "Thumbs.db")
+
 class WorkbenchController(private val coreClient: ValCodeCoreClient) {
 
     fun initialState(
@@ -1816,10 +1819,11 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         fun walk(dirPath: String, depth: Int) {
             if (depth > 6) return
             val entries = runCatching {
-                if (useTermux) coreClient.termuxListDirectory(dirPath, false)
-                else coreClient.listDirectory(dirPath, false)
+                if (useTermux) coreClient.termuxListDirectory(dirPath, showHidden = true)
+                else coreClient.listDirectory(dirPath, showHidden = true)
             }.getOrDefault(emptyList())
             for (entry in entries) {
+                if (entry.name in EXCLUDED_FROM_EXPLORER) continue
                 val expanded = entry.isDir && expandedDirs.contains(entry.path)
                 out.add(FileTreeNode(depth = depth, entry = entry, isExpanded = expanded))
                 if (expanded) {

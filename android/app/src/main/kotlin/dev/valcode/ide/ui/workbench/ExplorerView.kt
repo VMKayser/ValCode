@@ -446,7 +446,7 @@ private fun TreeRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (mark != null) {
+        if (mark != null && mark != GitMark.IGNORED) {
             Text(
                 text = if (entry.isDir) "●" else mark.letter,
                 color = nameColor,
@@ -492,6 +492,7 @@ private fun GitMark.color(colors: ValCodeThemeTokens): Color = when (this) {
     GitMark.MODIFIED -> colors.gitModifiedFg
     GitMark.ADDED -> colors.gitAddedFg
     GitMark.RENAMED, GitMark.UNTRACKED -> colors.gitUntrackedFg
+    GitMark.IGNORED -> colors.gitIgnoredFg
 }
 
 /** Cuadro donde se escribe el nombre, en la propia fila. `Enter` o salir lo acepta; `Esc` lo deja. */

@@ -485,6 +485,8 @@ data class CoreGitStatus(
     val staged: List<CoreGitFileChange>,
     val unstaged: List<CoreGitFileChange>,
     val untracked: List<CoreGitFileChange>,
+    /** Rutas completas; las de carpetas acaban en `/`. */
+    val ignored: List<String> = emptyList(),
 ) {
     companion object {
         val EMPTY = CoreGitStatus(false, "", 0, 0, emptyList(), emptyList(), emptyList())
@@ -873,6 +875,7 @@ data class CoreTheme(
     val gitModifiedFg: UInt,
     val gitDeletedFg: UInt,
     val gitUntrackedFg: UInt,
+    val gitIgnoredFg: UInt,
     val quickInputBg: UInt,
     val listHighlightFg: UInt,
     val textLinkFg: UInt,
@@ -1821,6 +1824,7 @@ private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
     staged = staged.map { it.toCore() },
     unstaged = unstaged.map { it.toCore() },
     untracked = untracked.map { it.toCore() },
+    ignored = ignored,
 )
 
 private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
@@ -2145,6 +2149,7 @@ private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     gitModifiedFg = gitModifiedFg,
     gitDeletedFg = gitDeletedFg,
     gitUntrackedFg = gitUntrackedFg,
+    gitIgnoredFg = gitIgnoredFg,
     quickInputBg = quickInputBg,
     listHighlightFg = listHighlightFg,
     textLinkFg = textLinkFg,

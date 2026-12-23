@@ -67,7 +67,7 @@ mod suggest;
 mod terminals;
 mod user_snippets;
 use extension_page::{ExtensionDetailsDto, MarkdownBlockDto};
-use git::{parse_git_status_porcelain_v2, parse_unified_diff_markers};
+use git::{exact_path, parse_git_status, parse_unified_diff_markers, repository_root};
 use settings_files::SettingsFiles;
 use terminals::{LocalShellSpec, TerminalHub, TerminalSession};
 
@@ -169,6 +169,7 @@ pub struct ThemeTokens {
     pub git_modified_fg: u32,
     pub git_deleted_fg: u32,
     pub git_untracked_fg: u32,
+    pub git_ignored_fg: u32,
     pub quick_input_bg: u32,
     pub list_highlight_fg: u32,
     pub text_link_fg: u32,
@@ -245,6 +246,7 @@ impl From<&WorkbenchThemeColors> for ThemeTokens {
             git_modified_fg: c.git_modified_fg,
             git_deleted_fg: c.git_deleted_fg,
             git_untracked_fg: c.git_untracked_fg,
+            git_ignored_fg: c.git_ignored_fg,
             quick_input_bg: c.quick_input_bg,
             list_highlight_fg: c.list_highlight_fg,
             text_link_fg: c.text_link_fg,
@@ -486,6 +488,8 @@ pub struct GitStatusDto {
     pub staged: Vec<GitFileChangeDto>,
     pub unstaged: Vec<GitFileChangeDto>,
     pub untracked: Vec<GitFileChangeDto>,
+    /// Caminos completos; los de carpetas acaban en `/`.
+    pub ignored: Vec<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -3228,17 +3232,12 @@ impl ValCodeEngine {
     }
 
     pub fn git_status(&self, workspace_root: String) -> GitStatusDto {
-        let Ok(out) = self.run_git_command(
-            &workspace_root,
-            &["status", "--porcelain=v2", "--branch"],
-        ) else {
+        let run = |args: &[&str]| self.run_git_command(&workspace_root, args).ok().filter(|out| out.exit_code == 0);
+        let (Some(status), Some(prefix)) = (run(&git::STATUS_ARGS), run(&["rev-parse", "--show-prefix"])) else {
             return empty_git_status();
         };
-        if out.exit_code != 0 {
-            return empty_git_status();
-        }
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let parsed = parse_git_status_porcelain_v2(&workspace_root, &stdout);
+        let root = repository_root(&workspace_root, &String::from_utf8_lossy(&prefix.stdout));
+        let parsed = parse_git_status(&root, &String::from_utf8_lossy(&status.stdout));
         let to_dto = |list: Vec<git::ParsedGitFile>| -> Vec<GitFileChangeDto> {
             list.into_iter()
                 .map(|f| GitFileChangeDto {
@@ -3256,11 +3255,12 @@ impl ValCodeEngine {
             staged: to_dto(parsed.staged),
             unstaged: to_dto(parsed.unstaged),
             untracked: to_dto(parsed.untracked),
+            ignored: parsed.ignored,
         }
     }
 
     pub fn git_stage(&self, workspace_root: String, rel_path: String) -> Result<(), ValCodeError> {
-        let out = self.run_git_command(&workspace_root, &["add", "--", &rel_path])?;
+        let out = self.run_git_command(&workspace_root, &["add", "--", &exact_path(&rel_path)])?;
         if out.exit_code == 0 {
             Ok(())
         } else {
@@ -3271,12 +3271,12 @@ impl ValCodeEngine {
     }
 
     pub fn git_unstage(&self, workspace_root: String, rel_path: String) -> Result<(), ValCodeError> {
-        let out = self.run_git_command(&workspace_root, &["restore", "--staged", "--", &rel_path])?;
+        let out = self.run_git_command(&workspace_root, &["restore", "--staged", "--", &exact_path(&rel_path)])?;
         if out.exit_code == 0 {
             Ok(())
         } else {
             // Repos sin primer commit usan `git rm --cached`.
-            let fallback = self.run_git_command(&workspace_root, &["rm", "--cached", "--", &rel_path])?;
+            let fallback = self.run_git_command(&workspace_root, &["rm", "--cached", "--", &exact_path(&rel_path)])?;
             if fallback.exit_code == 0 {
                 Ok(())
             } else {
@@ -3288,7 +3288,7 @@ impl ValCodeEngine {
     }
 
     pub fn git_discard(&self, workspace_root: String, rel_path: String) -> Result<(), ValCodeError> {
-        let out = self.run_git_command(&workspace_root, &["restore", "--", &rel_path])?;
+        let out = self.run_git_command(&workspace_root, &["restore", "--", &exact_path(&rel_path)])?;
         if out.exit_code == 0 {
             Ok(())
         } else {
@@ -4198,6 +4198,7 @@ fn empty_git_status() -> GitStatusDto {
         staged: Vec::new(),
         unstaged: Vec::new(),
         untracked: Vec::new(),
+        ignored: Vec::new(),
     }
 }
 

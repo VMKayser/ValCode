@@ -117,6 +117,7 @@ class WorkbenchStateTest {
                 inputBg = chrome, inputFg = fg, inputBorder = border, focusBorder = accent,
                 errorFg = 0xFFF85149u, warningFg = 0xFFCCA700u,
                 gitAddedFg = 0xFF81B88Bu, gitModifiedFg = 0xFFE2C08Du, gitDeletedFg = 0xFFC74E39u, gitUntrackedFg = 0xFF73C991u,
+                gitIgnoredFg = 0xFF8C8C8Cu,
                 quickInputBg = chrome, listHighlightFg = accent, textLinkFg = accent, widgetBorder = border,
                 snippetStopBg = border, symbolFunctionFg = accent, symbolClassFg = accent, symbolTypeFg = accent,
                 buttonBg = accent, buttonFg = 0xFFFFFFFFu,
@@ -239,6 +240,7 @@ class WorkbenchStateTest {
         override fun listDirectory(path: String, showHidden: Boolean): List<CoreDirEntry> {
             return if (path == "/ws") {
                 listOf(
+                    CoreDirEntry(".git", "/ws/.git", true, 0, ""),
                     CoreDirEntry("main.rs", "/ws/main.rs", false, 100, "rust"),
                     CoreDirEntry("app.py", "/ws/app.py", false, 80, "python"),
                 )

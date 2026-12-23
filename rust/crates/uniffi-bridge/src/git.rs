@@ -1,7 +1,7 @@
-//! Parseo de `git status --porcelain=v2 --branch` y diff unificado para marcas en el gutter.
+//! Parseo de `git status` y del diff unificado para marcas en el gutter.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedGitFile {
@@ -19,24 +19,44 @@ pub struct ParsedGitStatus {
     pub staged: Vec<ParsedGitFile>,
     pub unstaged: Vec<ParsedGitFile>,
     pub untracked: Vec<ParsedGitFile>,
+    /// Lo que `.gitignore` deja fuera. De una carpeta entera solo viene ella, acabada en `/`.
+    pub ignored: Vec<String>,
 }
 
-pub fn parse_git_status_porcelain_v2(workspace_root: &str, stdout: &str) -> ParsedGitStatus {
+/// Argumentos de `git status`. Con `-z` los nombres llegan tal cual: sin él, uno con ñ o tildes llega
+/// entre comillas y con códigos.
+pub const STATUS_ARGS: [&str; 5] = ["status", "--porcelain=v2", "--branch", "-z", "--ignored=matching"];
+
+/// La raíz del repositorio en el que está la carpeta `folder`. `prefix` es lo que contesta
+/// `git rev-parse --show-prefix`: el camino de una a otra.
+pub fn repository_root(folder: &str, prefix: &str) -> PathBuf {
+    let depth = prefix.split('/').filter(|part| !part.trim().is_empty()).count();
+    Path::new(folder).ancestors().nth(depth).unwrap_or(Path::new(folder)).to_owned()
+}
+
+/// Cómo nombrarle a Git un archivo por su camino desde la raíz del repositorio, aunque la carpeta abierta
+/// sea otra, y sin que corchetes ni asteriscos signifiquen nada.
+pub fn exact_path(rel_path: &str) -> String {
+    format!(":(top,literal){rel_path}")
+}
+
+/// Lee la salida de [`STATUS_ARGS`]. Git da los caminos desde `root`, la raíz del repositorio.
+pub fn parse_git_status(root: &Path, stdout: &str) -> ParsedGitStatus {
     let mut out = ParsedGitStatus {
         is_repo: true,
         branch: "HEAD".to_string(),
         ..Default::default()
     };
-
-    let root = Path::new(workspace_root);
-    for line in stdout.lines() {
-        if let Some(head) = line.strip_prefix("# branch.head ") {
+    let full_path = |rel: &str| root.join(rel).to_string_lossy().into_owned();
+    let mut entries = stdout.split('\0');
+    while let Some(entry) = entries.next() {
+        if let Some(head) = entry.strip_prefix("# branch.head ") {
             out.branch = if head == "(detached)" {
                 "detached HEAD".to_string()
             } else {
                 head.trim().to_string()
             };
-        } else if let Some(ab) = line.strip_prefix("# branch.ab ") {
+        } else if let Some(ab) = entry.strip_prefix("# branch.ab ") {
             for part in ab.split_whitespace() {
                 if let Some(a) = part.strip_prefix('+') {
                     out.ahead = a.parse().unwrap_or(0);
@@ -44,27 +64,36 @@ pub fn parse_git_status_porcelain_v2(workspace_root: &str, stdout: &str) -> Pars
                     out.behind = b.parse().unwrap_or(0);
                 }
             }
-        } else if let Some(rest) = line.strip_prefix("1 ") {
-            // `1 XY sub mH mI mW hH hI path` -> 8 campos antes de `path`.
+        } else if let Some(rest) = entry.strip_prefix("1 ") {
+            // `1 XY sub mH mI mW hH hI path` -> 7 campos antes de `path`.
             let fields: Vec<&str> = rest.splitn(8, ' ').collect();
             if fields.len() == 8 {
                 push_tracked_entry(&mut out, root, fields[0], fields[7]);
             }
-        } else if let Some(rest) = line.strip_prefix("2 ") {
-            // `2 XY sub mH mI mW hH hI Xscore newPath\toldPath` -> 9 campos antes de paths.
+        } else if let Some(rest) = entry.strip_prefix("2 ") {
+            // `2 XY sub mH mI mW hH hI Xscore path`, y aparte el camino que tenía antes.
             let fields: Vec<&str> = rest.splitn(9, ' ').collect();
+            entries.next();
             if fields.len() == 9 {
-                let rel_path = fields[8].split('\t').next().unwrap_or(fields[8]);
-                push_tracked_entry(&mut out, root, fields[0], rel_path);
+                push_tracked_entry(&mut out, root, fields[0], fields[8]);
             }
-        } else if let Some(untracked_path) = line.strip_prefix("? ") {
-            let rel = untracked_path.trim().to_string();
-            let full = root.join(&rel).to_string_lossy().into_owned();
+        } else if let Some(rest) = entry.strip_prefix("u ") {
+            // `u XY sub m1 m2 m3 mW h1 h2 h3 path`: un conflicto por resolver.
+            if let Some(rel) = rest.splitn(10, ' ').nth(9) {
+                out.unstaged.push(ParsedGitFile {
+                    rel_path: rel.to_string(),
+                    full_path: full_path(rel),
+                    status_code: "U".to_string(),
+                });
+            }
+        } else if let Some(rel) = entry.strip_prefix("? ") {
             out.untracked.push(ParsedGitFile {
-                rel_path: rel,
-                full_path: full,
+                rel_path: rel.to_string(),
+                full_path: full_path(rel),
                 status_code: "??".to_string(),
             });
+        } else if let Some(rel) = entry.strip_prefix("! ") {
+            out.ignored.push(full_path(rel));
         }
     }
     out
@@ -149,25 +178,35 @@ mod tests {
 
     #[test]
     fn parses_porcelain_v2_branch_and_changes() {
-        let raw = "\
-# branch.oid abc123
-# branch.head feature/lsp
-# branch.upstream origin/feature/lsp
-# branch.ab +2 -1
-1 M. N... 100644 100644 100644 aaa bbb src/lib.rs
-1 .M N... 100644 100644 100644 aaa bbb src/main.rs
-1 MM N... 100644 100644 100644 aaa bbb Cargo.toml
-? nuevo.py
-";
-        let st = parse_git_status_porcelain_v2("/ws", raw);
+        let raw = [
+            "# branch.oid abc123",
+            "# branch.head feature/lsp",
+            "# branch.upstream origin/feature/lsp",
+            "# branch.ab +2 -1",
+            "1 M. N... 100644 100644 100644 aaa bbb src/lib.rs",
+            "1 .M N... 100644 100644 100644 aaa bbb año nuevo/piñata [1].rs",
+            "1 MM N... 100644 100644 100644 aaa bbb Cargo.toml",
+            "2 R. N... 100644 100644 100644 aaa bbb R100 nuevo.rs",
+            "viejo.rs",
+            "u UU N... 100644 100644 100644 100644 aaa bbb ccc con conflicto.rs",
+            "? nuevo.py",
+            "! node_modules/",
+            "",
+        ]
+        .join("\0");
+        let st = parse_git_status(&repository_root("/repo/app/web", "app/web/\n"), &raw);
         assert!(st.is_repo);
-        assert_eq!(st.branch, "feature/lsp");
-        assert_eq!(st.ahead, 2);
-        assert_eq!(st.behind, 1);
-        assert_eq!(st.staged.len(), 2);
-        assert_eq!(st.unstaged.len(), 2);
-        assert_eq!(st.untracked.len(), 1);
-        assert_eq!(st.untracked[0].rel_path, "nuevo.py");
+        assert_eq!((st.branch.as_str(), st.ahead, st.behind), ("feature/lsp", 2, 1));
+        let shown = |files: &[ParsedGitFile]| files.iter().map(|f| format!("{} {}", f.status_code, f.full_path)).collect::<Vec<_>>();
+        assert_eq!(shown(&st.staged), ["M /repo/src/lib.rs", "M /repo/Cargo.toml", "R /repo/nuevo.rs"]);
+        assert_eq!(
+            shown(&st.unstaged),
+            ["M /repo/año nuevo/piñata [1].rs", "M /repo/Cargo.toml", "U /repo/con conflicto.rs"]
+        );
+        assert_eq!(shown(&st.untracked), ["?? /repo/nuevo.py"]);
+        assert_eq!(st.unstaged[0].rel_path, "año nuevo/piñata [1].rs");
+        assert_eq!(st.ignored, ["/repo/node_modules/"]);
+        assert_eq!(repository_root("/repo", "\n"), Path::new("/repo"));
     }
 
     #[test]
@@ -182,5 +221,32 @@ mod tests {
         assert_eq!(markers.get(&1), Some(&1)); // added
         assert_eq!(markers.get(&6), Some(&2)); // modified (1-based line 7 -> 0-based 6)
         assert_eq!(markers.get(&10), Some(&3)); // deleted
+    }
+
+    #[test]
+    fn a_folder_inside_a_repository_sees_and_stages_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
+        for name in ["piñata [1].py", "p.py", "a.log"] {
+            std::fs::write(app.join(name), "x = 1\n").unwrap();
+        }
+        let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(dir.path()).status();
+        if !git.is_ok_and(|status| status.success()) {
+            return; // Sin Git no hay nada que comprobar.
+        }
+        let engine = crate::ValCodeEngine::new().unwrap();
+        let folder = app.to_string_lossy().into_owned();
+        engine.git_stage(folder.clone(), "app/piñata [1].py".into()).unwrap();
+        let status = engine.git_status(folder.clone());
+        let paths = |files: Vec<crate::GitFileChangeDto>| files.into_iter().map(|file| file.full_path).collect::<Vec<_>>();
+        assert!(status.is_repo);
+        assert_eq!(paths(status.staged), [format!("{folder}/piñata [1].py")]);
+        assert!(paths(status.untracked).contains(&format!("{folder}/p.py")));
+        assert_eq!(status.ignored, [format!("{folder}/a.log")]);
+
+        engine.git_unstage(folder.clone(), "app/piñata [1].py".into()).unwrap();
+        assert!(engine.git_status(folder).staged.is_empty());
     }
 }
