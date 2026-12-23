@@ -484,11 +484,15 @@ private fun PatternsField(setting: CoreSetting, inWorkspace: Boolean, touch: Boo
     Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (touch) 0.dp else 2.dp)) {
         shown.forEach { (glob, condition) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(glob, color = colors.editorFg, fontSize = 13.sp, modifier = Modifier.weight(1f, fill = false))
-                if (condition != null) {
-                    Text("si existe $condition", color = colors.tabInactiveFg, fontSize = 12.sp, modifier = Modifier.padding(start = 10.dp))
-                }
-                Spacer(Modifier.weight(1f))
+                Text(
+                    text = buildAnnotatedString {
+                        append(glob)
+                        if (condition != null) withStyle(SpanStyle(colors.tabInactiveFg, 12.sp)) { append("   si existe $condition") }
+                    },
+                    color = colors.editorFg,
+                    fontSize = 13.sp,
+                    modifier = Modifier.weight(1f),
+                )
                 IconAction(Codicons.CLOSE, "Quitar $glob", button) { onChange(setting.withPattern(glob, isOn = false, inWorkspace)) }
             }
         }
@@ -537,6 +541,7 @@ private fun ChoiceField(key: String, value: String, options: List<CoreSettingOpt
             Popup(onDismissRequest = { isOpen = false }, properties = PopupProperties(focusable = true)) {
                 Column(
                     Modifier
+                        .closesWithEscape { isOpen = false }
                         .width(320.dp)
                         .shadow(6.dp, RoundedCornerShape(4.dp))
                         .background(colors.quickInputBg)
