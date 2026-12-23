@@ -2,6 +2,7 @@ package dev.valcode.ide.session
 
 import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.ui.workbench.EditorPaneState
 import dev.valcode.ide.ui.workbench.OpenTab
@@ -15,7 +16,11 @@ data class PendingTermuxSession(
     val expandedDirs: List<String>,
     val tabs: List<SavedTab>,
     val activeDocKey: Long? = null,
+    /** La pestaña que se enseña mientras tanto en el sitio de la activa, que es una de estas. */
+    val standIn: StandIn? = null,
 )
+
+data class StandIn(val docId: Long, val cursor: CoreTextPosition?)
 
 data class RestoredSession(
     val state: WorkbenchUiState,
@@ -69,7 +74,8 @@ class SessionManager(
             val waiting = pending.tabs.filter { it.path !in openPaths }
             val renamed = waiting.mapIndexed { i, tab -> tab.copy(docKey = -(i + 1L)) }
             val active = renamed.getOrNull(waiting.indexOfFirst { it.docKey == pending.activeDocKey })
-            primary = primary.copy(tabs = primary.tabs + renamed, activeDocKey = primary.activeDocKey ?: active?.docKey)
+            val returning = active?.docKey?.takeIf { isWaiting(pending, state.activeTab()) }
+            primary = primary.copy(tabs = primary.tabs + renamed, activeDocKey = returning ?: primary.activeDocKey)
             if (pending.workspaceRoot != null) {
                 root = pending.workspaceRoot
                 isTermux = true
@@ -162,11 +168,13 @@ class SessionManager(
         }
 
         val pending = if (session.isTermuxWorkspace || pendingTabs.isNotEmpty()) {
+            val active = (if (session.focusedPaneId == 2) session.secondary else session.primary)?.activeDocKey
             PendingTermuxSession(
                 workspaceRoot = session.workspaceRoot.takeIf { session.isTermuxWorkspace },
                 expandedDirs = session.expandedDirs,
                 tabs = pendingTabs,
-                activeDocKey = (if (session.focusedPaneId == 2) session.secondary else session.primary)?.activeDocKey,
+                activeDocKey = active,
+                standIn = state.activeTab()?.takeIf { pendingTabs.any { it.docKey == active } }?.let(::standInOf),
             )
         } else {
             null
@@ -180,6 +188,12 @@ class SessionManager(
         }
         return RestoredSession(state.copy(statusMessage = message), pending, topLines)
     }
+
+    private fun standInOf(tab: OpenTab) = StandIn(tab.docId, coreClient.cursorPosition(tab.docId))
+
+    /** Si [active] sigue delante solo por esperar a la otra: nadie eligió una pestaña ni escribió desde entonces. */
+    fun isWaiting(pending: PendingTermuxSession, active: OpenTab?): Boolean =
+        active == null || pending.standIn == standInOf(active)
 
     /** Deja un documento recién abierto como en la sesión: el cursor en su sitio y las líneas ajustadas o no. */
     fun returnTo(tab: SavedTab, meta: CoreDocumentMeta): CoreDocumentMeta = runCatching {

@@ -965,7 +965,9 @@ class MainActivity : ComponentActivity() {
                 var next = uiState ?: return@runOnUiThread
                 val current = pendingTermuxSession ?: return@runOnUiThread
                 pendingTermuxSession = null
-                val active = next.activeTab()?.docId ?: reopened.find { (tab, _) -> tab.docKey == current.activeDocKey }?.second?.docId
+                val shown = next.activeTab()
+                val returning = reopened.find { (tab, _) -> tab.docKey == current.activeDocKey }?.second?.docId
+                val active = returning?.takeIf { sessionManager.isWaiting(current, shown) } ?: shown?.docId
                 reopened.forEach { (tab, meta) ->
                     scrollMemory.returnTo(next.focusedPaneId, meta.docId, tab.topLine)
                     next = controller.showDocument(next, meta)
@@ -3202,8 +3204,8 @@ class MainActivity : ComponentActivity() {
             !isTermuxPath(path) -> openLocalFolder(path)
             uiState?.agentStatus?.connected == true -> openTermuxFolderAsync(path)
             else -> {
-                pendingTermuxSession =
-                    PendingTermuxSession(path, listOf(path), pendingTermuxSession?.tabs.orEmpty(), pendingTermuxSession?.activeDocKey)
+                val pending = pendingTermuxSession ?: PendingTermuxSession(path, listOf(path), emptyList())
+                pendingTermuxSession = pending.copy(workspaceRoot = path, expandedDirs = listOf(path))
                 connectTermuxAsync()
             }
         }

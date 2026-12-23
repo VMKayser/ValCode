@@ -163,6 +163,30 @@ class SessionManagerTest {
     }
 
     @Test
+    fun `un archivo del equipo no se queda en el sitio de la pestana de Termux que se usaba`() {
+        val (core, manager, controller) = relaunch("p1")
+        val used = core.addRemote("/data/data/com.termux/files/home/app/uno.py", "a", 5)
+        val state = controller.openFile(emptyState(controller), file("local.txt", "x"))
+        manager.persist(controller.showDocument(state, used))
+
+        val (core2, manager2, controller2) = relaunch()
+        val first = manager2.restore(controller2, emptyState(controller2), manager2.load()!!)
+        manager2.persist(first.state, first.pendingTermux)
+        val restored = manager2.restore(controller2, emptyState(controller2), manager2.load()!!)
+        val pending = restored.pendingTermux!!
+        val shown = restored.state.activeTab()!!
+        assertEquals("local.txt", shown.title)
+        assertEquals("uno.py", pending.tabs.single { it.docKey == pending.activeDocKey }.title)
+        assertTrue(manager2.isWaiting(pending, shown))
+
+        // Si mientras tanto se escribe en él, ya no se le cambia a nadie la pestaña de delante.
+        core2.jumpToLocation(shown.docId, 0, 1)
+        assertFalse(manager2.isWaiting(pending, shown))
+        manager2.persist(restored.state, pending)
+        assertEquals("local.txt", manager2.load()!!.run { primary.tabs.single { it.docKey == primary.activeDocKey } }.title)
+    }
+
+    @Test
     fun `las copias que ya no hacen falta se borran`() {
         val (core, manager, controller) = relaunch("p1")
         var state = controller.openFile(emptyState(controller), file("a.txt", "a"))
