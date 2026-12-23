@@ -13,6 +13,15 @@
 - La llave que cierra un bloque ya no sale en rojo por un error de más arriba.
 - Los errores de un archivo desaparecen al cerrarlo, y los servidores de lenguaje se enteran.
 - El teclado en pantalla se esconde al pasar del editor a la configuración.
+- Si Android corta la conexión con Termux sin avisar, el agente se da cuenta: ya no quedan agentes ni servidores de lenguaje olvidados.
+- **Programas de npm en Termux:** ya arrancan desde la terminal y como servidores de lenguaje. Antes fallaban con «/usr/bin/env: bad interpreter», y con ellos Python, TypeScript, HTML, CSS, JSON y YAML.
+- Instalar un servidor de lenguaje instala también Node si falta, y el servidor arranca al terminar sin tener que reconectar. TypeScript se queda en la versión 6, la última que su servidor entiende.
+- **Git:** bien los archivos con ñ, tildes o corchetes en el nombre, los proyectos que son una carpeta de un repositorio y los conflictos. Lo ignorado sale en gris en el explorador.
+- El explorador enseña los archivos que empiezan por punto, como `.gitignore` o `.env`.
+- Atrás manda ValCode al fondo en todas las versiones de Android: en algunas lo cerraba, y con él la terminal.
+- La lista de sugerencias ya no se cierra cuando aparece el teclado en pantalla.
+- Al tocar una pestaña se escribe en ella, aunque antes se estuviera en la terminal.
+- Al esconder el teclado, el texto vuelve a donde estaba en vez de dejar la primera línea medio tapada.
 - Con un proyecto de Termux abierto, `settings.json` ya se abre y se guarda bien.
 
 ## 0.4.0 — 2026-12-23

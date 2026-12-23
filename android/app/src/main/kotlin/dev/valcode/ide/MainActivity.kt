@@ -349,9 +349,9 @@ class MainActivity : ComponentActivity() {
                     activeSurfaces[uiState?.focusedPaneId]?.takeIf { it.isAttachedToWindow }?.requestEditorFocus()
                 }
             }
-            // Antes de Android 12, Atrás destruía la actividad y con ella la terminal.
-            val backLeavesApp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-            BackHandler(enabled = !backLeavesApp || controller.canNavigateSystemBack(state)) {
+            // Se atiende siempre: hay sistemas en los que, si no, Atrás destruye la actividad y con ella la
+            // terminal y la conexión con Termux.
+            BackHandler {
                 val cur = uiState ?: return@BackHandler
                 if (controller.canNavigateSystemBack(cur)) {
                     val next = controller.navigateSystemBack(cur)
@@ -418,8 +418,7 @@ class MainActivity : ComponentActivity() {
                     extensions = extensionActions,
                     onSelectTab = { paneId, docId ->
                         uiState = controller.selectTab(state, paneId, docId)
-                        refreshGitMarkersAsync()
-                        syncDocLspSoon(docId)
+                        tabSelected()
                     },
                     onCloseTab = { paneId, docId ->
                         val next = controller.requestCloseTabs(state, paneId, listOf(docId))
@@ -1178,13 +1177,35 @@ class MainActivity : ComponentActivity() {
         executor.execute { runCatching { coreClient.ptyClose(channelId) } }
     }
 
-    private fun probeTermuxToolsAsync() {
-        val current = uiState ?: return
-        val lspBins = current.languages.mapNotNull { it.lspCommand }.distinct()
-        val dapBins = current.languages.mapNotNull { it.dapCommand }.distinct()
+    private fun toolNames(state: WorkbenchUiState): List<String> {
+        val lspBins = state.languages.mapNotNull { it.lspCommand }
+        val dapBins = state.languages.mapNotNull { it.dapCommand }
         val extraBins = listOf("rustc", "cargo", "clang", "gcc", "python3", "node", "npm", "git", "go", "java")
-        val bins = (lspBins + dapBins + extraBins).distinct()
+        return (lspBins + dapBins + extraBins).distinct()
+    }
 
+    /** Si el último comando instaló un servidor de lenguaje que faltaba, arranca sin tener que reconectar. */
+    private fun noticeNewToolsAsync() {
+        val names = toolNames(uiState ?: return)
+        termuxRpcExecutor.execute {
+            val paths = runCatching { coreClient.termuxWhichTools(names) }.getOrNull()?.associate { it.name to it.path } ?: return@execute
+            runOnUiThread {
+                val st = uiState ?: return@runOnUiThread
+                if (paths == st.detectedToolPaths) return@runOnUiThread
+                val updated = controller.updateDetectedTools(st, paths)
+                val new = st.languages.mapNotNull { it.lspCommand }.distinct().filter { paths[it] != null && st.detectedToolPaths[it] == null }
+                if (new.isEmpty() || st.detectedToolPaths.isEmpty()) {
+                    uiState = updated
+                    return@runOnUiThread
+                }
+                uiState = controller.setStatusMessage(updated, "Listo: ${new.joinToString(", ")}")
+                listOfNotNull(st.primaryPane.activeDocId, st.secondaryPane?.activeDocId).distinct().forEach(::syncDocLspSoon)
+            }
+        }
+    }
+
+    private fun probeTermuxToolsAsync() {
+        val bins = toolNames(uiState ?: return)
         termuxRpcExecutor.execute {
             runCatching { coreClient.termuxWhichTools(bins) }
                 .onSuccess { list ->
@@ -1357,6 +1378,14 @@ class MainActivity : ComponentActivity() {
             }
         },
     )
+
+    /** Se eligió otra pestaña: se escribe en ella, aunque el foco estuviera en la terminal. */
+    private fun tabSelected() {
+        refreshGitMarkersAsync()
+        val tab = uiState?.activeTab() ?: return
+        syncDocLspSoon(tab.docId)
+        focusEditor()
+    }
 
     /** Tras el próximo dibujado: si era la primera pestaña, el editor aún no existe. */
     private fun focusEditor() {
@@ -2085,6 +2114,7 @@ class MainActivity : ComponentActivity() {
         uiState = next
         releaseClosedDocuments(current, next)
         activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+        if (cmd == KeyCommand.NEXT_TAB) tabSelected()
         if (cmd == KeyCommand.SAVE || cmd == KeyCommand.SAVE_ALL) {
             refreshGitStatusAsync()
             next.activeTab()?.docId?.let { syncDocLspSoon(it) }
@@ -2188,7 +2218,10 @@ class MainActivity : ComponentActivity() {
             termuxRpcExecutor.execute { refreshFromDiskOnWorker(st, remote, withTree = treeInTermux) }
         }
         // `git` corre en Termux: sin conexión no hay estado que actualizar.
-        if (connected) refreshGitStatusAsync()
+        if (connected) {
+            refreshGitStatusAsync()
+            noticeNewToolsAsync()
+        }
     }
 
     private fun refreshFromDiskOnWorker(state: WorkbenchUiState, tabs: List<OpenTab>, withTree: Boolean) {
