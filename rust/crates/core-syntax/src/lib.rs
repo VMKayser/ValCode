@@ -61,51 +61,58 @@ pub struct ByteStyleSpan {
     pub style_flags: u8,
 }
 
-/// Resolves overlapping syntax spans into clean sorted, non-overlapping slices,
-/// giving priority to narrower (more specific) AST/scope spans.
+/// Reparte lo que se pisa en tramos seguidos y en orden. Manda el tramo de más adentro y, entre dos
+/// iguales, el último; al acabar, vuelve el color del que lo rodea.
 pub fn flatten_byte_spans(mut spans: Vec<ByteStyleSpan>) -> Vec<ByteStyleSpan> {
-    if spans.is_empty() {
-        return spans;
-    }
-    spans.sort_by_key(|s| (s.start_byte, std::cmp::Reverse(s.end_byte - s.start_byte)));
+    spans.retain(|span| span.start_byte < span.end_byte);
+    spans.sort_by_key(|span| (span.start_byte, std::cmp::Reverse(span.end_byte)));
     let mut out: Vec<ByteStyleSpan> = Vec::with_capacity(spans.len());
-
+    let mut paint = |range: std::ops::Range<usize>, span: &ByteStyleSpan| {
+        if range.start < range.end {
+            out.push(ByteStyleSpan { start_byte: range.start, end_byte: range.end, ..*span });
+        }
+    };
+    // Los que rodean al punto por el que se va, del de fuera al de dentro.
+    let mut open: Vec<ByteStyleSpan> = Vec::new();
+    let mut at = 0;
     for span in spans {
-        if span.start_byte >= span.end_byte {
-            continue;
+        while let Some(inner) = open.pop_if(|inner| inner.end_byte <= span.start_byte) {
+            paint(at..inner.end_byte, &inner);
+            at = at.max(inner.end_byte);
         }
-        if let Some(prev) = out.last_mut() {
-            if span.start_byte < prev.end_byte {
-                // Narrower inner span replaces overlapping tail of previous outer span.
-                if span.start_byte == prev.start_byte {
-                    *prev = span;
-                } else {
-                    let prev_end = prev.end_byte;
-                    let prev_fg = prev.fg_argb;
-                    let prev_flags = prev.style_flags;
-                    prev.end_byte = span.start_byte;
-                    out.push(span);
-                    if prev_end > span.end_byte {
-                        out.push(ByteStyleSpan {
-                            start_byte: span.end_byte,
-                            end_byte: prev_end,
-                            fg_argb: prev_fg,
-                            style_flags: prev_flags,
-                        });
-                    }
-                }
-                continue;
-            }
+        if let Some(inner) = open.last() {
+            paint(at..span.start_byte, inner);
         }
-        out.push(span);
+        at = span.start_byte;
+        open.push(span);
     }
-
+    while let Some(inner) = open.pop() {
+        paint(at..inner.end_byte, &inner);
+        at = at.max(inner.end_byte);
+    }
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_innermost_colour_wins_and_the_outer_one_comes_back() {
+        let span = |start_byte, end_byte, fg_argb| ByteStyleSpan { start_byte, end_byte, fg_argb, style_flags: 0 };
+        let flat = |spans: &[ByteStyleSpan]| -> Vec<(usize, usize, u32)> {
+            flatten_byte_spans(spans.to_vec()).iter().map(|s| (s.start_byte, s.end_byte, s.fg_argb)).collect()
+        };
+        // `f"a {b.c} d"`: una cadena, dentro una expresión y dentro un nombre.
+        let nested = [span(0, 20, 1), span(5, 15, 2), span(7, 9, 3), span(9, 10, 4), span(30, 31, 5)];
+        let expected = [(0, 5, 1), (5, 7, 2), (7, 9, 3), (9, 10, 4), (10, 15, 2), (15, 20, 1), (30, 31, 5)];
+        assert_eq!(flat(&nested), expected);
+        assert_eq!(flat(&flatten_byte_spans(nested.to_vec())), expected);
+        assert_eq!(flat(&[span(0, 9, 1), span(0, 2, 2)]), [(0, 2, 2), (2, 9, 1)]);
+        assert_eq!(flat(&[span(0, 4, 1), span(0, 4, 2), span(6, 6, 3)]), [(0, 4, 2)]);
+        assert_eq!(flat(&[span(0, 4, 1), span(2, 6, 2)]), [(0, 2, 1), (2, 6, 2)]);
+        assert!(flat(&[]).is_empty());
+    }
     use core_languages::configuration::TokenKind;
     use std::io::Write;
     use tempfile::tempdir;

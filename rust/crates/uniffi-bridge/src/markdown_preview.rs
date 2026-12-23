@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::time::Instant;
 
 use core_markdown::Block;
-use core_syntax::{flatten_byte_spans, ByteStyleSpan, HighlightRequest, TextMateDocCache};
+use core_syntax::{ByteStyleSpan, HighlightRequest, TextMateDocCache};
 
 use crate::extension_page::{Links, MarkdownBlockDto, MarkdownKindDto};
 use crate::{EngineState, StyledSpan, ValCodeEngine, ValCodeError, HIGHLIGHT_BUDGET};
@@ -157,7 +157,7 @@ impl ValCodeEngine {
                 break lines.iter().zip(found.spans).flat_map(in_text).collect();
             }
         };
-        in_utf16(text, flatten_byte_spans(spans))
+        in_utf16(text, spans)
     }
 }
 
@@ -246,7 +246,7 @@ mod tests {
     fn code_has_its_colors() {
         let engine = ValCodeEngine::new().unwrap();
         // Rust va con Tree-sitter; YAML, con TextMate.
-        let text = "```rs\n// ñ𝄞\nfn a() {}\n```\n\n```yml\na: 1\n# fin\n```\n\n```nada\nfn\n```\n".to_owned();
+        let text = "```rs\n// ñ𝄞\nfn a() {}\n```\n\n```yml\na: 1\n# fin\n```\n\n```nada\nfn\n```\n\n```py\nf\"a {b.c()} d\"\n```\n".to_owned();
         let blocks = engine.parse_markdown(text);
         for (index, comment, line) in [(0, "// ñ𝄞", 0), (1, "# fin", 5)] {
             let (text, colors) = code(&blocks, index);
@@ -255,5 +255,9 @@ mod tests {
             assert!(colors.windows(2).all(|pair| pair[0].end_col_utf16 <= pair[1].start_col_utf16));
         }
         assert!(code(&blocks, 2).1.is_empty());
+        // Un nombre dentro de una expresión dentro de una cadena.
+        let nested = code(&blocks, 3).1;
+        assert!(nested.windows(2).all(|pair| pair[0].end_col_utf16 <= pair[1].start_col_utf16), "{nested:?}");
+        assert_eq!(nested.first().map(|span| span.fg_argb), nested.last().map(|span| span.fg_argb));
     }
 }
