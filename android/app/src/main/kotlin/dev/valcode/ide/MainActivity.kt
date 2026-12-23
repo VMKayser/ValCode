@@ -378,6 +378,7 @@ class MainActivity : ComponentActivity() {
                 WorkbenchShell(
                     state = state,
                     coreClient = coreClient,
+                    languageWorker = termuxRpcExecutor,
                     onRegisterSurface = { paneId, view ->
                         activeSurfaces[paneId] = view
                         if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
@@ -550,7 +551,6 @@ class MainActivity : ComponentActivity() {
                     },
                     onSelectLanguage = { langId -> selectDocumentLanguageAsync(langId) },
                     onInstallLanguageTool = { cmd -> installLanguageToolInTerminal(cmd) },
-                    onInsertCompletion = { txt -> insertCompletionText(txt) },
                     onToggleBreakpoint = { path, line0 -> toggleBreakpointAsync(path, line0) },
                     onStartDebug = { startDebugSessionAsync() },
                     onDapAction = { action -> runDapActionAsync(action) },
@@ -588,6 +588,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onTouchInsertText = { txt -> injectTouchText(txt) },
+                    onEscape = { escapeFromEditor() },
                     onTouchMoveCursor = { dir -> injectTouchMoveCursor(dir) },
                     onTouchShowKeyboard = { showTouchKeyboard() },
                     onSelectTopMenu = { cat -> uiState = controller.setTopMenu(state, cat) },
@@ -793,13 +794,7 @@ class MainActivity : ComponentActivity() {
                 }
                 return super.dispatchKeyEvent(event)
             }
-            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
-                val searching = uiState?.focusedPane()?.takeIf { it.findVisible }
-                if (searching != null) {
-                    closeFind(searching.paneId)
-                    return true
-                }
-            }
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && escapeFromEditor()) return true
             // Intercept global workbench shortcuts when editor surface doesn't already own focus
             val isDebugOrNavFunctionKey =
                 event.keyCode == KeyEvent.KEYCODE_F1 ||
@@ -1760,37 +1755,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun triggerLspCompletionAsync() {
-        val st = uiState ?: return
-        val docId = st.activeTab()?.docId ?: return
-        val line0 = (st.cursorLine - 1).coerceAtLeast(0)
-        val col0 = (st.cursorCol - 1).coerceAtLeast(0)
-        termuxRpcExecutor.execute {
-            val res = runCatching { coreClient.lspCompletion(docId, line0, col0) }
-            runOnUiThread {
-                val cur = uiState ?: return@runOnUiThread
-                res.onSuccess { items ->
-                    uiState = controller.setOverlay(cur, WorkbenchOverlay.CompletionPopup(items))
-                }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, err.message)
-                }
-            }
-        }
-    }
-
-    private fun insertCompletionText(insertText: String) {
-        val st = uiState ?: return
-        val docId = st.activeTab()?.docId ?: return
-        coreClient.applyAction(docId, CoreEditorAction.InsertText(insertText, System.currentTimeMillis()))
-        val meta = coreClient.getDocumentMeta(docId)
-        uiState = st.copy(
-            primaryPane = st.primaryPane.copy(tabs = st.primaryPane.tabs.map { if (it.docId == docId) it.copy(isDirty = meta.isDirty, version = it.version + 1) else it }),
-            mutationTick = st.mutationTick + 1,
-        )
-        activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-        syncDocLspSoon(docId)
-    }
-
     private fun triggerLspHoverAsync() {
         val st = uiState ?: return
         val docId = st.activeTab()?.docId ?: return
@@ -1856,6 +1820,12 @@ class MainActivity : ComponentActivity() {
     private fun dispatchCommand(cmd: KeyCommand) {
         val raw = uiState ?: return
         val current = if (raw.activeTopMenu != null) controller.setTopMenu(raw, null) else raw
+        val surface = activeSurfaces[current.focusedPaneId]?.takeIf { it.isAttachedToWindow }
+        if (surface?.takesCommand(cmd) == true) {
+            uiState = uiState?.copy(activeTopMenu = null)
+            surface.requestEditorFocus()
+            return
+        }
         when (cmd) {
             KeyCommand.NEW_TERMINAL -> {
                 val opened = controller.selectPanelTab(current, BottomPanelTab.TERMINAL)
@@ -1898,11 +1868,6 @@ class MainActivity : ComponentActivity() {
                     surf.scrollToLine((next.cursorLine - 1).coerceAtLeast(0))
                     surf.invalidateFrameFromExternalMutation()
                 }
-                return
-            }
-            KeyCommand.TRIGGER_COMPLETION -> {
-                uiState = current
-                triggerLspCompletionAsync()
                 return
             }
             KeyCommand.GOTO_DEFINITION -> {
@@ -2040,6 +2005,19 @@ class MainActivity : ComponentActivity() {
                 cmd == KeyCommand.JUMP_TO_BRACKET
             activeSurfaces[next.focusedPaneId]?.revealCursor(centered, onlyIfChanged = true)
         }
+    }
+
+    /** Lo siguiente que cierra `Esc` cuando no hay menús ni cuadros: las sugerencias, la búsqueda, los cursores… */
+    private fun escapeFromEditor(): Boolean {
+        val pane = uiState?.focusedPane() ?: return false
+        val surface = activeSurfaces[pane.paneId]?.takeIf { it.isAttachedToWindow }
+        when {
+            surface?.suggest?.close() == true -> Unit
+            pane.findVisible -> closeFind(pane.paneId)
+            surface?.isFocused == true -> surface.dispatchCoreAction(CoreEditorAction.Cancel)
+            else -> return false
+        }
+        return true
     }
 
     private fun closeFind(paneId: Int) {
@@ -2912,16 +2890,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun injectTouchText(text: String) {
-        val st = uiState ?: return
-        val docId = st.activeTab()?.docId ?: return
-        coreClient.applyAction(docId, CoreEditorAction.TypeText(text, System.currentTimeMillis()))
-        val meta = runCatching { coreClient.getDocumentMeta(docId) }.getOrNull()
-        val synced = if (meta != null) syncTabMetaSilently(st, meta) else st
-        uiState = synced.copy(mutationTick = st.mutationTick + 1)
-        activeSurfaces[st.focusedPaneId]?.let { surface ->
-            surface.requestEditorFocus()
-            surface.revealCursor()
-        }
+        val surface = activeSurfaces[uiState?.focusedPaneId]?.takeIf { it.isAttachedToWindow } ?: return
+        surface.requestEditorFocus()
+        surface.dispatchCoreAction(CoreEditorAction.TypeText(text, SystemClock.uptimeMillis()))
     }
 
     private fun injectTouchMoveCursor(dir: CoreMoveDir) {

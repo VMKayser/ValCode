@@ -145,6 +145,8 @@ pub struct WorkbenchThemeColors {
     /// Los colores de los paréntesis, del nivel de fuera al de dentro y vuelta a empezar.
     pub bracket_colors: Vec<u32>,
     pub unexpected_bracket_fg: u32,
+    /// El fondo de los huecos de un snippet.
+    pub snippet_stop_bg: u32,
     pub symbol_function_fg: u32,
     pub symbol_class_fg: u32,
     pub symbol_type_fg: u32,
@@ -538,6 +540,7 @@ impl ThemeRegistry {
             widget_border: pick("widget.border", by_kind(0xFF45_4545, 0xFFC8_C8C8))?,
             text_link_fg: pick("textLink.foreground", by_kind(0xFF37_94FF, 0xFF00_6AB1))?,
             list_highlight_fg: pick("list.highlightForeground", by_kind(0xFF2A_AAFF, 0xFF00_66BF))?,
+            snippet_stop_bg: pick("editor.snippetTabstopHighlightBackground", by_kind(0x4D7C_7C7C, 0x330A_3264))?,
             symbol_function_fg: pick("symbolIcon.functionForeground", by_kind(0xFFB1_80D7, 0xFF65_2D90))?,
             symbol_class_fg: pick("symbolIcon.classForeground", by_kind(0xFFEE_9D28, 0xFFD6_7E00))?,
             symbol_type_fg: pick("symbolIcon.interfaceForeground", by_kind(0xFF75_BEFF, 0xFF00_7ACC))?,

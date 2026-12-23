@@ -8,7 +8,7 @@ pub mod types;
 pub use client::LspClient;
 pub use manager::{resolve_project_root, LspManager};
 pub use types::{
-    file_uri_to_path, path_to_file_uri, LspCompletionItem, LspDiagnostic, LspError, LspHoverInfo,
+    file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,
     LspLocation, LspServerStatus, LspTextEdit,
 };
 
@@ -150,7 +150,11 @@ mod tests {
                                 let _ = out_tx.send(encode_lsp_message(&diag).unwrap()).await;
                             }
                             "textDocument/completion" => {
-                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":[{"label":"println!","kind":3,"insertText":"println!(\"$1\")"}]});
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"isIncomplete":true,"items":[{
+                                    "label":"println!","kind":3,"insertTextFormat":2,"sortText":"a","labelDetails":{"description":"std"},"tags":[1],
+                                    "textEdit":{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":2}},"newText":"println!(\"$1\")"},
+                                    "additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"use x;\n"}]
+                                }]}});
                                 let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
                             }
                             "textDocument/hover" => {
@@ -239,9 +243,11 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].message, "error sintáctico de prueba");
 
-        let completions = client.completion("/ws/main.rs", 0, 2).await.unwrap();
-        assert_eq!(completions[0].label, "println!");
-        assert_eq!(completions[0].insert_text, "println!(\"\")");
+        let completions = client.completion("/ws/main.rs", 0, 2, Some(".")).await.unwrap();
+        let item = &completions.items[0];
+        assert_eq!((item.label.as_str(), item.insert_text.as_str()), ("println!", "println!(\"$1\")"));
+        assert_eq!((item.edit_cols_utf16, item.origin.as_deref(), item.additional_edits.len()), (Some((0, 2)), Some("std"), 1));
+        assert!(completions.is_incomplete && item.is_snippet && item.is_deprecated);
 
         let hover = client.hover("/ws/main.rs", 0, 1).await.unwrap().unwrap();
         assert!(hover.markdown.contains("fn main()"));

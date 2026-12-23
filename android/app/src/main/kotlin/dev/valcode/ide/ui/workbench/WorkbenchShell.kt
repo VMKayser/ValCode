@@ -1,6 +1,5 @@
 package dev.valcode.ide.ui.workbench
 
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,12 +42,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +58,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -69,14 +68,15 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -86,12 +86,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import dev.valcode.ide.bridge.CoreSettingValue
+import androidx.core.content.ContextCompat
 import dev.valcode.ide.bridge.CoreDapAction
 import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreMoveDir
+import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
@@ -101,19 +102,23 @@ import dev.valcode.ide.ui.editor.EditorScrollMemory
 import dev.valcode.ide.ui.editor.EditorSurfaceView
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
+import dev.valcode.ide.ui.editor.SuggestController
+import dev.valcode.ide.ui.editor.SuggestPopup
 import dev.valcode.ide.ui.editor.TouchAccessoryBar
 import dev.valcode.ide.ui.icons.FileIcon
-import dev.valcode.ide.ui.icons.iconThemeLabel
 import dev.valcode.ide.ui.icons.FileNameAndFolder
-import kotlinx.coroutines.delay
 import dev.valcode.ide.ui.overlays.WorkbenchOverlayHost
 import dev.valcode.ide.ui.terminal.TerminalPanelView
+import java.util.concurrent.Executor
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorkbenchShell(
     state: WorkbenchUiState,
     coreClient: ValCodeCoreClient,
+    /** Donde se espera a los servidores de lenguaje. */
+    languageWorker: Executor,
     onRegisterSurface: (Int, EditorSurfaceView) -> Unit,
     onToggleTheme: () -> Unit,
     onSelectTheme: (String) -> Unit,
@@ -178,7 +183,6 @@ fun WorkbenchShell(
     onOpenLanguagePicker: () -> Unit,
     onSelectLanguage: (String) -> Unit,
     onInstallLanguageTool: (String) -> Unit,
-    onInsertCompletion: (String) -> Unit,
     onToggleBreakpoint: (path: String, line0Based: Int) -> Unit,
     onStartDebug: () -> Unit,
     onDapAction: (CoreDapAction) -> Unit,
@@ -193,6 +197,7 @@ fun WorkbenchShell(
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
     onCycleInputMode: () -> Unit,
     onTouchInsertText: (String) -> Unit,
+    onEscape: () -> Unit,
     onTouchMoveCursor: (CoreMoveDir) -> Unit,
     onTouchShowKeyboard: () -> Unit,
     onSelectTopMenu: (TopMenuCategory?) -> Unit = {},
@@ -363,7 +368,7 @@ fun WorkbenchShell(
                                 onFindQueryChange = { onFindQueryChange(1, it) },
                                 onFindStep = { onFindStep(1, it) },
                                 onFocusTaken = onFocusTaken,
-                                scrollMemory = scrollMemory,
+                                scrollMemory = scrollMemory, languageWorker = languageWorker,
                                 onReplaceQueryChange = { onReplaceQueryChange(1, it) },
                                 onReplaceAction = { onReplaceAction(1, it) },
                                 onCloseFind = { onCloseFind(1) },
@@ -396,7 +401,7 @@ fun WorkbenchShell(
                                     onFindQueryChange = { onFindQueryChange(2, it) },
                                     onFindStep = { onFindStep(2, it) },
                                     onFocusTaken = onFocusTaken,
-                                    scrollMemory = scrollMemory,
+                                    scrollMemory = scrollMemory, languageWorker = languageWorker,
                                     onReplaceQueryChange = { onReplaceQueryChange(2, it) },
                                     onReplaceAction = { onReplaceAction(2, it) },
                                     onCloseFind = { onCloseFind(2) },
@@ -496,7 +501,7 @@ fun WorkbenchShell(
                     onMoveCursor = onTouchMoveCursor,
                     onKeyCommand = onKeyCommand,
                     onToggleKeyboard = onTouchShowKeyboard,
-                    onEscape = onDismissOverlay,
+                    onEscape = onEscape,
                 )
             }
 
@@ -566,7 +571,6 @@ fun WorkbenchShell(
             onToggleAutoSave = onToggleAutoSave,
             onDeleteEntry = onDeleteEntry,
             onSelectLanguage = onSelectLanguage,
-            onInsertCompletion = onInsertCompletion,
             onRefreshGit = onRefreshGit,
             onCycleInputMode = onCycleInputMode,
             onRunWasmPlugin = onRunWasmPlugin,
@@ -1043,6 +1047,7 @@ private fun EditorPaneColumn(
     layout: WorkbenchLayout,
     coreClient: ValCodeCoreClient,
     scrollMemory: EditorScrollMemory,
+    languageWorker: Executor,
     modifier: Modifier,
     onRegisterSurface: (EditorSurfaceView) -> Unit,
     onSelectTab: (Long) -> Unit,
@@ -1205,9 +1210,11 @@ private fun EditorPaneColumn(
                         // Mide todo al crearse: otra densidad (un monitor, un plegable) pide otra superficie.
                         val density = LocalDensity.current
                         key(density.density, density.fontScale) {
+                            val context = LocalContext.current
+                            val suggest = remember { SuggestController(coreClient, languageWorker, ContextCompat.getMainExecutor(context)) }
                             AndroidView(
                                 factory = { ctx ->
-                                    EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory).also { view ->
+                                    EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory, suggest).also { view ->
                                         onRegisterSurface(view)
                                     }
                                 },
@@ -1244,6 +1251,7 @@ private fun EditorPaneColumn(
                                 // Sin alto (la terminal ocupa todo) seguiría pintando encima de lo que tenga al lado.
                                 modifier = Modifier.fillMaxSize().clipToBounds(),
                             )
+                            SuggestPopup(suggest, state.settings.fontSize, touch)
                         }
                     }
 

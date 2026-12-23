@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokenizer::{Frame, ScopeId, Token, Tokenizer};
 
-pub use bundled::bundled_languages;
+pub use bundled::{bundled_languages, bundled_snippets};
 
 /// Cuántas líneas ya coloreadas se guardan por documento.
 const MAX_KEPT_LINES: usize = 4096;
@@ -31,7 +31,7 @@ pub struct GrammarSource {
     pub scope: String,
     /// El lenguaje que colorea; ninguno si solo la incluyen otras.
     pub language: Option<String>,
-    pub file: GrammarFile,
+    pub file: ContributedFile,
     /// Los ámbitos de las gramáticas en las que se mete.
     pub injects_into: Vec<String>,
     /// Ámbitos cuyos paréntesis no van por parejas, como el `<` de una comparación.
@@ -39,18 +39,18 @@ pub struct GrammarSource {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum GrammarFile {
+pub enum ContributedFile {
     /// De una extensión instalada.
     Path(PathBuf),
     /// De las que trae VS Code.
     Bundled(String),
 }
 
-impl GrammarFile {
-    fn read(&self) -> Option<Vec<u8>> {
+impl ContributedFile {
+    pub(crate) fn read(&self) -> Option<Vec<u8>> {
         match self {
-            GrammarFile::Path(path) => std::fs::read(path).ok(),
-            GrammarFile::Bundled(name) => bundled::read(name),
+            ContributedFile::Path(path) => std::fs::read(path).ok(),
+            ContributedFile::Bundled(name) => bundled::read(name),
         }
     }
 }
@@ -388,7 +388,7 @@ mod tests {
                 GrammarSource {
                     scope: (*scope).to_owned(),
                     language: Some(format!("lang{i}")),
-                    file: GrammarFile::Path(path),
+                    file: ContributedFile::Path(path),
                     injects_into: Vec::new(),
                     unbalanced: Vec::new(),
                 }
@@ -583,7 +583,7 @@ mod tests {
             walk(Path::new(&dir), &mut files);
         }
         let own = bundled::grammars().into_iter().map(|source| source.file);
-        for file in own.chain(files.into_iter().map(GrammarFile::Path)) {
+        for file in own.chain(files.into_iter().map(ContributedFile::Path)) {
             let bytes = file.read().unwrap();
             let json = serde_json::from_slice(&bytes).or_else(|_| plist::from_bytes(&bytes));
             json.iter().for_each(|json| walk_patterns(json, &mut patterns));
@@ -613,7 +613,7 @@ mod tests {
             let dir = path.parent().unwrap();
             sources.extend(crate::manifest::contributed_grammars(&manifest["contributes"], &|file| {
                 let file = dir.join(file);
-                file.is_file().then_some(GrammarFile::Path(file))
+                file.is_file().then_some(ContributedFile::Path(file))
             }));
         }
         for source in &mut sources {

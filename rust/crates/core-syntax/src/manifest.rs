@@ -1,6 +1,7 @@
 //! El `package.json` de una extensión: sus textos traducidos y una descripción de lo que aporta.
 
-use crate::textmate::{GrammarFile, GrammarSource};
+use crate::textmate::{ContributedFile, GrammarSource};
+use crate::SnippetSource;
 use core_languages::configuration::LanguageConfiguration;
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -36,7 +37,7 @@ pub struct ContributionItem {
 }
 
 /// Lo declarativo que ValCode aplica de verdad.
-const WORKING_POINTS: [&str; 4] = ["themes", "iconThemes", "languages", "grammars"];
+const WORKING_POINTS: [&str; 5] = ["themes", "iconThemes", "languages", "grammars", "snippets"];
 const MAX_ITEMS: usize = 400;
 
 /// Cambia cada `%clave%` por su texto; `strings` va del idioma preferido al de reserva.
@@ -217,7 +218,7 @@ pub fn contributed_languages(contributes: &Value, read: &dyn Fn(&str) -> Option<
 }
 
 /// Las gramáticas de un `contributes`; `locate` encuentra un archivo de la extensión.
-pub fn contributed_grammars(contributes: &Value, locate: &dyn Fn(&str) -> Option<GrammarFile>) -> Vec<GrammarSource> {
+pub fn contributed_grammars(contributes: &Value, locate: &dyn Fn(&str) -> Option<ContributedFile>) -> Vec<GrammarSource> {
     let grammar = |entry: &Value| {
         Some(GrammarSource {
             scope: text_of(entry, "scopeName")?,
@@ -228,4 +229,16 @@ pub fn contributed_grammars(contributes: &Value, locate: &dyn Fn(&str) -> Option
         })
     };
     list_of(contributes, "grammars").iter().filter_map(grammar).collect()
+}
+
+/// Los archivos de snippets de un `contributes`.
+pub fn contributed_snippets(contributes: &Value, origin: &str, locate: &dyn Fn(&str) -> Option<ContributedFile>) -> Vec<SnippetSource> {
+    let snippet = |entry: &Value| {
+        Some(SnippetSource {
+            language: text_of(entry, "language"),
+            file: locate(&text_of(entry, "path")?)?,
+            origin: origin.to_owned(),
+        })
+    };
+    list_of(contributes, "snippets").iter().filter_map(snippet).collect()
 }

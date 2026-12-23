@@ -91,6 +91,7 @@ data class ValCodeThemeTokens(
 
     /** Separadores y bordes de menús, cuadros y páginas. */
     val widgetBorder: Color,
+    val snippetStopBg: Color,
     val symbolFunctionFg: Color,
     val symbolClassFg: Color,
     val symbolTypeFg: Color,
@@ -164,6 +165,7 @@ data class ValCodeThemeTokens(
             listHighlightFg = Color(t.listHighlightFg.toInt()),
             textLinkFg = Color(t.textLinkFg.toInt()),
             widgetBorder = Color(t.widgetBorder.toInt()),
+            snippetStopBg = Color(t.snippetStopBg.toInt()),
             symbolFunctionFg = Color(t.symbolFunctionFg.toInt()),
             symbolClassFg = Color(t.symbolClassFg.toInt()),
             symbolTypeFg = Color(t.symbolTypeFg.toInt()),

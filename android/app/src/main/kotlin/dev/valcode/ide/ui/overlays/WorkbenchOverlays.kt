@@ -52,10 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreLanguage
-import dev.valcode.ide.bridge.CoreLspCompletionItem
 import dev.valcode.ide.bridge.CoreWasmPlugin
-import dev.valcode.ide.theme.CodiconGlyph
-import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.icons.FileIcon
@@ -101,7 +98,6 @@ fun WorkbenchOverlayHost(
     onToggleAutoSave: () -> Unit = {},
     onDeleteEntry: (path: String, isDir: Boolean) -> Unit = { _, _ -> },
     onSelectLanguage: (String) -> Unit,
-    onInsertCompletion: (String) -> Unit,
     onRefreshGit: () -> Unit,
     onCycleInputMode: () -> Unit = {},
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit = { _, _ -> },
@@ -251,15 +247,6 @@ fun WorkbenchOverlayHost(
                 )
             }
 
-            is WorkbenchOverlay.CompletionPopup -> CompletionModal(
-                items = overlay.items,
-                onSelect = { item ->
-                    onDismiss()
-                    onInsertCompletion(item.insertText)
-                },
-                onDismiss = onDismiss,
-            )
-
             is WorkbenchOverlay.HoverCard -> HoverCardModal(
                 markdown = overlay.markdown,
                 onDismiss = onDismiss,
@@ -372,7 +359,7 @@ private fun paletteCommands(
         PaletteActionItem(KeyCommand.OPEN_KEYBINDINGS, "keybindings", "Preferencias: Abrir métodos abreviados de teclado", "Ctrl+K Ctrl+S"),
         PaletteActionItem(KeyCommand.CHANGE_LANGUAGE_MODE, "lang_mode", "Cambiar modo de lenguaje", "Ctrl+K M"),
         PaletteActionItem(KeyCommand.GLOBAL_SEARCH, "global_search", "Buscar en todo el proyecto (Search in Files)", "Ctrl+Shift+F"),
-        PaletteActionItem(KeyCommand.TRIGGER_COMPLETION, "lsp_completion", "LSP: Mostrar sugerencias (Autocomplete)", "Ctrl+Space"),
+        PaletteActionItem(KeyCommand.TRIGGER_COMPLETION, "lsp_completion", "Desencadenar sugerencia", "Ctrl+Space"),
         PaletteActionItem(KeyCommand.GOTO_DEFINITION, "lsp_def", "LSP: Ir a definición (Go to Definition)", "F12"),
         PaletteActionItem(KeyCommand.SHOW_HOVER, "lsp_hover", "LSP: Mostrar documentación Hover", "Ctrl+K Ctrl+I"),
         PaletteActionItem(KeyCommand.FORMAT_DOCUMENT, "lsp_fmt", "LSP: Formatear documento", "Alt+Shift+F"),
@@ -430,76 +417,6 @@ private fun goToLineItem(query: String, cursorLine: Int, cursorCol: Int, onGo: (
         },
         onPick = { if (line != null) onGo(line, col ?: 1) },
     )
-}
-
-@Composable
-private fun CompletionModal(
-    items: List<CoreLspCompletionItem>,
-    onSelect: (CoreLspCompletionItem) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = ValCodeTheme.colors
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(top = 72.dp),
-        contentAlignment = Alignment.TopCenter,
-    ) {
-        Column(
-            modifier = Modifier
-                .modalWidth(460.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(colors.panelBg)
-                .border(1.dp, colors.focusBorder, RoundedCornerShape(6.dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-                .padding(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Sugerencias LSP (${items.size})", color = colors.sideBarTitleFg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Text("Esc", color = colors.tabInactiveFg, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onDismiss))
-            }
-            if (items.isEmpty()) {
-                Text("Sin sugerencias en esta posición", color = colors.tabInactiveFg, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
-            } else {
-                LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
-                    items(items) { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable { onSelect(item) }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = item.label,
-                                color = colors.editorFg,
-                                fontSize = 12.sp,
-                                fontFamily = JetBrainsMonoFamily,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (!item.detail.isNullOrBlank()) {
-                                Text(
-                                    text = item.detail,
-                                    color = colors.tabInactiveFg,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable

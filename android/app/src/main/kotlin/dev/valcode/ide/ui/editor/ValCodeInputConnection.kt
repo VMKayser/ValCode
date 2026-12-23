@@ -15,6 +15,7 @@ class ValCodeInputConnection(
     private val targetView: View,
     private val coreClient: ValCodeCoreClient,
     private val docIdProvider: () -> Long?,
+    private val apply: (docId: Long, action: CoreEditorAction) -> Unit,
     /** `typed`: el cambio lo escribió la persona, así que el cursor debe quedar a la vista. */
     private val onAfterMutation: (typed: Boolean) -> Unit,
 ) : BaseInputConnection(targetView, true) {
@@ -22,24 +23,21 @@ class ValCodeInputConnection(
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         val docId = docIdProvider() ?: return false
         val str = text?.toString().orEmpty()
-        coreClient.applyAction(
-            docId,
-            CoreEditorAction.TypeText(str, SystemClock.uptimeMillis()),
-        )
+        apply(docId, CoreEditorAction.TypeText(str, SystemClock.uptimeMillis()))
         onAfterMutation(true)
         return true
     }
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
         val docId = docIdProvider() ?: return false
-        coreClient.applyAction(docId, CoreEditorAction.SetComposing(text?.toString().orEmpty()))
+        apply(docId, CoreEditorAction.SetComposing(text?.toString().orEmpty()))
         onAfterMutation(true)
         return true
     }
 
     override fun finishComposingText(): Boolean {
         val docId = docIdProvider() ?: return true
-        coreClient.applyAction(docId, CoreEditorAction.FinishComposing)
+        apply(docId, CoreEditorAction.FinishComposing)
         onAfterMutation(false)
         return true
     }
@@ -48,10 +46,10 @@ class ValCodeInputConnection(
         val docId = docIdProvider() ?: return false
         val now = SystemClock.uptimeMillis()
         repeat(beforeLength.coerceIn(0, 64)) {
-            coreClient.applyAction(docId, CoreEditorAction.Backspace(now))
+            apply(docId, CoreEditorAction.Backspace(now))
         }
         repeat(afterLength.coerceIn(0, 64)) {
-            coreClient.applyAction(docId, CoreEditorAction.DeleteForward(now))
+            apply(docId, CoreEditorAction.DeleteForward(now))
         }
         onAfterMutation(true)
         return true

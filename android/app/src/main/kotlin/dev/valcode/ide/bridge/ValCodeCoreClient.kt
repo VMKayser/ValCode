@@ -1,9 +1,8 @@
 package dev.valcode.ide.bridge
 
-import dev.valcode.ide.rust.SettingKindDto
-import dev.valcode.ide.rust.SettingValueDto
 import dev.valcode.ide.rust.AgentStatusDto
 import dev.valcode.ide.rust.BufferProbeResult
+import dev.valcode.ide.rust.CellRect
 import dev.valcode.ide.rust.CursorVisual
 import dev.valcode.ide.rust.DapBreakpointDto
 import dev.valcode.ide.rust.DapConsoleLineDto
@@ -12,43 +11,45 @@ import dev.valcode.ide.rust.DapSnapshotDto
 import dev.valcode.ide.rust.DapStackFrameDto
 import dev.valcode.ide.rust.DapVariableDto
 import dev.valcode.ide.rust.DiagnosticSpanDto
-import dev.valcode.ide.rust.RefreshOutcome
 import dev.valcode.ide.rust.DirEntry
 import dev.valcode.ide.rust.DocumentMeta
 import dev.valcode.ide.rust.DocumentSymbolDto
 import dev.valcode.ide.rust.EditorAction
-import dev.valcode.ide.rust.FileIconDto
 import dev.valcode.ide.rust.EditorSettingsDto
 import dev.valcode.ide.rust.EngineInfo
+import dev.valcode.ide.rust.FileIconDto
 import dev.valcode.ide.rust.FindMove
 import dev.valcode.ide.rust.FindQueryDto
 import dev.valcode.ide.rust.FindStatusDto
 import dev.valcode.ide.rust.GitFileChangeDto
 import dev.valcode.ide.rust.GitStatusDto
 import dev.valcode.ide.rust.InstalledExtensionDto
-import dev.valcode.ide.rust.MarkdownBlockDto
-import dev.valcode.ide.rust.MarkdownKindDto
-import dev.valcode.ide.rust.MarkdownSpanDto
 import dev.valcode.ide.rust.LanguageSummary
-import dev.valcode.ide.rust.LspCompletionItemDto
 import dev.valcode.ide.rust.LspDiagnosticDto
 import dev.valcode.ide.rust.LspHoverDto
 import dev.valcode.ide.rust.LspLocationDto
 import dev.valcode.ide.rust.LspServerStatusDto
+import dev.valcode.ide.rust.MarkdownBlockDto
+import dev.valcode.ide.rust.MarkdownKindDto
+import dev.valcode.ide.rust.MarkdownSpanDto
 import dev.valcode.ide.rust.MinimapRow
 import dev.valcode.ide.rust.MoveDir
 import dev.valcode.ide.rust.PtySessionDto
-import dev.valcode.ide.rust.TerminalFrameDto
-import dev.valcode.ide.rust.TerminalLineDto
 import dev.valcode.ide.rust.QuickOpenMatch
+import dev.valcode.ide.rust.RefreshOutcome
 import dev.valcode.ide.rust.RenderedLine
-import dev.valcode.ide.rust.CellRect
 import dev.valcode.ide.rust.SelectionEnd
-import dev.valcode.ide.rust.TextPosition
+import dev.valcode.ide.rust.SettingKindDto
+import dev.valcode.ide.rust.SettingValueDto
 import dev.valcode.ide.rust.StickyLineDto
 import dev.valcode.ide.rust.StyledSpan
+import dev.valcode.ide.rust.SuggestTrigger
+import dev.valcode.ide.rust.SuggestionsDto
+import dev.valcode.ide.rust.TerminalFrameDto
+import dev.valcode.ide.rust.TerminalLineDto
 import dev.valcode.ide.rust.TermuxToolCheckDto
 import dev.valcode.ide.rust.TextAroundCursor
+import dev.valcode.ide.rust.TextPosition
 import dev.valcode.ide.rust.ThemeTokens
 import dev.valcode.ide.rust.ValCodeEngine
 import dev.valcode.ide.rust.ViewportFrame
@@ -251,6 +252,8 @@ data class CoreViewportFrame(
     val diagnostics: List<CoreDiagnosticSpan> = emptyList(),
     val debugActiveLine: Int? = null,
     val matchingBrackets: List<CoreCellRect> = emptyList(),
+    /** Los huecos del snippet que se está rellenando. */
+    val snippetStops: List<CoreCellRect> = emptyList(),
     val stickyLines: List<CoreStickyLine> = emptyList(),
 )
 
@@ -265,13 +268,44 @@ data class CoreLspDiagnostic(
     val source: String?,
 )
 
-data class CoreLspCompletionItem(
-    val label: String,
-    val detail: String?,
-    val insertText: String,
-    val kind: Int,
-    val documentation: String?,
+/** Por qué se piden sugerencias. */
+sealed interface CoreSuggestTrigger {
+    data class Typed(val text: String) : CoreSuggestTrigger
+    data object Invoked : CoreSuggestTrigger
+
+    /** Se borró o se movió el cursor: solo siguen las que ya había. */
+    data object Moved : CoreSuggestTrigger
+
+    /** Se llegó a un hueco de un snippet, que puede tener opciones fijas. */
+    data object SnippetStop : CoreSuggestTrigger
+}
+
+data class CoreSuggestions(
+    val items: List<CoreSuggestion>,
+    val selected: Int = 0,
+    /** Celdas entre el principio de la palabra y el cursor. */
+    val wordCells: Int = 0,
+    /** Falta preguntar al servidor de lenguaje. */
+    val needsServer: Boolean = false,
 )
+
+data class CoreSuggestion(
+    val label: String,
+    /** Un icono de VS Code, como `symbol-method`. */
+    val icon: String,
+    /** Va pegado al nombre: los parámetros, por ejemplo. */
+    val signature: String = "",
+    /** A la derecha, siempre. */
+    val note: String = "",
+    /** A la derecha, solo en la elegida. */
+    val detail: String = "",
+    /** Las letras de [label] que coinciden con lo escrito. */
+    val matches: List<Int> = emptyList(),
+    val isDeprecated: Boolean = false,
+    val hasDetails: Boolean = false,
+)
+
+data class CoreSuggestionDetails(val detail: String, val documentation: List<CoreMarkdownBlock>)
 
 data class CoreLspHover(
     val markdown: String,
@@ -453,6 +487,9 @@ sealed interface CoreEditorAction {
     data object SelectNextOccurrence : CoreEditorAction
     data class ToggleComment(val timestampMs: Long) : CoreEditorAction
     data class ToggleBlockComment(val timestampMs: Long) : CoreEditorAction
+
+    /** `Esc`: deja los huecos de un snippet, los demás cursores o la selección, por ese orden. */
+    data object Cancel : CoreEditorAction
     data class MoveLines(val delta: Int, val timestampMs: Long) : CoreEditorAction
     data class Indent(val timestampMs: Long) : CoreEditorAction
     data class Outdent(val timestampMs: Long) : CoreEditorAction
@@ -767,6 +804,7 @@ data class CoreTheme(
     val listHighlightFg: UInt,
     val textLinkFg: UInt,
     val widgetBorder: UInt,
+    val snippetStopBg: UInt,
     val symbolFunctionFg: UInt,
     val symbolClassFg: UInt,
     val symbolTypeFg: UInt,
@@ -958,10 +996,20 @@ interface ValCodeCoreClient {
     fun gitCommit(workspaceRoot: String, message: String): String
     fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String): Int
 
+    /** Las sugerencias tras un cambio, o null si no hay que enseñarlas. */
+    fun suggest(docId: Long, trigger: CoreSuggestTrigger): CoreSuggestions?
+
+    /** Las del servidor de lenguaje, esperando a que conteste; null si para entonces la lista ya es otra. */
+    fun suggestFromServer(docId: Long): CoreSuggestions?
+
+    /** Escribe la que está en ese puesto. `false` si no: con `Intro` depende de los ajustes. */
+    fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): Boolean
+    fun closeSuggestions(docId: Long)
+    fun suggestionDetails(docId: Long, index: Int): CoreSuggestionDetails?
+
     fun lspSyncDocument(docId: Long, workspaceRoot: String): Boolean
     fun lspCloseDocument(docId: Long)
     fun lspGetDiagnostics(): List<CoreLspDiagnostic>
-    fun lspCompletion(docId: Long, line: Int, colUtf16: Int): List<CoreLspCompletionItem>
     fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover?
     fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation?
     fun lspFormatDocument(docId: Long): Int
@@ -1287,6 +1335,21 @@ class NativeValCodeCoreClient(
     override fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String): Int =
         engine.gitRefreshFileMarkers(docId.toULong(), workspaceRoot).toInt()
 
+    override fun suggest(docId: Long, trigger: CoreSuggestTrigger): CoreSuggestions? =
+        engine.suggest(docId.toULong(), trigger.toRust())?.toCore()
+
+    override fun suggestFromServer(docId: Long): CoreSuggestions? = engine.suggestFromServer(docId.toULong())?.toCore()
+
+    override fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): Boolean =
+        engine.acceptSuggestion(docId.toULong(), index.toUInt(), byEnter, timestampMs.toULong())
+
+    override fun closeSuggestions(docId: Long) = engine.closeSuggestions(docId.toULong())
+
+    override fun suggestionDetails(docId: Long, index: Int): CoreSuggestionDetails? =
+        engine.suggestionDetails(docId.toULong(), index.toUInt())?.let { found ->
+            CoreSuggestionDetails(found.detail, found.documentation.map { it.toCore() })
+        }
+
     override fun lspSyncDocument(docId: Long, workspaceRoot: String): Boolean =
         engine.lspSyncDocument(docId.toULong(), workspaceRoot)
 
@@ -1295,10 +1358,6 @@ class NativeValCodeCoreClient(
 
     override fun lspGetDiagnostics(): List<CoreLspDiagnostic> =
         engine.lspGetDiagnostics().map { it.toCore() }
-
-    override fun lspCompletion(docId: Long, line: Int, colUtf16: Int): List<CoreLspCompletionItem> =
-        engine.lspCompletion(docId.toULong(), line.coerceAtLeast(0).toUInt(), colUtf16.coerceAtLeast(0).toUInt())
-            .map { it.toCore() }
 
     override fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover? =
         engine.lspHover(docId.toULong(), line.coerceAtLeast(0).toUInt(), colUtf16.coerceAtLeast(0).toUInt())?.toCore()
@@ -1571,12 +1630,20 @@ private fun LspDiagnosticDto.toCore(): CoreLspDiagnostic = CoreLspDiagnostic(
     source = source,
 )
 
-private fun LspCompletionItemDto.toCore(): CoreLspCompletionItem = CoreLspCompletionItem(
-    label = label,
-    detail = detail,
-    insertText = insertText,
-    kind = kind.toInt(),
-    documentation = documentation,
+private fun CoreSuggestTrigger.toRust(): SuggestTrigger = when (this) {
+    is CoreSuggestTrigger.Typed -> SuggestTrigger.Typed(text)
+    CoreSuggestTrigger.Invoked -> SuggestTrigger.Invoked
+    CoreSuggestTrigger.Moved -> SuggestTrigger.Moved
+    CoreSuggestTrigger.SnippetStop -> SuggestTrigger.SnippetStop
+}
+
+private fun SuggestionsDto.toCore(): CoreSuggestions = CoreSuggestions(
+    items = items.map {
+        CoreSuggestion(it.label, it.icon, it.signature, it.note, it.detail, it.matchesUtf16.map(UInt::toInt), it.isDeprecated, it.hasDetails)
+    },
+    selected = selected.toInt(),
+    wordCells = wordCells.toInt(),
+    needsServer = needsServer,
 )
 
 private fun LspHoverDto.toCore(): CoreLspHover = CoreLspHover(markdown = markdown)
@@ -1656,6 +1723,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     diagnostics = diagnostics.map { it.toCore() },
     debugActiveLine = debugActiveLine?.toInt(),
     matchingBrackets = matchingBrackets.map { it.toCore() },
+    snippetStops = snippetStops.map { it.toCore() },
     stickyLines = stickyLines.map { it.toCore() },
 )
 
@@ -1692,6 +1760,7 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
     CoreEditorAction.SelectNextOccurrence -> EditorAction.SelectNextOccurrence
     is CoreEditorAction.ToggleComment -> EditorAction.ToggleComment(timestampMs.toULong())
     is CoreEditorAction.ToggleBlockComment -> EditorAction.ToggleBlockComment(timestampMs.toULong())
+    CoreEditorAction.Cancel -> EditorAction.Cancel
     is CoreEditorAction.MoveLines -> EditorAction.MoveLines(delta, timestampMs.toULong())
     is CoreEditorAction.Indent -> EditorAction.Indent(timestampMs.toULong())
     is CoreEditorAction.Outdent -> EditorAction.Outdent(timestampMs.toULong())
@@ -1937,6 +2006,7 @@ private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     listHighlightFg = listHighlightFg,
     textLinkFg = textLinkFg,
     widgetBorder = widgetBorder,
+    snippetStopBg = snippetStopBg,
     symbolFunctionFg = symbolFunctionFg,
     symbolClassFg = symbolClassFg,
     symbolTypeFg = symbolTypeFg,

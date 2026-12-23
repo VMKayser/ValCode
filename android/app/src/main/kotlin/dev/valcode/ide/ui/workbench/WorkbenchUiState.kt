@@ -17,7 +17,6 @@ import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
-import dev.valcode.ide.bridge.CoreLspCompletionItem
 import dev.valcode.ide.bridge.CoreLspDiagnostic
 import dev.valcode.ide.bridge.CoreLspServerStatus
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
@@ -158,7 +157,6 @@ sealed interface WorkbenchOverlay {
         val input: String
     }
 
-    data class CompletionPopup(val items: List<CoreLspCompletionItem>) : WorkbenchOverlay
     data class HoverCard(val markdown: String) : WorkbenchOverlay
     data class ContextMenu(val xPx: Float, val yPx: Float) : WorkbenchOverlay
     data class KeyboardShortcuts(val query: String = "") : WorkbenchOverlay
@@ -732,6 +730,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.ZOOM_OUT -> adjustFontSize(state, -1)
             KeyCommand.ZOOM_RESET -> resetFontSize(state)
             KeyCommand.OPEN_SETTINGS -> openPage(state, EditorPage.Settings)
+                // Al buscador, como en VS Code. En táctil haría salir el teclado sin pedirlo.
+                .copy(pendingFocus = FocusTarget.FIND.takeIf { state.effectiveInputMode != InputMode.TOUCH })
             KeyCommand.OPEN_SETTINGS_JSON -> openSettingsFile(state, inWorkspace = false)
             KeyCommand.OPEN_KEYBINDINGS -> state.copy(overlay = WorkbenchOverlay.KeyboardShortcuts(""))
             KeyCommand.OPEN_ABOUT -> state.copy(overlay = WorkbenchOverlay.AboutValCode)

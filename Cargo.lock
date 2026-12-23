@@ -279,6 +279,7 @@ name = "core-buffer"
 version = "0.1.0"
 dependencies = [
  "core-languages",
+ "fancy-regex",
  "regex",
  "ropey",
  "serde_json",

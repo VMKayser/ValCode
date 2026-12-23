@@ -15,13 +15,35 @@ pub struct LspDiagnostic {
     pub source: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LspCompletionItem {
     pub label: String,
+    /// Lo que va pegado al nombre, como los parámetros.
+    pub signature: Option<String>,
+    /// De dónde sale, como el módulo.
+    pub origin: Option<String>,
     pub detail: Option<String>,
     pub insert_text: String,
+    /// `insert_text` es una plantilla con huecos.
+    pub is_snippet: bool,
     pub kind: u8,
     pub documentation: Option<String>,
+    /// Lo que se compara con lo escrito, si no es `label`.
+    pub filter_text: Option<String>,
+    pub sort_text: Option<String>,
+    pub is_preselected: bool,
+    pub is_deprecated: bool,
+    /// Columnas que reemplaza en la línea del cursor.
+    pub edit_cols_utf16: Option<(u32, u32)>,
+    /// Lo que cambia en otra parte, como un `import`.
+    pub additional_edits: Vec<LspTextEdit>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LspCompletionList {
+    pub items: Vec<LspCompletionItem>,
+    /// Con otra letra hay que volver a preguntar.
+    pub is_incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

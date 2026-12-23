@@ -37,6 +37,20 @@ pub struct EditorSettings {
     pub auto_surround: String,
     #[serde(rename = "editor.autoIndent")]
     pub auto_indent: String,
+    #[serde(rename = "editor.quickSuggestions")]
+    pub quick_suggestions: bool,
+    #[serde(rename = "editor.suggestOnTriggerCharacters")]
+    pub suggest_on_trigger_characters: bool,
+    #[serde(rename = "editor.acceptSuggestionOnEnter")]
+    pub accept_suggestion_on_enter: String,
+    #[serde(rename = "editor.tabCompletion")]
+    pub tab_completion: String,
+    #[serde(rename = "editor.wordBasedSuggestions")]
+    pub word_based_suggestions: String,
+    #[serde(rename = "editor.snippetSuggestions")]
+    pub snippet_suggestions: String,
+    #[serde(rename = "editor.suggest.snippetsPreventQuickSuggestions")]
+    pub snippets_prevent_suggestions: bool,
     #[serde(rename = "files.autoSave")]
     pub auto_save: String,
     #[serde(rename = "valcode.inputMode")]
@@ -62,6 +76,13 @@ impl Default for EditorSettings {
             auto_closing_quotes: "languageDefined".to_owned(),
             auto_surround: "languageDefined".to_owned(),
             auto_indent: "full".to_owned(),
+            quick_suggestions: true,
+            suggest_on_trigger_characters: true,
+            accept_suggestion_on_enter: "on".to_owned(),
+            tab_completion: "off".to_owned(),
+            word_based_suggestions: "matchingDocuments".to_owned(),
+            snippet_suggestions: "inline".to_owned(),
+            snippets_prevent_suggestions: false,
             auto_save: "afterDelay".to_owned(),
             input_mode: "auto".to_owned(),
             keyboard_suggestions: false,
@@ -106,6 +127,17 @@ impl EditorSettings {
             text("editor.autoClosingQuotes", &mut merged.auto_closing_quotes);
             text("editor.autoSurround", &mut merged.auto_surround);
             text("editor.autoIndent", &mut merged.auto_indent);
+            toggle("editor.quickSuggestions", &mut merged.quick_suggestions);
+            // La forma larga distingue el código de los textos y comentarios; solo se usa la del código.
+            if let Some(code) = layer.get("editor.quickSuggestions").and_then(|v| v.get("other")) {
+                merged.quick_suggestions = code.as_bool().unwrap_or(code != "off");
+            }
+            toggle("editor.suggestOnTriggerCharacters", &mut merged.suggest_on_trigger_characters);
+            text("editor.acceptSuggestionOnEnter", &mut merged.accept_suggestion_on_enter);
+            text("editor.tabCompletion", &mut merged.tab_completion);
+            text("editor.wordBasedSuggestions", &mut merged.word_based_suggestions);
+            text("editor.snippetSuggestions", &mut merged.snippet_suggestions);
+            toggle("editor.suggest.snippetsPreventQuickSuggestions", &mut merged.snippets_prevent_suggestions);
             text("files.autoSave", &mut merged.auto_save);
             text("valcode.inputMode", &mut merged.input_mode);
             toggle("valcode.keyboardSuggestions", &mut merged.keyboard_suggestions);
@@ -194,6 +226,33 @@ pub const SETTINGS: &[SettingDef] = &[
         ("full", "Mantiene el sangrado de la línea actual y sigue las reglas de cada lenguaje."),
         ("keep", "Mantiene el sangrado de la línea actual."),
     ]), "Controla si el editor debe ajustar automáticamente el sangrado al escribir, pegar o mover líneas."),
+    def(TEXT_EDITOR, "editor.quickSuggestions", SettingKind::Toggle,
+        "Controla si las sugerencias deben mostrarse automáticamente al escribir."),
+    def(TEXT_EDITOR, "editor.suggestOnTriggerCharacters", SettingKind::Toggle,
+        "Controla si deben aparecer sugerencias de forma automática al escribir caracteres desencadenadores."),
+    def(TEXT_EDITOR, "editor.acceptSuggestionOnEnter", SettingKind::Choice(&[
+        ("on", "Intro acepta la sugerencia elegida."),
+        ("smart", "Intro acepta la sugerencia solo si cambia el texto."),
+        ("off", "Intro inserta siempre una línea; las sugerencias se aceptan con «TAB»."),
+    ]), "Controla si las sugerencias deben aceptarse con «Intro», además de «TAB»."),
+    def(TEXT_EDITOR, "editor.tabCompletion", SettingKind::Choice(&[
+        ("off", "Deshabilita la finalización con «TAB»."),
+        ("onlySnippets", "«TAB» completa un snippet cuando su prefijo coincide."),
+    ]), "Habilita la finalización con «TAB»."),
+    def(TEXT_EDITOR, "editor.wordBasedSuggestions", SettingKind::Choice(&[
+        ("off", "No sugerir palabras."),
+        ("currentDocument", "Sugerir palabras solo del documento activo."),
+        ("matchingDocuments", "Sugerir palabras de todos los documentos abiertos del mismo idioma."),
+        ("allDocuments", "Sugerir palabras de todos los documentos abiertos."),
+    ]), "Controla si las finalizaciones se deben calcular en función de las palabras del documento y desde qué documentos se calculan."),
+    def(TEXT_EDITOR, "editor.snippetSuggestions", SettingKind::Choice(&[
+        ("top", "Mostrar sugerencias de fragmentos de código por encima de otras sugerencias."),
+        ("bottom", "Mostrar sugerencias de fragmentos de código por debajo de otras sugerencias."),
+        ("inline", "Mostrar sugerencias de fragmentos de código con otras sugerencias."),
+        ("none", "No mostrar sugerencias de fragmentos de código."),
+    ]), "Controla si se muestran los fragmentos de código con otras sugerencias y cómo se ordenan."),
+    def(TEXT_EDITOR, "editor.suggest.snippetsPreventQuickSuggestions", SettingKind::Toggle,
+        "Controla si un fragmento de código activo impide sugerencias rápidas."),
     def(TEXT_EDITOR, "editor.bracketPairColorization.enabled", SettingKind::Toggle,
         "Controla si está habilitada o no la coloración de pares de corchetes."),
     def(WORKBENCH, "workbench.colorTheme", SettingKind::ColorTheme,

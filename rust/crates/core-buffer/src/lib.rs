@@ -7,6 +7,7 @@
 pub mod encoding;
 pub mod find;
 pub mod selection;
+pub mod snippet;
 pub mod typing;
 pub mod undo;
 mod fold;
@@ -114,6 +115,8 @@ pub struct Document {
     composing: Option<(usize, usize)>,
     /// Paréntesis y comillas que se cerraron solos, mientras el cursor siga dentro.
     auto_closed: Vec<AutoClosed>,
+    /// Las plantillas que se están rellenando, cada una dentro de la anterior.
+    snippets: Vec<snippet::SnippetSession>,
     /// La revisión en que un Intro dejó puesto el sangrado, si no se ha escrito nada más.
     auto_indented: Option<u64>,
     history: UndoHistory,
@@ -138,6 +141,7 @@ impl Document {
             selections: SelectionSet::single(0),
             composing: None,
             auto_closed: Vec::new(),
+            snippets: Vec::new(),
             auto_indented: None,
             history: UndoHistory::default(),
             find: FindState::default(),
@@ -407,6 +411,56 @@ impl Document {
             });
         }
         self.apply_edits_as_transaction(text_edits, now_ms, false);
+    }
+
+    /// Como [`Self::apply_line_col_edits`], pero los cursores se quedan junto a su texto.
+    pub fn apply_edits_elsewhere(&mut self, edits: &[(u32, u32, u32, u32, String)], now_ms: u64) {
+        if edits.is_empty() {
+            return;
+        }
+        let mut changes: Vec<(usize, usize, usize)> = Vec::with_capacity(edits.len());
+        for (start_line, start_col, end_line, end_col, text) in edits {
+            let start = self.line_col_utf16_to_byte(*start_line as usize, *start_col);
+            let end = self.line_col_utf16_to_byte(*end_line as usize, *end_col).max(start);
+            changes.push((start, end, text.len()));
+        }
+        let moved = |at: usize| {
+            let before = changes.iter().filter(|(_, end, _)| *end <= at);
+            before.fold(at, |at, (start, end, inserted)| at + inserted - (end - start))
+        };
+        let ranges = self.selections.ranges.iter().map(|sel| Selection::new(moved(sel.anchor.0), moved(sel.head.0))).collect();
+        let selected = SelectionSet { ranges, primary_index: self.selections.primary_index };
+        self.apply_line_col_edits(edits, now_ms);
+        self.history.amend_selection(&selected);
+        self.selections = selected;
+    }
+
+    /// `Esc`: se olvida de los huecos de una plantilla o, si no hay, de los demás cursores y de la selección.
+    pub fn cancel(&mut self) {
+        self.finish_composing_text();
+        if self.leave_snippets() {
+            return;
+        }
+        let primary = self.selections.primary();
+        let keeps_selection = self.selections.ranges.len() > 1;
+        self.selections = if keeps_selection { SelectionSet::single_range(primary.anchor.0, primary.head.0) } else { SelectionSet::single(primary.head.0) };
+    }
+
+    /// Las palabras de más de una letra de los `max_bytes` que rodean al cursor, sin la que se está escribiendo.
+    pub fn words_around_cursor(&self, max_bytes: usize) -> std::collections::HashSet<String> {
+        let head = self.selections.primary().head.0;
+        let (start, end) = (head.saturating_sub(max_bytes / 2), head + max_bytes / 2);
+        let text = self.slice_bytes_to_string(start, end);
+        let at = head - start.min(head);
+        let mut words = std::collections::HashSet::new();
+        for word in text.split(|c| !selection::is_word_char(c)) {
+            let from = word.as_ptr() as usize - text.as_ptr() as usize;
+            let is_current = (from..=from + word.len()).contains(&at);
+            if !is_current && word.len() > 1 && !word.starts_with(|c: char| c.is_ascii_digit()) && !words.contains(word) {
+                words.insert(word.to_owned());
+            }
+        }
+        words
     }
 
     /// Cambia el contenido por `text` como una sola edición que se puede deshacer. Solo toca el tramo
@@ -1775,6 +1829,7 @@ impl Document {
             self.sync_hidden_rows();
         }
         self.auto_closed.retain_mut(|closed| closed.apply_edit(s, e, new_end_byte));
+        self.snippets.iter_mut().for_each(|snippet| snippet.apply_edit(s, e, new_end_byte));
         self.pending_edits.push(edit);
     }
 

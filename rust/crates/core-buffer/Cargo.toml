@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 core-languages = { path = "../core-languages" }
+fancy-regex.workspace = true
 regex.workspace = true
 ropey.workspace = true
 thiserror.workspace = true

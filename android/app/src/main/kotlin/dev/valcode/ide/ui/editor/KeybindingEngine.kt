@@ -177,7 +177,7 @@ object KeybindingCatalog {
         ShortcutDescriptor("Ir", "Siguiente problema", "F8", KeyCommand.NEXT_PROBLEM),
         ShortcutDescriptor("Ir", "Problema anterior", "Shift+F8", KeyCommand.PREV_PROBLEM),
 
-        ShortcutDescriptor("LSP", "Autocompletar", "Ctrl+Space", KeyCommand.TRIGGER_COMPLETION),
+        ShortcutDescriptor("Editar", "Desencadenar sugerencia", "Ctrl+Space", KeyCommand.TRIGGER_COMPLETION),
         ShortcutDescriptor("LSP", "Mostrar documentación Hover", "Ctrl+K Ctrl+I", KeyCommand.SHOW_HOVER),
 
         ShortcutDescriptor("Depurar", "Iniciar / Continuar depuración", "F5", KeyCommand.DEBUG_START_OR_CONTINUE),
@@ -299,6 +299,8 @@ class KeybindingEngine(
             // Ctrl single-chord shortcuts
             stroke.ctrl && !stroke.shift && !stroke.alt && isEnter -> KeyCommand.INSERT_LINE_BELOW
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_SPACE -> KeyCommand.TRIGGER_COMPLETION
+            // Android puede reservarse `Ctrl+Espacio` para cambiar de idioma.
+            stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_I -> KeyCommand.TRIGGER_COMPLETION
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_N -> KeyCommand.NEW_UNTITLED_FILE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE_AS

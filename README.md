@@ -14,7 +14,7 @@ IDE nativo, **offline-first** y de ultra bajo consumo de RAM para tablets Androi
   1. **Nivel 1 (`Tree-sitter` nativo estático):** 18+ lenguajes principales enlazados estáticamente en `libvalcode_core.so` (sin `dlopen`, cumpliendo `W^X` de Android) para resaltado incremental `< 1 ms`, code folding, outline y breadcrumbs.
   2. **Nivel 2 (motor TextMate propio en Rust puro):** las mismas gramáticas que VS Code (67 lenguajes de fábrica) y las de cualquier extensión `.vsix`, con los mismos ámbitos que `vscode-textmate` y sin dependencias C de Oniguruma.
   3. **Nivel 3 (Cliente Genérico LSP / DAP / Semantic Tokens):** Soporte declarativo vía `languages.toml` y `settings.json` conectado a servidores LSP nativos en Termux (`rust-analyzer`, `pyright`, `typescript-language-server`, `clangd`, `gopls`, `jdtls`, etc.).
-- **Fidelidad Visual a VS Code e Importación `.vsix`:** Anatomía completa del Workbench (Title Bar + Command Center, Activity Bar, Sidebar, Tabs, Breadcrumbs, Split View, Panel, Status Bar), iconos oficiales `codicon.ttf` (`CC-BY-4.0`) y temas `.vsix` sin ejecutar JavaScript.
+- **Fidelidad Visual a VS Code e Importación `.vsix`:** Anatomía completa del Workbench (Title Bar + Command Center, Activity Bar, Sidebar, Tabs, Breadcrumbs, Split View, Panel, Status Bar), iconos oficiales `codicon.ttf` (`CC-BY-4.0`) y temas, gramáticas y snippets de extensiones `.vsix` sin ejecutar JavaScript.
 - **Máxima Eficiencia de Batería y RAM:** Renderizado **100% guiado por eventos** (0% CPU/GPU en reposo), cero duplicación del texto en la JVM, presupuesto base **< 150 MB PSS** y apagado automático por inactividad de servidores LSP y del agente Termux.
 
 ---

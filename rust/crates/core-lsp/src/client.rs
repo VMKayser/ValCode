@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use core_protocol::ByteDuplexChannel;
@@ -12,7 +12,7 @@ use tokio::time::timeout;
 
 use crate::transport::{encode_lsp_message, LspFramingBuffer};
 use crate::types::{
-    file_uri_to_path, path_to_file_uri, LspCompletionItem, LspDiagnostic, LspError, LspHoverInfo,
+    file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,
     LspLocation, LspTextEdit,
 };
 
@@ -30,6 +30,7 @@ pub struct LspClient {
     pending: Arc<PendingMap>,
     shared_diagnostics: SharedDiagnosticsMap,
     owned_paths: Arc<StdMutex<Vec<String>>>,
+    completion_triggers: OnceLock<Vec<String>>,
     reader_task: tokio::task::JoinHandle<()>,
     writer_task: tokio::task::JoinHandle<()>,
 }
@@ -103,6 +104,7 @@ impl LspClient {
             pending,
             shared_diagnostics,
             owned_paths,
+            completion_triggers: OnceLock::new(),
             reader_task,
             writer_task,
         });
@@ -144,10 +146,16 @@ impl LspClient {
                         "willSaveWaitUntil": false
                     },
                     "completion": {
+                        "contextSupport": true,
                         "completionItem": {
-                            "snippetSupport": false,
+                            "snippetSupport": true,
+                            "deprecatedSupport": true,
+                            "preselectSupport": true,
+                            "labelDetailsSupport": true,
+                            "tagSupport": { "valueSet": [1] },
                             "documentationFormat": ["markdown", "plaintext"]
-                        }
+                        },
+                        "completionItemKind": { "valueSet": (1..=25).collect::<Vec<u8>>() }
                     },
                     "hover": {
                         "contentFormat": ["markdown", "plaintext"]
@@ -159,9 +167,12 @@ impl LspClient {
             }
         });
 
-        let _ = self
+        let result = self
             .send_request_with_timeout("initialize", params, INITIALIZE_TIMEOUT)
             .await?;
+        let triggers = result.pointer("/capabilities/completionProvider/triggerCharacters").and_then(Value::as_array);
+        let triggers = triggers.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        let _ = self.completion_triggers.set(triggers);
         self.send_notification("initialized", json!({})).await?;
         Ok(())
     }
@@ -229,23 +240,35 @@ impl LspClient {
         .await
     }
 
+    /// Lo que, al escribirlo, pide sugerencias: un punto, dos puntos…
+    pub fn completion_triggers(&self) -> &[String] {
+        self.completion_triggers.get().map_or(&[], Vec::as_slice)
+    }
+
+    /// `trigger` es lo escrito que las pidió, si es uno de los [`Self::completion_triggers`].
     pub async fn completion(
         &self,
         path: &str,
         line: u32,
         col_utf16: u32,
-    ) -> Result<Vec<LspCompletionItem>, LspError> {
+        trigger: Option<&str>,
+    ) -> Result<LspCompletionList, LspError> {
+        let context = match trigger {
+            Some(trigger) => json!({ "triggerKind": 2, "triggerCharacter": trigger }),
+            None => json!({ "triggerKind": 1 }),
+        };
         let result = self
             .send_request(
                 "textDocument/completion",
                 json!({
                     "textDocument": { "uri": path_to_file_uri(path) },
-                    "position": { "line": line, "character": col_utf16 }
+                    "position": { "line": line, "character": col_utf16 },
+                    "context": context
                 }),
             )
             .await?;
 
-        Ok(parse_completion_result(&result))
+        Ok(parse_completion_result(&result, line))
     }
 
     pub async fn hover(
@@ -491,74 +514,48 @@ fn parse_diagnostics_list(path: &str, raw: Option<&Value>) -> Vec<LspDiagnostic>
         .collect()
 }
 
-fn parse_completion_result(val: &Value) -> Vec<LspCompletionItem> {
-    let items = if let Some(arr) = val.as_array() {
-        arr
-    } else if let Some(arr) = val.get("items").and_then(Value::as_array) {
-        arr
-    } else {
-        return Vec::new();
+/// Más no caben en la lista ni ayudan a encontrar nada.
+const MAX_COMPLETIONS: usize = 3000;
+
+fn parse_completion_result(val: &Value, line: u32) -> LspCompletionList {
+    let items = val.as_array().or_else(|| val.get("items")?.as_array());
+    let items = items.into_iter().flatten().take(MAX_COMPLETIONS).filter_map(|item| parse_completion_item(item, line));
+    LspCompletionList {
+        items: items.collect(),
+        is_incomplete: val.get("isIncomplete").and_then(Value::as_bool).unwrap_or(false),
+    }
+}
+
+fn parse_completion_item(item: &Value, line: u32) -> Option<LspCompletionItem> {
+    let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
+    let is_on = |key: &str| item.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let label = text("label")?;
+    let edit = item.get("textEdit").and_then(parse_text_edit);
+    let beside_label = |key: &str| {
+        let text = item.get("labelDetails")?.get(key)?.as_str()?;
+        (!text.trim().is_empty()).then(|| text.to_owned())
     };
-
-    let mut out = Vec::with_capacity(items.len().min(80));
-    for item in items.iter().take(80) {
-        let Some(label) = item.get("label").and_then(Value::as_str) else {
-            continue;
-        };
-        let insert_text = item
-            .pointer("/textEdit/newText")
-            .and_then(Value::as_str)
-            .or_else(|| item.get("insertText").and_then(Value::as_str))
-            .unwrap_or(label);
-        let clean_insert = strip_basic_snippets(insert_text);
-        let detail = item.get("detail").and_then(Value::as_str).map(str::to_string);
-        let kind = item
-            .get("kind")
-            .and_then(Value::as_u64)
-            .map(|k| k.min(255) as u8)
-            .unwrap_or(1);
-        let documentation = extract_markup_string(item.get("documentation"));
-        out.push(LspCompletionItem {
-            label: label.to_string(),
-            detail,
-            insert_text: clean_insert,
-            kind,
-            documentation,
-        });
-    }
-    out
+    let tags = item.get("tags").and_then(Value::as_array);
+    Some(LspCompletionItem {
+        signature: beside_label("detail"),
+        origin: beside_label("description"),
+        detail: text("detail"),
+        insert_text: edit.as_ref().map(|edit| edit.new_text.clone()).or_else(|| text("insertText")).unwrap_or_else(|| label.clone()),
+        is_snippet: item.get("insertTextFormat").and_then(Value::as_u64) == Some(2),
+        kind: item.get("kind").and_then(Value::as_u64).map_or(1, |kind| kind.min(255) as u8),
+        documentation: extract_markup_string(item.get("documentation")),
+        filter_text: text("filterText"),
+        sort_text: text("sortText"),
+        is_preselected: is_on("preselect"),
+        is_deprecated: is_on("deprecated") || tags.is_some_and(|tags| tags.iter().any(|tag| tag.as_u64() == Some(1))),
+        edit_cols_utf16: edit
+            .filter(|edit| edit.start_line == line && edit.end_line == line)
+            .map(|edit| (edit.start_col_utf16, edit.end_col_utf16)),
+        additional_edits: item.get("additionalTextEdits").and_then(Value::as_array).into_iter().flatten().filter_map(parse_text_edit).collect(),
+        label,
+    })
 }
 
-fn strip_basic_snippets(raw: &str) -> String {
-    // Limpieza simple de marcadores `$0` / `${1:arg}` cuando snippetSupport=false aún devuelve plantilla.
-    let mut out = String::with_capacity(raw.len());
-    let chars: Vec<char> = raw.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '$' && i + 1 < chars.len() {
-            if chars[i + 1].is_ascii_digit() {
-                i += 2;
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
-                continue;
-            }
-            if chars[i + 1] == '{' {
-                if let Some(close_rel) = chars[i + 2..].iter().position(|&c| c == '}') {
-                    let inside: String = chars[i + 2..i + 2 + close_rel].iter().collect();
-                    if let Some((_, default_txt)) = inside.split_once(':') {
-                        out.push_str(default_txt);
-                    }
-                    i += 3 + close_rel;
-                    continue;
-                }
-            }
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
-}
 
 fn parse_hover_result(val: &Value) -> Option<LspHoverInfo> {
     if val.is_null() {
@@ -642,24 +639,24 @@ fn parse_definition_result(val: &Value) -> Option<LspLocation> {
     })
 }
 
+fn parse_text_edit(item: &Value) -> Option<LspTextEdit> {
+    let at = |path: &str| item.pointer(path).and_then(Value::as_u64).map(|n| n as u32);
+    Some(LspTextEdit {
+        start_line: at("/range/start/line")?,
+        start_col_utf16: at("/range/start/character")?,
+        end_line: at("/range/end/line")?,
+        end_col_utf16: at("/range/end/character")?,
+        new_text: item.get("newText")?.as_str()?.to_owned(),
+    })
+}
+
 fn parse_text_edits(val: &Value) -> Vec<LspTextEdit> {
     let Some(arr) = val.as_array() else {
         return Vec::new();
     };
     let mut edits: Vec<LspTextEdit> = arr
         .iter()
-        .filter_map(|item| {
-            let start = item.pointer("/range/start")?;
-            let end = item.pointer("/range/end")?;
-            let new_text = item.get("newText")?.as_str()?.to_string();
-            Some(LspTextEdit {
-                start_line: start.get("line").and_then(Value::as_u64).unwrap_or(0) as u32,
-                start_col_utf16: start.get("character").and_then(Value::as_u64).unwrap_or(0) as u32,
-                end_line: end.get("line").and_then(Value::as_u64).unwrap_or(0) as u32,
-                end_col_utf16: end.get("character").and_then(Value::as_u64).unwrap_or(0) as u32,
-                new_text,
-            })
-        })
+        .filter_map(parse_text_edit)
         .collect();
     // Orden inverso para aplicar múltiples edits sin desplazar rangos previos.
     edits.sort_by(|a, b| {

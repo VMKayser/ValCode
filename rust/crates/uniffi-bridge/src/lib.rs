@@ -23,7 +23,7 @@ use core_protocol::{
 use core_buffer::typing::{AutoClosing, Typing};
 use core_languages::configuration::TokenKind;
 use core_syntax::{
-    bundled_languages, Bracket, HighlightRequest,
+    bundled_languages, bundled_snippets, Bracket, HighlightRequest, SnippetLibrary,
     describe_extension, import_vsix_file, scan_installed_extensions, ContributedLanguage, GrammarSource, uninstall_extension_dir, ByteStyleSpan,
     DocumentSymbol, EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors,
@@ -57,6 +57,8 @@ static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 mod extension_page;
 mod git;
 mod settings_files;
+mod snippet_variables;
+mod suggest;
 mod terminals;
 use extension_page::{ExtensionDetailsDto, MarkdownBlockDto};
 use git::{parse_git_status_porcelain_v2, parse_unified_diff_markers};
@@ -165,6 +167,7 @@ pub struct ThemeTokens {
     pub list_highlight_fg: u32,
     pub text_link_fg: u32,
     pub widget_border: u32,
+    pub snippet_stop_bg: u32,
     pub symbol_function_fg: u32,
     pub symbol_class_fg: u32,
     pub symbol_type_fg: u32,
@@ -240,6 +243,7 @@ impl From<&WorkbenchThemeColors> for ThemeTokens {
             list_highlight_fg: c.list_highlight_fg,
             text_link_fg: c.text_link_fg,
             widget_border: c.widget_border,
+            snippet_stop_bg: c.snippet_stop_bg,
             symbol_function_fg: c.symbol_function_fg,
             symbol_class_fg: c.symbol_class_fg,
             symbol_type_fg: c.symbol_type_fg,
@@ -418,15 +422,6 @@ pub struct LspDiagnosticDto {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct LspCompletionItemDto {
-    pub label: String,
-    pub detail: Option<String>,
-    pub insert_text: String,
-    pub kind: u8,
-    pub documentation: Option<String>,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
 pub struct LspHoverDto {
     pub markdown: String,
 }
@@ -577,6 +572,8 @@ pub struct ViewportFrame {
     pub diagnostics: Vec<DiagnosticSpanDto>,
     pub debug_active_line: Option<u32>,
     pub matching_brackets: Vec<CellRect>,
+    /// Los huecos del snippet que se está rellenando.
+    pub snippet_stops: Vec<CellRect>,
     pub sticky_lines: Vec<StickyLineDto>,
 }
 
@@ -651,6 +648,8 @@ pub enum EditorAction {
     SelectNextOccurrence,
     ToggleComment { timestamp_ms: u64 },
     ToggleBlockComment { timestamp_ms: u64 },
+    /// `Esc`: deja los huecos de un snippet, los demás cursores o la selección, por ese orden.
+    Cancel,
     MoveLines { delta: i32, timestamp_ms: u64 },
     Indent { timestamp_ms: u64 },
     Outdent { timestamp_ms: u64 },
@@ -971,6 +970,12 @@ struct OpenDocumentEntry {
     git_markers: HashMap<u32, u8>,
     lsp_opened: bool,
     lsp_synced_doc_version: u64,
+    /// Lo que, al escribirlo, pide sugerencias al servidor.
+    lsp_triggers: Vec<String>,
+    /// La lista que se está enseñando.
+    suggestions: Option<suggest::Suggestions>,
+    /// Sus palabras y la revisión de la que salen.
+    words: (u64, Vec<String>),
 }
 
 struct EngineState {
@@ -981,6 +986,8 @@ struct EngineState {
     active_theme: WorkbenchThemeColors,
     settings: EditorSettings,
     settings_files: SettingsFiles,
+    workspace_root: Option<String>,
+    snippets: SnippetLibrary,
     ts_registry: TreeSitterRegistry,
     tm_engine: TextMateEngine,
     plugins: PluginRegistry,
@@ -1017,6 +1024,7 @@ impl EngineState {
         let languages = extensions.iter().flat_map(|extension| &extension.languages).map(contributed_language).collect();
         self.languages.set_contributed(languages, &colored);
         self.tm_engine.set_grammars(grammars);
+        self.snippets.set_contributed(extensions.iter().flat_map(|extension| &extension.snippets).cloned().collect());
         // Los archivos abiertos cambian de lenguaje sin tener que cerrarlos.
         for entry in self.docs.values_mut() {
             entry.tm_cache = TextMateDocCache::default();
@@ -1082,6 +1090,8 @@ impl ValCodeEngine {
                 active_theme,
                 settings: EditorSettings::default(),
                 settings_files: SettingsFiles::default(),
+                workspace_root: None,
+                snippets: SnippetLibrary::new(bundled_snippets()),
                 ts_registry: TreeSitterRegistry::new(),
                 tm_engine: TextMateEngine::new(),
                 plugins: PluginRegistry::new_with_builtins(),
@@ -1697,8 +1707,17 @@ impl ValCodeEngine {
                 .unwrap_or_else(|| "//".to_owned())
         };
 
-        let mut text_mutated = false;
-        {
+        // Con un snippet a medias, `Tab` va de hueco en hueco.
+        let doc = guard.docs.get_mut(&doc_id).map(|entry| &mut entry.doc);
+        let is_snippet_action = match (&action, doc) {
+            (EditorAction::Indent { timestamp_ms }, Some(doc)) => {
+                doc.move_in_snippet(true, *timestamp_ms) || guard.expand_snippet_at_cursor(doc_id, *timestamp_ms)
+            }
+            (EditorAction::Outdent { timestamp_ms }, Some(doc)) => doc.move_in_snippet(false, *timestamp_ms),
+            _ => false,
+        };
+        let mut text_mutated = is_snippet_action;
+        if !is_snippet_action {
             let EngineState { docs, languages, tm_engine, settings, .. } = &mut *guard;
             let entry = docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
                 detail: doc_id.to_string(),
@@ -1856,6 +1875,7 @@ impl ValCodeEngine {
                 EditorAction::AddCursorVertical { delta } => {
                     entry.doc.add_cursor_vertical(delta, tab_size.into());
                 }
+                EditorAction::Cancel => entry.doc.cancel(),
                 EditorAction::JumpToMatchingBracket => {
                     let _ = entry.doc.jump_to_matching_bracket();
                 }
@@ -1871,6 +1891,9 @@ impl ValCodeEngine {
             if let Some(entry) = docs.get_mut(&doc_id) {
                 sync_syntax_incremental(ts_registry, entry);
             }
+        }
+        if let Some(entry) = guard.docs.get_mut(&doc_id) {
+            entry.doc.update_snippets();
         }
 
         let ver = guard
@@ -2306,6 +2329,10 @@ impl ValCodeEngine {
                 .extend(rects.into_iter().map(|rect| DiagnosticSpanDto { rect, severity: d.severity }));
         }
 
+        let mut snippet_stops = Vec::new();
+        for (start, end) in entry.doc.snippet_ranges() {
+            visible.push_range(&entry.doc, start..end, &mut snippet_stops);
+        }
         let mut matching_brackets = Vec::new();
         if let Some((open, close)) = entry.doc.find_matching_bracket() {
             for (line, col) in [open, close] {
@@ -2357,6 +2384,7 @@ impl ValCodeEngine {
             diagnostics: viewport_diags,
             debug_active_line,
             matching_brackets,
+            snippet_stops,
             sticky_lines,
         })
     }
@@ -2607,6 +2635,7 @@ impl ValCodeEngine {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.settings_files =
             SettingsFiles::open(global_path.map(PathBuf::from), workspace_root.as_deref().map(Path::new));
+        guard.workspace_root = workspace_root;
         apply_settings(&mut guard)
     }
 
@@ -2728,6 +2757,9 @@ impl ValCodeEngine {
             git_markers: HashMap::new(),
             lsp_opened: false,
             lsp_synced_doc_version: 0,
+            lsp_triggers: Vec::new(),
+            suggestions: None,
+            words: (0, Vec::new()),
         };
         let meta = meta_from_entry(&entry);
         guard.docs.insert(doc_id, entry);
@@ -3474,6 +3506,7 @@ impl ValCodeEngine {
                 if let Some(entry) = guard.docs.get_mut(&doc_id) {
                     entry.lsp_opened = true;
                     entry.lsp_synced_doc_version = version;
+                    entry.lsp_triggers = server.completion_triggers().to_vec();
                 }
                 Ok(true)
             }
@@ -3543,30 +3576,6 @@ impl ValCodeEngine {
                 source: d.source,
             })
             .collect()
-    }
-
-    pub fn lsp_completion(
-        &self,
-        doc_id: u64,
-        line: u32,
-        col_utf16: u32,
-    ) -> Result<Vec<LspCompletionItemDto>, ValCodeError> {
-        let (path, srv, runtime) = self.require_lsp_for_doc(doc_id)?;
-        let items = runtime
-            .block_on(srv.completion(&path, line, col_utf16))
-            .map_err(|e| ValCodeError::AgentError {
-                detail: e.to_string(),
-            })?;
-        Ok(items
-            .into_iter()
-            .map(|it| LspCompletionItemDto {
-                label: it.label,
-                detail: it.detail,
-                insert_text: it.insert_text,
-                kind: it.kind,
-                documentation: it.documentation,
-            })
-            .collect())
     }
 
     pub fn lsp_hover(
@@ -4249,6 +4258,7 @@ impl ValCodeEngine {
                 if let Some(entry) = guard.docs.get_mut(&doc_id) {
                     entry.lsp_opened = true;
                     entry.lsp_synced_doc_version = doc_version;
+                    entry.lsp_triggers = srv.completion_triggers().to_vec();
                 }
             }
         }
@@ -4406,16 +4416,18 @@ fn token_kinds_at_cursors(tm_engine: &mut TextMateEngine, entry: &OpenDocumentEn
     if text != "\n" && !text.starts_with(|c: char| c.is_ascii_punctuation()) {
         return Vec::new();
     }
-    let mut kind_at = |at: usize| {
-        let (line, byte) = entry.doc.byte_to_line_col(at);
-        let line_text = entry.doc.line_text(line).unwrap_or_default();
-        let byte = byte.min(line_text.len());
-        match &entry.ts_doc {
-            Some(ts_doc) => ts_doc.token_kind_at(at, &line_text[..byte]),
-            None => tm_engine.token_kind_at(&entry.language_id, &entry.tm_cache, line, &line_text, byte),
-        }
-    };
-    entry.doc.selections().ranges.iter().map(|sel| sel.start()).map(|at| (at, kind_at(at))).collect()
+    entry.doc.selections().ranges.iter().map(|sel| sel.start()).map(|at| (at, token_kind_at(tm_engine, entry, at))).collect()
+}
+
+/// Qué sería una letra escrita en ese byte.
+fn token_kind_at(tm_engine: &mut TextMateEngine, entry: &OpenDocumentEntry, at: usize) -> TokenKind {
+    let (line, byte) = entry.doc.byte_to_line_col(at);
+    let line_text = entry.doc.line_text(line).unwrap_or_default();
+    let byte = byte.min(line_text.len());
+    match &entry.ts_doc {
+        Some(ts_doc) => ts_doc.token_kind_at(at, &line_text[..byte]),
+        None => tm_engine.token_kind_at(&entry.language_id, &entry.tm_cache, line, &line_text, byte),
+    }
 }
 
 /// `spans` con los paréntesis de otro color por encima, sin tocar su letra.
@@ -4803,7 +4815,7 @@ impl<'a> VisibleRows<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::tempdir;
@@ -4872,7 +4884,7 @@ mod tests {
         }
     }
 
-    fn frame_with_wrap(engine: &ValCodeEngine, doc_id: u64, first_row: u32, wrap_cols: u32) -> ViewportFrame {
+    pub(crate) fn frame_with_wrap(engine: &ValCodeEngine, doc_id: u64, first_row: u32, wrap_cols: u32) -> ViewportFrame {
         frame_with_find(engine, doc_id, first_row, wrap_cols, None)
     }
 

@@ -1,8 +1,9 @@
 //! Safe passive `.vsix` importer (Rule R-10): extracts only themes, grammars,
 //! fonts, and icons while rejecting path traversal, zip bombs, and all executable/JS files.
 
-use crate::manifest::{contributed_grammars, contributed_languages, list_of, localized_manifest, text_of, ContributedLanguage};
-use crate::textmate::{GrammarFile, GrammarSource};
+use crate::manifest::{contributed_grammars, contributed_languages, contributed_snippets, list_of, localized_manifest, text_of, ContributedLanguage};
+use crate::textmate::{ContributedFile, GrammarSource};
+use crate::SnippetSource;
 use crate::theme::{ThemeRegistry, WorkbenchThemeColors};
 use crate::SyntaxError;
 use serde_json::Value;
@@ -40,6 +41,7 @@ pub struct InstalledExtensionInfo {
     pub themes: Vec<WorkbenchThemeColors>,
     pub grammars: Vec<GrammarSource>,
     pub languages: Vec<ContributedLanguage>,
+    pub snippets: Vec<SnippetSource>,
     pub icon_themes: Vec<VsixIconThemeRef>,
 }
 
@@ -220,10 +222,12 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
             ThemeRegistry::load_from_extension(&resource(entry)?, &files_dir, label.as_deref(), base.as_deref()).ok()
         })
         .collect();
-    let grammars = contributed_grammars(contributes, &|path| {
+    let locate = |path: &str| {
         let path = files_dir.join(normalize_manifest_rel_path(path).ok()?);
-        path.is_file().then_some(GrammarFile::Path(path))
-    });
+        path.is_file().then_some(ContributedFile::Path(path))
+    };
+    let grammars = contributed_grammars(contributes, &locate);
+    let snippets = contributed_snippets(contributes, &name, &locate);
     let languages = contributed_languages(contributes, &|path| read(normalize_manifest_rel_path(path).ok()?.to_str()?));
     let icon_themes = list_of(contributes, "iconThemes")
         .iter()
@@ -247,6 +251,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         themes,
         grammars,
         languages,
+        snippets,
         icon_themes,
     })
 }
@@ -312,7 +317,7 @@ fn is_allowed_passive_asset(path: &Path) -> bool {
         .to_ascii_lowercase();
     matches!(
         ext.as_str(),
-        "json" | "tmlanguage" | "plist" | "sublime-syntax" | "svg" | "png" | "ttf" | "woff" | "woff2"
+        "json" | "code-snippets" | "tmlanguage" | "plist" | "sublime-syntax" | "svg" | "png" | "ttf" | "woff" | "woff2"
     )
 }
 

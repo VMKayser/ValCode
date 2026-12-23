@@ -424,7 +424,7 @@ impl Document {
     }
 
     /// Lo que hay en la línea de `at` a cada lado.
-    fn line_around(&self, at: usize) -> (String, String) {
+    pub(crate) fn line_around(&self, at: usize) -> (String, String) {
         let (line, byte) = self.byte_to_line_col(at);
         let text = self.line_text(line).unwrap_or_default();
         let (before, after) = text.split_at(byte.min(text.len()));

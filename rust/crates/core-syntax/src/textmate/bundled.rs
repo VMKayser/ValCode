@@ -1,8 +1,8 @@
 //! Los lenguajes y gramáticas que VS Code trae de fábrica; los prepara `scripts/update-grammars.py`.
 
-use super::{GrammarFile, GrammarSource};
-use crate::manifest::{contributed_grammars, contributed_languages};
-use crate::ContributedLanguage;
+use super::{ContributedFile, GrammarSource};
+use crate::manifest::{contributed_grammars, contributed_languages, contributed_snippets};
+use crate::{ContributedLanguage, SnippetSource};
 use serde_json::Value;
 use std::io::{Cursor, Read};
 use std::sync::OnceLock;
@@ -24,7 +24,11 @@ fn manifest() -> &'static Value {
 }
 
 pub fn grammars() -> Vec<GrammarSource> {
-    contributed_grammars(manifest(), &|path| Some(GrammarFile::Bundled(path.to_owned())))
+    contributed_grammars(manifest(), &|path| Some(ContributedFile::Bundled(path.to_owned())))
+}
+
+pub fn bundled_snippets() -> Vec<SnippetSource> {
+    contributed_snippets(manifest(), "", &|path| Some(ContributedFile::Bundled(path.to_owned())))
 }
 
 pub fn bundled_languages() -> Vec<ContributedLanguage> {

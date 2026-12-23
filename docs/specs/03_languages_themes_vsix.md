@@ -72,6 +72,23 @@ Para que **cualquier tema de VS Code** coloree los lenguajes de Nivel 1 de forma
 - **Sin tirones:** se guarda con qué bloques abiertos empieza cada línea. Tras editar se analiza desde la línea cambiada hasta la primera que empieza igual que antes. Un fotograma dedica como mucho `HIGHLIGHT_BUDGET` a líneas sin ver; si no alcanza, colorea de forma aproximada y `ViewportFrame.is_highlight_pending` pide otro.
 - Las líneas de más de 20 000 bytes no se analizan, como en VS Code.
 
+### 3.1 Sugerencias y snippets
+
+La lista la arma `uniffi-bridge/src/suggest.rs`; Kotlin solo la dibuja y le pasa las teclas (`SuggestController`).
+
+| Origen | Cuándo |
+| :--- | :--- |
+| Servidor de lenguaje | Si hay uno en marcha. Se le vuelve a preguntar solo cuando avisa de que su lista está incompleta. |
+| Snippets | Siempre, salvo tras un carácter del servidor (`.`, `::`). |
+| Palabras | Si el servidor no da nada, según `editor.wordBasedSuggestions`. |
+
+- **Se abre sola** al escribir una letra al final de una palabra, en código: ni en textos, ni en comentarios, ni en números, ni en Markdown.
+- **Orden:** parecido con lo escrito, `sortText` y nombre. La primera letra que coincide tiene que empezar una palabra (`contador`, `mi_contador`, `miContador`).
+- **La pregunta al servidor no bloquea:** mientras contesta se ven los snippets, y su respuesta se descarta si la lista ya es otra.
+- **Las plantillas** (`core-buffer/src/snippet.rs`) siguen la gramática de TextMate que usa VS Code. Un `Tab` sale del snippet al pasar el último hueco, y también se da por acabado si el cursor se va de todos.
+- **`$CLIPBOARD` queda vacío:** Android avisa cada vez que una app lee el portapapeles.
+- **Tras cambiar de versión de VS Code**, `scripts/update-grammars.py` trae también sus snippets.
+
 ---
 
 ## 4. Nivel 3 — Registro Declarativo `languages.toml`, LSP, Semantic Tokens y RAM Governor

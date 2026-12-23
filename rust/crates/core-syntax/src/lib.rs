@@ -6,6 +6,7 @@ pub mod icons;
 pub mod jsonc;
 pub mod manifest;
 pub mod settings;
+pub mod snippets;
 pub mod textmate;
 pub mod theme;
 pub mod treesitter;
@@ -16,12 +17,13 @@ use thiserror::Error;
 pub use icons::{FileIcon, IconThemeRegistry};
 pub use manifest::{describe_extension, ContributedLanguage, Contribution, ContributionItem, ExtensionDetails};
 pub use settings::EditorSettings;
-pub use textmate::{bundled_languages, GrammarFile, GrammarSource, HighlightRequest, Highlighted, TextMateDocCache, TextMateEngine};
+pub use textmate::{bundled_languages, bundled_snippets, ContributedFile, GrammarSource, HighlightRequest, Highlighted, TextMateDocCache, TextMateEngine};
 pub use theme::{
     parse_vscode_hex_to_argb, ThemeRegistry, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC,
     STYLE_STRIKETHROUGH, STYLE_UNDERLINE,
 };
 pub use brackets::Bracket;
+pub use snippets::{CodeSnippet, SnippetLibrary, SnippetSource};
 pub use treesitter::{DocumentSymbol, TreeSitterDoc, TreeSitterRegistry};
 pub use vsix::{
     import_vsix_bytes, import_vsix_file, scan_installed_extensions, uninstall_extension_dir,

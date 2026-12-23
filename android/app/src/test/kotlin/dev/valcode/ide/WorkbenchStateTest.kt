@@ -9,26 +9,28 @@ import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreDocumentSymbol
 import dev.valcode.ide.bridge.CoreEditorAction
-import dev.valcode.ide.bridge.CoreFileIcon
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreEngineInfo
+import dev.valcode.ide.bridge.CoreExtensionDetails
+import dev.valcode.ide.bridge.CoreFileIcon
 import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreGitStatus
-import dev.valcode.ide.bridge.CoreExtensionDetails
 import dev.valcode.ide.bridge.CoreInstalledExtension
-import dev.valcode.ide.bridge.CoreMarkdownBlock
 import dev.valcode.ide.bridge.CoreLanguage
-import dev.valcode.ide.bridge.CoreLspCompletionItem
 import dev.valcode.ide.bridge.CoreLspDiagnostic
 import dev.valcode.ide.bridge.CoreLspHover
 import dev.valcode.ide.bridge.CoreLspLocation
 import dev.valcode.ide.bridge.CoreLspServerStatus
+import dev.valcode.ide.bridge.CoreMarkdownBlock
 import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
 import dev.valcode.ide.bridge.CoreSetting
 import dev.valcode.ide.bridge.CoreSettingValue
+import dev.valcode.ide.bridge.CoreSuggestTrigger
+import dev.valcode.ide.bridge.CoreSuggestionDetails
+import dev.valcode.ide.bridge.CoreSuggestions
 import dev.valcode.ide.bridge.CoreTerminalFrame
 import dev.valcode.ide.bridge.CoreTerminalStatus
 import dev.valcode.ide.bridge.CoreTermuxToolCheck
@@ -45,7 +47,6 @@ import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.CoreWorkspaceSearchHit
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.marketplace.MarketplaceExtension
-import dev.valcode.ide.theme.ValCodeThemeTokens
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.terminal.TerminalSnapshot
@@ -56,8 +57,8 @@ import dev.valcode.ide.ui.workbench.ExtensionQuery
 import dev.valcode.ide.ui.workbench.FocusTarget
 import dev.valcode.ide.ui.workbench.TopMenuCategory
 import dev.valcode.ide.ui.workbench.WorkbenchController
-import dev.valcode.ide.ui.workbench.WorkbenchUiState
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
+import dev.valcode.ide.ui.workbench.WorkbenchUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -113,7 +114,7 @@ class WorkbenchStateTest {
                 errorFg = 0xFFF85149u, warningFg = 0xFFCCA700u,
                 gitAddedFg = 0xFF81B88Bu, gitModifiedFg = 0xFFE2C08Du, gitDeletedFg = 0xFFC74E39u, gitUntrackedFg = 0xFF73C991u,
                 quickInputBg = chrome, listHighlightFg = accent, textLinkFg = accent, widgetBorder = border,
-                symbolFunctionFg = accent, symbolClassFg = accent, symbolTypeFg = accent,
+                snippetStopBg = border, symbolFunctionFg = accent, symbolClassFg = accent, symbolTypeFg = accent,
                 buttonBg = accent, buttonFg = 0xFFFFFFFFu,
             )
         }
@@ -356,7 +357,24 @@ class WorkbenchStateTest {
         override fun lspSyncDocument(docId: Long, workspaceRoot: String) = true
         override fun lspCloseDocument(docId: Long) {}
         override fun lspGetDiagnostics(): List<CoreLspDiagnostic> = emptyList()
-        override fun lspCompletion(docId: Long, line: Int, colUtf16: Int): List<CoreLspCompletionItem> = emptyList()
+        /** Lo que contesta [suggest] y, cuando se pregunta, el servidor. */
+        var suggestions: CoreSuggestions? = null
+        var serverSuggestions: CoreSuggestions? = null
+        val suggestLog = mutableListOf<String>()
+        var acceptsSuggestions = true
+
+        override fun suggest(docId: Long, trigger: CoreSuggestTrigger): CoreSuggestions? {
+            if (trigger == CoreSuggestTrigger.SnippetStop) return null
+            suggestLog += trigger.toString()
+            return suggestions
+        }
+        override fun suggestFromServer(docId: Long): CoreSuggestions? = serverSuggestions
+        override fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): Boolean {
+            suggestLog += "accept $index"
+            return acceptsSuggestions
+        }
+        override fun closeSuggestions(docId: Long) { suggestLog += "close" }
+        override fun suggestionDetails(docId: Long, index: Int) = CoreSuggestionDetails("detalle $index", emptyList())
         override fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover? = null
         override fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation? = null
         override fun lspFormatDocument(docId: Long) = 0

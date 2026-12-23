@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Baja las gramáticas que VS Code trae de fábrica y las deja en `assets/grammars/`.
+"""Baja las gramáticas y los snippets que VS Code trae de fábrica y los deja en `assets/grammars/`.
 
     scripts/update-grammars.py [versión de VS Code, por ejemplo 1.151.1]
 
-Escribe `vscode.zip`, con las gramáticas y un `package.json` que reúne lo que aportan, y
+Escribe `vscode.zip`, con los archivos y un `package.json` que reúne lo que aportan, y
 `LICENSES.md`, con el origen y la licencia de cada una.
 """
 
@@ -50,6 +50,7 @@ def read_extension(name: str):
     grammars = [g for g in contributes.get("grammars", []) if g["scopeName"] not in SKIPPED_SCOPES]
     kept = {g.get("language") for g in grammars}
     languages = [entry for entry in contributes.get("languages", []) if entry["id"] in kept or "extensions" in entry]
+    snippets = contributes.get("snippets", [])
     files = {}
 
     def add(entry: dict, key: str) -> None:
@@ -64,6 +65,8 @@ def read_extension(name: str):
     for entry in languages:
         add(entry, "configuration")
         entry.pop("icon", None)
+    for entry in snippets:
+        add(entry, "path")
     for path in files:
         raw = fetch(path)
         content = plistlib.loads(raw) if raw.lstrip().startswith(b"<") else json.loads(without_comments(raw.decode()))
@@ -72,7 +75,7 @@ def read_extension(name: str):
             content.pop(unused, None)
         files[path] = json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode()
     origins = json.loads(fetch(f"{name}/cgmanifest.json")).get("registrations", [])
-    return grammars, languages, files, origins
+    return {"grammars": grammars, "languages": languages, "snippets": snippets}, files, origins
 
 
 def license_notes(name: str, origins: list) -> list[str]:
@@ -90,7 +93,7 @@ def license_notes(name: str, origins: list) -> list[str]:
 def main() -> None:
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         results = list(pool.map(read_extension, EXTENSIONS))
-    manifest = {"grammars": [], "languages": []}
+    manifest = {"grammars": [], "languages": [], "snippets": []}
     notes = [
         "# Gramáticas de VS Code", "",
         f"`vscode.zip` sale de las extensiones de [VS Code {VERSION}](https://github.com/microsoft/vscode/tree/{VERSION}/extensions),"
@@ -105,15 +108,16 @@ def main() -> None:
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, content)
 
-        for name, (grammars, languages, files, origins) in zip(EXTENSIONS, results):
-            manifest["grammars"] += grammars
-            manifest["languages"] += languages
+        for name, (contributed, files, origins) in zip(EXTENSIONS, results):
+            for point, entries in contributed.items():
+                manifest[point] += entries
             notes += license_notes(name, origins)
             for path, content in files.items():
                 write(path, content)
         write("package.json", json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode())
     (TARGET / "LICENSES.md").write_text("\n".join(notes))
     print(f"{len(manifest['languages'])} lenguajes, {len(manifest['grammars'])} gramáticas, "
+          f"{len(manifest['snippets'])} archivos de snippets, "
           f"{(TARGET / 'vscode.zip').stat().st_size // 1024} KiB")
 
 
