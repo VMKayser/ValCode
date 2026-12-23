@@ -68,6 +68,7 @@ enum class KeyCommand {
     TOGGLE_WORD_WRAP,
     CLOSE_TAB,
     NEXT_TAB,
+    PREV_TAB,
     INDENT,
     INDENT_LINE,
     OUTDENT,
@@ -172,7 +173,8 @@ object KeybindingCatalog {
 
         ShortcutDescriptor("Ir", "Atrás", "Alt+←", KeyCommand.NAVIGATE_BACK),
         ShortcutDescriptor("Ir", "Adelante", "Alt+→", KeyCommand.NAVIGATE_FORWARD),
-        ShortcutDescriptor("Ir", "Siguiente pestaña", "Ctrl+Tab", KeyCommand.NEXT_TAB),
+        ShortcutDescriptor("Ir", "Siguiente pestaña", "Ctrl+AvPág", KeyCommand.NEXT_TAB),
+        ShortcutDescriptor("Ir", "Pestaña anterior", "Ctrl+RePág", KeyCommand.PREV_TAB),
         ShortcutDescriptor("Ir", "Ir a símbolo en el editor", "Ctrl+Shift+O", KeyCommand.GOTO_SYMBOL),
         ShortcutDescriptor("Ir", "Ir a línea / columna", "Ctrl+G", KeyCommand.GOTO_LINE),
         ShortcutDescriptor("Ir", "Ir al paréntesis pareja", "Ctrl+Shift+\\", KeyCommand.JUMP_TO_BRACKET),
@@ -325,7 +327,9 @@ class KeybindingEngine(
             stroke.ctrl && !stroke.shift && !stroke.alt && (stroke.keyCode == KeyEvent.KEYCODE_J || stroke.keyCode == KeyEvent.KEYCODE_GRAVE) -> KeyCommand.TOGGLE_PANEL
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_BACKSLASH -> KeyCommand.SPLIT_EDITOR
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_W -> KeyCommand.CLOSE_TAB
-            stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_TAB -> KeyCommand.NEXT_TAB
+            stroke.ctrl && !stroke.shift && !stroke.alt && (stroke.keyCode == KeyEvent.KEYCODE_TAB || stroke.keyCode == KeyEvent.KEYCODE_PAGE_DOWN) -> KeyCommand.NEXT_TAB
+            stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_TAB -> KeyCommand.PREV_TAB
+            stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_PAGE_UP -> KeyCommand.PREV_TAB
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_COMMA -> KeyCommand.OPEN_SETTINGS
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_RIGHT_BRACKET -> KeyCommand.INDENT_LINE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_LEFT_BRACKET -> KeyCommand.OUTDENT

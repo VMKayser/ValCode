@@ -579,6 +579,8 @@ data class CoreQuickOpenMatch(
 data class CoreTextAroundCursor(
     val before: String,
     val after: String,
+    /** Vacío si no hay nada seleccionado, o si es demasiado para el teclado. */
+    val selected: String = "",
 )
 
 data class CoreVsixImportSummary(
@@ -1957,6 +1959,7 @@ private fun QuickOpenMatch.toCore(): CoreQuickOpenMatch = CoreQuickOpenMatch(
 private fun TextAroundCursor.toCore(): CoreTextAroundCursor = CoreTextAroundCursor(
     before = before,
     after = after,
+    selected = selected,
 )
 
 private fun VsixImportSummary.toCore(): CoreVsixImportSummary =

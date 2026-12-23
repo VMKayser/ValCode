@@ -699,6 +699,8 @@ pub struct QuickOpenMatch {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct TextAroundCursor {
     pub before: String,
+    /// Vacío si no hay nada seleccionado, o si es demasiado para el teclado.
+    pub selected: String,
     pub after: String,
 }
 
@@ -2421,8 +2423,8 @@ impl ValCodeEngine {
         let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        let (before, after) = entry.doc.text_around_primary_cursor(max_utf16 as usize);
-        Ok(TextAroundCursor { before, after })
+        let around = entry.doc.text_around_primary_cursor(max_utf16 as usize);
+        Ok(TextAroundCursor { before: around.before, selected: around.selected, after: around.after })
     }
 
     pub fn find_in_document(

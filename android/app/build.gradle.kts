@@ -51,6 +51,11 @@ android {
         jvmTarget = "17"
     }
 
+    // Las clases de Android que usan las pruebas no hacen nada, en vez de fallar.
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

@@ -41,6 +41,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +79,7 @@ import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.icons.iconThemeLabel
 import dev.valcode.ide.ui.overlays.wordMatches
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -105,7 +107,8 @@ internal fun SettingsPage(
     val shown = remember(settings, query, inWorkspace) { settings.filter { it.matches(query, inWorkspace) } }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(query) { list.scrollToItem(0) }
+    // Buscar otra cosa empieza desde arriba; volver a la pestaña, no: sigue donde estaba.
+    LaunchedEffect(Unit) { snapshotFlow { query }.drop(1).collect { list.scrollToItem(0) } }
     LaunchedEffect(wanted) {
         if (wanted != null) {
             query = wanted

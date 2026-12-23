@@ -6,63 +6,66 @@ import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.rust.ValCodeException
 
 /**
  * Minimal Android IME bridge backed strictly by Rust `core-buffer` (Rule R-01).
  * Never caches the full document inside the JVM.
+ *
+ * Es de un solo documento: al cambiar de pestaña se crea otra. Así, la palabra que el teclado tenía a
+ * medias termina en el archivo donde se escribió.
  */
 class ValCodeInputConnection(
     private val targetView: View,
     private val coreClient: ValCodeCoreClient,
-    private val docIdProvider: () -> Long?,
+    private val docId: Long?,
     private val apply: (docId: Long, action: CoreEditorAction) -> Unit,
     /** `typed`: el cambio lo escribió la persona, así que el cursor debe quedar a la vista. */
     private val onAfterMutation: (typed: Boolean) -> Unit,
 ) : BaseInputConnection(targetView, true) {
 
-    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-        val docId = docIdProvider() ?: return false
-        val str = text?.toString().orEmpty()
-        apply(docId, CoreEditorAction.TypeText(str, SystemClock.uptimeMillis()))
+    override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean = withDocument(false) { id ->
+        apply(id, CoreEditorAction.TypeText(text?.toString().orEmpty(), SystemClock.uptimeMillis()))
         onAfterMutation(true)
-        return true
+        true
     }
 
-    override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-        val docId = docIdProvider() ?: return false
-        apply(docId, CoreEditorAction.SetComposing(text?.toString().orEmpty()))
+    override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean = withDocument(false) { id ->
+        apply(id, CoreEditorAction.SetComposing(text?.toString().orEmpty()))
         onAfterMutation(true)
-        return true
+        true
     }
 
-    override fun finishComposingText(): Boolean {
-        val docId = docIdProvider() ?: return true
-        apply(docId, CoreEditorAction.FinishComposing)
+    override fun finishComposingText(): Boolean = withDocument(true) { id ->
+        apply(id, CoreEditorAction.FinishComposing)
         onAfterMutation(false)
-        return true
+        true
     }
 
-    override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-        val docId = docIdProvider() ?: return false
+    override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean = withDocument(false) { id ->
         val now = SystemClock.uptimeMillis()
         repeat(beforeLength.coerceIn(0, 64)) {
-            apply(docId, CoreEditorAction.Backspace(now))
+            apply(id, CoreEditorAction.Backspace(now))
         }
         repeat(afterLength.coerceIn(0, 64)) {
-            apply(docId, CoreEditorAction.DeleteForward(now))
+            apply(id, CoreEditorAction.DeleteForward(now))
         }
         onAfterMutation(true)
-        return true
+        true
     }
 
-    override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence {
-        val docId = docIdProvider() ?: return ""
-        return coreClient.getTextAroundCursor(docId, n.coerceIn(0, 256)).before
-    }
+    override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence =
+        withDocument("") { id -> coreClient.getTextAroundCursor(id, n.coerceIn(0, 256)).before }
 
-    override fun getTextAfterCursor(n: Int, flags: Int): CharSequence {
-        val docId = docIdProvider() ?: return ""
-        return coreClient.getTextAroundCursor(docId, n.coerceIn(0, 256)).after
+    override fun getTextAfterCursor(n: Int, flags: Int): CharSequence =
+        withDocument("") { id -> coreClient.getTextAroundCursor(id, n.coerceIn(0, 256)).after }
+
+    override fun getSelectedText(flags: Int): CharSequence? =
+        withDocument(null) { id -> coreClient.getTextAroundCursor(id, 0).selected.ifEmpty { null } }
+
+    private inline fun <T> withDocument(closed: T, block: (docId: Long) -> T): T {
+        val id = docId ?: return closed
+        return ifDocumentOpen(closed) { block(id) }
     }
 
     override fun sendKeyEvent(event: KeyEvent?): Boolean {
@@ -74,3 +77,14 @@ class ValCodeInputConnection(
         }
     }
 }
+
+/**
+ * Lo que devuelve [block], o [closed] si el documento ya se cerró. Al cerrar una pestaña, el teclado y
+ * las teclas en camino le siguen hablando a su editor hasta que la pantalla se rehace.
+ */
+internal inline fun <T> ifDocumentOpen(closed: T, block: () -> T): T =
+    try {
+        block()
+    } catch (_: ValCodeException.DocumentNotFound) {
+        closed
+    }
