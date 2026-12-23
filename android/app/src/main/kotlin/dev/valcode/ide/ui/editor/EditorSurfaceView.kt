@@ -41,6 +41,9 @@ import kotlin.math.min
 /** Por debajo de este ancho (un teléfono en vertical) el minimapa le quita sitio al código. */
 private const val MINIMAP_MIN_WIDTH_DP = 480f
 
+/** Ancho en celdas de la zona que responde al tocar el «⋯» de un bloque plegado. */
+private const val FOLD_MARKER_CELLS = 4
+
 /** Sitio que se deja libre arriba al mostrar una coincidencia: ahí está el cuadro de búsqueda. */
 private const val FIND_WIDGET_CLEARANCE_DP = 96f
 
@@ -110,6 +113,9 @@ class EditorSurfaceView(
     private var minimapEnabled: Boolean = true
     private var stickyScrollEnabled: Boolean = true
     private var wordWrap: Boolean = false
+
+    /** Con ratón, las flechas de plegar solo se ven al pasar por el margen, como en VS Code. */
+    private var isGutterHovered: Boolean = false
     private var keyboardSuggestions: Boolean = false
     private var tabSize: Int = 4
     private var fontSizeSp: Int = 14
@@ -460,6 +466,22 @@ class EditorSurfaceView(
         return mm > 0f && xPx >= (width - mm)
     }
 
+    override fun foldMarkerAt(xPx: Float, yPx: Float): Int? {
+        val row = floor((yPx + scrollYpx) / lineHeightPx).toInt()
+        val line = cachedFrame?.lines?.find { it.row == row } ?: return null
+        val start = cellX(line.foldMarkerCell ?: return null)
+        return line.lineNumber.takeIf { xPx in start..start + FOLD_MARKER_CELLS * charAdvancePx }
+    }
+
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        val overGutter = event.actionMasked != MotionEvent.ACTION_HOVER_EXIT && isOverGutter(event.x)
+        if (overGutter != isGutterHovered) {
+            isGutterHovered = overGutter
+            invalidate()
+        }
+        return super.onHoverEvent(event)
+    }
+
     override fun toggleBreakpointAtLine(line: Int) {
         onBreakpointToggleListener?.invoke(line.coerceAtLeast(0))
     }
@@ -743,6 +765,16 @@ class EditorSurfaceView(
             }
             fillPaint.alpha = 255
         }
+        // Los bloques plegados se notan aunque no se mire el margen.
+        fillPaint.color = theme.editorSelectionBg.toArgb()
+        fillPaint.alpha = 72
+        for (i in frame.lines.indices) {
+            val rl = frame.lines[i]
+            if (rl.foldState != 2 && rl.foldMarkerCell == null) continue
+            val top = rowTop(rl.row)
+            canvas.drawRect(codeLeft, top, codeRight, top + lineHeightPx, fillPaint)
+        }
+        fillPaint.alpha = 255
         fillPaint.color = theme.editorLineHighlightBg.toArgb()
         for (i in frame.cursors.indices) {
             val top = rowTop(frame.cursors[i].row)
@@ -788,6 +820,7 @@ class EditorSurfaceView(
             if (top + lineHeightPx < 0f || top > height) continue
             val baseline = top + baselineOffsetPx
             drawRenderedLine(canvas, rl, baseline, defaultFg)
+            rl.foldMarkerCell?.let { drawFoldMarker(canvas, cellX(it), top + lineHeightPx * 0.55f) }
         }
 
         // Layer 5a: Matching Bracket Highlight
@@ -906,7 +939,9 @@ class EditorSurfaceView(
                 }
             }
 
-            if (rl.foldState != 0) {
+            val showsFoldArrow = rl.foldState == 2 ||
+                (rl.foldState == 1 && (currentInputMode == InputMode.TOUCH || isGutterHovered))
+            if (showsFoldArrow) {
                 val cx = codeLeft - foldReserve * 0.5f
                 val cy = top + lineHeightPx * 0.5f
                 val half = 3.5f * density
@@ -1005,6 +1040,13 @@ class EditorSurfaceView(
     private fun drawCells(canvas: Canvas, cells: CoreCellRect) {
         val top = rowTop(cells.row)
         canvas.drawRect(cellX(cells.startCell), top, cellX(cells.endCell), top + lineHeightPx, fillPaint)
+    }
+
+    private fun drawFoldMarker(canvas: Canvas, startX: Float, centerY: Float) {
+        fillPaint.color = (themeTokens ?: return).editorLineNumberActiveFg.toArgb()
+        for (dot in 1..3) {
+            canvas.drawCircle(startX + (0.5f + dot * 0.6f) * charAdvancePx, centerY, 1.3f * density, fillPaint)
+        }
     }
 
     private fun drawSelectionHandle(canvas: Canvas, end: CoreSelectionEnd, codeLeft: Float, codeRight: Float) {

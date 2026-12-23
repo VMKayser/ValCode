@@ -424,7 +424,8 @@ class MainActivity : ComponentActivity() {
                         releaseClosedDocuments(state, next)
                     },
                     onToggleSplit = { uiState = controller.toggleSplitEditor(state) },
-                    onFocusPane = { paneId -> uiState = controller.focusPane(state, paneId) },
+                    // Llega junto con otros cambios (un atajo, un aviso): sobre [state] los desharía.
+                    onFocusPane = { paneId -> uiState = uiState?.let { controller.focusPane(it, paneId) } },
                     onKeyCommand = { cmd -> dispatchCommand(cmd) },
                     onChordHint = { hint -> uiState?.let { uiState = controller.setStatusMessage(it, hint) } },
                     onViewportUpdated = { paneId, docId, ver, ln, col, sym, find ->

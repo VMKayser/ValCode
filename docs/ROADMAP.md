@@ -178,7 +178,6 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 - **Tabuladores y caracteres anchos:** la selección, la búsqueda y los subrayados caen en su sitio en líneas que los tienen.
 
 ### Pendiente conocido
-- El plegado marca la línea, pero todavía no oculta el bloque.
 - El cursor puede verse algo corrido en líneas con kanji: la fuente los dibuja más angostos que las dos celdas que se les reservan.
 
 ---
@@ -196,3 +195,12 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 
 ### Pendiente conocido
 - Si el sistema llega a cerrar Termux del todo, sus terminales sí se pierden: hay que quitarle el ahorro de batería.
+
+---
+
+## [~] Fase 11 — Parecerse a VS Code También en los Detalles
+
+**Objetivo:** Que quien viene de VS Code encuentre cada cosa donde la espera y con el mismo aspecto.
+
+### Entregables Implementados
+- **Plegado de bloques:** la flecha del margen, `Ctrl+Shift+[` y `Ctrl+K Ctrl+0` ocultan las líneas de verdad. Los bloques salen de la sangría, así que vale para cualquier lenguaje. Los pliegues siguen al texto al editar, y se abren solos si el cursor, una búsqueda o un salto caen dentro.

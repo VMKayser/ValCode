@@ -313,6 +313,8 @@ pub struct RenderedLine {
     pub spans: Vec<StyledSpan>,
     pub git_marker: u8,
     pub fold_state: u8,
+    /// Celda donde va el «⋯» de las líneas plegadas que siguen a esta fila.
+    pub fold_marker_cell: Option<u32>,
     pub has_breakpoint: bool,
     pub indent_guides_cols: Vec<u16>,
 }
@@ -604,6 +606,11 @@ pub enum EditorAction {
     Outdent { timestamp_ms: u64 },
     ClickAt { line: u32, visual_col: u32, extend: bool, add_cursor: bool, click_count: u8 },
     ToggleFold { line: u32 },
+    /// Pliega el bloque que rodea a cada cursor.
+    Fold,
+    Unfold,
+    FoldAll,
+    UnfoldAll,
     SetSelectionRange { anchor_line: u32, anchor_col_utf16: u32, active_line: u32, active_col_utf16: u32 },
     DeleteLines { timestamp_ms: u64 },
     DuplicateLines { up: bool, timestamp_ms: u64 },
@@ -1675,8 +1682,12 @@ impl ValCodeEngine {
                     );
                 }
                 EditorAction::ToggleFold { line } => {
-                    entry.doc.toggle_fold(line);
+                    entry.doc.toggle_fold(line, tab_size.into());
                 }
+                EditorAction::Fold => entry.doc.fold_at_cursors(tab_size.into()),
+                EditorAction::Unfold => entry.doc.unfold_at_cursors(),
+                EditorAction::FoldAll => entry.doc.fold_all(tab_size.into()),
+                EditorAction::UnfoldAll => entry.doc.unfold_all(),
                 EditorAction::SetSelectionRange {
                     anchor_line,
                     anchor_col_utf16,
@@ -1848,7 +1859,9 @@ impl ValCodeEngine {
         let end_line = layout.line_at_row(end_row.saturating_sub(1)).0 as u32 + 1;
 
         // Compute TextMate lines upfront via checkpoint-sliced incremental feeder (O(viewport))
-        let tm_spans_by_line: Option<Vec<Vec<ByteStyleSpan>>> = if use_textmate {
+        let shown_lines: Vec<Range<usize>> =
+            layout.visible_runs(first_line as usize..end_line as usize).collect();
+        let tm_spans_by_line: Option<HashMap<usize, Vec<ByteStyleSpan>>> = if use_textmate {
             let EngineState {
                 ref tm_engine,
                 ref mut docs,
@@ -1864,19 +1877,24 @@ impl ValCodeEngine {
                 } = *entry;
                 let syn = tm_engine.find_syntax(language_id, Some(title));
                 let line_count = doc.line_count();
-                Some(tm_engine.highlight_lines_with(
-                    syn,
-                    tm_cache,
-                    line_count,
-                    first_line as usize,
-                    end_line as usize,
-                    &theme,
-                    |idx| {
-                        let mut txt = doc.line_text(idx).unwrap_or_default();
-                        txt.push('\n');
-                        txt
-                    },
-                ))
+                let mut by_line = HashMap::new();
+                for run in &shown_lines {
+                    let spans = tm_engine.highlight_lines_with(
+                        syn,
+                        tm_cache,
+                        line_count,
+                        run.start,
+                        run.end,
+                        &theme,
+                        |idx| {
+                            let mut txt = doc.line_text(idx).unwrap_or_default();
+                            txt.push('\n');
+                            txt
+                        },
+                    );
+                    by_line.extend(run.clone().zip(spans));
+                }
+                Some(by_line)
             } else {
                 None
             }
@@ -1897,23 +1915,18 @@ impl ValCodeEngine {
         };
 
         // Compute Tree-sitter byte spans for the visible byte range ONLY with zero full-file allocation
-        let ts_spans = if let Some(ref ts_doc) = entry.ts_doc {
-            guard.ts_registry.highlight_range_with_provider(
-                ts_doc,
-                RopeTextProvider(rope),
-                start_byte,
-                end_byte,
-                &theme,
-            )
-        } else {
-            Vec::new()
-        };
-
-        let foldable = entry
-            .ts_doc
-            .as_ref()
-            .map(|d| d.foldable_lines(first_line, end_line))
-            .unwrap_or_default();
+        let mut ts_spans = Vec::new();
+        if let Some(ref ts_doc) = entry.ts_doc {
+            for run in &shown_lines {
+                ts_spans.extend(guard.ts_registry.highlight_range_with_provider(
+                    ts_doc,
+                    RopeTextProvider(rope),
+                    rope.line_to_byte(run.start),
+                    rope.line_to_byte(run.end),
+                    &theme,
+                ));
+            }
+        }
 
         let (primary_line, _, primary_visual_col) = entry.doc.primary_cursor_position(tab_size);
         let primary_head = entry.doc.selections().primary().head.0;
@@ -1958,7 +1971,7 @@ impl ValCodeEngine {
 
             let line_byte_spans: Vec<ByteStyleSpan> = if let Some(ref tm_lines) = tm_spans_by_line {
                 tm_lines
-                    .get((line_num - first_line) as usize)
+                    .get(&l_idx)
                     .cloned()
                     .unwrap_or_default()
             } else {
@@ -2002,7 +2015,7 @@ impl ValCodeEngine {
             let indent_guides_cols = compute_indent_guides(&full_line_text, tab_size);
             let fold_state = if entry.doc.is_folded(line_num) {
                 2
-            } else if foldable.contains(&line_num) {
+            } else if entry.doc.is_foldable(line_num, tab_size) {
                 1
             } else {
                 0
@@ -2042,6 +2055,8 @@ impl ValCodeEngine {
                     // La marca de «aquí se borró» va al pie de la línea; las otras, en toda ella.
                     git_marker: if git_marker == 3 && !is_last { 0 } else { git_marker },
                     fold_state: if is_first { fold_state } else { 0 },
+                    fold_marker_cell: (is_last && fold_state == 2)
+                        .then(|| layout.cell_at_byte(l_idx, &vl.rows, row, row_bytes.end)),
                     has_breakpoint: has_breakpoint && is_first,
                     indent_guides_cols: indent_guides_cols
                         .iter()
@@ -2105,10 +2120,10 @@ impl ValCodeEngine {
         // Minimap density sampling (64-bit column mask)
         let mut minimap_rows = Vec::new();
         if query.include_minimap {
-            let mm_end = (first_line + 160).min(total_lines);
-            minimap_rows.reserve((mm_end - first_line) as usize);
-            for line_num in first_line..mm_end {
-                let line_slice = rope.line(line_num as usize);
+            let below = layout.visible_runs(first_line as usize..total_lines as usize).flatten();
+            for line in below.take(160) {
+                let line_num = line as u32;
+                let line_slice = rope.line(line);
                 let content_len = line_content_char_len(line_slice).min(64);
                 let mut mask = 0u64;
                 for (col, ch) in line_slice.slice(..content_len).chars().enumerate() {
@@ -4477,7 +4492,7 @@ impl<'a> VisibleRows<'a> {
     fn new(layout: RowLayout<'a>, rope: &ropey::Rope, first_line: u32, shown_rows: Range<u32>) -> Self {
         let mut lines = Vec::new();
         let mut first_row = layout.row_of_line(first_line as usize);
-        for line in first_line as usize..rope.len_lines() {
+        for line in layout.visible_runs(first_line as usize..rope.len_lines()).flatten() {
             if first_row >= shown_rows.end {
                 break;
             }
@@ -4498,8 +4513,7 @@ impl<'a> VisibleRows<'a> {
     }
 
     fn line(&self, line: usize) -> Option<&VisibleLine> {
-        let first = self.lines.first()?.line;
-        self.lines.get(line.checked_sub(first)?)
+        self.lines.binary_search_by_key(&line, |vl| vl.line).ok().map(|idx| &self.lines[idx])
     }
 
     /// Añade un rectángulo por cada fila a la vista que toque `bytes`.
@@ -4642,6 +4656,35 @@ mod tests {
                 find: find.map(find_query),
             })
             .unwrap()
+    }
+
+    #[test]
+    fn folded_frame_skips_the_hidden_lines_and_keeps_their_colors_right() {
+        let engine = ValCodeEngine::new().unwrap();
+        // Uno con árbol sintáctico y otro con gramática TextMate: cada uno pinta por su camino.
+        let rust = "fn a() {\n    uno();\n}\nfn b() {}\n";
+        let ruby = "def a\n  uno\nend\ndef b; end\n";
+        for (name, text) in [("a.rs", rust), ("a.rb", ruby)] {
+            let doc = engine.open_scratch(name.to_owned(), text.to_owned(), None).unwrap().doc_id;
+            let open = frame_with_wrap(&engine, doc, 0, 0);
+            assert_eq!((open.lines[0].fold_state, open.lines[0].fold_marker_cell), (1, None), "{name}");
+            engine.apply_action(doc, EditorAction::ToggleFold { line: 0 }).unwrap();
+            let folded = frame_with_wrap(&engine, doc, 0, 0);
+            let rows: Vec<_> = folded.lines.iter().map(|l| (l.row, l.line_number)).collect();
+            assert_eq!(rows, [(0, 0), (1, 2), (2, 3), (3, 4)], "{name}");
+            assert_eq!((folded.total_lines, folded.total_rows), (5, 4), "{name}");
+            let header = &folded.lines[0];
+            assert_eq!((header.fold_state, header.fold_marker_cell), (2, Some(header.text.len() as u32)), "{name}");
+            assert_eq!(folded.lines[2].text, open.lines[3].text, "{name}");
+            let colors = |l: &RenderedLine| {
+                l.spans.iter().map(|s| (s.start_col_utf16, s.end_col_utf16, s.fg_argb)).collect::<Vec<_>>()
+            };
+            assert_eq!(colors(&folded.lines[2]), colors(&open.lines[3]), "{name}");
+            assert_eq!(folded.minimap_rows.iter().map(|m| m.line_number).collect::<Vec<_>>(), [0, 2, 3, 4]);
+
+            engine.apply_action(doc, EditorAction::UnfoldAll).unwrap();
+            assert_eq!(frame_with_wrap(&engine, doc, 0, 0).total_rows, 5, "{name}");
+        }
     }
 
     #[test]

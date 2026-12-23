@@ -8,6 +8,7 @@ pub mod encoding;
 pub mod find;
 pub mod selection;
 pub mod undo;
+mod fold;
 pub mod wrap;
 
 use encoding::{
@@ -19,6 +20,7 @@ use ropey::{Rope, RopeSlice};
 use selection::{next_word_boundary, prev_word_boundary, word_bounds_at, Selection, SelectionSet};
 use std::collections::BTreeSet;
 use undo::{TextEdit, Transaction, UndoHistory};
+use fold::{all_blocks, block_at, innermost_open_block, is_foldable, FoldSet};
 use wrap::{RowLayout, RowMetrics, WrapMap};
 
 /// Line ending convention detected or configured for a document.
@@ -107,7 +109,7 @@ pub struct Document {
     composing: Option<(usize, usize)>,
     history: UndoHistory,
     find: FindState,
-    folded_lines: BTreeSet<u32>,
+    folds: FoldSet,
     file_path: Option<String>,
     pending_edits: Vec<BufferEdit>,
     /// Del que se usó hace más tiempo al más reciente.
@@ -128,7 +130,7 @@ impl Document {
             composing: None,
             history: UndoHistory::default(),
             find: FindState::default(),
-            folded_lines: BTreeSet::new(),
+            folds: FoldSet::default(),
             file_path: None,
             pending_edits: Vec::new(),
             wrap_maps: Vec::new(),
@@ -210,19 +212,93 @@ impl Document {
         self.find.matches()
     }
 
-    pub fn folded_lines(&self) -> &BTreeSet<u32> {
-        &self.folded_lines
-    }
-
     pub fn is_folded(&self, line: u32) -> bool {
-        self.folded_lines.contains(&line)
+        self.folds.is_folded(line as usize)
     }
 
-    pub fn toggle_fold(&mut self, line: u32) {
-        if !self.folded_lines.remove(&line) {
-            self.folded_lines.insert(line);
+    /// En `line` empieza un bloque que se puede plegar.
+    pub fn is_foldable(&self, line: u32, tab_size: u32) -> bool {
+        is_foldable(&self.rope, line as usize, tab_size)
+    }
+
+    /// Pliega o despliega el bloque que empieza en `line`.
+    pub fn toggle_fold(&mut self, line: u32, tab_size: u32) {
+        let line = line as usize;
+        if line >= self.rope.len_lines() {
+            return;
         }
+        if !self.folds.remove(|f| f.header == line) {
+            let Some(block) = block_at(&self.rope, line, tab_size) else { return };
+            self.folds.add(block);
+        }
+        self.after_folding();
+    }
+
+    /// VS Code `Ctrl+Shift+[`: pliega el bloque abierto más cercano a cada cursor.
+    pub fn fold_at_cursors(&mut self, tab_size: u32) {
+        for line in self.cursor_lines() {
+            if let Some(block) = innermost_open_block(&self.rope, line, tab_size, &self.folds) {
+                self.folds.add(block);
+            }
+        }
+        self.after_folding();
+    }
+
+    /// VS Code `Ctrl+Shift+]`.
+    pub fn unfold_at_cursors(&mut self) {
+        let lines = self.cursor_lines();
+        self.folds.remove(|f| lines.contains(&f.header));
+        self.after_folding();
+    }
+
+    pub fn fold_all(&mut self, tab_size: u32) {
+        self.folds.set(all_blocks(&self.rope, tab_size));
+        self.after_folding();
+    }
+
+    pub fn unfold_all(&mut self) {
+        self.folds.set(Vec::new());
+        self.after_folding();
+    }
+
+    fn cursor_lines(&self) -> Vec<usize> {
+        self.selections.ranges.iter().map(|s| self.byte_to_line_col(s.head.0).0).collect()
+    }
+
+    /// Un cursor dentro de lo que se acaba de plegar pasa al final de la línea que queda a la vista.
+    fn after_folding(&mut self) {
+        let mut ranges = std::mem::take(&mut self.selections.ranges);
+        for sel in &mut ranges {
+            let hidden = [sel.head.0, sel.anchor.0]
+                .into_iter()
+                .find_map(|byte| self.folds.hidden_around(self.byte_to_line_col(byte).0));
+            if let Some(hidden) = hidden {
+                *sel = Selection::caret(self.line_end_byte(hidden.start - 1));
+            }
+        }
+        self.selections.ranges = ranges;
+        self.selections.normalize();
+        self.sync_hidden_rows();
         self.version += 1;
+    }
+
+    fn sync_hidden_rows(&mut self) {
+        for map in &mut self.wrap_maps {
+            map.set_hidden(self.folds.hidden());
+        }
+    }
+
+    fn line_end_byte(&self, line: usize) -> usize {
+        self.rope.line_to_byte(line) + line_content_byte_len(self.rope.line(line))
+    }
+
+    /// Mover el cursor a los lados salta lo plegado en vez de entrar en ello.
+    fn skip_hidden(&self, byte: usize, forward: bool) -> usize {
+        match self.folds.hidden_around(self.byte_to_line_col(byte).0) {
+            Some(hidden) if forward && hidden.end < self.rope.len_lines() => self.rope.line_to_byte(hidden.end),
+            Some(hidden) => self.line_end_byte(hidden.start - 1),
+            None => byte,
+        }
     }
 
     /// Returns the line text without its trailing `\n` or `\r\n`, if `line_idx` is valid.
@@ -683,6 +759,11 @@ impl Document {
                 }
             };
 
+            let new_head = match dir {
+                MoveDirection::Left => self.skip_hidden(new_head, false),
+                MoveDirection::Right => self.skip_hidden(new_head, true),
+                _ => new_head,
+            };
             let new_anchor = if extend { sel.anchor.0 } else { new_head };
             new_ranges.push(Selection {
                 anchor: ByteOffset(new_anchor),
@@ -1003,12 +1084,24 @@ impl Document {
 
     /// Deja listo el reparto en filas para `metrics`: recorre el texto solo la primera vez.
     pub fn prepare_rows(&mut self, metrics: RowMetrics) {
-        if metrics.wrap_cols == 0 {
+        // El cursor llegó a una línea escondida (buscar, ir a línea, deshacer): se abre para verlo.
+        for line in self.cursor_lines() {
+            if self.folds.reveal(line) {
+                self.sync_hidden_rows();
+                self.version += 1;
+            }
+        }
+        if metrics.wrap_cols == 0 && self.folds.is_empty() {
+            self.wrap_maps.retain(|w| w.metrics().wrap_cols > 0);
             return;
         }
         let map = match self.wrap_maps.iter().position(|w| w.metrics() == metrics) {
             Some(idx) => self.wrap_maps.remove(idx),
-            None => WrapMap::new(&self.rope, metrics),
+            None => {
+                let mut map = WrapMap::new(&self.rope, metrics);
+                map.set_hidden(self.folds.hidden());
+                map
+            }
         };
         if self.wrap_maps.len() == MAX_WRAP_MAPS {
             self.wrap_maps.remove(0);
@@ -1270,7 +1363,9 @@ impl Document {
             self.selections.ranges.last().copied()
         };
         let Some(sel) = source else { return };
-        let layout = self.rows(RowMetrics { tab_size, wrap_cols: 0 });
+        let metrics = RowMetrics { tab_size, wrap_cols: 0 };
+        self.prepare_rows(metrics);
+        let layout = self.rows(metrics);
         let (byte, Some(goal_cell)) = self.vertical_target(&layout, &sel, i64::from(delta.signum()))
         else {
             return;
@@ -1648,6 +1743,9 @@ impl Document {
         };
         for map in &mut self.wrap_maps {
             map.apply_edit(&edit, &self.rope);
+        }
+        if self.folds.apply_edit(&edit) {
+            self.sync_hidden_rows();
         }
         self.pending_edits.push(edit);
     }

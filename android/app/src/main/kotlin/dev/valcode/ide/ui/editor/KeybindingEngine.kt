@@ -45,6 +45,10 @@ enum class KeyCommand {
     GOTO_LINE,
     GOTO_SYMBOL,
     JUMP_TO_BRACKET,
+    FOLD,
+    UNFOLD,
+    FOLD_ALL,
+    UNFOLD_ALL,
     NAVIGATE_BACK,
     NAVIGATE_FORWARD,
     NEXT_PROBLEM,
@@ -124,6 +128,11 @@ object KeybindingCatalog {
         ShortcutDescriptor("Editar", "Aplicar sangría a la línea", "Ctrl+]", KeyCommand.INDENT_LINE),
         ShortcutDescriptor("Editar", "Quitar sangría a la línea", "Ctrl+[", KeyCommand.OUTDENT),
         ShortcutDescriptor("Editar", "Formatear documento (LSP)", "Alt+Shift+F", KeyCommand.FORMAT_DOCUMENT),
+
+        ShortcutDescriptor("Editar", "Plegar bloque", "Ctrl+Shift+[", KeyCommand.FOLD),
+        ShortcutDescriptor("Editar", "Desplegar bloque", "Ctrl+Shift+]", KeyCommand.UNFOLD),
+        ShortcutDescriptor("Editar", "Plegar todo", "Ctrl+K Ctrl+0", KeyCommand.FOLD_ALL),
+        ShortcutDescriptor("Editar", "Desplegar todo", "Ctrl+K Ctrl+J", KeyCommand.UNFOLD_ALL),
 
         ShortcutDescriptor("Selección", "Seleccionar todo", "Ctrl+A", KeyCommand.SELECT_ALL),
         ShortcutDescriptor("Selección", "Expandir selección de línea", "Ctrl+L", KeyCommand.SELECT_LINE),
@@ -223,6 +232,8 @@ class KeybindingEngine(
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_C -> KeyCommand.TOGGLE_COMMENT
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_I -> KeyCommand.SHOW_HOVER
                     !stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_M -> KeyCommand.CHANGE_LANGUAGE_MODE
+                    stroke.ctrl && (stroke.keyCode == KeyEvent.KEYCODE_0 || stroke.keyCode == KeyEvent.KEYCODE_NUMPAD_0) -> KeyCommand.FOLD_ALL
+                    stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_J -> KeyCommand.UNFOLD_ALL
                     else -> null
                 }
                 if (secondCmd != null) return KeyMatchResult.Matched(secondCmd)
@@ -249,6 +260,8 @@ class KeybindingEngine(
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_L -> KeyCommand.SELECT_ALL_OCCURRENCES
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_O -> KeyCommand.GOTO_SYMBOL
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_BACKSLASH -> KeyCommand.JUMP_TO_BRACKET
+            stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_LEFT_BRACKET -> KeyCommand.FOLD
+            stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_RIGHT_BRACKET -> KeyCommand.UNFOLD
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_E -> KeyCommand.SHOW_EXPLORER
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_G -> KeyCommand.SHOW_SOURCE_CONTROL
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_D -> KeyCommand.SHOW_RUN_DEBUG

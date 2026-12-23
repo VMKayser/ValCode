@@ -158,7 +158,10 @@ data class CoreRenderedLine(
     val hasComplexScripts: Boolean,
     val spans: List<CoreStyledSpan>,
     val gitMarker: Int,
+    /** 0 = nada que plegar, 1 = se puede plegar, 2 = plegada. */
     val foldState: Int,
+    /** Celda donde va el «⋯» de las líneas plegadas que siguen a esta fila. */
+    val foldMarkerCell: Int?,
     val hasBreakpoint: Boolean,
     val indentGuidesCols: List<Int>,
 )
@@ -435,6 +438,10 @@ sealed interface CoreEditorAction {
         val clickCount: Int,
     ) : CoreEditorAction
     data class ToggleFold(val line: Int) : CoreEditorAction
+    data object Fold : CoreEditorAction
+    data object Unfold : CoreEditorAction
+    data object FoldAll : CoreEditorAction
+    data object UnfoldAll : CoreEditorAction
     data class SetSelectionRange(
         val anchorLine: Int,
         val anchorColUtf16: Int,
@@ -1340,6 +1347,7 @@ private fun RenderedLine.toCore(): CoreRenderedLine = CoreRenderedLine(
     spans = spans.map { it.toCore() },
     gitMarker = gitMarker.toInt(),
     foldState = foldState.toInt(),
+    foldMarkerCell = foldMarkerCell?.toInt(),
     hasBreakpoint = hasBreakpoint,
     indentGuidesCols = indentGuidesCols.map { it.toInt() },
 )
@@ -1520,6 +1528,10 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
         clickCount = clickCount.coerceIn(1, 3).toUByte(),
     )
     is CoreEditorAction.ToggleFold -> EditorAction.ToggleFold(line.coerceAtLeast(0).toUInt())
+    CoreEditorAction.Fold -> EditorAction.Fold
+    CoreEditorAction.Unfold -> EditorAction.Unfold
+    CoreEditorAction.FoldAll -> EditorAction.FoldAll
+    CoreEditorAction.UnfoldAll -> EditorAction.UnfoldAll
     is CoreEditorAction.SetSelectionRange -> EditorAction.SetSelectionRange(
         anchorLine = anchorLine.coerceAtLeast(0).toUInt(),
         anchorColUtf16 = anchorColUtf16.coerceAtLeast(0).toUInt(),

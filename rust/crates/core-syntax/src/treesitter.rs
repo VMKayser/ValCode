@@ -2,7 +2,7 @@
 
 use crate::theme::WorkbenchThemeColors;
 use crate::{flatten_byte_spans, ByteStyleSpan};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use tree_sitter::{InputEdit, Language, Node, Parser, Query, QueryCursor, StreamingIterator, TextProvider, Tree};
 
 /// Document outline symbol extracted from Tree-sitter AST (`Ctrl+Shift+O`).
@@ -302,13 +302,6 @@ pub struct TreeSitterDoc {
 }
 
 impl TreeSitterDoc {
-    /// Collects 0-based start lines of multi-line foldable AST blocks inside `[start_line, end_line]`.
-    pub fn foldable_lines(&self, start_line: u32, end_line: u32) -> BTreeSet<u32> {
-        let mut out = BTreeSet::new();
-        collect_foldable(self.tree.root_node(), start_line, end_line, &mut out);
-        out
-    }
-
     /// Walks AST ancestors at `byte_offset` to build a breadcrumb chain (e.g. `Engine > probe`).
     pub fn breadcrumb_symbol_at(&self, source: &[u8], byte_offset: usize) -> Option<String> {
         self.breadcrumb_symbol_with(byte_offset, |start, end| {
@@ -443,43 +436,6 @@ fn collect_sticky_ancestors(node: Node<'_>, top_line: u32, out: &mut Vec<u32>) {
             collect_sticky_ancestors(child, top_line, out);
         }
     }
-}
-
-fn collect_foldable(node: Node<'_>, start_line: u32, end_line: u32, out: &mut BTreeSet<u32>) {
-    let s_row = node.start_position().row as u32;
-    let e_row = node.end_position().row as u32;
-    if e_row < start_line || s_row > end_line {
-        return;
-    }
-    if e_row > s_row && is_foldable_kind(node.kind()) {
-        out.insert(s_row);
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_foldable(child, start_line, end_line, out);
-    }
-}
-
-fn is_foldable_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "block"
-            | "compound_statement"
-            | "function_item"
-            | "function_definition"
-            | "function_declaration"
-            | "method_declaration"
-            | "struct_item"
-            | "impl_item"
-            | "enum_item"
-            | "class_definition"
-            | "class_declaration"
-            | "object"
-            | "array"
-            | "table"
-            | "element"
-            | "rule_set"
-    )
 }
 
 fn is_symbol_container(kind: &str) -> bool {

@@ -188,6 +188,10 @@ class DesktopInputStrategy(
                     }
                     return true
                 }
+                host.foldMarkerAt(x, y)?.let { folded ->
+                    host.dispatchCoreAction(CoreEditorAction.ToggleFold(folded))
+                    return true
+                }
 
                 val now = SystemClock.uptimeMillis()
                 val sameSpot = abs(x - lastClickX) < 18f && abs(y - lastClickY) < 18f

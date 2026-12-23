@@ -612,6 +612,10 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.INDENT_LINE -> mutateDoc(state, docId, CoreEditorAction.IndentStrict(now))
             KeyCommand.OUTDENT -> mutateDoc(state, docId, CoreEditorAction.Outdent(now))
             KeyCommand.JUMP_TO_BRACKET -> mutateDoc(state, docId, CoreEditorAction.JumpToMatchingBracket)
+            KeyCommand.FOLD -> mutateDoc(state, docId, CoreEditorAction.Fold)
+            KeyCommand.UNFOLD -> mutateDoc(state, docId, CoreEditorAction.Unfold)
+            KeyCommand.FOLD_ALL -> mutateDoc(state, docId, CoreEditorAction.FoldAll)
+            KeyCommand.UNFOLD_ALL -> mutateDoc(state, docId, CoreEditorAction.UnfoldAll)
             KeyCommand.COPY -> {
                 if (docId != null) {
                     val selected = coreClient.getSelectedText(docId)
