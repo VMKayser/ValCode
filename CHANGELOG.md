@@ -30,6 +30,7 @@
 - Descartar cambios pide siempre confirmación, y avisa si va a borrar un archivo nuevo.
 - Los colores de un nombre dentro de una expresión dentro de una cadena, como en `f"{a.b}"`, ya no cortan los de alrededor.
 - El código se colorea palabra por palabra como en VS Code: `if`, `return` o `import` van en morado, y los tipos, los números y las constantes con su color.
+- La vista previa de Markdown respeta la alineación de las columnas de las tablas.
 - Las líneas que se quedan fijas arriba al desplazar llevan sus colores.
 - La pantalla ya no se queda desplazada a la derecha cuando las líneas se acortan.
 - `Esc` cierra los menús que se abren con un botón o con el clic derecho.
