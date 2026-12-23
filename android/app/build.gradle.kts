@@ -18,8 +18,8 @@ android {
         applicationId = "dev.valcode.ide"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.4.0"
+        versionCode = 2
+        versionName = "0.5.0"
 
         if (valcodeAbis.size == 1) {
             ndk { abiFilters += valcodeAbis }
