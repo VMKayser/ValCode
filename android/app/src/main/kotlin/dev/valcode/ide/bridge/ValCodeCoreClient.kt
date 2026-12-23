@@ -246,6 +246,8 @@ data class CoreViewportFrame(
     val findMatches: List<CoreCellRect>,
     val findStatus: CoreFindStatus = CoreFindStatus(),
     val minimapRows: List<CoreMinimapRow>,
+    /** Quedan líneas de arriba sin analizar: otro fotograma traerá sus colores. */
+    val isHighlightPending: Boolean = false,
     val diagnostics: List<CoreDiagnosticSpan> = emptyList(),
     val debugActiveLine: Int? = null,
     val matchingBrackets: List<CoreCellRect> = emptyList(),
@@ -1646,6 +1648,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     findMatches = findMatches.map { it.toCore() },
     findStatus = findStatus.toCore(),
     minimapRows = minimapRows.map { it.toCore() },
+    isHighlightPending = isHighlightPending,
     diagnostics = diagnostics.map { it.toCore() },
     debugActiveLine = debugActiveLine?.toInt(),
     matchingBrackets = matchingBrackets.map { it.toCore() },

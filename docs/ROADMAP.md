@@ -31,7 +31,7 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 - **`core-buffer`:** `ropey::Rope`, árbol `UndoRedo` con agrupación temporal, selección multi-cursor, rango `composing` explícito y módulo `encoding.rs` con pruebas completas UTF-8 ↔ UTF-16 ↔ grafemas.
 - **`core-languages` & `core-syntax`:**
   - Nivel 1: 18+ gramáticas Tree-sitter enlazadas estáticamente (`highlights`, `folds`, `outline`, `indents`).
-  - Nivel 2: motor `syntect` (`regex-fancy` en Rust puro) para 100+ lenguajes adicionales + cargador seguro de temas y gramáticas `.vsix`.
+  - Nivel 2: motor TextMate propio en Rust puro, con las gramáticas de VS Code y las de cualquier extensión + cargador seguro de temas y gramáticas `.vsix`.
   - Esquema `settings.json` compatible con VS Code.
 - **`uniffi-bridge`:** Contrato `ViewportFrame` en una única llamada FFI por frame.
 - **`EditorSurfaceView` (Modo Ordenador `InputMode::Desktop`):**

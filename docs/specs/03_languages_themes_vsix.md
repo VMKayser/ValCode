@@ -11,7 +11,7 @@ flowchart TB
     FileOpen["Archivo abierto (nombre, extensión, shebang, settings.json)"] --> LangDetect["core-languages: Resolver LanguageId"]
     LangDetect --> Tier1Check{"¿Existe gramática Tree-sitter estática?"}
     Tier1Check -- "Sí (18+ principales)" --> Tier1["Nivel 1: Tree-sitter Incremental (< 1 ms, Fold, Outline, Indent)"]
-    Tier1Check -- "No" --> Tier2["Nivel 2: syntect pure-Rust regex-fancy (100+ TextMate / .vsix)"]
+    Tier1Check -- "No" --> Tier2["Nivel 2: motor TextMate propio (gramáticas de VS Code y de extensiones)"]
     Tier1 --> BaseSpans["Spans Sintácticos Base"]
     Tier2 --> BaseSpans
     LangDetect --> LspCheck{"¿LSP configurado e instalado en Termux?"}
@@ -63,18 +63,14 @@ Para que **cualquier tema de VS Code** coloree los lenguajes de Nivel 1 de forma
 
 ---
 
-## 3. Nivel 2 — Motor Dinámico TextMate (`syntect` en Rust Puro)
+## 3. Nivel 2 — Motor TextMate (`core-syntax/src/textmate/`)
 
-- **Configuración en `Cargo.toml`:**
-  ```toml
-  syntect = { version = "5.3", default-features = false, features = ["regex-fancy", "parsing", "syntax-highlighting"] }
-  ```
-  El uso de `regex-fancy` elimina la librería C `Oniguruma`, logrando compilación cruzada sin fricciones hacia `aarch64-linux-android` y permitiendo cargar gramáticas en runtime desde disco con cumplimiento estricto de `W^X`.
-- **Cobertura inmediata:** Más de **100 lenguajes adicionales** listos desde el primer día (Dart, Swift, Vue, Svelte, Astro, Lua, Elixir, Erlang, Haskell, Scala, Clojure, R, Julia, LaTeX, GraphQL, Protobuf, Dockerfile, Makefile, Nix, Terraform/HCL, Nginx, SQL variantes, Assembly, etc.).
-- **Estrategia de Checkpoints para Cero Lag:**
-  - `core-syntax` guarda un snapshot `ParseState` de `syntect` cada **128 líneas**.
-  - Al editar la línea $L$, solo se invalida desde el checkpoint inmediatamente anterior a $L$ y se re-tokeniza sincrónicamente únicamente hasta cubrir el viewport visible; el resto del archivo se actualiza de manera asíncrona en background si es necesario.
-- **Ampliación sin recompilar:** El usuario puede importar cualquier archivo `.tmLanguage.json`, `.sublime-syntax` o un paquete de lenguaje `.vsix` para agregar soporte sintáctico a lenguajes de nicho o propietarios al instante.
+- **Mismo recorrido que `vscode-textmate`:** reglas `begin`/`end`/`while`, capturas con sus propias reglas, nombres con `$1`, inyecciones (`injectTo`, `injectionSelector`), `$self`, `$base` y gramáticas que incluyen a otras. Da los mismos ámbitos en los mismos sitios.
+- **Expresiones de Oniguruma en Rust puro:** `pattern.rs` las traduce a `fancy-regex` (llamadas a grupos `\g<n>`, comprobaciones hacia atrás de largo variable, `\G`, `(?~…)`). Cada una se compila la primera vez que se usa. `cargo test -p core-syntax list_unsupported -- --ignored --nocapture` lista las que no se pueden escribir; una regla así se ignora.
+- **Gramáticas de fábrica:** `assets/grammars/vscode.zip` trae las de VS Code y sus `language-configuration.json`; las licencias están en `LICENSES.md`, al lado. Se actualizan con `scripts/update-grammars.py`.
+- **Extensiones:** los lenguajes y gramáticas que declara un `.vsix` se usan en cuanto se instala, también en los archivos ya abiertos. Lo que diga `languages.toml` de un archivo conocido manda sobre las extensiones.
+- **Sin tirones:** se guarda con qué bloques abiertos empieza cada línea. Tras editar se analiza desde la línea cambiada hasta la primera que empieza igual que antes. Un fotograma dedica como mucho `HIGHLIGHT_BUDGET` a líneas sin ver; si no alcanza, colorea de forma aproximada y `ViewportFrame.is_highlight_pending` pide otro.
+- Las líneas de más de 20 000 bytes no se analizan, como en VS Code.
 
 ---
 

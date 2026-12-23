@@ -1784,7 +1784,7 @@ private fun BottomPanel(
                     val outputLine = if (state.agentStatus.connected) {
                         "[ValCode Core v${state.engineInfo.coreVersion}] Termux ${state.agentStatus.arch} PID ${state.agentStatus.pid} (${state.agentStatus.lastRttMs} ms)$lspNote"
                     } else {
-                        "[ValCode Core v${state.engineInfo.coreVersion}] Tree-sitter (${state.engineInfo.treeSitterCount}) + Syntect (${state.engineInfo.textmateCount}+) listos"
+                        "[ValCode Core v${state.engineInfo.coreVersion}] Tree-sitter (${state.engineInfo.treeSitterCount}) + TextMate (${state.engineInfo.textmateCount}) listos"
                     }
                     Text(
                         text = outputLine,

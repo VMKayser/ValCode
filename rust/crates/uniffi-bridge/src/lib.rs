@@ -12,7 +12,7 @@ use core_buffer::{
     find, Document, MoveDirection,
 };
 use core_dap::{DapClient, DapSnapshot};
-use core_languages::LanguageRegistry;
+use core_languages::{canonical_id, LanguageDefinition, LanguageRegistry, LanguageTier};
 use core_lsp::{LspManager, LspTextEdit};
 use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
@@ -21,7 +21,8 @@ use core_protocol::{
     ProcessSpawnSpec, ProtocolError, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
 use core_syntax::{
-    describe_extension, import_vsix_file, scan_installed_extensions, uninstall_extension_dir, ByteStyleSpan,
+    bundled_languages,
+    describe_extension, import_vsix_file, scan_installed_extensions, ContributedLanguage, GrammarSource, uninstall_extension_dir, ByteStyleSpan,
     DocumentSymbol, EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors, STYLE_BOLD,
 };
@@ -38,13 +39,15 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// `mtime` esperado que ningún archivo real tiene: el agente responde 409 si el destino existe y
 /// lo crea si no. Evita vaciar un archivo de Termux al "crear" otro con el mismo nombre.
 const MUST_NOT_EXIST: Option<u64> = Some(0);
 
 const QUICK_OPEN_MAX_FILES: u32 = 20_000;
+/// Lo que un fotograma puede dedicar a analizar líneas que aún no se han visto.
+const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(6);
 
 /// Distingue los temporales de guardados simultáneos dentro del mismo proceso.
 static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -567,6 +570,8 @@ pub struct ViewportFrame {
     pub find_matches: Vec<CellRect>,
     pub find_status: FindStatusDto,
     pub minimap_rows: Vec<MinimapRow>,
+    /// Quedan líneas de arriba sin analizar: hay que pedir otro fotograma para tener sus colores.
+    pub is_highlight_pending: bool,
     pub diagnostics: Vec<DiagnosticSpanDto>,
     pub debug_active_line: Option<u32>,
     pub matching_brackets: Vec<CellRect>,
@@ -715,7 +720,7 @@ impl From<&InstalledExtensionInfo> for InstalledExtensionDto {
             description: info.description.clone(),
             files_dir: info.files_dir.to_string_lossy().into_owned(),
             themes: info.themes.iter().map(|theme| theme.name.clone()).collect(),
-            grammars: info.grammars.clone(),
+            grammars: info.grammars.iter().map(|g| g.language.clone().unwrap_or_else(|| g.scope.clone())).collect(),
             icon_themes: info.icon_themes.iter().map(|theme| theme.label.clone()).collect(),
         }
     }
@@ -994,8 +999,34 @@ struct EngineState {
 }
 
 impl EngineState {
-    /// Deja disponibles los temas de una extensión.
-    fn use_extension(&mut self, extension: &InstalledExtensionInfo) {
+    /// Deja disponible todo lo que ValCode aprovecha de las extensiones instaladas.
+    fn use_extensions(&mut self, extensions: &[InstalledExtensionInfo]) {
+        extensions.iter().for_each(|extension| self.use_themes(extension));
+
+        let grammars: Vec<GrammarSource> = extensions
+            .iter()
+            .flat_map(|extension| &extension.grammars)
+            .cloned()
+            .collect();
+        let colored: Vec<String> = grammars.iter().filter_map(|g| g.language.as_deref()).map(|id| canonical_id(id).to_owned()).collect();
+        let languages = extensions.iter().flat_map(|extension| &extension.languages).map(contributed_language).collect();
+        self.languages.set_contributed(languages, &colored);
+        if !self.tm_engine.set_grammars(grammars) {
+            return;
+        }
+        // Los archivos abiertos cambian de lenguaje sin tener que cerrarlos.
+        for entry in self.docs.values_mut() {
+            let is_known = self.languages.by_id(&entry.language_id).is_some();
+            if !is_known || entry.language_id == "plaintext" {
+                let text = entry.doc.full_text();
+                let path = entry.doc.file_path().unwrap_or(&entry.title);
+                entry.language_id = self.languages.detect(path, text.lines().next()).to_owned();
+                entry.ts_doc = self.ts_registry.parse_document(&entry.language_id, &text);
+            }
+        }
+    }
+
+    fn use_themes(&mut self, extension: &InstalledExtensionInfo) {
         for theme in &extension.themes {
             self.themes.register_theme(theme.clone());
         }
@@ -1022,9 +1053,10 @@ pub struct ValCodeEngine {
 impl ValCodeEngine {
     #[uniffi::constructor]
     pub fn new() -> Result<Arc<Self>, ValCodeError> {
-        let languages = LanguageRegistry::builtin().map_err(|e| ValCodeError::LanguageRegistry {
+        let mut languages = LanguageRegistry::builtin().map_err(|e| ValCodeError::LanguageRegistry {
             detail: e.to_string(),
         })?;
+        languages.add_builtin(bundled_languages().iter().map(contributed_language).collect());
         let themes = ThemeRegistry::new_with_builtins();
         let active_theme = themes.get("Dark Modern").map_err(|e| ValCodeError::ThemeError {
             detail: e.to_string(),
@@ -1072,11 +1104,11 @@ impl ValCodeEngine {
         let all = guard.languages.all();
         let tree_sitter_count = all
             .iter()
-            .filter(|l| l.tier == core_languages::LanguageTier::TreeSitter)
+            .filter(|l| l.tier == LanguageTier::TreeSitter)
             .count() as u32;
         let textmate_count = all
             .iter()
-            .filter(|l| l.tier == core_languages::LanguageTier::Textmate)
+            .filter(|l| l.tier == LanguageTier::Textmate)
             .count() as u32;
 
         EngineInfo {
@@ -1122,8 +1154,7 @@ impl ValCodeEngine {
                 detail: e.to_string(),
             })?;
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.use_extension(&report.extension);
-        guard.tm_engine.load_extra_grammars_from_dir(dest);
+        guard.use_extensions(&scan_installed_extensions(dest));
         Ok(VsixImportSummary {
             extension: InstalledExtensionDto::from(&report.extension),
             ignored_scripts_count: report.ignored_scripts_count,
@@ -1134,8 +1165,7 @@ impl ValCodeEngine {
         let dest = Path::new(&storage_dir);
         let infos = scan_installed_extensions(dest);
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        infos.iter().for_each(|info| guard.use_extension(info));
-        guard.tm_engine.load_extra_grammars_from_dir(dest);
+        guard.use_extensions(&infos);
         infos.iter().map(InstalledExtensionDto::from).collect()
     }
 
@@ -1154,9 +1184,7 @@ impl ValCodeEngine {
         guard.themes = ThemeRegistry::new_with_builtins();
         let icon_theme = guard.icon_themes.active_name().to_owned();
         guard.icon_themes = IconThemeRegistry::new_with_builtins();
-        guard.tm_engine = TextMateEngine::new();
-        infos.iter().for_each(|info| guard.use_extension(info));
-        guard.tm_engine.load_extra_grammars_from_dir(dest);
+        guard.use_extensions(&infos);
 
         let current_name = guard.active_theme.name.clone();
         if guard.themes.get(&current_name).is_err() {
@@ -1937,9 +1965,11 @@ impl ValCodeEngine {
         // Compute TextMate lines upfront via checkpoint-sliced incremental feeder (O(viewport))
         let shown_lines: Vec<Range<usize>> =
             layout.visible_runs(first_line as usize..end_line as usize).collect();
+        let mut is_highlight_pending = false;
         let tm_spans_by_line: Option<HashMap<usize, Vec<ByteStyleSpan>>> = if use_textmate {
+            let deadline = Some(Instant::now() + HIGHLIGHT_BUDGET);
             let EngineState {
-                ref tm_engine,
+                ref mut tm_engine,
                 ref mut docs,
                 ..
             } = *guard;
@@ -1948,26 +1978,15 @@ impl ValCodeEngine {
                     ref doc,
                     ref mut tm_cache,
                     ref language_id,
-                    ref title,
                     ..
                 } = *entry;
-                let syn = tm_engine.find_syntax(language_id, Some(title));
-                let line_count = doc.line_count();
                 let mut by_line = HashMap::new();
                 for run in &shown_lines {
-                    let spans = tm_engine.highlight_lines_with(
-                        syn,
-                        tm_cache,
-                        line_count,
-                        run.start,
-                        run.end,
-                        &theme,
-                        |idx| {
-                            let mut txt = doc.line_text(idx).unwrap_or_default();
-                            txt.push('\n');
-                            txt
-                        },
-                    );
+                    let (spans, is_pending) =
+                        tm_engine.highlight_lines(language_id, tm_cache, run.clone(), &theme, deadline, |line| {
+                            doc.line_text(line).unwrap_or_default()
+                        });
+                    is_highlight_pending |= is_pending;
                     by_line.extend(run.clone().zip(spans));
                 }
                 Some(by_line)
@@ -2287,6 +2306,7 @@ impl ValCodeEngine {
             find_matches: find_match_rects,
             find_status,
             minimap_rows,
+            is_highlight_pending,
             diagnostics: viewport_diags,
             debug_active_line,
             matching_brackets,
@@ -4336,10 +4356,10 @@ fn sync_syntax_incremental(ts_registry: &TreeSitterRegistry, entry: &mut OpenDoc
     if edits.is_empty() {
         return;
     }
-    let min_row = edits.iter().map(|e| e.start_point.row).min().unwrap_or(0);
-    entry
-        .tm_cache
-        .invalidate_from_line(min_row.saturating_sub(1));
+    for edit in &edits {
+        let row = edit.start_point.row;
+        entry.tm_cache.edit(row, edit.old_end_point.row - row, edit.new_end_point.row - row);
+    }
 
     let OpenDocumentEntry {
         ref doc,
@@ -4463,7 +4483,22 @@ fn write_file_safely(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// Enlaza un documento abierto con la ruta donde se acaba de guardar y recalcula su lenguaje.
+fn contributed_language(language: &ContributedLanguage) -> LanguageDefinition {
+    LanguageDefinition {
+        id: canonical_id(&language.id).to_owned(),
+        name: language.name.clone().unwrap_or_else(|| language.id.clone()),
+        tier: LanguageTier::Textmate,
+        extensions: language.extensions.clone(),
+        filenames: language.filenames.clone(),
+        shebangs: Vec::new(),
+        comment_line: language.line_comment.clone().unwrap_or_default(),
+        tab_size: 4,
+        insert_spaces: true,
+        lsp: None,
+        dap: None,
+    }
+}
+
 /// Dónde queda `path` cuando `from` (él mismo o una carpeta que lo contiene) pasa a ser `to`.
 fn moved_path(path: &str, from: &str, to: &str) -> Option<String> {
     let rest = path.strip_prefix(from)?;
@@ -5147,6 +5182,49 @@ mod tests {
         assert_eq!(summary.extension.themes, vec!["Nord Mini"]);
         let tokens = engine.set_theme("Nord Mini".to_owned()).unwrap();
         assert_eq!(tokens.editor_bg, 0xFF2E_3440);
+    }
+
+    #[test]
+    fn grammars_color_new_languages_even_in_files_already_open() {
+        let dir = tempdir().unwrap();
+        let engine = ValCodeEngine::new().unwrap();
+        let open = |name: &str, text: &str| engine.open_scratch(name.to_owned(), text.to_owned(), None).unwrap();
+        let script = open("x.ps1", &"Write-Host \"hola\" # nota\n".repeat(6000));
+        assert_eq!(script.language_id, "powershell");
+        let shown = |doc_id, first_row| {
+            let frame = frame_with_wrap(&engine, doc_id, first_row, 0);
+            let colors: Vec<_> = frame.lines[0].spans.iter().map(|s| (s.end_col_utf16, s.fg_argb)).collect();
+            (colors, frame.is_highlight_pending)
+        };
+        // El final se ve con colores enseguida, aunque falte recorrer lo de arriba.
+        let (start, _) = shown(script.doc_id, 0);
+        assert!(start.len() >= 3);
+        let mut frames = vec![shown(script.doc_id, 5990)];
+        while frames.last().unwrap().1 {
+            frames.push(shown(script.doc_id, 5990));
+        }
+        assert!(frames.len() > 1 && frames.iter().all(|(spans, _)| *spans == start));
+
+        let demo = open("a.demo", "uno 12");
+        assert_eq!((demo.language_id.as_str(), shown(demo.doc_id, 0).0.len()), ("plaintext", 0));
+        let vsix = dir.path().join("demo.vsix");
+        let mut zip = ZipWriter::new(fs::File::create(&vsix).unwrap());
+        zip.start_file("extension/package.json", SimpleFileOptions::default()).unwrap();
+        zip.write_all(
+            br#"{ "name": "demo", "contributes": {
+                "languages": [{ "id": "demo", "extensions": [".demo"] }],
+                "grammars": [{ "language": "demo", "scopeName": "source.demo", "path": "./demo.json" }] } }"#,
+        )
+        .unwrap();
+        zip.start_file("extension/demo.json", SimpleFileOptions::default()).unwrap();
+        zip.write_all(br#"{ "scopeName": "source.demo", "patterns": [{ "match": "\\d+", "name": "constant.numeric" }] }"#).unwrap();
+        zip.finish().unwrap();
+        let storage = dir.path().join("imported").to_string_lossy().into_owned();
+        let imported = engine.import_vsix_file(vsix.to_string_lossy().into_owned(), storage.clone()).unwrap().extension;
+        assert_eq!(engine.get_document_meta(demo.doc_id).unwrap().language_id, "demo");
+        assert_eq!(shown(demo.doc_id, 0).0.len(), 2);
+        engine.uninstall_extension(storage, imported.slug).unwrap();
+        assert_eq!(engine.get_document_meta(demo.doc_id).unwrap().language_id, "plaintext");
     }
 
     #[test]

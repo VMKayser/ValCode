@@ -1,5 +1,6 @@
 //! El `package.json` de una extensión: sus textos traducidos y una descripción de lo que aporta.
 
+use crate::textmate::{GrammarFile, GrammarSource};
 use serde_json::{Map, Value};
 
 /// Lo que se cuenta de una extensión en su página.
@@ -33,7 +34,7 @@ pub struct ContributionItem {
 }
 
 /// Lo declarativo que ValCode aplica de verdad.
-const WORKING_POINTS: [&str; 2] = ["themes", "iconThemes"];
+const WORKING_POINTS: [&str; 4] = ["themes", "iconThemes", "languages", "grammars"];
 const MAX_ITEMS: usize = 400;
 
 /// Cambia cada `%clave%` por su texto; `strings` va del idioma preferido al de reserva.
@@ -100,7 +101,7 @@ pub fn describe_extension(manifest: &str, strings: &[String]) -> Result<Extensio
             (!items.is_empty()).then(|| Contribution { point: point.clone(), works, items })
         })
         .collect();
-    contributions.sort_by_key(|contribution| !contribution.works);
+    contributions.sort_by_key(|c| WORKING_POINTS.iter().position(|point| *point == c.point).unwrap_or(usize::MAX));
     Ok(ExtensionDetails {
         license: text_of(&manifest, "license").unwrap_or_default(),
         repository: link("repository"),
@@ -176,4 +177,48 @@ fn items_of(point: &str, value: &Value, manifest: &Value) -> Vec<ContributionIte
         "customEditors" => named(&["displayName", "viewType"], &|entry| text_of(entry, "viewType").unwrap_or_default()),
         _ => Vec::new(),
     }
+}
+
+/// Un lenguaje que declara una extensión, con los datos de su `language-configuration.json`.
+#[derive(Clone, Debug)]
+pub struct ContributedLanguage {
+    pub id: String,
+    pub name: Option<String>,
+    /// Sin el punto inicial; puede tener varios (`html.erb`).
+    pub extensions: Vec<String>,
+    pub filenames: Vec<String>,
+    pub line_comment: Option<String>,
+}
+
+/// Los lenguajes de un `contributes`; `read` lee un archivo de la extensión.
+pub fn contributed_languages(contributes: &Value, read: &dyn Fn(&str) -> Option<String>) -> Vec<ContributedLanguage> {
+    let language = |entry: &Value| {
+        let texts = |key: &str| list_of(entry, key).iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+        let configuration = text_of(entry, "configuration")
+            .and_then(|path| read(&path))
+            .and_then(|text| crate::jsonc::parse_object(&text).ok());
+        let comment = configuration.as_ref().and_then(|c| c.get("comments")).and_then(|c| c.get("lineComment"));
+        Some(ContributedLanguage {
+            id: text_of(entry, "id")?,
+            name: texts("aliases").into_iter().find(|alias| !alias.is_empty()),
+            extensions: texts("extensions").iter().map(|ext| ext.trim_start_matches('.').to_owned()).collect(),
+            filenames: texts("filenames"),
+            // Antes era un texto; ahora también puede ser `{ "comment": "//" }`.
+            line_comment: comment.and_then(|c| c.as_str().or_else(|| c.get("comment")?.as_str())).map(str::to_owned),
+        })
+    };
+    list_of(contributes, "languages").iter().filter_map(language).collect()
+}
+
+/// Las gramáticas de un `contributes`; `locate` encuentra un archivo de la extensión.
+pub fn contributed_grammars(contributes: &Value, locate: &dyn Fn(&str) -> Option<GrammarFile>) -> Vec<GrammarSource> {
+    let grammar = |entry: &Value| {
+        Some(GrammarSource {
+            scope: text_of(entry, "scopeName")?,
+            language: text_of(entry, "language"),
+            file: locate(&text_of(entry, "path")?)?,
+            injects_into: list_of(entry, "injectTo").iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        })
+    };
+    list_of(contributes, "grammars").iter().filter_map(grammar).collect()
 }

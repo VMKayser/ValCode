@@ -5,9 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+fancy-regex.workspace = true
+plist.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-syntect.workspace = true
 thiserror.workspace = true
 tree-sitter.workspace = true
 tree-sitter-bash.workspace = true

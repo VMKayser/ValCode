@@ -67,8 +67,11 @@ const MAX_INCLUDES: usize = 8;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TokenRule {
     pub scope_prefix: String,
+    /// Los ámbitos que deben rodear a `scope_prefix`, el más cercano primero.
+    pub parents: Vec<String>,
     pub fg_argb: Option<u32>,
-    pub style_flags: u8,
+    /// `None` si la regla no habla del estilo; vacío, si lo quita.
+    pub style_flags: Option<u8>,
 }
 
 /// Complete Workbench + Editor ARGB (`0xAARRGGBB`) palette and compiled `tokenColors`.
@@ -156,18 +159,15 @@ impl WorkbenchThemeColors {
         let mut best_style = 0u8;
 
         for scope in scope_stack.split_whitespace().rev() {
-            for rule in &self.token_rules {
-                if scope == rule.scope_prefix
-                    || (scope.starts_with(&rule.scope_prefix)
-                        && scope.as_bytes().get(rule.scope_prefix.len()) == Some(&b'.'))
-                {
+            for rule in self.token_rules.iter().filter(|rule| rule.parents.is_empty()) {
+                if is_within(scope, &rule.scope_prefix) {
                     let score = rule.scope_prefix.len();
                     if score >= best_score {
                         best_score = score;
                         if let Some(fg) = rule.fg_argb {
                             best_fg = fg;
                         }
-                        best_style = rule.style_flags;
+                        best_style = rule.style_flags.unwrap_or(0);
                     }
                 }
             }
@@ -178,6 +178,48 @@ impl WorkbenchThemeColors {
 
         (best_fg, best_style)
     }
+
+    /// Lo que el tema dice de `scope`, el más interior de una pila. `outside` son los que lo
+    /// rodean, el más cercano primero; de ellos hereda lo que quede sin decir.
+    pub fn style_of_scope<'a, I>(&self, scope: &str, outside: I) -> (Option<u32>, Option<u8>)
+    where
+        I: Iterator<Item = &'a str> + Clone,
+    {
+        let depth_of = |rule: &TokenRule| rule.scope_prefix.split('.').count();
+        let mut plain: Vec<&TokenRule> = Vec::new();
+        let mut nested: Option<&TokenRule> = None;
+        for rule in self.token_rules.iter().filter(|rule| is_within(scope, &rule.scope_prefix)) {
+            if rule.parents.is_empty() {
+                plain.push(rule);
+                continue;
+            }
+            let mut around = outside.clone();
+            if !rule.parents.iter().all(|parent| around.any(|scope| is_within(scope, parent))) {
+                continue;
+            }
+            let weight = |rule: &TokenRule| (depth_of(rule), rule.parents.iter().map(String::len).collect::<Vec<_>>());
+            if nested.is_none_or(|best| weight(rule) >= weight(best)) {
+                nested = Some(rule);
+            }
+        }
+        // De lo general a lo concreto; a igualdad, manda la última.
+        plain.sort_by_key(|rule| depth_of(rule));
+        let mut deepest = 0;
+        let mut style = (None, None);
+        for rule in plain {
+            deepest = depth_of(rule);
+            style = (rule.fg_argb.or(style.0), rule.style_flags.or(style.1));
+        }
+        match nested.filter(|rule| depth_of(rule) >= deepest) {
+            Some(rule) => (rule.fg_argb.or(style.0), rule.style_flags.or(style.1)),
+            None => style,
+        }
+    }
+}
+
+/// Si `scope` es `wanted` o algo más concreto: `string.quoted` está en `string`.
+pub(crate) fn is_within(scope: &str, wanted: &str) -> bool {
+    scope.strip_prefix(wanted).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// Converts VS Code hex color (`#RGB`, `#RRGGBB`, `#RRGGBBAA`) into Android ARGB (`0xAARRGGBB`).
@@ -386,8 +428,7 @@ impl ThemeRegistry {
             let style_flags = settings
                 .font_style
                 .as_deref()
-                .map(parse_font_style)
-                .unwrap_or(0);
+                .map(parse_font_style);
             let Some(selector) = tc.scope else {
                 continue;
             };
@@ -407,9 +448,12 @@ impl ThemeRegistry {
                     .filter(|p| !p.is_empty())
                     .collect(),
             };
-            for scope_prefix in scopes {
+            for selector in scopes {
+                let mut path = selector.split_whitespace().rev().filter(|scope| *scope != ">").map(str::to_owned);
+                let Some(scope_prefix) = path.next() else { continue };
                 token_rules.push(TokenRule {
                     scope_prefix,
+                    parents: path.collect(),
                     fg_argb,
                     style_flags,
                 });

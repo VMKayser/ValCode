@@ -1,7 +1,8 @@
 //! Safe passive `.vsix` importer (Rule R-10): extracts only themes, grammars,
 //! fonts, and icons while rejecting path traversal, zip bombs, and all executable/JS files.
 
-use crate::manifest::{list_of, localized_manifest, text_of};
+use crate::manifest::{contributed_grammars, contributed_languages, list_of, localized_manifest, text_of, ContributedLanguage};
+use crate::textmate::{GrammarFile, GrammarSource};
 use crate::theme::{ThemeRegistry, WorkbenchThemeColors};
 use crate::SyntaxError;
 use serde_json::Value;
@@ -37,7 +38,8 @@ pub struct InstalledExtensionInfo {
     /// Carpeta con su `package.json`, su README y sus recursos.
     pub files_dir: PathBuf,
     pub themes: Vec<WorkbenchThemeColors>,
-    pub grammars: Vec<String>,
+    pub grammars: Vec<GrammarSource>,
+    pub languages: Vec<ContributedLanguage>,
     pub icon_themes: Vec<VsixIconThemeRef>,
 }
 
@@ -218,11 +220,11 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
             ThemeRegistry::load_from_extension(&resource(entry)?, &files_dir, label.as_deref(), base.as_deref()).ok()
         })
         .collect();
-    let grammars = list_of(contributes, "grammars")
-        .iter()
-        .filter(|entry| resource(entry).is_some())
-        .filter_map(|entry| text_of(entry, "language").or_else(|| text_of(entry, "scopeName")))
-        .collect();
+    let grammars = contributed_grammars(contributes, &|path| {
+        let path = files_dir.join(normalize_manifest_rel_path(path).ok()?);
+        path.is_file().then_some(GrammarFile::Path(path))
+    });
+    let languages = contributed_languages(contributes, &|path| read(normalize_manifest_rel_path(path).ok()?.to_str()?));
     let icon_themes = list_of(contributes, "iconThemes")
         .iter()
         .filter_map(|entry| {
@@ -244,6 +246,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         files_dir,
         themes,
         grammars,
+        languages,
         icon_themes,
     })
 }

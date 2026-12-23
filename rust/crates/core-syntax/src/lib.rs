@@ -1,4 +1,4 @@
-//! Syntax highlighting (Tier 1 Tree-sitter + Tier 2 syntect regex-fancy),
+//! Syntax highlighting (Tier 1 Tree-sitter + Tier 2 TextMate grammars),
 //! VS Code theme loading, safe `.vsix` importer, and `settings.json` support.
 
 pub mod icons;
@@ -13,9 +13,9 @@ pub mod vsix;
 use thiserror::Error;
 
 pub use icons::{FileIcon, IconThemeRegistry};
-pub use manifest::{describe_extension, Contribution, ContributionItem, ExtensionDetails};
+pub use manifest::{describe_extension, ContributedLanguage, Contribution, ContributionItem, ExtensionDetails};
 pub use settings::EditorSettings;
-pub use textmate::{TextMateDocCache, TextMateEngine};
+pub use textmate::{bundled_languages, GrammarFile, GrammarSource, TextMateDocCache, TextMateEngine};
 pub use theme::{
     parse_vscode_hex_to_argb, ThemeRegistry, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC,
     STYLE_STRIKETHROUGH, STYLE_UNDERLINE,
@@ -164,17 +164,16 @@ mod tests {
     }
 
     #[test]
-    fn syntect_pure_rust_highlights_tier2_languages() {
-        let tm = TextMateEngine::new();
+    fn textmate_grammars_highlight_tier2_languages() {
+        let mut tm = TextMateEngine::new();
         let dark = ThemeRegistry::load_builtin("Dark Modern").unwrap();
         let lua_src = vec![
             "local function greet(name)\n".to_owned(),
             "  print(\"Hola \" .. name)\n".to_owned(),
             "end\n".to_owned(),
         ];
-        let syn = tm.find_syntax("lua", Some("init.lua"));
         let mut cache = TextMateDocCache::default();
-        let lines = tm.highlight_lines(syn, &mut cache, &lua_src, 0, 3, &dark);
+        let (lines, _) = tm.highlight_lines("lua", &mut cache, 0..3, &dark, None, |i| lua_src[i].clone());
         assert_eq!(lines.len(), 3);
         assert!(!lines[0].is_empty());
     }
@@ -320,19 +319,40 @@ mod tests {
         let full_fresh = ts.parse_document("rust", &edited_src).unwrap();
         assert_eq!(ts_doc.tree.root_node().to_sexp(), full_fresh.tree.root_node().to_sexp());
 
-        // TextMate checkpoint avoids touching lines before 128 on subsequent viewport read
-        let tm = TextMateEngine::new();
+        // Tras editar solo se rehace lo que cambia, y lo largo se reparte en varias veces.
         let dark = ThemeRegistry::load_builtin("Dark Modern").unwrap();
-        let syn = tm.find_syntax("lua", Some("big.lua"));
+        let mut tm = TextMateEngine::new();
+        let mut lines: Vec<String> = (0..300).map(|i| format!("local value_{i} = {i} -- {i}")).collect();
         let mut cache = TextMateDocCache::default();
-        let lines: Vec<String> = (0..150).map(|i| format!("local x_{i} = {i}\n")).collect();
-        let _ = tm.highlight_lines_with(syn, &mut cache, lines.len(), 130, 140, &dark, |i| lines[i].clone());
-        let mut min_touched = usize::MAX;
-        let second = tm.highlight_lines_with(syn, &mut cache, lines.len(), 132, 138, &dark, |i| {
-            min_touched = min_touched.min(i);
-            lines[i].clone()
-        });
-        assert_eq!(second.len(), 6);
-        assert!(min_touched >= 128, "expected checkpoint skip < 128, touched {min_touched}");
+        let mut read = |cache: &mut TextMateDocCache, lines: &[String], shown: std::ops::Range<usize>, deadline| {
+            let mut touched = Vec::new();
+            let (spans, is_pending) = tm.highlight_lines("lua", cache, shown, &dark, deadline, |i| {
+                touched.push(i);
+                lines[i].clone()
+            });
+            (spans, touched, is_pending)
+        };
+        let now = std::time::Instant::now();
+        let (guessed, touched, is_pending) = read(&mut cache, &lines, 130..140, Some(now));
+        assert!(is_pending && touched.len() == 11 && guessed[0].len() > 3, "{touched:?}");
+        let (shown, touched, is_pending) = read(&mut cache, &lines, 130..140, None);
+        assert_eq!((shown == guessed, touched.len(), is_pending), (true, 139, false));
+        assert!(read(&mut cache, &lines, 132..138, None).1.is_empty());
+
+        lines[50] = "local uno = 1".to_owned();
+        lines.insert(51, "local dos = 2".to_owned());
+        cache.edit(50, 0, 1);
+        let (after, touched, _) = read(&mut cache, &lines, 131..141, None);
+        assert_eq!((after == shown, touched), (true, vec![50, 51]));
+
+        // Abrir un comentario cambia todo lo de abajo, y mientras se llega se ve como estaba.
+        lines[52] = "--[[".to_owned();
+        cache.edit(52, 0, 0);
+        assert!(read(&mut cache, &lines, 131..141, Some(now)).0 == shown);
+        let (commented, touched, _) = read(&mut cache, &lines, 131..141, None);
+        assert_eq!((commented[0].len(), touched.len()), (1, 88));
+        lines.splice(51..53, ["fin".to_owned()]);
+        cache.edit(51, 1, 0);
+        assert!(read(&mut cache, &lines, 130..140, None).0 == shown);
     }
 }

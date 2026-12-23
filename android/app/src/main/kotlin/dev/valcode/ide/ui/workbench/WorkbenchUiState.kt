@@ -1564,15 +1564,21 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
     fun updateExtensions(state: WorkbenchUiState, change: (ExtensionsState) -> ExtensionsState): WorkbenchUiState =
         state.copy(extensions = change(state.extensions))
 
-    /** Pone lo instalado y, con ello, los temas que se pueden elegir. */
+    /** Pone lo instalado y, con ello, los temas y lenguajes que hay: un archivo abierto puede cambiar de lenguaje. */
     fun updateInstalledExtensions(
         state: WorkbenchUiState,
         installed: List<CoreInstalledExtension>,
-    ): WorkbenchUiState = state.copy(
-        extensions = state.extensions.copy(installed = installed),
-        themesList = coreClient.listThemes(),
-        iconThemesList = runCatching { coreClient.listIconThemes() }.getOrDefault(state.iconThemesList),
-    )
+    ): WorkbenchUiState {
+        val documents = state.allTabs().filter { it.page == null }
+        val metas = documents.mapNotNull { runCatching { coreClient.getDocumentMeta(it.docId) }.getOrNull() }
+        return metas.fold(state, ::syncMetaAcrossPanes).copy(
+            extensions = state.extensions.copy(installed = installed),
+            themesList = coreClient.listThemes(),
+            iconThemesList = runCatching { coreClient.listIconThemes() }.getOrDefault(state.iconThemesList),
+            languages = coreClient.listLanguages(),
+            mutationTick = state.mutationTick + 1,
+        )
+    }
 
     /** Recién instalada: si trae temas, ofrece elegir uno, como VS Code. */
     fun extensionInstalled(

@@ -93,7 +93,22 @@ pub enum LanguageError {
 /// In-memory catalog of known languages and their detection rules.
 #[derive(Clone, Debug)]
 pub struct LanguageRegistry {
+    /// Los de `builtin` y, detrás, los de las extensiones.
     languages: Vec<LanguageDefinition>,
+    builtin: Vec<LanguageDefinition>,
+}
+
+/// Cómo llama VS Code a los lenguajes que `languages.toml` nombra de otra manera.
+const VSCODE_IDS: &[(&str, &str)] = &[
+    ("javascriptreact", "jsx"),
+    ("jsonc", "json"),
+    ("shellscript", "bash"),
+    ("typescriptreact", "tsx"),
+];
+
+/// El identificador de ValCode para un lenguaje de VS Code.
+pub fn canonical_id(vscode_id: &str) -> &str {
+    VSCODE_IDS.iter().find(|(id, _)| *id == vscode_id).map_or(vscode_id, |(_, id)| id)
 }
 
 impl LanguageRegistry {
@@ -105,9 +120,39 @@ impl LanguageRegistry {
     /// Parses a TOML string matching the `[[language]]` schema.
     pub fn from_toml_str(raw: &str) -> Result<Self, LanguageError> {
         let parsed: LanguagesFile = toml::from_str(raw)?;
-        Ok(Self {
-            languages: parsed.language,
-        })
+        Ok(Self { languages: parsed.language.clone(), builtin: parsed.language })
+    }
+
+    /// Añade lenguajes que vienen con ValCode sin estar en `languages.toml`.
+    pub fn add_builtin(&mut self, languages: Vec<LanguageDefinition>) {
+        self.set_contributed(languages, &[]);
+        self.builtin = self.languages.clone();
+    }
+
+    /// Añade los lenguajes de las extensiones, en lugar de los que hubiera. `colored` son los que
+    /// traen gramática: solo esos se quedan con archivos que ya eran de otro lenguaje.
+    pub fn set_contributed(&mut self, contributed: Vec<LanguageDefinition>, colored: &[String]) {
+        self.languages = self.builtin.clone();
+        for mut language in contributed {
+            if language.id == "plaintext" {
+                continue;
+            }
+            let is_known = self.languages.iter().any(|l| l.id == language.id);
+            if is_known || !colored.contains(&language.id) {
+                language.extensions.retain(|ext| !self.languages.iter().any(|l| has_extension(l, ext)));
+                language.filenames.retain(|name| !self.languages.iter().any(|l| l.filenames.contains(name)));
+            }
+            match self.languages.iter_mut().find(|l| l.id == language.id) {
+                Some(known) => {
+                    known.extensions.append(&mut language.extensions);
+                    known.filenames.append(&mut language.filenames);
+                    if known.comment_line.is_empty() {
+                        known.comment_line = language.comment_line;
+                    }
+                }
+                None => self.languages.push(language),
+            }
+        }
     }
 
     pub fn all(&self) -> &[LanguageDefinition] {
@@ -118,8 +163,14 @@ impl LanguageRegistry {
         self.languages.iter().find(|l| l.id == id)
     }
 
+    /// El primero que cumple, con los de las extensiones por delante: para eso se instalaron.
+    fn find(&self, matches: impl Fn(&LanguageDefinition) -> bool) -> Option<&LanguageDefinition> {
+        let (builtin, contributed) = self.languages.split_at(self.builtin.len());
+        contributed.iter().rev().chain(builtin).find(|l| matches(l))
+    }
+
     /// Detects a language id using deterministic precedence:
-    /// exact filename > extension > first-line shebang > `"plaintext"`.
+    /// exact filename > longest extension > first-line shebang > `"plaintext"`.
     pub fn detect(&self, filename: &str, first_line: Option<&str>) -> &str {
         let basename = Path::new(filename)
             .file_name()
@@ -127,20 +178,15 @@ impl LanguageRegistry {
             .unwrap_or(filename);
 
         if let Some(lang) = self
-            .languages
-            .iter()
             .find(|l| l.filenames.iter().any(|f| f == basename))
         {
             return &lang.id;
         }
 
-        if let Some(ext) = Path::new(basename).extension().and_then(|s| s.to_str()) {
-            let ext_lower = ext.to_ascii_lowercase();
-            if let Some(lang) = self
-                .languages
-                .iter()
-                .find(|l| l.extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext_lower)))
-            {
+        // De `vista.html.erb` se prueba `html.erb` y luego `erb`.
+        let suffixes = basename.match_indices('.').filter(|(at, _)| *at > 0).map(|(at, _)| &basename[at + 1..]);
+        for suffix in suffixes {
+            if let Some(lang) = self.find(|l| has_extension(l, suffix)) {
                 return &lang.id;
             }
         }
@@ -159,6 +205,10 @@ impl LanguageRegistry {
 
         "plaintext"
     }
+}
+
+fn has_extension(language: &LanguageDefinition, extension: &str) -> bool {
+    language.extensions.iter().any(|e| e.eq_ignore_ascii_case(extension))
 }
 
 fn parse_shebang_interpreter(first_line: &str) -> Option<&str> {
@@ -197,5 +247,41 @@ mod tests {
         assert_eq!(registry.detect("notes.unknown", None), "plaintext");
         let py = registry.by_id("python").expect("python entry exists");
         assert!(py.dap.is_some());
+    }
+
+    #[test]
+    fn extensions_add_languages_without_taking_known_files() {
+        let mut registry = LanguageRegistry::builtin().unwrap();
+        let language = |id: &str, extensions: &[&str], comment: &str| LanguageDefinition {
+            id: id.to_owned(),
+            name: id.to_uppercase(),
+            tier: LanguageTier::Textmate,
+            extensions: extensions.iter().map(|e| (*e).to_owned()).collect(),
+            filenames: Vec::new(),
+            shebangs: Vec::new(),
+            comment_line: comment.to_owned(),
+            tab_size: 4,
+            insert_spaces: true,
+            lsp: None,
+            dap: None,
+        };
+        let contributed = vec![
+            language("terraform", &["tf"], "#"),
+            language("erb", &["html.erb"], ""),
+            language("python", &["py", "rpy"], "%"),
+            language("sin-gramatica", &["rs", "raro"], ""),
+        ];
+        registry.set_contributed(contributed, &["terraform".to_owned(), "erb".to_owned()]);
+        assert_eq!(registry.detect("red/main.tf", None), "terraform");
+        assert_eq!(registry.detect("vista.html.erb", None), "erb");
+        assert_eq!(registry.detect("vista.html", None), "html");
+        assert_eq!(registry.detect("juego.rpy", None), "python");
+        assert_eq!(registry.by_id("python").unwrap().comment_line, "#");
+        assert_eq!(registry.detect("main.rs", None), "rust");
+        assert_eq!(registry.detect("a.raro", None), "sin-gramatica");
+
+        registry.set_contributed(Vec::new(), &[]);
+        assert_eq!(registry.detect("red/main.tf", None), "plaintext");
+        assert_eq!(canonical_id("typescriptreact"), "tsx");
     }
 }

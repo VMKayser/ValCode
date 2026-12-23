@@ -650,7 +650,8 @@ class EditorSurfaceView(
             ),
         )
         cachedFrame = frame
-        frameDirty = false
+        frameDirty = frame.isHighlightPending
+        if (frame.isHighlightPending) postInvalidateOnAnimation()
 
         val gutterWidth = gutterWidthFor(frame.totalLines)
         val gutterChanged = gutterWidth != gutterWidthPx
