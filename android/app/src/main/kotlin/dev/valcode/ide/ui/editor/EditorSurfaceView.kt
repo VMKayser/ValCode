@@ -50,6 +50,9 @@ private const val FOLD_MARKER_CELLS = 4
 /** Sitio que se deja libre arriba al mostrar una coincidencia: ahí está el cuadro de búsqueda. */
 private const val FIND_WIDGET_CLEARANCE_DP = 96f
 
+/** Lo que se puede desplazar tras la línea más ancha, como en VS Code. */
+private const val COLS_PAST_THE_END = 4
+
 /** Lo que se veía de un documento: la posición arriba del todo y cuánto se había bajado de ella. */
 class EditorScrollPosition(
     val line: Int,
@@ -152,6 +155,9 @@ class EditorSurfaceView(
     private var themeTokens: ValCodeThemeTokens? = null
 
     private var scrollXpx: Float = 0f
+
+    /** Las columnas de la línea más ancha vista desde el último cambio del texto. */
+    private var widestCols = 0
     private var scrollYpx: Float = 0f
 
     /** Dónde estaba el texto antes de que el editor encogiera y adónde lo llevó eso, o `NaN` si a ningún sitio. */
@@ -295,6 +301,7 @@ class EditorSurfaceView(
             scrollYpx = 0f
             scrollAfterShrink = Float.NaN
             cachedFrame = null
+            widestCols = 0
             lastStickyLines = emptyList()
         }
         if (fontChanged) {
@@ -625,7 +632,7 @@ class EditorSurfaceView(
     private fun maxScrollX(): Float {
         if (frameWrapCols > 0) return 0f
         val codeWidth = width - gutterWidthPx - minimapWidthPx
-        return max(0f, (cachedFrame?.maxLineCols ?: 80) * charAdvancePx - codeWidth * 0.7f)
+        return max(0f, (widestCols + COLS_PAST_THE_END) * charAdvancePx - codeWidth)
     }
 
     private fun maxScrollY(): Float =
@@ -772,6 +779,8 @@ class EditorSurfaceView(
                 find = findQuery,
             ),
         )
+        val isSameText = cachedFrame?.docVersion == frame.docVersion
+        widestCols = if (isSameText) max(widestCols, frame.maxLineCols) else frame.maxLineCols
         cachedFrame = frame
         frameDirty = frame.isHighlightPending
         if (frame.isHighlightPending) postInvalidateOnAnimation()
@@ -782,8 +791,11 @@ class EditorSurfaceView(
         isSuggestAnchorStale = true
         // Al dividir, el panel nuevo lee aquí por dónde iba este.
         saveScrollPosition()
-        val pastEnd = scrollYpx > maxScrollY()
-        if (pastEnd) scrollYpx = maxScrollY()
+        val pastEnd = scrollYpx > maxScrollY() || scrollXpx > maxScrollX()
+        if (pastEnd) {
+            scrollYpx = min(scrollYpx, maxScrollY())
+            scrollXpx = min(scrollXpx, maxScrollX())
+        }
         return if (pastEnd || (gutterChanged && wordWrap)) refreshFrame(id) else frame
     }
 
@@ -818,7 +830,7 @@ class EditorSurfaceView(
             if (cursorX < scrollXpx) {
                 scrollXpx = max(0f, cursorX - charAdvancePx * 4f)
             } else if (cursorX + charAdvancePx * 2f > scrollXpx + viewCodeWidth) {
-                scrollXpx = max(0f, cursorX + charAdvancePx * 6f - viewCodeWidth)
+                scrollXpx = (cursorX + charAdvancePx * 6f - viewCodeWidth).coerceIn(0f, maxScrollX())
             }
         }
         if (scrollYpx != oldScrollY || scrollXpx != oldScrollX) {

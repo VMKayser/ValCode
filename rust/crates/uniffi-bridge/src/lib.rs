@@ -546,6 +546,7 @@ pub struct ViewportFrame {
     pub doc_version: u64,
     pub total_lines: u32,
     pub total_rows: u32,
+    /// Las columnas de la línea más ancha a la vista.
     pub max_line_cols: u32,
     pub primary_line: u32,
     pub primary_visual_col: u32,
@@ -2136,8 +2137,13 @@ impl ValCodeEngine {
             let line_start_abs = rope.line_to_byte(l_idx);
             let line_end_abs = line_start_abs + full_line_text.len();
 
-            max_line_cols = max_line_cols.max(content_chars as u32);
             let complex = line_has_complex_scripts(&full_line_text);
+            // Medir una línea enorme en cada fotograma costaría demasiado: ahí valen los caracteres.
+            max_line_cols = max_line_cols.max(if complex && full_line_text.len() <= 4096 {
+                layout.cell_at_byte(l_idx, &vl.rows, vl.rows.starts.len() - 1, full_line_text.len())
+            } else {
+                content_chars as u32
+            });
 
             // De una línea enorme (> 4096 bytes) solo se prepara lo que se ve.
             let window = if full_line_text.len() <= 4096 {
@@ -2390,7 +2396,7 @@ impl ValCodeEngine {
             doc_version: entry.doc.version(),
             total_lines,
             total_rows,
-            max_line_cols: max_line_cols.max(80),
+            max_line_cols,
             primary_line,
             primary_visual_col,
             primary_row,
@@ -4625,6 +4631,15 @@ pub(crate) mod tests {
         assert_eq!((scrolled.lines[0].row, scrolled.lines[0].text.as_str()), (2, "segundo;"));
         assert_eq!(scrolled.lines[0].start_col_utf16, 25);
         assert_eq!(scrolled.lines[1].line_number, 1);
+    }
+
+    #[test]
+    fn frame_measures_its_widest_line_in_columns() {
+        let engine = ValCodeEngine::new().unwrap();
+        for (text, cols) in [("", 0), ("uno\ncuatro\n", 6), ("\t\tuno\ncuatro", 11), ("漢字\nab", 4)] {
+            let doc = engine.open_scratch("a.txt".to_owned(), text.to_owned(), None).unwrap().doc_id;
+            assert_eq!(frame_with_wrap(&engine, doc, 0, 0).max_line_cols, cols, "{text:?}");
+        }
     }
 
     #[test]
