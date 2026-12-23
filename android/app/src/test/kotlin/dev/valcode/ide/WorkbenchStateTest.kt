@@ -806,6 +806,7 @@ class WorkbenchStateTest {
         fake.problem = problemAt(3)
         val sBroken = controller.reloadSettings(sSym)
         assertEquals(3, controller.settingsNotice(sBroken)?.line)
+        assertEquals("también al arrancar", 3, controller.settingsNotice(controller.initialState("/ws", "/settings.json"))?.line)
         val sDismissed = sBroken.copy(isSettingsNoticeClosed = true)
         assertNull(controller.settingsNotice(controller.reloadSettings(sDismissed)))
         fake.settingsWritable = false

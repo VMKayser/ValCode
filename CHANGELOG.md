@@ -9,6 +9,8 @@
 - **Aviso cuando `settings.json` está mal escrito,** con la línea del error. Los errores de cualquier JSON se ven también sin servidor de lenguaje.
 - **Terminal con iconos,** como la de VS Code.
 - **«Abrir como proyecto»** en el menú de cada carpeta del explorador.
+- **Más extensiones:** las que traen miles de archivos, como Python o Pyright, y las de hasta 100 MB ya se instalan.
+- La llave que cierra un bloque ya no sale en rojo por un error de más arriba.
 - Con un proyecto de Termux abierto, `settings.json` ya se abre y se guarda bien.
 
 ## 0.4.0 — 2026-12-23

@@ -381,7 +381,7 @@ private fun SettingTitle(setting: CoreSetting, inWorkspace: Boolean) {
 
 @Composable
 private fun Description(text: String) {
-    Text(text, color = ValCodeTheme.colors.sideBarFg, fontSize = 13.sp, lineHeight = 18.sp)
+    if (text.isNotEmpty()) Text(text, color = ValCodeTheme.colors.sideBarFg, fontSize = 13.sp, lineHeight = 18.sp)
 }
 
 @Composable

@@ -487,7 +487,7 @@ fun WorkbenchShell(
                         sideBar = sideBar,
                     )
                 }
-                Column(Modifier.align(Alignment.BottomEnd), horizontalAlignment = Alignment.End) {
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.End) {
                     if (settingsNotice != null) SettingsNotice(settingsNotice, touch, onOpenSettingsProblem, onCloseSettingsNotice)
                     StatusToast(
                         message = state.statusMessage,

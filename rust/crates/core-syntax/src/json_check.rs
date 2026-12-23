@@ -93,8 +93,8 @@ impl Reader<'_> {
             let rest = &rest[blanks..];
             let (end, is_closed) = if rest.starts_with("//") {
                 (rest.find('\n').unwrap_or(rest.len()), true)
-            } else if rest.starts_with("/*") {
-                rest[2..].find("*/").map_or((rest.len(), false), |end| (end + 4, true))
+            } else if let Some(inside) = rest.strip_prefix("/*") {
+                inside.find("*/").map_or((rest.len(), false), |end| (end + 4, true))
             } else {
                 return;
             };

@@ -329,6 +329,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             languages = coreClient.listLanguages(),
             workspaceRoot = workspaceRoot,
             globalSettingsPath = globalSettingsPath,
+            settingsProblem = runCatching { coreClient.settingsProblem() }.getOrNull(),
             fileTree = tree,
             expandedDirs = expanded,
             statusMessage = "Workspace listo (${tree.count { !it.entry.isDir }} archivos)".takeIf { openStarterFile },

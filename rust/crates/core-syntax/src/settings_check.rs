@@ -62,7 +62,7 @@ fn expected<'a>(key: &str, extensions: &'a [ExtensionSetting]) -> Option<(Expect
 /// Lee un `settings.json` y anota los errores de escritura y los valores que no sirven.
 pub fn check_settings(text: &str, extensions: &[ExtensionSetting]) -> CheckedJson {
     let mut found = check(text, true);
-    let is_object = found.properties.first().is_some() || found.first_error().is_some();
+    let is_object = !found.properties.is_empty() || found.first_error().is_some();
     if !is_object {
         let start = text.len() - text.trim_start_matches('\u{feff}').trim_start().len();
         if matches!(text.as_bytes().get(start), Some(b'[' | b'"' | b'0'..=b'9' | b'-' | b't' | b'f' | b'n')) {

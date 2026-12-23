@@ -51,14 +51,17 @@ pub fn contributed_settings(contributes: &Value, id: &str, name: &str) -> Vec<Ex
 }
 
 fn setting(key: &str, section: &str, property: &Value) -> ExtensionSetting {
-    let first = |keys: [&str; 2]| keys.iter().find_map(|key| text_of(property, key)).map(|text| plain_text(&text)).unwrap_or_default();
+    // Solo la primera es Markdown: en la otra, un `**` es lo que parece.
+    let either = |markdown: &str, plain: &str| {
+        text_of(property, markdown).map(|text| plain_text(&text)).or_else(|| text_of(property, plain)).unwrap_or_default()
+    };
     ExtensionSetting {
         key: key.to_owned(),
         extension_id: String::new(),
         extension_name: String::new(),
         section: section.to_owned(),
-        description: first(["markdownDescription", "description"]),
-        deprecation: first(["markdownDeprecationMessage", "deprecationMessage"]),
+        description: either("markdownDescription", "description"),
+        deprecation: either("markdownDeprecationMessage", "deprecationMessage"),
         kind: kind_of(property),
         default: property.get("default").cloned().unwrap_or_else(|| empty_value(property)),
     }
@@ -76,8 +79,10 @@ fn types_of(property: &Value) -> Vec<&str> {
 
 fn kind_of(property: &Value) -> ExtensionSettingKind {
     if let Some(values) = property.get("enum").and_then(Value::as_array) {
-        let about = ["markdownEnumDescriptions", "enumDescriptions"].iter().find_map(|key| property.get(key)?.as_array());
-        let describe = |i: usize| about.and_then(|about| about.get(i)?.as_str()).map(plain_text).unwrap_or_default();
+        let about = |key: &str, i: usize| property.get(key)?.get(i)?.as_str();
+        let describe = |i: usize| {
+            about("markdownEnumDescriptions", i).map(plain_text).or_else(|| about("enumDescriptions", i).map(str::to_owned)).unwrap_or_default()
+        };
         let options: Option<Vec<(String, String)>> = values.iter().enumerate().map(|(i, value)| Some((value.as_str()?.to_owned(), describe(i)))).collect();
         return options.filter(|options| !options.is_empty()).map_or(ExtensionSettingKind::Json, ExtensionSettingKind::Choice);
     }
@@ -179,7 +184,7 @@ mod tests {
                 "r.on": { "type": "boolean", "markdownDescription": "Usa `cargo` y **no** [esto](https://x.y); ver `#r.max#`." },
                 "r.max": { "type": ["null", "integer"], "minimum": 1, "default": null },
                 "r.path": { "type": "string", "default": "~", "order": 1 },
-                "r.mode": { "type": "string", "enum": ["a", "b"], "enumDescriptions": ["la `a`"], "default": "a" },
+                "r.mode": { "type": "string", "enum": ["a", "b"], "markdownEnumDescriptions": ["la `a`"], "default": "a" },
                 "r.odd": { "type": ["null", "boolean"], "deprecationMessage": "Ya no" },
                 "r.list": { "type": "array" },
                 "r.level": { "enum": [1, 2] }
@@ -190,6 +195,8 @@ mod tests {
         assert_eq!(found[0].key, "r.path");
         let by = |key: &str| found.iter().find(|setting| setting.key == key).unwrap();
         assert_eq!(by("r.on").description, "Usa cargo y no esto; ver r.max.");
+        let plain = setting("r.x", "", &json!({ "type": "array", "description": "Admite ** y *." }));
+        assert_eq!(plain.description, "Admite ** y *.");
         assert_eq!((&by("r.on").kind, &by("r.on").default), (&ExtensionSettingKind::Toggle, &json!(false)));
         assert_eq!(by("r.max").kind, ExtensionSettingKind::Number { min: Some(1.0), max: None, is_integer: true });
         assert_eq!(by("r.max").default, Value::Null);
