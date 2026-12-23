@@ -14,6 +14,7 @@
 - Los errores de un archivo desaparecen al cerrarlo, y los servidores de lenguaje se enteran.
 - El teclado en pantalla se esconde al pasar del editor a la configuración.
 - Si Android corta la conexión con Termux sin avisar, el agente se da cuenta: ya no quedan agentes ni servidores de lenguaje olvidados.
+- **Volver a ValCode desde otra app:** si Android congela Termux justo después, la terminal responde en unos segundos; antes podía tardar más de un minuto. La salida de ese rato no se pierde, y el explorador ya no dice «carpeta vacía» mientras tanto.
 - **Programas de npm en Termux:** ya arrancan desde la terminal y como servidores de lenguaje. Antes fallaban con «/usr/bin/env: bad interpreter», y con ellos Python, TypeScript, HTML, CSS, JSON y YAML.
 - Instalar un servidor de lenguaje instala también Node si falta, y el servidor arranca al terminar sin tener que reconectar. TypeScript se queda en la versión 6, la última que su servidor entiende.
 - **Git:** bien los archivos con ñ, tildes o corchetes en el nombre, los proyectos que son una carpeta de un repositorio y los conflictos. Lo ignorado sale en gris en el explorador.

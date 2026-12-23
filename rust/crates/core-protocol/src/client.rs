@@ -92,8 +92,10 @@ struct PtyBufferState {
     closed: bool,
     exit_code: Option<i32>,
     /// Bytes de salida del PTY recibidos (o descartados por límite) desde su creación:
-    /// es la secuencia desde la que el agente debe reenviar al reconectar.
+    /// con [`Self::unread`], la secuencia desde la que el agente debe reenviar al reconectar.
     received_seq: u64,
+    /// De ellos, los que aún no se han entregado con [`AgentClient::poll_pty_output`].
+    unread: u64,
 }
 
 impl ClientShared {
@@ -269,6 +271,7 @@ impl AgentClient {
                             if let Ok(mut bufs) = reader_shared.pty_buffers.lock() {
                                 let state = bufs.entry(frame.channel_id).or_default();
                                 state.received_seq += frame.payload.len() as u64;
+                                state.unread += frame.payload.len() as u64;
                                 if state.pending_bytes.len() < PTY_CLIENT_BUFFER_LIMIT {
                                     state.pending_bytes.extend_from_slice(&frame.payload);
                                 }
@@ -588,15 +591,16 @@ impl AgentClient {
         }
     }
 
-    /// Secuencia recibida por cada PTY abierto en esta conexión (para reanudar en otra).
-    pub fn pty_received_seqs(&self) -> Vec<(u32, u64)> {
+    /// Hasta dónde se ha leído cada PTY abierto en esta conexión, para reanudar en otra desde ahí.
+    /// Lo recibido sin leer no cuenta: se pierde con esta conexión y hay que volver a pedirlo.
+    pub fn pty_read_seqs(&self) -> Vec<(u32, u64)> {
         self.shared
             .pty_buffers
             .lock()
             .map(|map| {
                 map.iter()
                     .filter(|(_, st)| !st.closed)
-                    .map(|(cid, st)| (*cid, st.received_seq))
+                    .map(|(cid, st)| (*cid, st.received_seq.saturating_sub(st.unread)))
                     .collect()
             })
             .unwrap_or_default()
@@ -606,6 +610,7 @@ impl AgentClient {
         if let Ok(mut bufs) = self.shared.pty_buffers.lock() {
             if let Some(state) = bufs.get_mut(&channel_id) {
                 let bytes = std::mem::take(&mut state.pending_bytes);
+                state.unread = 0;
                 return PtyOutputPoll {
                     bytes,
                     closed: state.closed,

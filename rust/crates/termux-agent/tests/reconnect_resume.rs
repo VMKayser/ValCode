@@ -94,7 +94,7 @@ async fn reconnect_resumes_pty_output_produced_while_detached() {
         .unwrap();
     sleep(Duration::from_millis(50)).await;
     let _ = first.poll_pty_output(cid);
-    let seqs = first.pty_received_seqs();
+    let seqs = first.pty_read_seqs();
     let (_, from_seq) = *seqs.iter().find(|(c, _)| *c == cid).expect("seq del PTY");
     drop(first);
     sleep(Duration::from_millis(700)).await;
@@ -135,6 +135,38 @@ async fn reconnect_resumes_pty_output_produced_while_detached() {
         sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(exit, Some(7));
+
+    let _ = srv.shutdown_tx.send(true);
+    srv.task.await.unwrap().expect("server exit");
+}
+
+/// Al descongelarse Termux, la salida puede llegar a la conexión que se está por reemplazar.
+#[tokio::test]
+async fn reconnect_replays_output_received_but_never_read() {
+    let srv = start_server(Duration::from_secs(30), Duration::from_secs(30));
+    let first = AgentClient::connect(&srv.addr, &srv.key).await.expect("connect 1");
+    let pty = first.spawn_buffered_pty(shell_spec("/bin/sh", &[])).await.expect("spawn pty");
+    let cid = pty.channel_id;
+    first.write_stream(cid, b"echo READ_$((1+1))\n".to_vec()).await.unwrap();
+    let read = read_until(&first, cid, "READ_2", Duration::from_secs(5)).await;
+    assert!(read.contains("READ_2"), "salida inicial: {read:?}");
+
+    let generation = first.output_signal().generation();
+    first.write_stream(cid, b"echo UNREAD_$((40+2))\n".to_vec()).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while first.output_signal().generation() == generation && Instant::now() < deadline {
+        sleep(Duration::from_millis(10)).await;
+    }
+    sleep(Duration::from_millis(200)).await;
+    let (_, from_seq) = *first.pty_read_seqs().iter().find(|(c, _)| *c == cid).expect("seq del PTY");
+    drop(first);
+
+    let second = AgentClient::connect(&srv.addr, &srv.key).await.expect("connect 2");
+    let (_, gap) = second.attach_pty(cid, from_seq).await.expect("attach");
+    assert!(!gap);
+    let replay = read_until(&second, cid, "UNREAD_42", Duration::from_secs(5)).await;
+    assert!(replay.contains("UNREAD_42"), "se perdió la salida sin leer: {replay:?}");
+    assert!(!replay.contains("READ_2"), "no debe repetirse lo ya leído: {replay:?}");
 
     let _ = srv.shutdown_tx.send(true);
     srv.task.await.unwrap().expect("server exit");

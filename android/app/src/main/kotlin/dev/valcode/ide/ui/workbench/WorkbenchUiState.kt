@@ -1814,6 +1814,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         root: String,
         expandedDirs: Set<String>,
         useTermux: Boolean = false,
+        onUnreadable: () -> Unit = {},
     ): List<FileTreeNode> {
         val out = mutableListOf<FileTreeNode>()
         fun walk(dirPath: String, depth: Int) {
@@ -1821,7 +1822,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             val entries = runCatching {
                 if (useTermux) coreClient.termuxListDirectory(dirPath, showHidden = true)
                 else coreClient.listDirectory(dirPath, showHidden = true)
-            }.getOrDefault(emptyList())
+            }.onFailure { onUnreadable() }.getOrDefault(emptyList())
             for (entry in entries) {
                 if (entry.name in EXCLUDED_FROM_EXPLORER) continue
                 val expanded = entry.isDir && expandedDirs.contains(entry.path)

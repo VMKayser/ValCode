@@ -680,6 +680,8 @@ data class CoreTerminalStatus(
     val revision: Long,
     val closed: Boolean,
     val exitCode: Int?,
+    /** Llegó algo de Termux. La pantalla también cambia sin que llegue nada, al redimensionarla. */
+    val hasOutput: Boolean = false,
 )
 
 /** Tramo de una línea de terminal con el mismo estilo. */
@@ -1399,7 +1401,7 @@ class NativeValCodeCoreClient(
         engine.ptyClose(channelId.toUInt())
 
     override fun terminalPoll(channelId: Int): CoreTerminalStatus =
-        engine.terminalPoll(channelId.toUInt()).let { CoreTerminalStatus(it.revision.toLong(), it.closed, it.exitCode) }
+        engine.terminalPoll(channelId.toUInt()).let { CoreTerminalStatus(it.revision.toLong(), it.closed, it.exitCode, it.hasOutput) }
 
     override fun terminalFrame(channelId: Int, seenRevision: Long): CoreTerminalFrame =
         engine.terminalFrame(channelId.toUInt(), seenRevision.toULong()).toCore()

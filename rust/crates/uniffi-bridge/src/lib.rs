@@ -793,6 +793,8 @@ pub struct TerminalStatusDto {
     /// `true` solo si la shell terminó de verdad (no por perder la conexión con Termux).
     pub closed: bool,
     pub exit_code: Option<i32>,
+    /// Llegó algo del programa. La pantalla también cambia sin que llegue nada, al redimensionarla.
+    pub has_output: bool,
 }
 
 /// Tramo de una línea de terminal con el mismo estilo (`style`: ver `core_terminal::style`).
@@ -2773,7 +2775,7 @@ impl ValCodeEngine {
             let seqs = guard
                 .agent
                 .as_ref()
-                .map(|c| c.pty_received_seqs())
+                .map(|c| c.pty_read_seqs())
                 .unwrap_or_default();
             (
                 Arc::clone(&guard.runtime),
@@ -3629,8 +3631,9 @@ impl ValCodeEngine {
     /// Procesa la salida pendiente de una terminal y dice si cambió o terminó.
     pub fn terminal_poll(&self, channel_id: u32) -> TerminalStatusDto {
         let Ok(session) = self.terminal(channel_id) else {
-            return TerminalStatusDto { revision: 0, closed: true, exit_code: None };
+            return TerminalStatusDto { revision: 0, closed: true, exit_code: None, has_output: false };
         };
+        let mut has_output = false;
         let mut closed = session.exit_code().is_some();
         let mut exit_code = session.exit_code();
         if !session.is_local() {
@@ -3641,6 +3644,7 @@ impl ValCodeEngine {
             };
             if let Some((runtime, client)) = agent {
                 let poll = client.poll_pty_output(channel_id);
+                has_output = !poll.bytes.is_empty();
                 let reply = session.feed(&poll.bytes);
                 if !reply.is_empty() {
                     runtime.spawn(async move { client.write_stream(channel_id, reply).await });
@@ -3650,7 +3654,7 @@ impl ValCodeEngine {
             }
         }
         let revision = session.screen().revision();
-        TerminalStatusDto { revision, closed, exit_code }
+        TerminalStatusDto { revision, closed, exit_code, has_output }
     }
 
     /// Lo que cambió en la pantalla desde `seen_revision` (0 para recibirla entera).

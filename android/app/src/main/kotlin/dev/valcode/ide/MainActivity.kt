@@ -50,6 +50,7 @@ import dev.valcode.ide.session.PendingTermuxSession
 import dev.valcode.ide.session.SessionManager
 import dev.valcode.ide.session.isTermuxPath
 import dev.valcode.ide.termux.AgentLaunchOutcome
+import dev.valcode.ide.termux.AgentPulse
 import dev.valcode.ide.termux.TermuxBridgeManager
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.editor.EditorSurfaceView
@@ -68,6 +69,7 @@ import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
 import dev.valcode.ide.ui.workbench.ExplorerActions
 import dev.valcode.ide.ui.workbench.EditorPage
+import dev.valcode.ide.ui.workbench.FileTreeNode
 import dev.valcode.ide.ui.workbench.ExtensionActions
 import dev.valcode.ide.ui.workbench.ExtensionItem
 import dev.valcode.ide.ui.workbench.ExtensionPageState
@@ -111,7 +113,7 @@ class MainActivity : ComponentActivity() {
         private const val TERMINAL_FRAME_MS = 16L
         private const val TERMINAL_FLOOD_FRAME_MS = 100L
         private const val TERMINAL_FLOOD_LINES = 100
-        private const val AGENT_HEARTBEAT_MS = 15_000L
+        private const val AGENT_PING_MS = 2_000
         private const val DIAGNOSTICS_WAIT_MS = 60_000
         private const val DIAGNOSTICS_PAUSE_MS = 100L
         private const val DISK_REFRESH_QUIET_MS = 600L
@@ -148,6 +150,11 @@ class MainActivity : ComponentActivity() {
 
     /** Entrada del usuario a la terminal: nunca espera detrás de RPC lentas (árbol, git, LSP). */
     private val ptyInputExecutor = Executors.newSingleThreadExecutor()
+
+    /** Tamaños por mandar a las terminales de Termux; de cada una solo importa el último. */
+    private val ptyResizeExecutor = Executors.newSingleThreadExecutor()
+    private val pendingResizes = ConcurrentHashMap<Int, Pair<Int, Int>>()
+    private val agentPulse = AgentPulse()
 
     /** Conectar y reconectar con el agente (puede tardar segundos). */
     private val agentLifecycleExecutor = Executors.newSingleThreadExecutor()
@@ -743,6 +750,7 @@ class MainActivity : ComponentActivity() {
         marketplaceExecutor.shutdownNow()
         ptyPollerExecutor.shutdownNow()
         ptyInputExecutor.shutdownNow()
+        ptyResizeExecutor.shutdownNow()
         agentLifecycleExecutor.shutdownNow()
         // Sin interrumpir: puede estar a medio guardar un archivo.
         localFilesExecutor.shutdown()
@@ -1027,6 +1035,9 @@ class MainActivity : ComponentActivity() {
                         val cur = uiState ?: return@runOnUiThread
                         val next = controller.onAgentResumed(cur, resumed.status, resumed.lostChannels)
                         uiState = withActiveTerminal(next)
+                        // Lo que se pidió mientras no contestaba pudo quedarse sin hacer.
+                        resizeTerminals(next.terminalTabs.filter { !it.isLocal && it.exitCode == null }.map { it.channelId to false })
+                        refreshFromDiskAsync()
                         ensureDiagnosticsWatcher()
                         next.activeTab()?.docId?.let { syncDocLspSoon(it) }
                     }
@@ -1404,7 +1415,7 @@ class MainActivity : ComponentActivity() {
         // Se anota ya: si se abre otra carpeta antes de que Termux conteste, no se pierde esta.
         uiState = st.copy(expandedDirs = expandedDirs)
         termuxRpcExecutor.execute {
-            val tree = controller.buildFileTree(st.workspaceRoot, expandedDirs, useTermux = true)
+            val tree = readTree(st.workspaceRoot, expandedDirs, inTermux = true) ?: return@execute
             runOnUiThread {
                 val cur = uiState ?: return@runOnUiThread
                 if (cur.workspaceRoot == st.workspaceRoot && cur.expandedDirs == expandedDirs) {
@@ -1466,6 +1477,7 @@ class MainActivity : ComponentActivity() {
             runCatching { coreClient.ptyWrite(tab.channelId, bytes) }.onFailure { showStatus(it.reason) }
             return
         }
+        if (agentPulse.sent()) runCatching { coreClient.ptyWakeWaiters() }
         ptyInputExecutor.execute {
             runCatching { coreClient.ptyWrite(tab.channelId, bytes) }
                 .onFailure { err ->
@@ -1491,8 +1503,12 @@ class MainActivity : ComponentActivity() {
         val (local, remote) = terminals.partition { it.second }
         local.forEach { (cid, _) -> runCatching { coreClient.ptyResize(cid, cols, rows) } }
         if (remote.isEmpty()) return
-        ptyInputExecutor.execute {
-            remote.forEach { (cid, _) -> runCatching { coreClient.ptyResize(cid, cols, rows) } }
+        remote.forEach { (cid, _) -> pendingResizes[cid] = cols to rows }
+        ptyResizeExecutor.execute {
+            for (cid in pendingResizes.keys) {
+                val (latestCols, latestRows) = pendingResizes.remove(cid) ?: continue
+                runCatching { coreClient.ptyResize(cid, latestCols, latestRows) }
+            }
         }
     }
 
@@ -1532,7 +1548,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun ptyReaderLoop() {
-        var lastAliveMs = SystemClock.elapsedRealtime()
+        agentPulse.start()
         while (true) {
             val kicksSeen = synchronized(ptyReaderLock) {
                 if (!ptyReaderRunning || !isActivityStarted) {
@@ -1561,11 +1577,8 @@ class MainActivity : ComponentActivity() {
             // La generación se lee ANTES de drenar: lo que llegue después despierta la espera.
             val generation = runCatching { coreClient.ptyOutputGeneration() }.getOrDefault(0L)
             val update = drainPtyOutputs(liveTabs, st.ptyChannelId)
-            val now = SystemClock.elapsedRealtime()
             val hasTermux = liveTabs.any { !it.isLocal }
             if (update != null) {
-                // Recibir salida de Termux ya prueba que su agente responde.
-                if (liveTabs.any { it.channelId == update.activeChannelId && !it.isLocal }) lastAliveMs = now
                 postTerminalUiUpdate(update)
                 // Lo que llegue durante la pausa se agrupa en la actualización siguiente.
                 Thread.sleep(if (update.isFlood) TERMINAL_FLOOD_FRAME_MS else TERMINAL_FRAME_MS)
@@ -1577,17 +1590,18 @@ class MainActivity : ComponentActivity() {
                     recoverAgentConnectionAsync("Se cerró la conexión con valcode-agent")
                     continue
                 }
-                if (now - lastAliveMs >= AGENT_HEARTBEAT_MS) {
-                    lastAliveMs = now
+                if (agentPulse.msUntilCheck() == 0L) {
+                    val isAnswering = runCatching { coreClient.termuxPingAgentTimeout(AGENT_PING_MS) }.isSuccess
+                    agentPulse.heard()
                     // Un agente congelado mantiene el socket abierto pero no contesta.
-                    if (runCatching { coreClient.termuxPingAgentTimeout(3_000) }.isFailure) {
+                    if (!isAnswering) {
                         recoverAgentConnectionAsync("valcode-agent no responde (¿Termux congelado?)")
                         continue
                     }
                 }
             }
             // Sin Termux no hay latido que comprobar: solo despierta la salida.
-            val timeoutMs = if (hasTermux) AGENT_HEARTBEAT_MS else LOCAL_WAIT_MS
+            val timeoutMs = if (hasTermux) agentPulse.msUntilCheck() else LOCAL_WAIT_MS
             runCatching { coreClient.ptyWaitOutput(generation, timeoutMs.toInt()) }
         }
     }
@@ -1612,6 +1626,7 @@ class MainActivity : ComponentActivity() {
         val exited = ArrayList<Pair<Int, Int>>()
         for (tab in tabs) {
             val status = runCatching { coreClient.terminalPoll(tab.channelId) }.getOrNull() ?: continue
+            if (status.hasOutput) agentPulse.heard()
             if (tab.channelId == activeCid && status.revision != mirrorFor(tab.channelId).snapshot.revision) {
                 activeDirty = true
             }
@@ -2224,6 +2239,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Los archivos del proyecto, o null si Termux dejó de contestar: vale más lo que ya se ve que una carpeta vacía. */
+    private fun readTree(root: String, expandedDirs: Set<String>, inTermux: Boolean): List<FileTreeNode>? {
+        var isIncomplete = false
+        val tree = controller.buildFileTree(root, expandedDirs, useTermux = inTermux, onUnreadable = { isIncomplete = true })
+        if (!inTermux || !isIncomplete) return tree
+        if (runCatching { coreClient.termuxPingAgentTimeout(AGENT_PING_MS) }.isSuccess) return tree
+        recoverAgentConnectionAsync("valcode-agent no contestó al leer la carpeta")
+        return null
+    }
+
     private fun refreshFromDiskOnWorker(state: WorkbenchUiState, tabs: List<OpenTab>, withTree: Boolean) {
         val refreshes = tabs.mapNotNull { tab ->
             runCatching { coreClient.refreshDocument(tab.docId, discardChanges = false) }
@@ -2231,7 +2256,7 @@ class MainActivity : ComponentActivity() {
                 .getOrNull()
         }
         val tree = if (withTree) {
-            controller.buildFileTree(state.workspaceRoot, state.expandedDirs, useTermux = state.isTermuxWorkspace)
+            readTree(state.workspaceRoot, state.expandedDirs, inTermux = state.isTermuxWorkspace)
         } else {
             null
         }
