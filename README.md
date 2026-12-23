@@ -9,7 +9,7 @@ ValCode es un proyecto independiente. No es un port de VS Code ni tiene relació
 
 ## Estado
 
-Versión 0.4.0, en desarrollo. Las fases 0 a 10 de la [hoja de ruta](docs/ROADMAP.md) están implementadas y la 11, que busca parecerse a VS Code en los detalles, está en curso. Se prueba en una Xiaomi Pad 7 Pro y en un emulador con tamaño de teléfono.
+Versión 0.5.0, en desarrollo. Las fases 0 a 10 de la [hoja de ruta](docs/ROADMAP.md) están implementadas y la 11, que busca parecerse a VS Code en los detalles, está en curso. Se prueba en una Xiaomi Pad 7 Pro y en un emulador con tamaño de teléfono.
 
 ## Instalar
 
