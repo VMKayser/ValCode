@@ -4,6 +4,20 @@
 use serde_json::{Map, Value};
 use std::ops::Range;
 
+/// VS Code admite comentarios y comas finales en estos archivos aunque acaben en `.json`.
+pub fn allows_comments(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    let name = parts.next().unwrap_or_default();
+    let is_known = matches!(
+        name,
+        ".babelrc" | ".babelrc.json" | ".ember-cli" | ".eslintrc" | ".eslintrc.json" | ".hintrc" | ".jsfmtrc" | ".jshintrc" | ".swcrc"
+            | "babel.config.json" | "bun.lock" | "language-configuration.json" | "typedoc.json"
+    );
+    let is_project = (name.starts_with("tsconfig") || name.starts_with("jsconfig")) && name.ends_with(".json");
+    let is_kind = [".jsonc", ".code-snippets", ".code-workspace"].iter().any(|end| name.ends_with(end));
+    is_known || is_project || is_kind || parts.next() == Some(".vscode")
+}
+
 pub fn parse_object(text: &str) -> Result<Map<String, Value>, String> {
     parse_plain(&to_plain_json(text))
 }
@@ -292,5 +306,15 @@ mod tests {
         }
         assert!(set_property("{ \"a\": 1", "x", Some(&one)).is_err());
         assert!(set_property("[1]", "x", Some(&one)).is_err());
+    }
+
+    #[test]
+    fn only_some_files_take_comments() {
+        for path in ["/p/.vscode/launch.json", "tsconfig.build.json", "/a/x.jsonc", "/a/uno.code-snippets", "/a/.eslintrc"] {
+            assert!(allows_comments(path), "{path}");
+        }
+        for path in ["/p/package.json", "data.json", "/tsconfig/data.json"] {
+            assert!(!allows_comments(path), "{path}");
+        }
     }
 }

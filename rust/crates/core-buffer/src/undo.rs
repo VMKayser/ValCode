@@ -20,6 +20,8 @@ pub struct Transaction {
     pub after: SelectionSet,
     pub timestamp_ms: u64,
     pub coalescable: bool,
+    /// Se deshace y se rehace a la vez que la de antes.
+    pub joins_previous: bool,
 }
 
 /// Bounded undo/redo history supporting coalescing of sequential typing and deletions.
@@ -35,6 +37,19 @@ impl UndoHistory {
         if let Some(last) = self.undo_stack.last_mut() {
             last.after = after.clone();
         }
+    }
+
+    /// Une la última edición a la anterior: para quien escribe son una sola.
+    pub fn join_last(&mut self) {
+        if self.undo_stack.len() > 1 {
+            if let Some(last) = self.undo_stack.last_mut() {
+                last.joins_previous = true;
+            }
+        }
+    }
+
+    pub fn redo_joins(&self) -> bool {
+        self.redo_stack.last().is_some_and(|tx| tx.joins_previous)
     }
 
     pub fn push(&mut self, tx: Transaction) {

@@ -117,6 +117,7 @@ class EditorSurfaceView(
         }
     }
 
+    private val restartKeyboard = Runnable { imm?.restartInput(this) }
     private var docId: Long? = null
     private var docVersion: Long = -1L
     private var minimapEnabled: Boolean = true
@@ -132,7 +133,14 @@ class EditorSurfaceView(
 
     private var scrollXpx: Float = 0f
     private var scrollYpx: Float = 0f
+
+    /** Dónde estaba el texto antes de que el editor encogiera y adónde lo llevó eso, o `NaN` si a ningún sitio. */
+    private var scrollBeforeShrink = 0f
+    private var scrollAfterShrink = Float.NaN
     private var frameDirty: Boolean = true
+
+    /** Cambió el cuadro, y con él quizá el sitio de la lista de sugerencias. */
+    private var isSuggestAnchorStale: Boolean = false
     private var cachedFrame: CoreViewportFrame? = null
 
     /** Celdas por fila con que se pidió [cachedFrame]; 0 = sin ajuste de línea. */
@@ -250,7 +258,7 @@ class EditorSurfaceView(
         stickyScrollEnabled = stickyScroll
         this.wordWrap = wordWrap
         findQuery = find
-        if (this.keyboardSuggestions != keyboardSuggestions) {
+        if (docChanged || this.keyboardSuggestions != keyboardSuggestions) {
             this.keyboardSuggestions = keyboardSuggestions
             imm?.restartInput(this)
         }
@@ -261,6 +269,7 @@ class EditorSurfaceView(
             scroller.abortAnimation()
             scrollXpx = 0f
             scrollYpx = 0f
+            scrollAfterShrink = Float.NaN
             cachedFrame = null
             lastStickyLines = emptyList()
         }
@@ -274,6 +283,23 @@ class EditorSurfaceView(
             resetCursorBlink()
             invalidate()
         }
+    }
+
+    /**
+     * El cursor o el texto cambiaron sin el teclado. Si no se le avisa, sigue con la palabra de antes, y
+     * al aceptar su sugerencia cambiaría lo que ahora hay ahí. Un aviso basta para una ráfaga de cambios.
+     */
+    fun forgetKeyboardWord() {
+        if (!keyboardSuggestions) return
+        removeCallbacks(restartKeyboard)
+        postDelayed(restartKeyboard, 80L)
+    }
+
+    /** La vista se retira y su documento puede estar cerrado: lo que aún le llegue ya no es para él. */
+    fun release() {
+        saveScrollPosition()
+        docId = null
+        cachedFrame = null
     }
 
     fun pauseTimers() {
@@ -377,6 +403,7 @@ class EditorSurfaceView(
     override fun onDetachedFromWindow() {
         suggest.close()
         pauseTimers()
+        removeCallbacks(restartKeyboard)
         saveScrollPosition()
         super.onDetachedFromWindow()
     }
@@ -388,10 +415,19 @@ class EditorSurfaceView(
         val frame = cachedFrame ?: return
         val cursorY = frame.primaryRow * lineHeightPx
         val cursorWasVisible = cursorY >= scrollYpx && cursorY < scrollYpx + oldh
-        // Al abrirse el teclado o el cuadro de búsqueda el editor se encoge: que no tapen la línea
-        // que se escribe ni la coincidencia.
-        if (h in 1 until oldh && (isFocused || findQuery != null) && cursorWasVisible) {
+        val isStillShifted = scrollYpx == scrollAfterShrink
+        if (h > oldh && isStillShifted) {
+            // Vuelve a caber: el texto regresa a donde estaba, salvo que se haya desplazado mientras tanto.
+            scrollYpx = scrollBeforeShrink
             ensureCursorVisibleAfterAction(id)
+            scrollAfterShrink = if (scrollYpx == scrollBeforeShrink) Float.NaN else scrollYpx
+            invalidate()
+        } else if (h in 1 until oldh && (isFocused || findQuery != null) && cursorWasVisible) {
+            // Al abrirse el teclado o el cuadro de búsqueda el editor se encoge: que no tapen la línea
+            // que se escribe ni la coincidencia.
+            if (!isStillShifted) scrollBeforeShrink = scrollYpx
+            ensureCursorVisibleAfterAction(id)
+            if (scrollYpx != scrollBeforeShrink) scrollAfterShrink = scrollYpx
             invalidate()
         }
     }
@@ -402,8 +438,11 @@ class EditorSurfaceView(
         return ValCodeInputConnection(
             targetView = this,
             coreClient = coreClient,
-            docIdProvider = { docId },
-            apply = { id, action -> applyOrSuggest(id, action) },
+            docId = docId,
+            apply = { id, action ->
+                // Al cambiar de pestaña, el teclado termina su palabra en el documento anterior.
+                if (id == docId) applyOrSuggest(id, action) else coreClient.applyAction(id, action)
+            },
             onAfterMutation = { typed ->
                 if (typed) revealCursor() else invalidateFrameFromExternalMutation()
             },
@@ -412,10 +451,11 @@ class EditorSurfaceView(
 
     override fun onCheckIsTextEditor(): Boolean = true
 
-    /** El teclado en pantalla se queda con `Ctrl+Espacio` si no se atiende antes que él. */
+    /** El teclado en pantalla se queda con `Ctrl+Espacio`, `Ctrl+Z` y otros atajos si no se atienden antes que él. */
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode != KeyEvent.KEYCODE_SPACE || !event.isCtrlPressed) return super.onKeyPreIme(keyCode, event)
-        return if (event.action == KeyEvent.ACTION_DOWN) inputStrategy.onKeyDown(event) else true
+        val isShortcut = event.isCtrlPressed && !event.isAltPressed
+        val isTaken = isShortcut && event.action == KeyEvent.ACTION_DOWN && inputStrategy.onKeyDown(event)
+        return isTaken || super.onKeyPreIme(keyCode, event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -575,9 +615,12 @@ class EditorSurfaceView(
     override fun dispatchCoreAction(action: CoreEditorAction) {
         val id = docId ?: return
         val sized = if (action is CoreEditorAction.MoveCursor) action.copy(wrapCols = frameWrapCols) else action
-        applyOrSuggest(id, sized)
-        frameDirty = true
-        ensureCursorVisibleAfterAction(id)
+        ifDocumentOpen(Unit) {
+            applyOrSuggest(id, sized)
+            frameDirty = true
+            ensureCursorVisibleAfterAction(id)
+        }
+        if (action is CoreEditorAction.MoveCursor || action is CoreEditorAction.ClickAt) forgetKeyboardWord()
         resetCursorBlink()
         invalidate()
     }
@@ -706,9 +749,7 @@ class EditorSurfaceView(
         val gutterWidth = gutterWidthFor(frame.totalLines)
         val gutterChanged = gutterWidth != gutterWidthPx
         gutterWidthPx = gutterWidth
-        if (suggest.isOpen) {
-            suggest.follow(SuggestAnchor(cellX(frame.primaryCell - suggest.wordCells), rowTop(frame.primaryRow), lineHeightPx), height)
-        }
+        isSuggestAnchorStale = true
         // Al dividir, el panel nuevo lee aquí por dónde iba este.
         saveScrollPosition()
         val pastEnd = scrollYpx > maxScrollY()
@@ -799,6 +840,14 @@ class EditorSurfaceView(
         }
         val fresh = cachedFrame.takeUnless { frameDirty }
         val frame = fresh ?: refreshFrame(id).also { reportStateIfNeeded(id, it) }
+        if (isSuggestAnchorStale) {
+            // Aquí y no en refreshFrame: antes de recolocar el texto, la línea puede quedar fuera un instante
+            // (al abrirse el teclado, por ejemplo) y la lista se cerraría.
+            isSuggestAnchorStale = false
+            if (suggest.isOpen) {
+                suggest.follow(SuggestAnchor(cellX(frame.primaryCell - suggest.wordCells), rowTop(frame.primaryRow), lineHeightPx), height)
+            }
+        }
         val mmWidth = minimapWidthPx
         val codeLeft = gutterWidthPx
         val codeRight = width - mmWidth

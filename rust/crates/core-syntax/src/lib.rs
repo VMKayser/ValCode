@@ -2,10 +2,14 @@
 //! VS Code theme loading, safe `.vsix` importer, and `settings.json` support.
 
 pub mod brackets;
+pub mod extension_settings;
 pub mod icons;
+pub mod json_check;
 pub mod jsonc;
 pub mod manifest;
+pub mod outline;
 pub mod settings;
+pub mod settings_check;
 pub mod snippets;
 pub mod textmate;
 pub mod theme;
@@ -24,9 +28,10 @@ pub use theme::{
 };
 pub use brackets::Bracket;
 pub use snippets::{CodeSnippet, SnippetLibrary, SnippetSource};
-pub use treesitter::{DocumentSymbol, TreeSitterDoc, TreeSitterRegistry};
+pub use outline::{outline_of_markdown, OutlineSymbol};
+pub use treesitter::{TreeSitterDoc, TreeSitterRegistry};
 pub use vsix::{
-    import_vsix_bytes, import_vsix_file, scan_installed_extensions, uninstall_extension_dir,
+    import_vsix, import_vsix_file, scan_installed_extensions, uninstall_extension_dir,
     InstalledExtensionInfo, VsixIconThemeRef, VsixImportReport,
 };
 
@@ -41,7 +46,8 @@ pub enum SyntaxError {
     InvalidHexColor(String),
     #[error("I/O error: {0}")]
     Io(String),
-    #[error("VSIX security rejection: {0}")]
+    /// Una extensión que no se instala, y por qué.
+    #[error("{0}")]
     VsixSecurity(String),
 }
 
@@ -201,7 +207,7 @@ mod tests {
             zw.write_all(b"console.log('ignored');").unwrap();
             zw.finish().unwrap();
         }
-        let report = import_vsix_bytes(&buf, dir.path()).unwrap();
+        let report = import_vsix(std::io::Cursor::new(&buf), dir.path()).unwrap();
         assert_eq!(report.extension.themes[0].name, "Cat Demo Dark");
         assert_eq!(report.ignored_scripts_count, 1);
         assert!(!dir.path().join("cat-demo/extension/out/extension.js").exists());
@@ -216,7 +222,7 @@ mod tests {
             zw.finish().unwrap();
         }
         assert!(matches!(
-            import_vsix_bytes(&bad_buf, dir.path()),
+            import_vsix(std::io::Cursor::new(&bad_buf), dir.path()),
             Err(SyntaxError::VsixSecurity(_))
         ));
     }
@@ -259,7 +265,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("cat_themes/extension")).unwrap();
         std::fs::write(dir.path().join("cat_themes/extension/package.json"), manifest("0.9.0")).unwrap();
 
-        let report = import_vsix_bytes(&files(&manifest("1.0.0")), dir.path()).unwrap();
+        let report = import_vsix(std::io::Cursor::new(files(&manifest("1.0.0"))), dir.path()).unwrap();
         let themes: Vec<_> = report.extension.themes.iter().map(|t| (t.name.as_str(), t.is_dark)).collect();
         assert_eq!(themes, [("Cat Light", false)]);
         let theme = &report.extension.themes[0];
@@ -295,15 +301,10 @@ mod tests {
     }
 
     #[test]
-    fn incremental_treesitter_symbols_sticky_scroll_and_textmate_checkpoint_work() {
+    fn incremental_treesitter_sticky_scroll_and_textmate_checkpoint_work() {
         let ts = TreeSitterRegistry::new();
         let src = "pub struct Engine {\n    x: i32,\n}\n\nimpl Engine {\n    pub fn run(&self) {\n        let a = 1;\n        let b = 2;\n    }\n}\n";
         let mut ts_doc = ts.parse_document("rust", src).unwrap();
-
-        let syms = ts_doc.list_symbols_with(|s, e| std::str::from_utf8(src.as_bytes().get(s..e)?).ok().map(str::to_owned));
-        assert!(syms.iter().any(|s| s.kind == "struct" && s.name == "Engine"));
-        assert!(syms.iter().any(|s| s.kind == "impl" && s.name == "Engine"));
-        assert!(syms.iter().any(|s| s.kind == "fn" && s.name == "run"));
 
         let sticky = ts_doc.sticky_header_lines(7, 3);
         assert_eq!(sticky, vec![4, 5]);
@@ -382,6 +383,12 @@ mod tests {
         let source = "f(() => a >> b)";
         let doc = registry.parse_document("typescript", source).unwrap();
         assert_eq!(doc.brackets_in(0..source.len(), &pairs).len(), 4);
+
+        // El analizador cierra el objeto donde falta la coma, pero la llave escrita sigue teniendo pareja.
+        let source = "{\n  \"a\": \"b\"\n  \"c\": [false],\n}\n";
+        let doc = registry.parse_document("json", source).unwrap();
+        let found: Vec<_> = doc.brackets_in(0..source.len(), &pairs).into_iter().map(|b| (&source[b.range], b.level)).collect();
+        assert_eq!(found, [("{", Some(0)), ("[", Some(1)), ("]", Some(1)), ("}", Some(0))]);
 
         let source = "let a = \"x{y}\"; // z\nlet b = /* c */ 'd';";
         let doc = registry.parse_document("rust", source).unwrap();

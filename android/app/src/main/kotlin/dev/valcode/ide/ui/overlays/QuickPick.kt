@@ -216,23 +216,25 @@ private fun QuickPickRow(item: QuickPickItem, isSelected: Boolean, group: String
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         item.icon?.invoke()
-        Text(
-            text = withMatches(item.label, item.matches, colors.listHighlightFg),
-            color = fg,
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = item.detail,
-            color = fg.copy(alpha = 0.7f),
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
+        // Si no cabe todo, se recorta el nombre y no lo que va a la derecha.
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = withMatches(item.label, item.matches, colors.listHighlightFg),
+                color = fg,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = item.detail,
+                color = fg.copy(alpha = 0.7f),
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (item.shortcut.isNotEmpty()) KeyCaps(item.shortcut)
-        if (group.isNotEmpty()) Text(group, color = if (isSelected) fg else colors.listHighlightFg, fontSize = 12.sp)
+        if (group.isNotEmpty()) Text(group, color = if (isSelected) fg else colors.listHighlightFg, fontSize = 12.sp, maxLines = 1)
     }
 }
 

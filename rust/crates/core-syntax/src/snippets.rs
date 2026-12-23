@@ -29,6 +29,7 @@ pub struct CodeSnippet {
 pub struct SnippetLibrary {
     builtin: Vec<SnippetSource>,
     contributed: Vec<SnippetSource>,
+    user: Vec<SnippetSource>,
     loaded: HashMap<String, Arc<[CodeSnippet]>>,
 }
 
@@ -45,16 +46,23 @@ impl SnippetLibrary {
         }
     }
 
+    /// Los que escribe el usuario, en lugar de los que hubiera. Sus archivos cambian: se releen siempre.
+    pub fn set_user(&mut self, sources: Vec<SnippetSource>) {
+        self.user = sources;
+        self.loaded.clear();
+    }
+
     /// Los de un lenguaje; `canonical` cambia el nombre que le da VS Code por el de ValCode.
     pub fn for_language(&mut self, id: &str, canonical: fn(&str) -> &str) -> Arc<[CodeSnippet]> {
         if let Some(known) = self.loaded.get(id) {
             return known.clone();
         }
         let is_wanted = |language: &str| canonical(language.trim()) == id;
-        let sources = self.builtin.iter().chain(&self.contributed);
+        let sources = self.user.iter().chain(&self.contributed).chain(&self.builtin);
         let found: Vec<CodeSnippet> = sources
             .filter(|source| source.language.as_deref().is_none_or(is_wanted))
-            .filter_map(|source| Some((source, crate::jsonc::parse_object(&String::from_utf8(source.file.read()?).ok()?).ok()?)))
+            // Un error al escribir uno no deja sin los demás.
+            .filter_map(|source| Some((source, crate::json_check::check(&String::from_utf8(source.file.read()?).ok()?, true).to_map())))
             .flat_map(|(source, json)| snippets_in(&json, &source.origin, &is_wanted))
             .collect();
         let found: Arc<[CodeSnippet]> = found.into();

@@ -12,7 +12,7 @@ use core_buffer::{
     find, Document, MoveDirection,
 };
 use core_dap::{DapClient, DapSnapshot};
-use core_languages::{canonical_id, LanguageDefinition, LanguageRegistry, LanguageTier};
+use core_languages::{canonical_id, vscode_id, LanguageDefinition, LanguageRegistry, LanguageTier};
 use core_lsp::{LspManager, LspTextEdit};
 use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
@@ -26,10 +26,11 @@ use core_languages::configuration::TokenKind;
 use core_syntax::{
     bundled_languages, bundled_snippets, Bracket, HighlightRequest, SnippetLibrary,
     describe_extension, import_vsix_file, scan_installed_extensions, ContributedLanguage, GrammarSource, uninstall_extension_dir, ByteStyleSpan,
-    DocumentSymbol, EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
+    EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors,
 };
-use core_syntax::settings::{SettingKind, SETTINGS};
+use core_syntax::extension_settings::ExtensionSetting;
+use core_syntax::jsonc::allows_comments;
 use ignore::WalkBuilder;
 use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
@@ -57,12 +58,16 @@ static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 mod extension_page;
 mod git;
+mod json_documents;
+mod outline;
 mod settings_files;
+mod settings_page;
 mod snippet_variables;
 mod suggest;
 mod terminals;
+mod user_snippets;
 use extension_page::{ExtensionDetailsDto, MarkdownBlockDto};
-use git::{parse_git_status_porcelain_v2, parse_unified_diff_markers};
+use git::{exact_path, parse_git_status, parse_unified_diff_markers, repository_root};
 use settings_files::SettingsFiles;
 use terminals::{LocalShellSpec, TerminalHub, TerminalSession};
 
@@ -164,6 +169,7 @@ pub struct ThemeTokens {
     pub git_modified_fg: u32,
     pub git_deleted_fg: u32,
     pub git_untracked_fg: u32,
+    pub git_ignored_fg: u32,
     pub quick_input_bg: u32,
     pub list_highlight_fg: u32,
     pub text_link_fg: u32,
@@ -240,6 +246,7 @@ impl From<&WorkbenchThemeColors> for ThemeTokens {
             git_modified_fg: c.git_modified_fg,
             git_deleted_fg: c.git_deleted_fg,
             git_untracked_fg: c.git_untracked_fg,
+            git_ignored_fg: c.git_ignored_fg,
             quick_input_bg: c.quick_input_bg,
             list_highlight_fg: c.list_highlight_fg,
             text_link_fg: c.text_link_fg,
@@ -481,6 +488,8 @@ pub struct GitStatusDto {
     pub staged: Vec<GitFileChangeDto>,
     pub unstaged: Vec<GitFileChangeDto>,
     pub untracked: Vec<GitFileChangeDto>,
+    /// Caminos completos; los de carpetas acaban en `/`.
+    pub ignored: Vec<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -538,15 +547,6 @@ pub enum DapControlAction {
 pub struct StickyLineDto {
     pub line_number: u32,
     pub text: String,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct DocumentSymbolDto {
-    pub name: String,
-    pub kind: String,
-    pub line: u32,
-    pub col_utf16: u32,
-    pub end_line: u32,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -699,6 +699,8 @@ pub struct QuickOpenMatch {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct TextAroundCursor {
     pub before: String,
+    /// Vacío si no hay nada seleccionado, o si es demasiado para el teclado.
+    pub selected: String,
     pub after: String,
 }
 
@@ -720,6 +722,7 @@ pub struct InstalledExtensionDto {
     pub themes: Vec<String>,
     pub grammars: Vec<String>,
     pub icon_themes: Vec<String>,
+    pub has_settings: bool,
 }
 
 impl From<&InstalledExtensionInfo> for InstalledExtensionDto {
@@ -735,6 +738,7 @@ impl From<&InstalledExtensionInfo> for InstalledExtensionDto {
             themes: info.themes.iter().map(|theme| theme.name.clone()).collect(),
             grammars: info.grammars.iter().map(|g| g.language.clone().unwrap_or_else(|| g.scope.clone())).collect(),
             icon_themes: info.icon_themes.iter().map(|theme| theme.label.clone()).collect(),
+            has_settings: !info.settings.is_empty(),
         }
     }
 }
@@ -791,6 +795,8 @@ pub struct TerminalStatusDto {
     /// `true` solo si la shell terminó de verdad (no por perder la conexión con Termux).
     pub closed: bool,
     pub exit_code: Option<i32>,
+    /// Llegó algo del programa. La pantalla también cambia sin que llegue nada, al redimensionarla.
+    pub has_output: bool,
 }
 
 /// Tramo de una línea de terminal con el mismo estilo (`style`: ver `core_terminal::style`).
@@ -896,58 +902,6 @@ pub struct EditorSettingsDto {
     pub keyboard_suggestions: bool,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct SettingDto {
-    pub key: String,
-    pub group: String,
-    pub description: String,
-    pub kind: SettingKindDto,
-    pub default_value: Option<SettingValueDto>,
-    pub user_value: Option<SettingValueDto>,
-    pub workspace_value: Option<SettingValueDto>,
-}
-
-#[derive(Debug, Clone, uniffi::Enum)]
-pub enum SettingKindDto {
-    Toggle,
-    Number { min: u32, max: u32 },
-    Choice { options: Vec<SettingOptionDto> },
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct SettingOptionDto {
-    pub value: String,
-    pub label: String,
-    pub description: String,
-}
-
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
-pub enum SettingValueDto {
-    Toggle { on: bool },
-    Number { value: f64 },
-    Text { value: String },
-}
-
-impl SettingValueDto {
-    fn from_json(value: &serde_json::Value) -> Option<Self> {
-        match value {
-            serde_json::Value::Bool(on) => Some(Self::Toggle { on: *on }),
-            serde_json::Value::Number(n) => n.as_f64().map(|value| Self::Number { value }),
-            serde_json::Value::String(text) => Some(Self::Text { value: text.clone() }),
-            _ => None,
-        }
-    }
-
-    fn into_json(self) -> serde_json::Value {
-        match self {
-            Self::Toggle { on } => on.into(),
-            Self::Number { value } if value.fract() == 0.0 => (value as i64).into(),
-            Self::Number { value } => value.into(),
-            Self::Text { value } => value.into(),
-        }
-    }
-}
-
 impl From<&EditorSettings> for EditorSettingsDto {
     fn from(s: &EditorSettings) -> Self {
         Self {
@@ -992,6 +946,9 @@ struct OpenDocumentEntry {
     lsp_triggers: Vec<String>,
     /// La lista que se está enseñando.
     suggestions: Option<suggest::Suggestions>,
+    /// La que se acaba de aceptar sin saber aún qué más cambiaba.
+    accepted: Option<suggest::AcceptedSuggestion>,
+    outline: Option<outline::ServerOutline>,
     indentation: Indentation,
     /// La eligió la persona: no cambia con los ajustes.
     is_indentation_chosen: bool,
@@ -1007,6 +964,10 @@ struct EngineState {
     active_theme: WorkbenchThemeColors,
     settings: EditorSettings,
     settings_files: SettingsFiles,
+    /// Los que declaran las extensiones instaladas.
+    extension_settings: Arc<[ExtensionSetting]>,
+    /// Los fragmentos de código del usuario, junto a su `settings.json`.
+    snippets_dir: Option<PathBuf>,
     workspace_root: Option<String>,
     snippets: SnippetLibrary,
     ts_registry: TreeSitterRegistry,
@@ -1026,6 +987,8 @@ struct EngineState {
     agent_last_rtt_ms: u64,
     lsp_manager: Arc<LspManager>,
     missing_lsp_commands: HashSet<String>,
+    /// Archivos ya cerrados de los que falta avisar a su servidor de lenguaje.
+    left_servers: Vec<String>,
     /// El proyecto abierto y la carpeta desde la que arrancan sus servidores de lenguaje.
     server_root: Option<(String, String)>,
     breakpoints: HashMap<String, BTreeSet<u32>>,
@@ -1048,6 +1011,8 @@ impl EngineState {
         self.languages.set_contributed(languages, &colored);
         self.tm_engine.set_grammars(grammars);
         self.snippets.set_contributed(extensions.iter().flat_map(|extension| &extension.snippets).cloned().collect());
+        self.extension_settings = settings_page::settings_of(extensions.iter().flat_map(|extension| &extension.settings));
+        settings_page::share_with_servers(self);
         // Los archivos abiertos cambian de lenguaje sin tener que cerrarlos.
         for entry in self.docs.values_mut() {
             entry.tm_cache = TextMateDocCache::default();
@@ -1113,6 +1078,8 @@ impl ValCodeEngine {
                 active_theme,
                 settings: EditorSettings::default(),
                 settings_files: SettingsFiles::default(),
+                extension_settings: Arc::default(),
+                snippets_dir: None,
                 workspace_root: None,
                 snippets: SnippetLibrary::new(bundled_snippets()),
                 ts_registry: TreeSitterRegistry::new(),
@@ -1130,6 +1097,7 @@ impl ValCodeEngine {
                 lsp_manager: Arc::new(LspManager::new(2)),
                 quick_open: Arc::default(),
                 missing_lsp_commands: HashSet::new(),
+                left_servers: Vec::new(),
                 server_root: None,
                 breakpoints: HashMap::new(),
                 dap_client: None,
@@ -1515,7 +1483,11 @@ impl ValCodeEngine {
         entry.disk_mtime_ns = new_mtime;
         // Guardar en Termux tarda: lo que se escribió mientras tanto sigue sin guardar.
         entry.doc.mark_saved_at(saved_revision);
-        Ok(meta_from_entry(entry))
+        let meta = meta_from_entry(entry);
+        if guard.is_snippet_file(&path) {
+            guard.reload_user_snippets();
+        }
+        Ok(meta)
     }
 
     /// Guarda aunque el archivo haya cambiado en el disco: gana lo que hay en el editor.
@@ -1712,6 +1684,7 @@ impl ValCodeEngine {
 
     pub fn close_document(&self, doc_id: u64) -> bool {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.leave_servers(doc_id);
         guard.docs.remove(&doc_id).is_some()
     }
 
@@ -1966,45 +1939,6 @@ impl ValCodeEngine {
         let cut = entry.doc.cut_or_delete_lines(timestamp_ms);
         sync_syntax_incremental(ts_registry, entry);
         Ok(cut)
-    }
-
-    /// Lists Tree-sitter outline symbols (`Ctrl+Shift+O`) with 0-based line/UTF-16 coords.
-    pub fn list_document_symbols(
-        &self,
-        doc_id: u64,
-    ) -> Result<Vec<DocumentSymbolDto>, ValCodeError> {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-            detail: doc_id.to_string(),
-        })?;
-        let Some(ref ts_doc) = entry.ts_doc else {
-            return Ok(Vec::new());
-        };
-        let rope = entry.doc.rope();
-        let raw: Vec<DocumentSymbol> = ts_doc.list_symbols_with(|s, e| {
-            let s_c = rope.byte_to_char(s.min(rope.len_bytes()));
-            let e_c = rope.byte_to_char(e.min(rope.len_bytes()).max(s_c));
-            Some(rope.slice(s_c..e_c).to_string())
-        });
-        Ok(raw
-            .into_iter()
-            .map(|sym| {
-                let col_u16 = if (sym.line as usize) < rope.len_lines() {
-                    let slice = rope.line(sym.line as usize);
-                    let col_b = (sym.col_utf16 as usize).min(slice.len_bytes());
-                    line_byte_to_utf16(slice, col_b).map(|u| u.0).unwrap_or(0)
-                } else {
-                    sym.col_utf16
-                };
-                DocumentSymbolDto {
-                    name: sym.name,
-                    kind: sym.kind,
-                    line: sym.line,
-                    col_utf16: col_u16,
-                    end_line: sym.end_line,
-                }
-            })
-            .collect())
     }
 
     /// Single batched FFI call building the entire visible viewport (Rule R-02).
@@ -2489,8 +2423,8 @@ impl ValCodeEngine {
         let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        let (before, after) = entry.doc.text_around_primary_cursor(max_utf16 as usize);
-        Ok(TextAroundCursor { before, after })
+        let around = entry.doc.text_around_primary_cursor(max_utf16 as usize);
+        Ok(TextAroundCursor { before: around.before, selected: around.selected, after: around.after })
     }
 
     pub fn find_in_document(
@@ -2678,8 +2612,10 @@ impl ValCodeEngine {
     ) -> EditorSettingsDto {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.settings_files =
-            SettingsFiles::open(global_path.map(PathBuf::from), workspace_root.as_deref().map(Path::new));
+            SettingsFiles::open(global_path.as_ref().map(PathBuf::from), workspace_root.as_deref().map(Path::new));
+        guard.snippets_dir = global_path.as_deref().and_then(|path| Some(Path::new(path).parent()?.join("snippets")));
         guard.workspace_root = workspace_root;
+        guard.reload_user_snippets();
         apply_settings(&mut guard)
     }
 
@@ -2703,56 +2639,6 @@ impl ValCodeEngine {
             ..guard.settings.clone()
         };
         guard.settings_files.update_to(&settings)?;
-        Ok(apply_settings(&mut guard))
-    }
-
-    /// Los ajustes que ValCode entiende, con su valor en cada `settings.json`.
-    pub fn list_settings(&self) -> Vec<SettingDto> {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let defaults = EditorSettings::default().to_layer();
-        let plain = |value: String| SettingOptionDto { label: value.clone(), value, description: String::new() };
-        SETTINGS
-            .iter()
-            .map(|def| SettingDto {
-                key: def.key.to_owned(),
-                group: def.group.to_owned(),
-                description: def.description.to_owned(),
-                kind: match def.kind {
-                    SettingKind::Toggle => SettingKindDto::Toggle,
-                    SettingKind::Number { min, max } => SettingKindDto::Number { min, max },
-                    SettingKind::Choice(options) => SettingKindDto::Choice {
-                        options: options
-                            .iter()
-                            .map(|(value, description)| SettingOptionDto {
-                                value: (*value).to_owned(),
-                                label: (*value).to_owned(),
-                                description: (*description).to_owned(),
-                            })
-                            .collect(),
-                    },
-                    SettingKind::ColorTheme => SettingKindDto::Choice {
-                        options: guard.themes.list_names().into_iter().map(plain).collect(),
-                    },
-                    SettingKind::IconTheme => SettingKindDto::Choice {
-                        options: guard.icon_themes.list_names().into_iter().map(plain).collect(),
-                    },
-                },
-                default_value: defaults.get(def.key).and_then(SettingValueDto::from_json),
-                user_value: guard.settings_files.user_value(def.key).and_then(SettingValueDto::from_json),
-                workspace_value: guard.settings_files.workspace_value(def.key).and_then(SettingValueDto::from_json),
-            })
-            .collect()
-    }
-
-    /// Cambia un ajuste en el `settings.json` del usuario o del proyecto; sin valor, lo quita.
-    pub fn change_setting(
-        &self,
-        key: String,
-        value: Option<SettingValueDto>,
-        in_workspace: bool,
-    ) -> Result<EditorSettingsDto, ValCodeError> {
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.settings_files.set(&key, value.map(SettingValueDto::into_json), in_workspace)?;
         Ok(apply_settings(&mut guard))
     }
 
@@ -2803,6 +2689,8 @@ impl ValCodeEngine {
             lsp_opened: false,
             lsp_triggers: Vec::new(),
             suggestions: None,
+            accepted: None,
+            outline: None,
             words: (0, Vec::new()),
             indentation,
             is_indentation_chosen: false,
@@ -2889,7 +2777,7 @@ impl ValCodeEngine {
             let seqs = guard
                 .agent
                 .as_ref()
-                .map(|c| c.pty_received_seqs())
+                .map(|c| c.pty_read_seqs())
                 .unwrap_or_default();
             (
                 Arc::clone(&guard.runtime),
@@ -3348,17 +3236,12 @@ impl ValCodeEngine {
     }
 
     pub fn git_status(&self, workspace_root: String) -> GitStatusDto {
-        let Ok(out) = self.run_git_command(
-            &workspace_root,
-            &["status", "--porcelain=v2", "--branch"],
-        ) else {
+        let run = |args: &[&str]| self.run_git_command(&workspace_root, args).ok().filter(|out| out.exit_code == 0);
+        let (Some(status), Some(prefix)) = (run(&git::STATUS_ARGS), run(&["rev-parse", "--show-prefix"])) else {
             return empty_git_status();
         };
-        if out.exit_code != 0 {
-            return empty_git_status();
-        }
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let parsed = parse_git_status_porcelain_v2(&workspace_root, &stdout);
+        let root = repository_root(&workspace_root, &String::from_utf8_lossy(&prefix.stdout));
+        let parsed = parse_git_status(&root, &String::from_utf8_lossy(&status.stdout));
         let to_dto = |list: Vec<git::ParsedGitFile>| -> Vec<GitFileChangeDto> {
             list.into_iter()
                 .map(|f| GitFileChangeDto {
@@ -3376,11 +3259,12 @@ impl ValCodeEngine {
             staged: to_dto(parsed.staged),
             unstaged: to_dto(parsed.unstaged),
             untracked: to_dto(parsed.untracked),
+            ignored: parsed.ignored,
         }
     }
 
     pub fn git_stage(&self, workspace_root: String, rel_path: String) -> Result<(), ValCodeError> {
-        let out = self.run_git_command(&workspace_root, &["add", "--", &rel_path])?;
+        let out = self.run_git_command(&workspace_root, &["add", "--", &exact_path(&rel_path)])?;
         if out.exit_code == 0 {
             Ok(())
         } else {
@@ -3391,12 +3275,12 @@ impl ValCodeEngine {
     }
 
     pub fn git_unstage(&self, workspace_root: String, rel_path: String) -> Result<(), ValCodeError> {
-        let out = self.run_git_command(&workspace_root, &["restore", "--staged", "--", &rel_path])?;
+        let out = self.run_git_command(&workspace_root, &["restore", "--staged", "--", &exact_path(&rel_path)])?;
         if out.exit_code == 0 {
             Ok(())
         } else {
             // Repos sin primer commit usan `git rm --cached`.
-            let fallback = self.run_git_command(&workspace_root, &["rm", "--cached", "--", &rel_path])?;
+            let fallback = self.run_git_command(&workspace_root, &["rm", "--cached", "--", &exact_path(&rel_path)])?;
             if fallback.exit_code == 0 {
                 Ok(())
             } else {
@@ -3408,7 +3292,7 @@ impl ValCodeEngine {
     }
 
     pub fn git_discard(&self, workspace_root: String, rel_path: String) -> Result<(), ValCodeError> {
-        let out = self.run_git_command(&workspace_root, &["restore", "--", &rel_path])?;
+        let out = self.run_git_command(&workspace_root, &["restore", "--", &exact_path(&rel_path)])?;
         if out.exit_code == 0 {
             Ok(())
         } else {
@@ -3491,15 +3375,20 @@ impl ValCodeEngine {
         self.language_server(doc_id, Some(workspace_root)).is_ok_and(|server| server.is_news)
     }
 
-    pub fn lsp_close_document(&self, doc_id: u64) {
-        let (path, runtime, lsp_mgr) = {
+    /// Avisa a los servidores de lenguaje de los documentos que se han cerrado. Habla con Termux: fuera
+    /// del hilo de la interfaz.
+    pub fn lsp_close_documents(&self) {
+        let (paths, runtime, lsp_mgr) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(entry) = guard.docs.get_mut(&doc_id).filter(|entry| entry.lsp_opened) else { return };
-            entry.lsp_opened = false;
-            let Some(path) = entry.doc.file_path().map(str::to_owned) else { return };
-            (path, Arc::clone(&guard.runtime), Arc::clone(&guard.lsp_manager))
+            (std::mem::take(&mut guard.left_servers), Arc::clone(&guard.runtime), Arc::clone(&guard.lsp_manager))
         };
-        runtime.block_on(lsp_mgr.close_document(&path));
+        if !paths.is_empty() {
+            runtime.block_on(async {
+                for path in &paths {
+                    lsp_mgr.close_document(path).await;
+                }
+            });
+        }
     }
 
     /// Duerme hasta que cambien los errores que dan los servidores de lenguaje o venza el plazo.
@@ -3744,8 +3633,9 @@ impl ValCodeEngine {
     /// Procesa la salida pendiente de una terminal y dice si cambió o terminó.
     pub fn terminal_poll(&self, channel_id: u32) -> TerminalStatusDto {
         let Ok(session) = self.terminal(channel_id) else {
-            return TerminalStatusDto { revision: 0, closed: true, exit_code: None };
+            return TerminalStatusDto { revision: 0, closed: true, exit_code: None, has_output: false };
         };
+        let mut has_output = false;
         let mut closed = session.exit_code().is_some();
         let mut exit_code = session.exit_code();
         if !session.is_local() {
@@ -3756,6 +3646,7 @@ impl ValCodeEngine {
             };
             if let Some((runtime, client)) = agent {
                 let poll = client.poll_pty_output(channel_id);
+                has_output = !poll.bytes.is_empty();
                 let reply = session.feed(&poll.bytes);
                 if !reply.is_empty() {
                     runtime.spawn(async move { client.write_stream(channel_id, reply).await });
@@ -3765,7 +3656,7 @@ impl ValCodeEngine {
             }
         }
         let revision = session.screen().revision();
-        TerminalStatusDto { revision, closed, exit_code }
+        TerminalStatusDto { revision, closed, exit_code, has_output }
     }
 
     /// Lo que cambió en la pantalla desde `seen_revision` (0 para recibirla entera).
@@ -4054,6 +3945,19 @@ impl ValCodeEngine {
     }
 }
 
+impl EngineState {
+    /// El documento deja de estar abierto con el nombre que tiene: sus errores ya no cuentan.
+    fn leave_servers(&mut self, doc_id: u64) {
+        let Some(entry) = self.docs.get_mut(&doc_id) else { return };
+        let was_opened = std::mem::take(&mut entry.lsp_opened);
+        let Some(path) = entry.doc.file_path().map(str::to_owned) else { return };
+        self.lsp_manager.diagnostics().set_own(&path, Vec::new());
+        if was_opened {
+            self.left_servers.push(path);
+        }
+    }
+}
+
 impl ValCodeEngine {
     /// Tras renombrar `from` en disco, lo que haya abierto de ahí pasa a llamarse como toca.
     fn move_open_documents(&self, from: &str, to: &str) -> Vec<DocumentMeta> {
@@ -4063,9 +3967,13 @@ impl ValCodeEngine {
             docs.filter_map(|(id, e)| Some((*id, moved_path(e.doc.file_path()?, from, to)?))).collect()
         };
         // Con el nombre viejo todavía puesto: para el servidor de lenguaje es otro archivo.
-        for (doc_id, _) in &moves {
-            self.lsp_close_document(*doc_id);
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            for (doc_id, _) in &moves {
+                guard.leave_servers(*doc_id);
+            }
         }
+        self.lsp_close_documents();
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let breakpoints = std::mem::take(&mut guard.breakpoints);
         guard.breakpoints = breakpoints
@@ -4122,6 +4030,8 @@ impl ValCodeEngine {
     /// El servidor de lenguaje de un documento, con el texto al día. Arranca uno si no lo hay.
     fn language_server(&self, doc_id: u64, project: Option<String>) -> Result<DocumentServer, ValCodeError> {
         let agent_error = |detail: String| ValCodeError::AgentError { detail };
+        // Si es un archivo que se acaba de cerrar, el aviso tiene que llegar antes que la nueva apertura.
+        self.lsp_close_documents();
         let (path, language, runtime, agent, manager, known_root, home) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
@@ -4129,6 +4039,10 @@ impl ValCodeEngine {
             })?;
             let path = entry.doc.file_path().map(str::to_owned);
             let path = path.ok_or_else(|| agent_error("Guarda o abre un archivo en disco para usar LSP".into()))?;
+            // Ningún servidor sabe qué ajustes hay: de estos se ocupa ValCode.
+            if guard.settings_files.is_settings_file(&path) {
+                return Err(agent_error("La configuración la revisa ValCode".into()));
+            }
             let language = guard.languages.by_id(&entry.language_id).cloned();
             let language = language.ok_or_else(|| agent_error(format!("Sin configuración LSP para '{}'", entry.language_id)))?;
             let agent = guard.agent.clone().filter(|agent| agent.is_connected());
@@ -4169,11 +4083,12 @@ impl ValCodeEngine {
             detail: doc_id.to_string(),
         })?;
         entry.lsp_opened = true;
-        entry.lsp_triggers = client.completion_triggers().to_vec();
+        entry.lsp_triggers = client.completion_triggers();
         let (revision, rope) = (entry.doc.text_revision(), entry.doc.rope().clone());
         drop(guard);
+        let known_as = if language.id == "json" && allows_comments(&path) { "jsonc" } else { vscode_id(&language.id) };
         let is_news = runtime
-            .block_on(client.sync_document(&path, &language.id, revision, || rope.to_string()))
+            .block_on(client.sync_document(&path, known_as, revision, || rope.to_string()))
             .map_err(|e| agent_error(e.to_string()))?;
         Ok(DocumentServer { path, client, runtime, is_news })
     }
@@ -4289,6 +4204,7 @@ fn empty_git_status() -> GitStatusDto {
         staged: Vec::new(),
         unstaged: Vec::new(),
         untracked: Vec::new(),
+        ignored: Vec::new(),
     }
 }
 
@@ -4329,6 +4245,7 @@ fn apply_settings(state: &mut EngineState) -> EditorSettingsDto {
     for entry in state.docs.values_mut().filter(|entry| !entry.is_indentation_chosen) {
         entry.indentation = indentation_of(&entry.doc, &state.settings);
     }
+    settings_page::share_with_servers(state);
     EditorSettingsDto::from(&state.settings)
 }
 
@@ -4740,6 +4657,7 @@ impl<'a> VisibleRows<'a> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::settings_page::{SettingKindDto, SettingValueDto};
     use std::io::Write;
     use tempfile::tempdir;
     use zip::write::SimpleFileOptions;
@@ -5443,7 +5361,7 @@ pub(crate) mod tests {
         write_outside(&file, "// nuevo\nfn a() {}\nfn b() {}\nfn c() {}\n");
         assert_eq!(outcome(false), RefreshOutcome::Reloaded);
         assert!(!engine.get_document_meta(doc).unwrap().is_dirty);
-        assert_eq!(engine.list_document_symbols(doc).unwrap().len(), 3, "la sintaxis también se actualiza");
+        assert_eq!(engine.document_outline(doc).items.len(), 3, "la sintaxis también se actualiza");
         assert_eq!(outcome(false), RefreshOutcome::Unchanged);
 
         // Solo cambia la fecha (`touch`): ni recarga ni conflicto al guardar.
@@ -5706,9 +5624,9 @@ pub(crate) mod tests {
                 Some("rust".to_owned()),
             )
             .unwrap();
-        let syms = engine.list_document_symbols(sym_doc.doc_id).unwrap();
-        assert!(syms.iter().any(|s| s.kind == "struct" && s.name == "Foo"));
-        assert!(syms.iter().any(|s| s.kind == "fn" && s.name == "calc"));
+        let symbols = engine.document_outline(sym_doc.doc_id).items;
+        assert!(symbols.iter().any(|s| s.icon == "symbol-structure" && s.name == "Foo"));
+        assert!(symbols.iter().any(|s| s.icon == "symbol-method" && s.name == "calc"));
 
         engine.jump_to_location(sym_doc.doc_id, 6, 16).unwrap(); // on '(' in (1 + 2)
         let sym_frame = engine

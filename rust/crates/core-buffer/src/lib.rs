@@ -101,6 +101,27 @@ const MAX_SCAN_BYTES: usize = 32 * 1024;
 /// Anchos distintos que se mantienen al día a la vez: el mismo archivo en varios paneles.
 const MAX_WRAP_MAPS: usize = 3;
 
+/// Una selección más larga no se le pasa al teclado: no le sirve y copiarla cuesta.
+const MAX_SELECTED_UTF16: usize = 4096;
+
+/// El texto a cada lado de la selección principal. `selected` va vacío si es demasiado largo.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TextAroundCursor {
+    pub before: String,
+    pub selected: String,
+    pub after: String,
+}
+
+/// La palabra que el teclado en pantalla aún puede cambiar. No está en el historial hasta que termina.
+#[derive(Clone, Debug)]
+struct Composing {
+    start: usize,
+    end: usize,
+    /// Lo que había seleccionado donde se empezó a escribir, y los cursores de entonces.
+    replaced: String,
+    before: SelectionSet,
+}
+
 /// An in-memory text document with multi-cursor selections, composing state, and undo history.
 #[derive(Debug, Clone)]
 pub struct Document {
@@ -113,7 +134,7 @@ pub struct Document {
     saved_revision: u64,
     line_ending: LineEnding,
     selections: SelectionSet,
-    composing: Option<(usize, usize)>,
+    composing: Option<Composing>,
     /// Paréntesis y comillas que se cerraron solos, mientras el cursor siga dentro.
     auto_closed: Vec<AutoClosed>,
     /// Las plantillas que se están rellenando, cada una dentro de la anterior.
@@ -221,7 +242,7 @@ impl Document {
     }
 
     pub fn composing_range(&self) -> Option<(usize, usize)> {
-        self.composing
+        self.composing.as_ref().map(|composing| (composing.start, composing.end))
     }
 
     pub fn find_matches(&self) -> &[(usize, usize)] {
@@ -529,10 +550,14 @@ impl Document {
         if text.is_empty() && self.composing.is_none() {
             return;
         }
-        if let Some((comp_start, comp_end)) = self.composing.take() {
-            let clean_start = comp_start.min(self.rope.len_bytes());
-            let clean_end = comp_end.min(self.rope.len_bytes()).max(clean_start);
-            self.selections = SelectionSet::single_range(clean_start, clean_end);
+        if let Some(composing) = self.composing.take() {
+            // Como si se escribiera de una vez sobre lo que había: así se deshace entero.
+            self.replace_rope_bytes(composing.start, composing.end, &composing.replaced);
+            self.selections = composing.before;
+            if text.is_empty() && self.selections.ranges.iter().all(|sel| sel.start() == sel.end()) {
+                self.version += 1;
+                return;
+            }
         }
 
         let is_newline = text == "\n" || text == "\r\n";
@@ -571,51 +596,42 @@ impl Document {
 
     /// Updates Android IME composing text without recording undo transactions until committed.
     pub fn set_composing_text(&mut self, text: &str) {
-        let (start, end) = match self.composing {
-            Some((s, e)) => (
-                s.min(self.rope.len_bytes()),
-                e.min(self.rope.len_bytes()).max(s.min(self.rope.len_bytes())),
-            ),
-            None => {
-                let p = self.selections.primary();
-                (p.start(), p.end())
-            }
-        };
-
-        let new_end = start + text.len();
-        self.replace_rope_bytes(start, end, text);
-        self.composing = if text.is_empty() {
-            None
-        } else {
-            Some((start, new_end))
-        };
-        self.selections = SelectionSet::single(new_end);
+        let mut composing = self.composing.take().unwrap_or_else(|| {
+            let primary = self.selections.primary();
+            let start = primary.start().min(self.rope.len_bytes());
+            let end = primary.end().min(self.rope.len_bytes());
+            Composing { start, end, replaced: self.slice_bytes_to_string(start, end), before: self.selections.clone() }
+        });
+        if text.is_empty() && composing.start == composing.end {
+            return;
+        }
+        self.replace_rope_bytes(composing.start, composing.end, text);
+        composing.end = composing.start + text.len();
+        self.selections = SelectionSet::single(composing.end);
         self.version += 1;
+        self.composing = Some(composing);
+        if text.is_empty() {
+            self.finish_composing_text();
+        }
     }
 
     /// Commits any pending IME composing range as an undoable edit.
     pub fn finish_composing_text(&mut self) {
-        if let Some((start, end)) = self.composing.take() {
-            let clean_start = start.min(self.rope.len_bytes());
-            let clean_end = end.min(self.rope.len_bytes()).max(clean_start);
-            let inserted = self.slice_bytes_to_string(clean_start, clean_end);
-            if !inserted.is_empty() {
-                let tx = Transaction {
-                    edits: vec![TextEdit {
-                        start_byte: clean_start,
-                        deleted: String::new(),
-                        inserted,
-                    }],
-                    before: SelectionSet::single(clean_start),
-                    after: SelectionSet::single(clean_end),
-                    timestamp_ms: 0,
-                    coalescable: false,
-                };
-                self.history.push(tx);
-            }
-            self.selections = SelectionSet::single(clean_end);
-            self.version += 1;
+        let Some(composing) = self.composing.take() else { return };
+        let inserted = self.slice_bytes_to_string(composing.start, composing.end);
+        let after = SelectionSet::single(composing.end);
+        if inserted != composing.replaced {
+            self.history.push(Transaction {
+                edits: vec![TextEdit { start_byte: composing.start, deleted: composing.replaced, inserted }],
+                before: composing.before,
+                after: after.clone(),
+                timestamp_ms: 0,
+                coalescable: false,
+                joins_previous: false,
+            });
         }
+        self.selections = after;
+        self.version += 1;
     }
 
     /// Deletes one grapheme cluster (or line break) backward at each cursor, or deletes selections.
@@ -880,9 +896,19 @@ impl Document {
     /// Reverts the last transaction if available.
     pub fn undo(&mut self) -> bool {
         self.finish_composing_text();
-        let Some(tx) = self.history.pop_undo() else {
-            return false;
-        };
+        let mut is_done = false;
+        while let Some(tx) = self.history.pop_undo() {
+            let goes_on = tx.joins_previous;
+            self.revert(tx);
+            is_done = true;
+            if !goes_on {
+                break;
+            }
+        }
+        is_done
+    }
+
+    fn revert(&mut self, tx: Transaction) {
         let mut post_edits = Vec::with_capacity(tx.edits.len());
         let mut running_delta: isize = 0;
         for e in &tx.edits {
@@ -895,21 +921,29 @@ impl Document {
         }
         self.selections = tx.before;
         self.version += 1;
-        true
     }
 
     /// Re-applies the last undone transaction if available.
     pub fn redo(&mut self) -> bool {
         self.finish_composing_text();
-        let Some(tx) = self.history.pop_redo() else {
-            return false;
-        };
-        for e in tx.edits.iter().rev() {
-            self.replace_rope_bytes(e.start_byte, e.start_byte + e.deleted.len(), &e.inserted);
+        let mut is_done = false;
+        while let Some(tx) = self.history.pop_redo() {
+            for e in tx.edits.iter().rev() {
+                self.replace_rope_bytes(e.start_byte, e.start_byte + e.deleted.len(), &e.inserted);
+            }
+            self.selections = tx.after;
+            self.version += 1;
+            is_done = true;
+            if !self.history.redo_joins() {
+                break;
+            }
         }
-        self.selections = tx.after;
-        self.version += 1;
-        true
+        is_done
+    }
+
+    /// Une la última edición a la anterior: se deshacen y se rehacen a la vez.
+    pub fn join_last_edit(&mut self) {
+        self.history.join_last();
     }
 
     /// Returns selected text across cursors joined by the document's line ending.
@@ -1114,6 +1148,7 @@ impl Document {
             after,
             timestamp_ms: now_ms,
             coalescable: false,
+            joins_previous: false,
         });
         self.version += 1;
     }
@@ -1586,23 +1621,23 @@ impl Document {
         replaced
     }
 
-    /// Returns up to `max_utf16` UTF-16 code units before and after the primary cursor for IME.
-    pub fn text_around_primary_cursor(&self, max_utf16: usize) -> (String, String) {
+    /// Lo que el teclado en pantalla necesita ver: hasta `max_utf16` unidades a cada lado de la selección.
+    pub fn text_around_primary_cursor(&self, max_utf16: usize) -> TextAroundCursor {
         let cap = max_utf16.min(256);
-        let head_byte = self.selections.primary().head.0.min(self.rope.len_bytes());
-        let head_char = self.rope.byte_to_char(head_byte);
-        let head_utf16 = self.rope.char_to_utf16_cu(head_char);
+        let primary = self.selections.primary();
+        let start_char = self.rope.byte_to_char(primary.start().min(self.rope.len_bytes()));
+        let end_char = self.rope.byte_to_char(primary.end().min(self.rope.len_bytes()));
+        let start_utf16 = self.rope.char_to_utf16_cu(start_char);
+        let end_utf16 = self.rope.char_to_utf16_cu(end_char);
 
-        let before_start_utf16 = head_utf16.saturating_sub(cap);
-        let before_start_char = self.rope.utf16_cu_to_char(before_start_utf16);
-        let before = self.rope.slice(before_start_char..head_char).to_string();
-
-        let total_utf16 = self.rope.len_utf16_cu();
-        let after_end_utf16 = (head_utf16 + cap).min(total_utf16);
-        let after_end_char = self.rope.utf16_cu_to_char(after_end_utf16);
-        let after = self.rope.slice(head_char..after_end_char).to_string();
-
-        (before, after)
+        let first_char = self.rope.utf16_cu_to_char(start_utf16.saturating_sub(cap));
+        let last_char = self.rope.utf16_cu_to_char((end_utf16 + cap).min(self.rope.len_utf16_cu()));
+        let is_short = end_utf16 - start_utf16 <= MAX_SELECTED_UTF16;
+        TextAroundCursor {
+            before: self.rope.slice(first_char..start_char).to_string(),
+            selected: if is_short { self.rope.slice(start_char..end_char).to_string() } else { String::new() },
+            after: self.rope.slice(end_char..last_char).to_string(),
+        }
     }
 
     /// Computes `(visual_cols, grapheme_count)` for line 0 without exposing `ropey` externally.
@@ -1849,6 +1884,7 @@ impl Document {
             after,
             timestamp_ms,
             coalescable,
+            joins_previous: false,
         });
         self.version += 1;
     }
@@ -2093,11 +2129,77 @@ mod tests {
         assert_eq!(doc.replace_matches(&find_query("foo"), "qux", true, 100), 3);
         assert_eq!(doc.full_text(), "qux bar qux baz qux");
 
-        let (before, after) = doc.text_around_primary_cursor(256);
-        assert!(before.len() <= 256 && after.len() <= 256);
-
         doc.set_selection_utf16(0, 4, 0, 7);
         assert_eq!(doc.selected_text(), "bar");
+        let around = doc.text_around_primary_cursor(3);
+        assert_eq!((around.before.as_str(), around.selected.as_str(), around.after.as_str()), ("ux ", "bar", " qu"));
+    }
+
+    #[test]
+    fn undo_brings_back_what_the_keyboard_replaced() {
+        // El teclado va cambiando la palabra y al final la confirma, o la deja como está.
+        for is_committed in [true, false] {
+            let mut doc = Document::from_str(1, "uno dos tres");
+            doc.set_selection_utf16(0, 4, 0, 7);
+            doc.set_composing_text("h");
+            doc.set_composing_text("hol");
+            if is_committed {
+                doc.insert_text("hola", 100);
+            } else {
+                doc.set_composing_text("hola");
+                doc.finish_composing_text();
+            }
+            assert_eq!(doc.full_text(), "uno hola tres");
+            assert!(doc.undo());
+            assert_eq!(doc.full_text(), "uno dos tres");
+            assert_eq!(doc.selected_text(), "dos");
+            assert!(!doc.undo());
+            assert!(doc.redo());
+            assert_eq!(doc.full_text(), "uno hola tres");
+        }
+    }
+
+    #[test]
+    fn undo_in_the_middle_of_a_keyboard_word_removes_it() {
+        let mut doc = Document::from_str(1, "hola");
+        doc.click_at(0, 0, 4, false, false, 1);
+        doc.set_composing_text("x");
+        doc.set_composing_text("xx");
+        assert_eq!(doc.full_text(), "xxhola");
+        assert!(doc.undo());
+        assert_eq!(doc.full_text(), "hola");
+    }
+
+    #[test]
+    fn a_keyboard_word_erased_leaves_no_trace_but_the_selection_it_replaced() {
+        let mut doc = Document::from_str(1, "uno dos");
+        doc.set_composing_text("a");
+        doc.set_composing_text("");
+        assert!(!doc.undo());
+
+        doc.set_composing_text("a");
+        doc.insert_text("", 100);
+        assert_eq!(doc.full_text(), "uno dos");
+        assert!(!doc.undo());
+
+        doc.set_selection_utf16(0, 3, 0, 7);
+        doc.set_composing_text("a");
+        doc.set_composing_text("");
+        assert_eq!(doc.full_text(), "uno");
+        assert!(doc.undo());
+        assert_eq!(doc.full_text(), "uno dos");
+    }
+
+    #[test]
+    fn a_keyboard_word_reaches_every_cursor_when_committed() {
+        let mut doc = Document::from_str(1, "a\nb\n");
+        doc.click_at(0, 1, 4, false, false, 1);
+        doc.click_at(1, 1, 4, false, true, 1);
+        doc.set_composing_text("x");
+        doc.insert_text("xy", 100);
+        assert_eq!(doc.full_text(), "axy\nbxy\n");
+        assert!(doc.undo());
+        assert_eq!(doc.full_text(), "a\nb\n");
     }
 
     #[test]

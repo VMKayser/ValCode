@@ -43,6 +43,14 @@ class KeybindingEngineTest {
             engine.match(KeyStroke(KeyEvent.KEYCODE_TAB, shift = true), 700L),
         )
         assertEquals(
+            KeyMatchResult.Matched(KeyCommand.PREV_TAB),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_PAGE_UP, ctrl = true), 710L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.NEXT_TAB),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_PAGE_DOWN, ctrl = true), 720L),
+        )
+        assertEquals(
             KeyMatchResult.Matched(KeyCommand.GLOBAL_SEARCH),
             engine.match(KeyStroke(KeyEvent.KEYCODE_F, ctrl = true, shift = true), 750L),
         )

@@ -60,6 +60,7 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.icons.symbolGlyph
 import dev.valcode.ide.theme.ValCodeThemeTokens
 import dev.valcode.ide.ui.markdown.MarkdownBlock
 
@@ -207,7 +208,7 @@ private fun SuggestRow(
             .padding(start = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val (glyph, tint) = suggestionIcon(item.icon, colors)
+        val (glyph, tint) = symbolGlyph(item.icon, colors)
         CodiconGlyph(glyph, tint, size = 15.sp)
         Text(
             text = labelWithMatches(item, colors.listHighlightFg, fg.copy(alpha = 0.7f)),
@@ -271,31 +272,4 @@ private fun labelWithMatches(item: CoreSuggestion, highlight: Color, dim: Color)
     val text = item.label + item.signature
     if (item.signature.isNotEmpty()) styles += AnnotatedString.Range(SpanStyle(color = dim), item.label.length, text.length)
     return AnnotatedString(text, styles)
-}
-
-/** Los dibujos y colores que VS Code da a cada clase de símbolo. */
-private fun suggestionIcon(icon: String, colors: ValCodeThemeTokens): Pair<String, Color> = when (icon) {
-    "symbol-method", "symbol-function", "symbol-constructor" -> Codicons.SYMBOL_METHOD to colors.symbolFunctionFg
-    "symbol-field" -> Codicons.SYMBOL_FIELD to colors.symbolTypeFg
-    "symbol-variable" -> Codicons.SYMBOL_VARIABLE to colors.symbolTypeFg
-    "symbol-class" -> Codicons.SYMBOL_CLASS to colors.symbolClassFg
-    "symbol-interface" -> Codicons.SYMBOL_INTERFACE to colors.symbolTypeFg
-    "symbol-module" -> Codicons.SYMBOL_NAMESPACE to colors.sideBarFg
-    "symbol-property" -> Codicons.SYMBOL_PROPERTY to colors.sideBarFg
-    "symbol-unit" -> Codicons.SYMBOL_RULER to colors.sideBarFg
-    "symbol-value" -> Codicons.SYMBOL_ENUM to colors.sideBarFg
-    "symbol-enum" -> Codicons.SYMBOL_ENUM to colors.symbolClassFg
-    "symbol-keyword" -> Codicons.SYMBOL_KEYWORD to colors.sideBarFg
-    "symbol-snippet" -> Codicons.SYMBOL_SNIPPET to colors.sideBarFg
-    "symbol-color" -> Codicons.SYMBOL_COLOR to colors.sideBarFg
-    "symbol-file" -> Codicons.SYMBOL_FILE to colors.sideBarFg
-    "symbol-reference" -> Codicons.GO_TO_FILE to colors.sideBarFg
-    "symbol-folder" -> Codicons.FOLDER to colors.sideBarFg
-    "symbol-enum-member" -> Codicons.SYMBOL_ENUM_MEMBER to colors.symbolTypeFg
-    "symbol-constant" -> Codicons.SYMBOL_CONSTANT to colors.sideBarFg
-    "symbol-structure" -> Codicons.SYMBOL_STRUCTURE to colors.sideBarFg
-    "symbol-event" -> Codicons.SYMBOL_EVENT to colors.symbolClassFg
-    "symbol-operator" -> Codicons.SYMBOL_OPERATOR to colors.sideBarFg
-    "symbol-type-parameter" -> Codicons.SYMBOL_PARAMETER to colors.sideBarFg
-    else -> Codicons.SYMBOL_STRING to colors.sideBarFg
 }

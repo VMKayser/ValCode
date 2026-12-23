@@ -2,14 +2,14 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use core_languages::LanguageDefinition;
 use core_protocol::{ProcessSpawnSpec, RuntimeBackend};
 use tokio::sync::Mutex;
 
-use crate::client::{Diagnostics, LspClient};
+use crate::client::{Diagnostics, LspClient, ServerSettings};
 use crate::types::{LspDiagnostic, LspError, LspServerStatus};
 
 struct ManagedServer {
@@ -25,6 +25,7 @@ pub struct LspManager {
     /// Por orden que los arranca y carpeta: `clangd` sirve a la vez para C y para C++.
     servers: Mutex<HashMap<(String, String), ManagedServer>>,
     diagnostics: Arc<Diagnostics>,
+    settings: Arc<StdMutex<ServerSettings>>,
 }
 
 impl Default for LspManager {
@@ -39,6 +40,28 @@ impl LspManager {
             max_active_servers: max_active_servers.max(1),
             servers: Mutex::new(HashMap::new()),
             diagnostics: Arc::default(),
+            settings: Arc::default(),
+        }
+    }
+
+    /// Los ajustes para los servidores, de ahora en adelante. Si devuelve que cambiaron, falta
+    /// contárselo a los que ya andan con [`Self::announce_settings`].
+    pub fn set_settings(&self, new: ServerSettings) -> bool {
+        let mut settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+        let is_news = settings.all != new.all && (settings.is_custom || new.is_custom);
+        *settings = new;
+        is_news
+    }
+
+    pub fn settings(&self) -> serde_json::Value {
+        self.settings.lock().unwrap_or_else(|p| p.into_inner()).all.clone()
+    }
+
+    pub async fn announce_settings(&self) {
+        let clients: Vec<_> = self.servers.lock().await.values().map(|server| Arc::clone(&server.client)).collect();
+        let all = self.settings();
+        for client in clients {
+            let _ = client.settings_changed(all.clone()).await;
         }
     }
 
@@ -96,7 +119,7 @@ impl LspManager {
             .await
             .map_err(|e| LspError::Backend(e.to_string()))?;
 
-        let client = LspClient::start(channel, &root_path, Arc::clone(&self.diagnostics)).await?;
+        let client = LspClient::start(channel, &root_path, Arc::clone(&self.diagnostics), Arc::clone(&self.settings)).await?;
 
         let mut map = self.servers.lock().await;
         map.insert(
@@ -170,11 +193,11 @@ impl LspManager {
     }
 
     pub fn diagnostics_for_path(&self, path: &str) -> Vec<LspDiagnostic> {
-        self.diagnostics.read(|all| all.get(path).cloned().unwrap_or_default())
+        self.diagnostics.for_path(path)
     }
 
     pub fn all_diagnostics(&self) -> Vec<LspDiagnostic> {
-        let mut all: Vec<LspDiagnostic> = self.diagnostics.read(|all| all.values().flatten().cloned().collect());
+        let mut all = self.diagnostics.all();
         all.sort_by(|a, b| {
             a.severity
                 .cmp(&b.severity)

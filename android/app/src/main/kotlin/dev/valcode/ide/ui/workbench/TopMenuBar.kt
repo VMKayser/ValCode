@@ -278,6 +278,7 @@ private fun buildMenuEntries(
             cmd("Cerrar todas las pestañas", "Ctrl+K Ctrl+W", KeyCommand.CLOSE_ALL_TABS, enabled = state.focusedPane().tabs.isNotEmpty()),
             TopMenuEntry.Divider,
             cmd("Configuración", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
+            cmd("Configurar fragmentos de código", "", KeyCommand.CONFIGURE_SNIPPETS),
         )
 
         TopMenuCategory.EDIT -> listOf(
@@ -353,7 +354,8 @@ private fun buildMenuEntries(
             cmd("Atrás", "Alt+←", KeyCommand.NAVIGATE_BACK, enabled = state.navBackStack.isNotEmpty()),
             cmd("Adelante", "Alt+→", KeyCommand.NAVIGATE_FORWARD, enabled = state.navForwardStack.isNotEmpty()),
             TopMenuEntry.Divider,
-            cmd("Siguiente pestaña", "Ctrl+Tab", KeyCommand.NEXT_TAB, enabled = state.focusedPane().tabs.size > 1),
+            cmd("Siguiente pestaña", "Ctrl+AvPág", KeyCommand.NEXT_TAB, enabled = state.focusedPane().tabs.size > 1),
+            cmd("Pestaña anterior", "Ctrl+RePág", KeyCommand.PREV_TAB, enabled = state.focusedPane().tabs.size > 1),
             cmd("Ir a archivo...", "Ctrl+P", KeyCommand.QUICK_OPEN),
             cmd("Ir a símbolo en el editor...", "Ctrl+Shift+O", KeyCommand.GOTO_SYMBOL, enabled = hasDoc),
             cmd("Ir a línea / columna...", "Ctrl+G", KeyCommand.GOTO_LINE, enabled = hasDoc),

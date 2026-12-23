@@ -32,13 +32,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +78,8 @@ import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.icons.iconThemeLabel
 import dev.valcode.ide.ui.overlays.wordMatches
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -89,6 +94,9 @@ internal fun SettingsPage(
     hasWorkspaceFile: Boolean,
     takeFocus: Boolean,
     onFocusTaken: () -> Unit,
+    /** Lo que hay que buscar, si alguien vino a por algo concreto. */
+    wanted: String?,
+    onWantedShown: () -> Unit,
     onChange: (key: String, value: CoreSettingValue?, inWorkspace: Boolean) -> Unit,
     onOpenJson: (inWorkspace: Boolean) -> Unit,
 ) {
@@ -99,7 +107,14 @@ internal fun SettingsPage(
     val shown = remember(settings, query, inWorkspace) { settings.filter { it.matches(query, inWorkspace) } }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(query) { list.scrollToItem(0) }
+    // Buscar otra cosa empieza desde arriba; volver a la pestaña, no: sigue donde estaba.
+    LaunchedEffect(Unit) { snapshotFlow { query }.drop(1).collect { list.scrollToItem(0) } }
+    LaunchedEffect(wanted) {
+        if (wanted != null) {
+            query = wanted
+            onWantedShown()
+        }
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val showIndex = maxWidth >= 640.dp
@@ -115,27 +130,39 @@ internal fun SettingsPage(
             Box(Modifier.fillMaxWidth().height(1.dp).background(colors.widgetBorder))
             Row(Modifier.fillMaxSize()) {
                 if (showIndex) {
-                    val groups = shown.map { it.group }.distinct()
-                    val current = shown.getOrNull(list.firstVisibleItemIndex)?.group
-                    Column(Modifier.width(180.dp).padding(top = 12.dp, end = 12.dp)) {
-                        groups.forEach { group ->
+                    val places = remember(shown) { shown.distinctBy { it.place } }
+                    val current = shown.getOrNull(list.firstVisibleItemIndex)?.place
+                    val firstExtension = places.firstOrNull { it.extensionId.isNotEmpty() }
+                    Column(Modifier.width(180.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(top = 12.dp, end = 12.dp)) {
+                        places.forEach { first ->
+                            if (first === firstExtension) {
+                                Text(
+                                    "Extensiones",
+                                    color = colors.tabInactiveFg,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = if (touch) 9.dp else 3.dp),
+                                )
+                            }
+                            val isCurrent = first.place == current
                             Text(
-                                text = group,
-                                color = if (group == current) colors.editorFg else colors.tabInactiveFg,
-                                fontWeight = if (group == current) FontWeight.SemiBold else FontWeight.Normal,
+                                text = first.group,
+                                color = if (isCurrent) colors.editorFg else colors.tabInactiveFg,
+                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                                 fontSize = 13.sp,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(3.dp))
-                                    .clickable { scope.launch { list.animateScrollToItem(shown.indexOfFirst { it.group == group }) } }
-                                    .padding(horizontal = 8.dp, vertical = if (touch) 9.dp else 3.dp),
+                                    .clickable { scope.launch { list.scrollToItem(shown.indexOfFirst { it.place == first.place }) } }
+                                    .padding(start = if (first.extensionId.isEmpty()) 8.dp else 20.dp, end = 8.dp)
+                                    .padding(vertical = if (touch) 9.dp else 3.dp),
                             )
                         }
                     }
                 }
                 LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxHeight()) {
                     itemsIndexed(shown, key = { _, it -> it.key }) { index, setting ->
-                        if (setting.group != shown.getOrNull(index - 1)?.group) {
+                        val before = shown.getOrNull(index - 1)
+                        if (setting.place != before?.place) {
                             Text(
                                 text = setting.group,
                                 color = colors.editorFg,
@@ -143,8 +170,26 @@ internal fun SettingsPage(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(start = 14.dp, top = 16.dp, bottom = 6.dp),
                             )
+                            if (setting.extensionId.isNotEmpty()) {
+                                Text(
+                                    "Estos valores llegan a los servidores de lenguaje. Los que solo usa el código de la extensión no cambian nada aquí.",
+                                    color = colors.tabInactiveFg,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier.padding(start = 14.dp, bottom = 6.dp),
+                                )
+                            }
                         }
-                        SettingRow(setting, inWorkspace, touch) { onChange(setting.key, it, inWorkspace) }
+                        if (setting.section.isNotEmpty() && (setting.section != before?.section || setting.place != before.place)) {
+                            Text(
+                                text = setting.section,
+                                color = colors.editorFg,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(start = 14.dp, top = 12.dp, bottom = 4.dp),
+                            )
+                        }
+                        SettingRow(setting, inWorkspace, touch, onOpenJson = { onOpenJson(inWorkspace) }) { onChange(setting.key, it, inWorkspace) }
                     }
                     if (shown.isEmpty()) {
                         item {
@@ -243,7 +288,13 @@ internal fun UnderlinedTab(label: String, isSelected: Boolean, touch: Boolean, s
 }
 
 @Composable
-private fun SettingRow(setting: CoreSetting, inWorkspace: Boolean, touch: Boolean, onChange: (CoreSettingValue?) -> Unit) {
+private fun SettingRow(
+    setting: CoreSetting,
+    inWorkspace: Boolean,
+    touch: Boolean,
+    onOpenJson: () -> Unit,
+    onChange: (CoreSettingValue?) -> Unit,
+) {
     val colors = ValCodeTheme.colors
     val hover = remember { MutableInteractionSource() }
     val isHovered by hover.collectIsHoveredAsState()
@@ -260,6 +311,7 @@ private fun SettingRow(setting: CoreSetting, inWorkspace: Boolean, touch: Boolea
         Box(Modifier.width(2.dp).fillMaxHeight().background(if (isModified) colors.focusBorder else Color.Transparent))
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 4.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             SettingTitle(setting, inWorkspace)
+            if (setting.deprecation.isNotEmpty()) Text(setting.deprecation, color = colors.warningFg, fontSize = 12.sp, lineHeight = 16.sp)
             when (val kind = setting.kind) {
                 CoreSettingKind.Toggle -> {
                     val isOn = (value as? CoreSettingValue.Toggle)?.on == true
@@ -284,7 +336,20 @@ private fun SettingRow(setting: CoreSetting, inWorkspace: Boolean, touch: Boolea
                 }
                 is CoreSettingKind.Number -> {
                     Description(setting.description)
-                    NumberField(value as? CoreSettingValue.Number, kind, touch, onChange)
+                    NumberField(value as? CoreSettingValue.Number, kind, canBeEmpty = setting.defaultValue !is CoreSettingValue.Number, touch, onChange)
+                }
+                CoreSettingKind.Text -> {
+                    Description(setting.description)
+                    TextField((value as? CoreSettingValue.Text)?.value.orEmpty(), touch) { onChange(CoreSettingValue.Text(it)) }
+                }
+                CoreSettingKind.Json -> {
+                    Description(setting.description)
+                    Text(
+                        "Editar en settings.json",
+                        color = colors.textLinkFg,
+                        fontSize = 13.sp,
+                        modifier = Modifier.clickable(role = Role.Button, onClick = onOpenJson).padding(vertical = if (touch) 8.dp else 1.dp),
+                    )
                 }
                 is CoreSettingKind.Choice -> {
                     Description(setting.description)
@@ -319,33 +384,28 @@ private fun SettingTitle(setting: CoreSetting, inWorkspace: Boolean) {
 
 @Composable
 private fun Description(text: String) {
-    Text(text, color = ValCodeTheme.colors.sideBarFg, fontSize = 13.sp, lineHeight = 18.sp)
+    if (text.isNotEmpty()) Text(text, color = ValCodeTheme.colors.sideBarFg, fontSize = 13.sp, lineHeight = 18.sp)
 }
 
 @Composable
 private fun NumberField(
     value: CoreSettingValue.Number?,
     kind: CoreSettingKind.Number,
+    canBeEmpty: Boolean,
     touch: Boolean,
-    onChange: (CoreSettingValue) -> Unit,
+    onChange: (CoreSettingValue?) -> Unit,
 ) {
     val colors = ValCodeTheme.colors
     var text by remember { mutableStateOf(value?.toString().orEmpty()) }
     LaunchedEffect(value) { if (text.trim().toDoubleOrNull() != value?.value) text = value?.toString().orEmpty() }
-    val number = text.trim().toDoubleOrNull()
-    val problem = when {
-        number == null -> "Se espera un número"
-        number < kind.min -> "El valor debe ser mayor o igual que ${kind.min}"
-        number > kind.max -> "El valor debe ser menor o igual que ${kind.max}"
-        else -> null
-    }
+    val problem = numberProblem(text, kind, canBeEmpty)
     FieldBox(Modifier.width(200.dp), touch) {
         BasicTextField(
             value = text,
             onValueChange = {
                 text = it
                 val next = it.trim().toDoubleOrNull()
-                if (next != null && next >= kind.min && next <= kind.max && next != value?.value) onChange(CoreSettingValue.Number(next))
+                if (numberProblem(it, kind, canBeEmpty) == null && next != value?.value) onChange(next?.let(CoreSettingValue::Number))
             },
             singleLine = true,
             textStyle = TextStyle(color = colors.inputFg, fontSize = 13.sp),
@@ -355,6 +415,53 @@ private fun NumberField(
         )
     }
     if (problem != null) Text(problem, color = colors.errorFg, fontSize = 12.sp)
+}
+
+/** Qué le pasa a lo escrito, si no sirve. */
+internal fun numberProblem(text: String, kind: CoreSettingKind.Number, canBeEmpty: Boolean): String? {
+    if (text.isBlank() && canBeEmpty) return null
+    val number = text.trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: return "Se espera un número"
+    return when {
+        kind.isInteger && number % 1.0 != 0.0 -> "Se espera un número entero"
+        kind.min != null && number < kind.min -> "El valor debe ser mayor o igual que ${CoreSettingValue.Number(kind.min)}"
+        kind.max != null && number > kind.max -> "El valor debe ser menor o igual que ${CoreSettingValue.Number(kind.max)}"
+        else -> null
+    }
+}
+
+/** Se guarda al hacer una pausa o al salir: escribir el archivo con cada letra sería demasiado. */
+@Composable
+private fun TextField(value: String, touch: Boolean, onChange: (String) -> Unit) {
+    val colors = ValCodeTheme.colors
+    var text by remember { mutableStateOf(value) }
+    var saved by remember { mutableStateOf(value) }
+    if (value != saved) {
+        // Cambió por otro lado.
+        saved = value
+        text = value
+    }
+    fun save() {
+        if (text == saved) return
+        saved = text
+        onChange(text)
+    }
+    LaunchedEffect(text) {
+        delay(TEXT_PAUSE_MS)
+        save()
+    }
+    val saveNow by rememberUpdatedState(::save)
+    DisposableEffect(Unit) { onDispose { saveNow() } }
+    FieldBox(Modifier.widthIn(max = 420.dp).fillMaxWidth(), touch) {
+        BasicTextField(
+            value = text,
+            onValueChange = { text = it },
+            singleLine = true,
+            textStyle = TextStyle(color = colors.inputFg, fontSize = 13.sp),
+            cursorBrush = SolidColor(colors.editorCursorFg),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+            modifier = Modifier.weight(1f),
+        )
+    }
 }
 
 @Composable
@@ -443,6 +550,9 @@ private fun SettingMenuButton(
 
 private fun CoreSettingValue.toJson(): String = if (this is CoreSettingValue.Text) JSONObject.quote(value) else toString()
 
+/** Su grupo en la página: dos extensiones pueden llamarse igual. */
+private val CoreSetting.place: String get() = "$extensionId/$group"
+
 /** Lo escrito en ese `settings.json`, si lo hay. */
 internal fun CoreSetting.writtenIn(workspace: Boolean): CoreSettingValue? = if (workspace) workspaceValue else userValue
 
@@ -450,13 +560,22 @@ internal fun CoreSetting.writtenIn(workspace: Boolean): CoreSettingValue? = if (
 internal fun CoreSetting.valueIn(workspace: Boolean): CoreSettingValue? =
     (if (workspace) workspaceValue else null) ?: userValue ?: defaultValue
 
-/** Busca por palabras en el título, la clave, la descripción y las opciones; `@modified` deja solo lo cambiado. */
+private const val TEXT_PAUSE_MS = 700L
+private val EXTENSION_FILTER = Regex("@ext:(\\S*)")
+
+/**
+ * Busca por palabras en el título, la clave, la descripción y las opciones; `@modified` deja solo lo
+ * cambiado y `@ext:editor.nombre`, lo de esa extensión.
+ */
 internal fun CoreSetting.matches(query: String, inWorkspace: Boolean): Boolean {
-    val words = query.replace("@modified", "")
-    if (words != query && writtenIn(inWorkspace) == null) return false
+    val extension = EXTENSION_FILTER.find(query)?.groupValues?.get(1)
+    if (extension != null && !extensionId.equals(extension, ignoreCase = true)) return false
+    val rest = query.replace(EXTENSION_FILTER, "")
+    val words = rest.replace("@modified", "")
+    if (words != rest && writtenIn(inWorkspace) == null) return false
     val (category, name) = settingTitle(key)
     val options = (kind as? CoreSettingKind.Choice)?.options.orEmpty().joinToString(" ") { it.value }
-    return wordMatches("$category $name $key $description $options", words) != null
+    return wordMatches("$category $name $key $group $description $options", words) != null
 }
 
 /** `editor.minimap.enabled` → «Editor › Minimap» y «Enabled», como lo titula VS Code en todos los idiomas. */

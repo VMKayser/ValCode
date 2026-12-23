@@ -5,11 +5,11 @@ pub mod manager;
 pub mod transport;
 pub mod types;
 
-pub use client::LspClient;
+pub use client::{LspClient, ServerSettings};
 pub use manager::{resolve_project_root, LspManager};
 pub use types::{
     file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,
-    LspLocation, LspServerStatus, LspTextEdit,
+    LspLocation, LspServerStatus, LspSymbol, LspTextEdit,
 };
 
 #[cfg(test)]
@@ -27,7 +27,7 @@ mod tests {
     use tokio::sync::{mpsc, Mutex};
 
     use crate::transport::{encode_lsp_message, LspFramingBuffer};
-    use crate::{path_to_file_uri, LspManager};
+    use crate::{path_to_file_uri, LspClient, LspDiagnostic, LspManager, ServerSettings};
 
     struct MockLspChannel {
         id: u32,
@@ -122,6 +122,7 @@ mod tests {
 
             tokio::spawn(async move {
                 let mut framer = LspFramingBuffer::default();
+                let (mut pushed, mut asking) = (Value::Null, Value::Null);
                 while let Some(chunk) = in_rx.recv().await {
                     framer.push_bytes(&chunk);
                     while let Ok(Some(msg)) = framer.next_message() {
@@ -129,7 +130,7 @@ mod tests {
                         let id_val = msg.get("id").cloned();
                         match method {
                             "initialize" => {
-                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"capabilities":{"completionProvider":{},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true}}});
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"capabilities":{"documentSymbolProvider":{},"completionProvider":{"resolveProvider":true,"triggerCharacters":["."]},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true}}});
                                 let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
                             }
                             "textDocument/didOpen" => {
@@ -156,6 +157,35 @@ mod tests {
                                     "additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"use x;\n"}]
                                 }]}});
                                 let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "completionItem/resolve" => {
+                                let mut item = msg["params"].clone();
+                                item["documentation"] = json!("Escribe una línea");
+                                item["additionalTextEdits"] = json!([{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"use y;\n"}]);
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":item});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/documentSymbol" => {
+                                let range = |line: u32| json!({"start":{"line":line,"character":0},"end":{"line":line + 2,"character":1}});
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":[
+                                    {"name":"viejo","kind":12,"location":{"uri":"file:///ws/main.rs","range":range(9)}},
+                                    {"name":"A","kind":23,"detail":"struct","range":range(1),"selectionRange":range(2),"children":[
+                                        {"name":"x","kind":8,"tags":[1],"range":range(2),"selectionRange":range(2)}
+                                    ]}
+                                ]});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "workspace/didChangeConfiguration" => pushed = msg["params"]["settings"]["mock"].clone(),
+                            "" if id_val == Some(json!("ajustes")) => {
+                                let told = format!("{pushed} {}", msg["result"]);
+                                let res = json!({"jsonrpc":"2.0","id":asking,"result":{"contents":{"kind":"markdown","value":told}}});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/hover" if msg["params"]["textDocument"]["uri"] == "file:///ws/ajustes" => {
+                                asking = msg["id"].clone();
+                                let items = json!([{"section":"mock"},{"section":"editor.tabSize"},{"section":"nada.de.nada"}]);
+                                let ask = json!({"jsonrpc":"2.0","id":"ajustes","method":"workspace/configuration","params":{"items":items}});
+                                let _ = out_tx.send(encode_lsp_message(&ask).unwrap()).await;
                             }
                             "textDocument/hover" => {
                                 let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"contents":{"kind":"markdown","value":"`fn main()` — punto de entrada"}}});
@@ -226,6 +256,8 @@ mod tests {
     async fn mock_lsp_end_to_end_and_governor_lru() {
         let backend = MockLspBackend::new();
         let manager = LspManager::new(2);
+        let settings = |level: &str| ServerSettings { all: json!({ "mock": { "level": level }, "editor": { "tabSize": 4 } }), is_custom: true };
+        assert!(manager.set_settings(settings("uno")) && !manager.set_settings(settings("uno")));
 
         let rust_lang = dummy_lang("rust", "rust-analyzer");
         let client = manager
@@ -249,8 +281,29 @@ mod tests {
         assert_eq!((item.edit_cols_utf16, item.origin.as_deref(), item.additional_edits.len()), (Some((0, 2)), Some("std"), 1));
         assert!(completions.is_incomplete && item.is_snippet && item.is_deprecated);
 
+        assert_eq!(client.completion_triggers(), ["."]);
+        let resolved = client.resolve_completion(item.unresolved.clone().unwrap()).await.unwrap();
+        assert_eq!((resolved.documentation.as_deref(), resolved.additional_edits[0].new_text.as_str()), (Some("Escribe una línea"), "use y;\n"));
+
+        let symbols = client.document_symbols("/ws/main.rs").await.unwrap().unwrap();
+        let shown: Vec<_> = symbols.iter().map(|s| (s.name.as_str(), s.kind, s.depth, s.start_line, s.name_line, s.is_deprecated)).collect();
+        assert_eq!(shown, [("A", 23, 0, 1, 2, false), ("x", 8, 1, 2, 2, true), ("viejo", 12, 0, 9, 9, false)]);
+
         let hover = client.hover("/ws/main.rs", 0, 1).await.unwrap().unwrap();
         assert!(hover.markdown.contains("fn main()"));
+
+        // El servidor recibe los ajustes al arrancar y cuando cambian, y puede pedir los que quiera.
+        let asked = |client: Arc<LspClient>| async move { client.hover("/ws/ajustes", 0, 0).await.unwrap().unwrap().markdown };
+        assert_eq!(asked(Arc::clone(&client)).await, r#"{"level":"uno"} [{"level":"uno"},4,null]"#);
+        assert!(manager.set_settings(settings("dos")));
+        manager.announce_settings().await;
+        assert_eq!(asked(Arc::clone(&client)).await, r#"{"level":"dos"} [{"level":"dos"},4,null]"#);
+
+        // Lo que ValCode ve por su cuenta se suma a lo del servidor, y no lo pisa.
+        let own = LspDiagnostic { message: "propio".into(), ..diags[0].clone() };
+        assert!(manager.diagnostics().set_own("/ws/main.rs", vec![own.clone()]) && !manager.diagnostics().set_own("/ws/main.rs", vec![own]));
+        assert_eq!(manager.diagnostics_for_path("/ws/main.rs").len(), 2);
+        assert!(manager.diagnostics().set_own("/ws/main.rs", Vec::new()) && manager.all_diagnostics().len() == 1);
 
         let def = client
             .goto_definition("/ws/main.rs", 0, 3)

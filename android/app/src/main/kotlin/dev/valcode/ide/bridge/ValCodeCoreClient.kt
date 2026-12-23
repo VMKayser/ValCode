@@ -13,7 +13,6 @@ import dev.valcode.ide.rust.DapVariableDto
 import dev.valcode.ide.rust.DiagnosticSpanDto
 import dev.valcode.ide.rust.DirEntry
 import dev.valcode.ide.rust.DocumentMeta
-import dev.valcode.ide.rust.DocumentSymbolDto
 import dev.valcode.ide.rust.EditorAction
 import dev.valcode.ide.rust.EditorSettingsDto
 import dev.valcode.ide.rust.EngineInfo
@@ -43,7 +42,10 @@ import dev.valcode.ide.rust.SettingKindDto
 import dev.valcode.ide.rust.SettingValueDto
 import dev.valcode.ide.rust.StickyLineDto
 import dev.valcode.ide.rust.StyledSpan
+import dev.valcode.ide.rust.OutlineItemDto
 import dev.valcode.ide.rust.SuggestTrigger
+import dev.valcode.ide.rust.SuggestionDetailsDto
+import dev.valcode.ide.rust.SuggestionOutcome
 import dev.valcode.ide.rust.SuggestionsDto
 import dev.valcode.ide.rust.TerminalFrameDto
 import dev.valcode.ide.rust.TerminalLineDto
@@ -223,12 +225,26 @@ data class CoreStickyLine(
     val text: String,
 )
 
-data class CoreDocumentSymbol(
+/** Un elemento del esquema. Van en el orden del texto, con cada uno detrás del que lo contiene. */
+data class CoreOutlineItem(
     val name: String,
-    val kind: String,
+    /** Detrás del nombre, más apagado: los parámetros o el tipo, por ejemplo. */
+    val detail: String = "",
+    /** Un icono de VS Code, como `symbol-method`. */
+    val icon: String,
+    val depth: Int,
+    val startLine: Int,
+    val endLine: Int,
+    /** Dónde está el nombre. */
     val line: Int,
     val colUtf16: Int,
-    val endLine: Int,
+    val isDeprecated: Boolean = false,
+)
+
+data class CoreOutline(
+    val items: List<CoreOutlineItem>,
+    /** Falta preguntar al servidor de lenguaje. */
+    val needsServer: Boolean = false,
 )
 
 data class CoreViewportFrame(
@@ -305,7 +321,19 @@ data class CoreSuggestion(
     val matches: List<Int> = emptyList(),
     val isDeprecated: Boolean = false,
     val hasDetails: Boolean = false,
+    /** El servidor puede contar más de ella. */
+    val needsServer: Boolean = false,
 )
+
+/** Qué pasó al aceptar una sugerencia. */
+enum class CoreSuggestionOutcome {
+    /** No se escribió: con `Intro` depende de los ajustes. */
+    REJECTED,
+    WRITTEN,
+
+    /** Escrita, pero falta preguntar si trae un `import`. */
+    NEEDS_SERVER,
+}
 
 data class CoreSuggestionDetails(val detail: String, val documentation: List<CoreMarkdownBlock>)
 
@@ -365,6 +393,7 @@ data class CoreInstalledExtension(
     val themes: List<String>,
     val grammars: List<String>,
     val iconThemes: List<String> = emptyList(),
+    val hasSettings: Boolean = false,
 )
 
 data class CoreDapBreakpoint(
@@ -456,6 +485,8 @@ data class CoreGitStatus(
     val staged: List<CoreGitFileChange>,
     val unstaged: List<CoreGitFileChange>,
     val untracked: List<CoreGitFileChange>,
+    /** Rutas completas; las de carpetas acaban en `/`. */
+    val ignored: List<String> = emptyList(),
 ) {
     companion object {
         val EMPTY = CoreGitStatus(false, "", 0, 0, emptyList(), emptyList(), emptyList())
@@ -548,6 +579,8 @@ data class CoreQuickOpenMatch(
 data class CoreTextAroundCursor(
     val before: String,
     val after: String,
+    /** Vacío si no hay nada seleccionado, o si es demasiado para el teclado. */
+    val selected: String = "",
 )
 
 data class CoreVsixImportSummary(
@@ -649,6 +682,8 @@ data class CoreTerminalStatus(
     val revision: Long,
     val closed: Boolean,
     val exitCode: Int?,
+    /** Llegó algo de Termux. La pantalla también cambia sin que llegue nada, al redimensionarla. */
+    val hasOutput: Boolean = false,
 )
 
 /** Tramo de una línea de terminal con el mismo estilo. */
@@ -719,18 +754,47 @@ data class CoreEditorSettings(
 /** Un ajuste de `settings.json` y lo que vale en cada sitio donde puede estar escrito. */
 data class CoreSetting(
     val key: String,
+    /** Una parte de ValCode, o el nombre de la extensión que lo trae. */
     val group: String,
     val description: String,
     val kind: CoreSettingKind,
-    val defaultValue: CoreSettingValue?,
+    val defaultValue: CoreSettingValue,
     val userValue: CoreSettingValue? = null,
     val workspaceValue: CoreSettingValue? = null,
+    /** Apartado dentro de la extensión, si tiene varios. */
+    val section: String = "",
+    /** `editor.nombre`, o vacío si es de ValCode. */
+    val extensionId: String = "",
+    /** Por qué ya no conviene usarlo, si es el caso. */
+    val deprecation: String = "",
+)
+
+/** El primer error de un `settings.json` mal escrito; [line] cuenta desde 1. */
+data class CoreSettingsProblem(
+    val path: String,
+    val inWorkspace: Boolean,
+    val line: Int,
+    val colUtf16: Int,
+    val message: String,
+)
+
+/** Un archivo de fragmentos de código, o el que tendría un lenguaje que aún no lo tiene ([path] vacía). */
+data class CoreSnippetFile(
+    val label: String,
+    val detail: String,
+    val path: String,
+    /** Como lo llama VS Code; vacío si el archivo vale para varios. */
+    val languageId: String,
 )
 
 sealed interface CoreSettingKind {
     data object Toggle : CoreSettingKind
-    data class Number(val min: Int, val max: Int) : CoreSettingKind
+    data class Number(val min: Double?, val max: Double?, val isInteger: Boolean) : CoreSettingKind
+    data object Text : CoreSettingKind
     data class Choice(val options: List<CoreSettingOption>) : CoreSettingKind
+
+    /** Solo se edita en `settings.json`. */
+    data object Json : CoreSettingKind
 }
 
 data class CoreSettingOption(val value: String, val description: String)
@@ -745,6 +809,11 @@ sealed interface CoreSettingValue {
     }
     data class Text(val value: String) : CoreSettingValue {
         override fun toString(): String = value
+    }
+
+    /** Listas, objetos y `null`, como se escriben. */
+    data class Json(val text: String) : CoreSettingValue {
+        override fun toString(): String = text
     }
 }
 
@@ -810,6 +879,7 @@ data class CoreTheme(
     val gitModifiedFg: UInt,
     val gitDeletedFg: UInt,
     val gitUntrackedFg: UInt,
+    val gitIgnoredFg: UInt,
     val quickInputBg: UInt,
     val listHighlightFg: UInt,
     val textLinkFg: UInt,
@@ -883,7 +953,11 @@ interface ValCodeCoreClient {
 
     fun applyAction(docId: Long, action: CoreEditorAction): Long
     fun cutSelectionOrLine(docId: Long, timestampMs: Long): String
-    fun listDocumentSymbols(docId: Long): List<CoreDocumentSymbol>
+    /** El esquema del documento con lo que ya se sabe. */
+    fun documentOutline(docId: Long): CoreOutline
+
+    /** El del servidor de lenguaje, esperando a que conteste; null si no lo da. */
+    fun outlineFromServer(docId: Long): List<CoreOutlineItem>?
     fun getViewportFrame(query: CoreViewportQuery): CoreViewportFrame
 
     /** Posición del texto que se ve en una celda de la pantalla (para tocar y arrastrar). */
@@ -928,6 +1002,18 @@ interface ValCodeCoreClient {
 
     /** Cambia un ajuste en el `settings.json` del usuario o del proyecto; sin valor, lo quita. */
     fun changeSetting(key: String, value: CoreSettingValue?, inWorkspace: Boolean): CoreEditorSettings
+
+    /** Si alguno de los `settings.json` que valen ahora está mal escrito, dónde. */
+    fun settingsProblem(): CoreSettingsProblem?
+
+    /** Los archivos de fragmentos de código que hay y, detrás, los lenguajes que aún no tienen el suyo. */
+    fun listSnippetFiles(): List<CoreSnippetFile>
+
+    /** Lo crea con un ejemplo si no existe y devuelve su ruta: el de [languageId] o, si es vacío, uno llamado [name]. */
+    fun createSnippetFile(languageId: String, name: String, inWorkspace: Boolean): String
+
+    /** Busca errores en un JSON si no hay un servidor que lo haga. Devuelve si cambió lo que se sabía de él. */
+    fun checkDocument(docId: Long): Boolean
 
     fun termuxGenerateSessionHex(): String
     fun termuxConnectAgent(port: Int, sessionHex: String): CoreAgentStatus
@@ -1012,17 +1098,24 @@ interface ValCodeCoreClient {
     /** Las del servidor de lenguaje, esperando a que conteste; null si para entonces la lista ya es otra. */
     fun suggestFromServer(docId: Long): CoreSuggestions?
 
-    /** Escribe la que está en ese puesto. `false` si no: con `Intro` depende de los ajustes. */
-    fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): Boolean
+    /** Escribe la que está en ese puesto. */
+    fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): CoreSuggestionOutcome
+
+    /** Pone el `import` de la que se acaba de aceptar, esperando al servidor. `true` si cambió algo. */
+    fun finishSuggestion(docId: Long): Boolean
     fun closeSuggestions(docId: Long)
     fun suggestionDetails(docId: Long, index: Int): CoreSuggestionDetails?
+
+    /** Los detalles, preguntando al servidor lo que no contó; null si no hay más. */
+    fun resolveSuggestion(docId: Long, index: Int): CoreSuggestionDetails?
 
     /** Pone al día al servidor de lenguaje, arrancándolo si hace falta; `true` si algo había cambiado. */
     fun lspSyncDocument(docId: Long, workspaceRoot: String): Boolean
 
     /** Duerme hasta que cambien los errores que dan los servidores y devuelve su revisión. */
     fun lspWaitDiagnostics(seen: Long, timeoutMs: Int): Long = seen
-    fun lspCloseDocument(docId: Long)
+    /** Avisa a los servidores de lenguaje de lo que se ha cerrado. */
+    fun lspCloseDocuments()
     fun lspGetDiagnostics(): List<CoreLspDiagnostic>
     fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover?
     fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation?
@@ -1161,8 +1254,11 @@ class NativeValCodeCoreClient(
     override fun cutSelectionOrLine(docId: Long, timestampMs: Long): String =
         engine.cutSelectionOrLine(docId.toULong(), timestampMs.toULong())
 
-    override fun listDocumentSymbols(docId: Long): List<CoreDocumentSymbol> =
-        engine.listDocumentSymbols(docId.toULong()).map { it.toCore() }
+    override fun documentOutline(docId: Long): CoreOutline =
+        engine.documentOutline(docId.toULong()).let { found -> CoreOutline(found.items.map { it.toCore() }, found.needsServer) }
+
+    override fun outlineFromServer(docId: Long): List<CoreOutlineItem>? =
+        engine.outlineFromServer(docId.toULong())?.map { it.toCore() }
 
     override fun getViewportFrame(query: CoreViewportQuery): CoreViewportFrame =
         engine.getViewportFrame(query.toRust()).toCore()
@@ -1225,15 +1321,32 @@ class NativeValCodeCoreClient(
             description = dto.description,
             kind = when (val kind = dto.kind) {
                 SettingKindDto.Toggle -> CoreSettingKind.Toggle
-                is SettingKindDto.Number -> CoreSettingKind.Number(kind.min.toInt(), kind.max.toInt())
+                is SettingKindDto.Number -> CoreSettingKind.Number(kind.min, kind.max, kind.isInteger)
+                SettingKindDto.Text -> CoreSettingKind.Text
+                SettingKindDto.Json -> CoreSettingKind.Json
                 is SettingKindDto.Choice ->
                     CoreSettingKind.Choice(kind.options.map { CoreSettingOption(it.value, it.description) })
             },
-            defaultValue = dto.defaultValue?.toCore(),
+            defaultValue = dto.defaultValue.toCore(),
             userValue = dto.userValue?.toCore(),
             workspaceValue = dto.workspaceValue?.toCore(),
+            section = dto.section,
+            extensionId = dto.extensionId,
+            deprecation = dto.deprecation,
         )
     }
+
+    override fun settingsProblem(): CoreSettingsProblem? = engine.settingsProblem()?.let {
+        CoreSettingsProblem(it.path, it.inWorkspace, it.line.toInt(), it.colUtf16.toInt(), it.message)
+    }
+
+    override fun listSnippetFiles(): List<CoreSnippetFile> =
+        engine.listSnippetFiles().map { CoreSnippetFile(it.label, it.detail, it.path, it.languageId) }
+
+    override fun createSnippetFile(languageId: String, name: String, inWorkspace: Boolean): String =
+        engine.createSnippetFile(languageId, name, inWorkspace)
+
+    override fun checkDocument(docId: Long): Boolean = engine.checkDocument(docId.toULong())
 
     override fun changeSetting(key: String, value: CoreSettingValue?, inWorkspace: Boolean): CoreEditorSettings =
         engine.changeSetting(key, value?.toRust(), inWorkspace).toCore()
@@ -1290,7 +1403,7 @@ class NativeValCodeCoreClient(
         engine.ptyClose(channelId.toUInt())
 
     override fun terminalPoll(channelId: Int): CoreTerminalStatus =
-        engine.terminalPoll(channelId.toUInt()).let { CoreTerminalStatus(it.revision.toLong(), it.closed, it.exitCode) }
+        engine.terminalPoll(channelId.toUInt()).let { CoreTerminalStatus(it.revision.toLong(), it.closed, it.exitCode, it.hasOutput) }
 
     override fun terminalFrame(channelId: Int, seenRevision: Long): CoreTerminalFrame =
         engine.terminalFrame(channelId.toUInt(), seenRevision.toULong()).toCore()
@@ -1354,15 +1467,22 @@ class NativeValCodeCoreClient(
 
     override fun suggestFromServer(docId: Long): CoreSuggestions? = engine.suggestFromServer(docId.toULong())?.toCore()
 
-    override fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): Boolean =
-        engine.acceptSuggestion(docId.toULong(), index.toUInt(), byEnter, timestampMs.toULong())
+    override fun acceptSuggestion(docId: Long, index: Int, byEnter: Boolean, timestampMs: Long): CoreSuggestionOutcome =
+        when (engine.acceptSuggestion(docId.toULong(), index.toUInt(), byEnter, timestampMs.toULong())) {
+            SuggestionOutcome.REJECTED -> CoreSuggestionOutcome.REJECTED
+            SuggestionOutcome.WRITTEN -> CoreSuggestionOutcome.WRITTEN
+            SuggestionOutcome.NEEDS_SERVER -> CoreSuggestionOutcome.NEEDS_SERVER
+        }
+
+    override fun finishSuggestion(docId: Long): Boolean = engine.finishSuggestion(docId.toULong())
 
     override fun closeSuggestions(docId: Long) = engine.closeSuggestions(docId.toULong())
 
     override fun suggestionDetails(docId: Long, index: Int): CoreSuggestionDetails? =
-        engine.suggestionDetails(docId.toULong(), index.toUInt())?.let { found ->
-            CoreSuggestionDetails(found.detail, found.documentation.map { it.toCore() })
-        }
+        engine.suggestionDetails(docId.toULong(), index.toUInt())?.toCore()
+
+    override fun resolveSuggestion(docId: Long, index: Int): CoreSuggestionDetails? =
+        engine.resolveSuggestion(docId.toULong(), index.toUInt())?.toCore()
 
     override fun lspSyncDocument(docId: Long, workspaceRoot: String): Boolean =
         engine.lspSyncDocument(docId.toULong(), workspaceRoot)
@@ -1370,8 +1490,7 @@ class NativeValCodeCoreClient(
     override fun lspWaitDiagnostics(seen: Long, timeoutMs: Int): Long =
         engine.lspWaitDiagnostics(seen.toULong(), timeoutMs.toUInt()).toLong()
 
-    override fun lspCloseDocument(docId: Long) =
-        engine.lspCloseDocument(docId.toULong())
+    override fun lspCloseDocuments() = engine.lspCloseDocuments()
 
     override fun lspGetDiagnostics(): List<CoreLspDiagnostic> =
         engine.lspGetDiagnostics().map { it.toCore() }
@@ -1656,9 +1775,12 @@ private fun CoreSuggestTrigger.toRust(): SuggestTrigger = when (this) {
     CoreSuggestTrigger.SnippetStop -> SuggestTrigger.SnippetStop
 }
 
+private fun SuggestionDetailsDto.toCore(): CoreSuggestionDetails =
+    CoreSuggestionDetails(detail, documentation.map { it.toCore() })
+
 private fun SuggestionsDto.toCore(): CoreSuggestions = CoreSuggestions(
     items = items.map {
-        CoreSuggestion(it.label, it.icon, it.signature, it.note, it.detail, it.matchesUtf16.map(UInt::toInt), it.isDeprecated, it.hasDetails)
+        CoreSuggestion(it.label, it.icon, it.signature, it.note, it.detail, it.matchesUtf16.map(UInt::toInt), it.isDeprecated, it.hasDetails, it.needsServer)
     },
     selected = selected.toInt(),
     wordCells = wordCells.toInt(),
@@ -1706,6 +1828,7 @@ private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
     staged = staged.map { it.toCore() },
     unstaged = unstaged.map { it.toCore() },
     untracked = untracked.map { it.toCore() },
+    ignored = ignored,
 )
 
 private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
@@ -1713,12 +1836,16 @@ private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
     text = text,
 )
 
-private fun DocumentSymbolDto.toCore(): CoreDocumentSymbol = CoreDocumentSymbol(
+private fun OutlineItemDto.toCore(): CoreOutlineItem = CoreOutlineItem(
     name = name,
-    kind = kind,
+    detail = detail,
+    icon = icon,
+    depth = depth.toInt(),
+    startLine = startLine.toInt(),
+    endLine = endLine.toInt(),
     line = line.toInt(),
     colUtf16 = colUtf16.toInt(),
-    endLine = endLine.toInt(),
+    isDeprecated = isDeprecated,
 )
 
 private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
@@ -1832,6 +1959,7 @@ private fun QuickOpenMatch.toCore(): CoreQuickOpenMatch = CoreQuickOpenMatch(
 private fun TextAroundCursor.toCore(): CoreTextAroundCursor = CoreTextAroundCursor(
     before = before,
     after = after,
+    selected = selected,
 )
 
 private fun VsixImportSummary.toCore(): CoreVsixImportSummary =
@@ -1848,6 +1976,7 @@ private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstall
     themes = themes,
     grammars = grammars,
     iconThemes = iconThemes,
+    hasSettings = hasSettings,
 )
 
 private fun MarkdownBlockDto.toCore(): CoreMarkdownBlock = CoreMarkdownBlock(
@@ -2025,6 +2154,7 @@ private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     gitModifiedFg = gitModifiedFg,
     gitDeletedFg = gitDeletedFg,
     gitUntrackedFg = gitUntrackedFg,
+    gitIgnoredFg = gitIgnoredFg,
     quickInputBg = quickInputBg,
     listHighlightFg = listHighlightFg,
     textLinkFg = textLinkFg,
@@ -2041,10 +2171,12 @@ private fun SettingValueDto.toCore(): CoreSettingValue = when (this) {
     is SettingValueDto.Toggle -> CoreSettingValue.Toggle(on)
     is SettingValueDto.Number -> CoreSettingValue.Number(value)
     is SettingValueDto.Text -> CoreSettingValue.Text(value)
+    is SettingValueDto.Json -> CoreSettingValue.Json(text)
 }
 
 private fun CoreSettingValue.toRust(): SettingValueDto = when (this) {
     is CoreSettingValue.Toggle -> SettingValueDto.Toggle(on)
     is CoreSettingValue.Number -> SettingValueDto.Number(value)
     is CoreSettingValue.Text -> SettingValueDto.Text(value)
+    is CoreSettingValue.Json -> SettingValueDto.Json(text)
 }

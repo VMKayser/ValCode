@@ -10,6 +10,7 @@ import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.CoreSuggestTrigger
 import dev.valcode.ide.bridge.CoreSuggestion
 import dev.valcode.ide.bridge.CoreSuggestionDetails
+import dev.valcode.ide.bridge.CoreSuggestionOutcome
 import dev.valcode.ide.bridge.CoreSuggestions
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import java.util.concurrent.Executor
@@ -56,6 +57,7 @@ class SuggestController(
 
     private var docId: Long = -1L
     private var lastRequest = 0
+    @Volatile private var lastDetailsRequest = 0
 
     /** Se pidió con `Ctrl+Espacio`: entonces también se dice que no hay ninguna. */
     private var isInvoked = false
@@ -122,13 +124,15 @@ class SuggestController(
     /** Escribe esa sugerencia. `false` si `Intro` no debe aceptarla. */
     fun accept(index: Int, byEnter: Boolean = false): Boolean {
         val id = docId
-        val isAccepted = core.acceptSuggestion(id, index, byEnter, System.nanoTime() / 1_000_000)
+        val outcome = core.acceptSuggestion(id, index, byEnter, System.nanoTime() / 1_000_000)
         forget()
-        if (isAccepted) {
-            ask(id, CoreSuggestTrigger.SnippetStop)
-            onAccepted()
+        if (outcome == CoreSuggestionOutcome.REJECTED) return false
+        ask(id, CoreSuggestTrigger.SnippetStop)
+        onAccepted()
+        if (outcome == CoreSuggestionOutcome.NEEDS_SERVER) {
+            worker.execute { if (core.finishSuggestion(id)) ui.execute { onAccepted() } }
         }
-        return isAccepted
+        return true
     }
 
     /** `false` si no estaba abierta. */
@@ -145,6 +149,7 @@ class SuggestController(
     }
 
     private fun forget() {
+        lastDetailsRequest++
         items = null
         details = null
         anchor = null
@@ -202,6 +207,15 @@ class SuggestController(
     }
 
     private fun refreshDetails() {
-        details = if (showsDetails && !items.isNullOrEmpty()) core.suggestionDetails(docId, selected) else null
+        val request = ++lastDetailsRequest
+        val item = items?.getOrNull(selected).takeIf { showsDetails }
+        details = item?.let { core.suggestionDetails(docId, selected) }
+        if (item?.needsServer != true) return
+        val (id, index) = docId to selected
+        worker.execute {
+            // Al pasar deprisa por la lista solo se pregunta por la última.
+            val found = if (request == lastDetailsRequest) core.resolveSuggestion(id, index) else null
+            ui.execute { if (found != null && request == lastDetailsRequest) details = found }
+        }
     }
 }

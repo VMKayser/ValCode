@@ -286,6 +286,7 @@ internal fun InstalledMenu(installed: CoreInstalledExtension, touch: Boolean, ac
             if (isNotEmpty()) add(TopMenuEntry.Divider)
             add(TopMenuEntry.Action("Desinstalar") { actions.uninstall(installed) })
             add(TopMenuEntry.Divider)
+            if (installed.hasSettings) add(TopMenuEntry.Action("Configuración de la extensión") { actions.openSettings(installed.id) })
             add(TopMenuEntry.Action("Copiar id. de la extensión") { clipboard.setText(AnnotatedString(installed.id)) })
         }
     }
