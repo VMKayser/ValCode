@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use core_buffer::selection::is_word_char;
 use core_buffer::Document;
-use core_lsp::{LspClient, LspCodeAction, LspFileEdits, LspRange, LspSignatureHelp, RenameTarget};
+use core_languages::vscode_id;
+use core_lsp::{ChangedFile, LspClient, LspCodeAction, LspFileEdits, LspRange, LspSignatureHelp, RenameTarget};
 use core_protocol::AgentClient;
 
 use crate::extension_page::{Links, MarkdownBlockDto};
@@ -435,11 +436,11 @@ impl ValCodeEngine {
 
         let mut written = Vec::new();
         for (path, mtime_ns, text) in ready {
-            if let Err(e) = closed.write(&path, mtime_ns, text) {
+            if let Err(e) = closed.write(&path, mtime_ns, text.clone()) {
                 let detail = format!("{e}. Los demás archivos sí cambiaron: deshaz en los abiertos o repite el cambio.");
                 return Err(agent_error(detail));
             }
-            written.push(path);
+            written.push((path, text));
         }
         // Lo que ya estaba guardado se guarda: si no, el proyecto quedaría a medias en el disco. Si no se
         // puede, sigue abierto con su punto de «sin guardar».
@@ -447,9 +448,28 @@ impl ValCodeEngine {
             let _ = self.save_document(id);
         }
         if let Some(server) = server.filter(|_| !written.is_empty()) {
-            let _ = server.runtime.block_on(server.client.files_changed(&written));
+            let paths: Vec<String> = written.iter().map(|(path, _)| path.clone()).collect();
+            let _ = server.runtime.block_on(server.client.files_changed(&paths));
+            let (client, files) = (Arc::clone(&server.client), self.read_by(server, written));
+            server.runtime.spawn(async move { client.read_again(files).await });
         }
         Ok(change)
+    }
+
+    /// Los que son de un lenguaje del que se ocupa ese servidor.
+    fn read_by(&self, server: &DocumentServer, files: Vec<(String, String)>) -> Vec<ChangedFile> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let language_of = |path: &str, text: &str| guard.languages.by_id(guard.languages.detect(path, text.lines().next()));
+        let command_of = |path: &str, text: &str| Some(language_of(path, text)?.lsp.as_ref()?.command.clone());
+        let command = guard.doc_at(&server.path).and_then(|id| guard.languages.by_id(&guard.docs[&id].language_id)?.lsp.as_ref());
+        let Some(command) = command.map(|lsp| lsp.command.clone()) else { return Vec::new() };
+        let of_this_server = files.into_iter().filter(|(path, text)| command_of(path, text).as_ref() == Some(&command));
+        of_this_server
+            .filter_map(|(path, text)| {
+                let language_id = vscode_id(&language_of(&path, &text)?.id).to_owned();
+                Some(ChangedFile { path, language_id, text })
+            })
+            .collect()
     }
 
     fn format(&self, doc_id: u64, wait: Option<Duration>) -> Result<u32, ValCodeError> {
@@ -605,6 +625,63 @@ mod tests {
         assert!(engine.lsp_signature_help(id).is_none() && !engine.signature_opens(id, "(".into()) && !engine.format_before_saving(id));
     }
 
+    /// Con un agente como el de Termux, en este mismo equipo.
+    fn engine_with_agent() -> Arc<ValCodeEngine> {
+        let engine = ValCodeEngine::new().unwrap();
+        let key_hex = engine.termux_generate_session_hex().unwrap();
+        let key = core_protocol::decode_hex(&key_hex).unwrap();
+        let (port, wait_port) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tokio::runtime::Runtime::new().unwrap().block_on(async move {
+                let listener = termux_agent::server::bind_loopback_sync(0).unwrap();
+                port.send(listener.local_addr().unwrap().port()).unwrap();
+                let _ = termux_agent::server::serve_listener(listener, key, None, None).await;
+            });
+        });
+        engine.termux_connect_agent(wait_port.recv().unwrap(), key_hex).unwrap();
+        engine
+    }
+
+    #[test]
+    #[ignore = "necesita clangd en el PATH"]
+    fn a_real_server_knows_the_closed_files_it_renamed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = |name: &str, text: &str| {
+            std::fs::write(root.join(name), text).unwrap();
+            root.join(name).to_string_lossy().into_owned()
+        };
+        let command = |name: &str| format!(r#"{{ "directory": {root:?}, "file": "{name}", "command": "clang -c {name}" }}"#);
+        file("compile_commands.json", &format!("[{}, {}]", command("main.c"), command("util.c")));
+        file("util.h", "#pragma once\nint suma(int a, int b);\n");
+        file("util.c", "#include \"util.h\"\nint suma(int a, int b) { return a + b; }\n");
+        let main = file("main.c", "#include \"util.h\"\nint main(void) { return suma(1, 2); }\n");
+
+        let engine = engine_with_agent();
+        let id = engine.termux_open_file(main).unwrap().doc_id;
+        engine.lsp_sync_document(id, root.to_string_lossy().into_owned());
+        let click = crate::EditorAction::ClickAt { line: 1, visual_col: 26, extend: false, add_cursor: false, click_count: 1 };
+        engine.apply_action(id, click).unwrap();
+        let places = || {
+            let found = engine.lsp_references(id).unwrap();
+            found.iter().map(|at| at.path.rsplit('/').next().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        let everywhere = ["main.c", "util.c", "util.h"];
+        let wait_until_found = || {
+            for _ in 0..50 {
+                if places() == everywhere {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert_eq!(places(), everywhere);
+        };
+        wait_until_found();
+        assert_eq!(engine.lsp_rename(id, "total".into()).unwrap().files, 3);
+        wait_until_found();
+        assert_eq!(engine.lsp_rename(id, "suma".into()).unwrap().files, 3);
+    }
+
     /// Con un servidor de verdad: `cargo test -p uniffi-bridge -- --ignored real_server`.
     #[test]
     #[ignore = "necesita typescript-language-server en el PATH"]
@@ -620,18 +697,7 @@ mod tests {
         let closed = file("uso.ts", "import { suma } from \"./suma\";\nconsole.log(suma(1, 2));\n");
         let broken = file("roto.ts", "const   x=suma(1, 2);\n");
 
-        let engine = ValCodeEngine::new().unwrap();
-        let key_hex = engine.termux_generate_session_hex().unwrap();
-        let key = core_protocol::decode_hex(&key_hex).unwrap();
-        let (port, wait_port) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            tokio::runtime::Runtime::new().unwrap().block_on(async move {
-                let listener = termux_agent::server::bind_loopback_sync(0).unwrap();
-                port.send(listener.local_addr().unwrap().port()).unwrap();
-                let _ = termux_agent::server::serve_listener(listener, key, None, None).await;
-            });
-        });
-        engine.termux_connect_agent(wait_port.recv().unwrap(), key_hex).unwrap();
+        let engine = engine_with_agent();
         let open = |path: &str| {
             let id = engine.termux_open_file(path.to_owned()).unwrap().doc_id;
             engine.lsp_sync_document(id, root.to_string_lossy().into_owned());

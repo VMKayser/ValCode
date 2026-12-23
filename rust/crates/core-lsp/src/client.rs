@@ -18,6 +18,18 @@ use crate::types::{
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
+/// Un archivo que cambió en el disco sin estar abierto, con lo que dice ahora.
+#[derive(Debug, Clone)]
+pub struct ChangedFile {
+    pub path: String,
+    pub language_id: String,
+    pub text: String,
+}
+
+/// La versión de un documento que se abrió solo para que el servidor lo lea.
+const ONLY_READING: u64 = u64::MAX;
+/// Leer más archivos de una vez tendría al servidor ocupado demasiado rato.
+const MAX_READ_AGAIN: usize = 60;
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
 
 type PendingMap = StdMutex<HashMap<u64, oneshot::Sender<Result<Value, LspError>>>>;
@@ -341,6 +353,29 @@ impl LspClient {
         const CHANGED: u8 = 2;
         let changes: Vec<Value> = paths.iter().map(|path| json!({ "uri": path_to_file_uri(path), "type": CHANGED })).collect();
         self.send_notification("workspace/didChangeWatchedFiles", json!({ "changes": changes })).await
+    }
+
+    /// Le hace leer archivos que cambiaron en el disco: con el aviso de [`Self::files_changed`] algunos, como
+    /// clangd, siguen con lo que sabían de ellos. Cada uno se abre, se espera a que lo lea y se cierra.
+    /// Devuelve cuántos leyó.
+    pub async fn read_again(&self, files: Vec<ChangedFile>) -> usize {
+        if !self.provides("/documentSymbolProvider") {
+            return 0;
+        }
+        let mut read = 0;
+        for ChangedFile { path, language_id, text } in files.into_iter().take(MAX_READ_AGAIN) {
+            if self.has_open(&path) {
+                continue;
+            }
+            self.open_docs().insert(path.clone(), ONLY_READING);
+            let is_open = self.did_open(&path, &language_id, 0, &text).await.is_ok();
+            read += usize::from(is_open && self.document_symbols(&path).await.is_ok());
+            // Si mientras tanto alguien lo abrió para editarlo, ya es suyo.
+            if self.open_docs().get(&path) == Some(&ONLY_READING) {
+                let _ = self.did_close(&path).await;
+            }
+        }
+        read
     }
 
     async fn did_open(

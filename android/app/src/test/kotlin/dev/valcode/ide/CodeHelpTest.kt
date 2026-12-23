@@ -72,8 +72,10 @@ class CodeHelpTest {
     fun `a single use is opened and several are listed by file`() {
         server.references = listOf(place("a.rs", 2))
         help.findReferences()
+        assertNotNull(state.statusMessage)
         answer()
         assertEquals(listOf("/ws/a.rs:2:4"), host.jumps)
+        assertNull(state.statusMessage)
 
         server.references = listOf(place("a.rs", 2), place("b.rs", 0))
         help.findReferences()

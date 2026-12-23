@@ -8,7 +8,7 @@ pub mod transport;
 pub mod types;
 
 pub use assist::{LspCodeAction, LspFileEdits, LspRange, LspSignature, LspSignatureHelp, RenameTarget};
-pub use client::{LspClient, ServerSettings};
+pub use client::{ChangedFile, LspClient, ServerSettings};
 pub use manager::{resolve_project_root, LspManager};
 pub use types::{
     file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,
@@ -30,7 +30,7 @@ mod tests {
     use tokio::sync::{mpsc, Mutex};
 
     use crate::transport::{encode_lsp_message, LspFramingBuffer};
-    use crate::{path_to_file_uri, LspClient, LspDiagnostic, LspManager, RenameTarget, ServerSettings};
+    use crate::{path_to_file_uri, ChangedFile, LspClient, LspDiagnostic, LspManager, RenameTarget, ServerSettings};
 
     struct MockLspChannel {
         id: u32,
@@ -326,6 +326,12 @@ mod tests {
         let symbols = client.document_symbols("/ws/main.rs").await.unwrap().unwrap();
         let shown: Vec<_> = symbols.iter().map(|s| (s.name.as_str(), s.kind, s.depth, s.start_line, s.name_line, s.is_deprecated)).collect();
         assert_eq!(shown, [("A", 23, 0, 1, 2, false), ("x", 8, 1, 2, 2, true), ("viejo", 12, 0, 9, 9, false)]);
+
+        // Lo que cambió en el disco se abre para que lo lea, y se cierra; lo que se está editando no se toca.
+        let changed = |path: &str| ChangedFile { path: path.to_owned(), language_id: "rust".into(), text: "fn a() {}".into() };
+        assert_eq!(client.read_again(vec![changed("/ws/main.rs"), changed("/ws/otro.rs")]).await, 1);
+        assert!(client.has_open("/ws/main.rs") && !client.has_open("/ws/otro.rs"));
+        assert!(manager.diagnostics_for_path("/ws/otro.rs").is_empty());
 
         let hover = client.hover("/ws/main.rs", 0, 1).await.unwrap().unwrap();
         assert!(hover.markdown.contains("fn main()"));
