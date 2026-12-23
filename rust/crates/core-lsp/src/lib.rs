@@ -214,6 +214,7 @@ mod tests {
                 termux_install: None,
             }),
             dap: None,
+            configuration: None,
         }
     }
 

@@ -99,7 +99,7 @@ class DesktopInputStrategy(
             KeyEvent.KEYCODE_DEL -> CoreEditorAction.Backspace(now)
             KeyEvent.KEYCODE_FORWARD_DEL -> CoreEditorAction.DeleteForward(now)
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER ->
-                CoreEditorAction.InsertText("\n", now)
+                CoreEditorAction.TypeText("\n", now)
             else -> null
         }
 
@@ -126,7 +126,7 @@ class DesktopInputStrategy(
                 }
                 if (resolvedChar >= 0x20 || resolvedChar == '\t'.code) {
                     val text = String(Character.toChars(resolvedChar))
-                    host.dispatchCoreAction(CoreEditorAction.InsertText(text, now))
+                    host.dispatchCoreAction(CoreEditorAction.TypeText(text, now))
                     return true
                 }
             }

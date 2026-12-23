@@ -3,6 +3,7 @@
 use super::grammar::{build, CaptureRules, RawGrammar, Root, Rule, RuleId, RuleKind, Unit};
 use super::pattern::{resolve_back_references, Anchors, PatternId, Patterns};
 use super::GrammarSource;
+use core_languages::configuration::TokenKind;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ pub type ScopeId = u32;
 #[derive(Default)]
 pub struct ScopeTree {
     nodes: Vec<(Option<ScopeId>, Arc<str>)>,
+    kinds: Vec<TokenKind>,
     ids: HashMap<(Option<ScopeId>, Arc<str>), ScopeId>,
 }
 
@@ -34,6 +36,8 @@ impl ScopeTree {
     fn node(&mut self, parent: Option<ScopeId>, name: &str) -> ScopeId {
         let key = (parent, Arc::from(name));
         *self.ids.entry(key).or_insert_with_key(|key| {
+            let outside = parent.map_or(TokenKind::Code, |parent| self.kinds[parent as usize]);
+            self.kinds.push(own_kind(name).unwrap_or(outside));
             self.nodes.push(key.clone());
             self.nodes.len() as ScopeId - 1
         })
@@ -41,6 +45,10 @@ impl ScopeTree {
 
     pub fn len(&self) -> usize {
         self.nodes.len()
+    }
+
+    pub fn kind(&self, id: ScopeId) -> TokenKind {
+        self.kinds[id as usize]
     }
 
     pub fn parent(&self, id: ScopeId) -> Option<ScopeId> {
@@ -51,6 +59,22 @@ impl ScopeTree {
     pub fn path(&self, id: ScopeId) -> impl Iterator<Item = &str> + Clone {
         std::iter::successors(Some(id), |id| self.parent(*id)).map(|id| &*self.nodes[id as usize].1)
     }
+}
+
+/// Lo que un ámbito dice de su texto. Una expresión regular cuenta como texto, y lo incrustado en él
+/// (`meta.embedded`) vuelve a ser código.
+fn own_kind(name: &str) -> Option<TokenKind> {
+    let mut before = "";
+    name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').find_map(|word| {
+        let kind = match word {
+            "comment" => Some(TokenKind::Comment),
+            "string" | "regex" => Some(TokenKind::String),
+            "embedded" if before == "meta" => Some(TokenKind::Code),
+            _ => None,
+        };
+        before = word;
+        kind
+    })
 }
 
 /// Un bloque abierto.

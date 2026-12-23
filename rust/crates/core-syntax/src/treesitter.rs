@@ -1,8 +1,11 @@
 //! Tier 1 built-in Tree-sitter incremental syntax highlighting, folding, and breadcrumbs.
 
 use crate::theme::WorkbenchThemeColors;
+use crate::brackets::{marks_in, Bracket, Nesting};
 use crate::{flatten_byte_spans, ByteStyleSpan};
+use core_languages::configuration::{Pair, TokenKind};
 use std::collections::HashMap;
+use std::ops::Range;
 use tree_sitter::{InputEdit, Language, Node, Parser, Query, QueryCursor, StreamingIterator, TextProvider, Tree};
 
 /// Document outline symbol extracted from Tree-sitter AST (`Ctrl+Shift+O`).
@@ -301,7 +304,68 @@ pub struct TreeSitterDoc {
     pub tree: Tree,
 }
 
+/// Los signos sueltos. `<` y `>` solo van por parejas alrededor de tipos, y nunca dentro de `=>`.
+fn is_bracket_token(node: Node) -> bool {
+    let kind = node.kind();
+    !node.is_named()
+        && !kind.bytes().any(|b| b.is_ascii_alphanumeric())
+        && (!kind.contains(['<', '>']) || kind.len() == 1 && node.parent().is_some_and(|parent| parent.kind().starts_with("type_")))
+}
+
 impl TreeSitterDoc {
+    /// Los paréntesis que hay en `range`, con su nivel en todo el documento. Los de los textos y
+    /// comentarios no salen: ahí el árbol no los distingue de las letras.
+    pub fn brackets_in(&self, range: Range<usize>, pairs: &[Pair]) -> Vec<Bracket> {
+        let mut found = Vec::new();
+        let mut nesting = Nesting::new(pairs);
+        let mut cursor = self.tree.walk();
+        loop {
+            let node = cursor.node();
+            if node.start_byte() >= range.end {
+                return found;
+            }
+            // De lo que acaba antes solo importa lo que quedó mal cerrado.
+            let is_wanted = node.end_byte() > range.start || node.has_error();
+            if node.child_count() == 0 && is_bracket_token(node) {
+                for mark in marks_in(node.kind(), node.start_byte(), pairs) {
+                    let start = mark.start as usize;
+                    let bracket = Bracket { range: start..start + usize::from(mark.length), level: nesting.enter(mark) };
+                    if start >= range.start && start < range.end {
+                        found.push(bracket);
+                    }
+                }
+            } else if is_wanted && cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    return found;
+                }
+            }
+        }
+    }
+
+    /// Qué sería una letra escrita en `at`; `before` es lo que hay en la línea hasta ahí.
+    pub fn token_kind_at(&self, at: usize, before: &str) -> TokenKind {
+        let is_open_ended = !before.ends_with("*/") && !before.ends_with("-->");
+        let mut node = self.tree.root_node().descendant_for_byte_range(at.saturating_sub(1), at);
+        while let Some(current) = node {
+            let kind = current.kind();
+            if matches!(kind, "template_substitution" | "interpolation" | "string_interpolation" | "expansion" | "command_substitution") {
+                break;
+            }
+            let is_inside = current.start_byte() < at && at < current.end_byte();
+            if kind.contains("comment") && (is_inside || (at == current.end_byte() && is_open_ended && !before.is_empty())) {
+                return TokenKind::Comment;
+            }
+            if is_inside && (kind.contains("string") || matches!(kind, "char_literal" | "character_literal" | "character" | "regex" | "regex_pattern")) {
+                return TokenKind::String;
+            }
+            node = current.parent();
+        }
+        TokenKind::Code
+    }
+
     /// Walks AST ancestors at `byte_offset` to build a breadcrumb chain (e.g. `Engine > probe`).
     pub fn breadcrumb_symbol_at(&self, source: &[u8], byte_offset: usize) -> Option<String> {
         self.breadcrumb_symbol_with(byte_offset, |start, end| {

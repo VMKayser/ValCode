@@ -30,6 +30,13 @@ pub struct UndoHistory {
 }
 
 impl UndoHistory {
+    /// Cambia lo que queda seleccionado tras la última edición.
+    pub fn amend_selection(&mut self, after: &SelectionSet) {
+        if let Some(last) = self.undo_stack.last_mut() {
+            last.after = after.clone();
+        }
+    }
+
     pub fn push(&mut self, tx: Transaction) {
         self.redo_stack.clear();
         if let Some(last) = self.undo_stack.last_mut() {

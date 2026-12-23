@@ -278,8 +278,10 @@ dependencies = [
 name = "core-buffer"
 version = "0.1.0"
 dependencies = [
+ "core-languages",
  "regex",
  "ropey",
+ "serde_json",
  "thiserror",
  "unicode-segmentation",
  "unicode-width",
@@ -301,7 +303,9 @@ dependencies = [
 name = "core-languages"
 version = "0.1.0"
 dependencies = [
+ "fancy-regex",
  "serde",
+ "serde_json",
  "thiserror",
  "toml 0.8.23",
 ]
@@ -364,6 +368,7 @@ dependencies = [
 name = "core-syntax"
 version = "0.1.0"
 dependencies = [
+ "core-languages",
  "fancy-regex",
  "plist",
  "serde",

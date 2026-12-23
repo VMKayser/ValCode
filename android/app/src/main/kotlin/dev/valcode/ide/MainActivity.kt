@@ -2914,7 +2914,7 @@ class MainActivity : ComponentActivity() {
     private fun injectTouchText(text: String) {
         val st = uiState ?: return
         val docId = st.activeTab()?.docId ?: return
-        coreClient.applyAction(docId, CoreEditorAction.InsertText(text, System.currentTimeMillis()))
+        coreClient.applyAction(docId, CoreEditorAction.TypeText(text, System.currentTimeMillis()))
         val meta = runCatching { coreClient.getDocumentMeta(docId) }.getOrNull()
         val synced = if (meta != null) syncTabMetaSilently(st, meta) else st
         uiState = synced.copy(mutationTick = st.mutationTick + 1)

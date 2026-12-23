@@ -59,7 +59,7 @@ def read_extension(name: str):
 
     for entry in grammars:
         add(entry, "path")
-        for unused in ("embeddedLanguages", "tokenTypes", "unbalancedBracketScopes", "balancedBracketScopes"):
+        for unused in ("embeddedLanguages", "tokenTypes", "balancedBracketScopes"):
             entry.pop(unused, None)
     for entry in languages:
         add(entry, "configuration")

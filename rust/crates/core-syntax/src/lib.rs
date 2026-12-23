@@ -1,6 +1,7 @@
 //! Syntax highlighting (Tier 1 Tree-sitter + Tier 2 TextMate grammars),
 //! VS Code theme loading, safe `.vsix` importer, and `settings.json` support.
 
+pub mod brackets;
 pub mod icons;
 pub mod jsonc;
 pub mod manifest;
@@ -15,11 +16,12 @@ use thiserror::Error;
 pub use icons::{FileIcon, IconThemeRegistry};
 pub use manifest::{describe_extension, ContributedLanguage, Contribution, ContributionItem, ExtensionDetails};
 pub use settings::EditorSettings;
-pub use textmate::{bundled_languages, GrammarFile, GrammarSource, TextMateDocCache, TextMateEngine};
+pub use textmate::{bundled_languages, GrammarFile, GrammarSource, HighlightRequest, Highlighted, TextMateDocCache, TextMateEngine};
 pub use theme::{
     parse_vscode_hex_to_argb, ThemeRegistry, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC,
     STYLE_STRIKETHROUGH, STYLE_UNDERLINE,
 };
+pub use brackets::Bracket;
 pub use treesitter::{DocumentSymbol, TreeSitterDoc, TreeSitterRegistry};
 pub use vsix::{
     import_vsix_bytes, import_vsix_file, scan_installed_extensions, uninstall_extension_dir,
@@ -95,6 +97,7 @@ pub fn flatten_byte_spans(mut spans: Vec<ByteStyleSpan>) -> Vec<ByteStyleSpan> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_languages::configuration::TokenKind;
     use std::io::Write;
     use tempfile::tempdir;
     use zip::write::SimpleFileOptions;
@@ -173,7 +176,8 @@ mod tests {
             "end\n".to_owned(),
         ];
         let mut cache = TextMateDocCache::default();
-        let (lines, _) = tm.highlight_lines("lua", &mut cache, 0..3, &dark, None, |i| lua_src[i].clone());
+        let request = HighlightRequest { language_id: "lua", lines: 0..3, theme: &dark, brackets: &[], deadline: None };
+        let lines = tm.highlight_lines(request, &mut cache, |i| lua_src[i].clone()).spans;
         assert_eq!(lines.len(), 3);
         assert!(!lines[0].is_empty());
     }
@@ -326,11 +330,12 @@ mod tests {
         let mut cache = TextMateDocCache::default();
         let mut read = |cache: &mut TextMateDocCache, lines: &[String], shown: std::ops::Range<usize>, deadline| {
             let mut touched = Vec::new();
-            let (spans, is_pending) = tm.highlight_lines("lua", cache, shown, &dark, deadline, |i| {
+            let request = HighlightRequest { language_id: "lua", lines: shown, theme: &dark, brackets: &[], deadline };
+            let found = tm.highlight_lines(request, cache, |i| {
                 touched.push(i);
                 lines[i].clone()
             });
-            (spans, touched, is_pending)
+            (found.spans, touched, found.is_pending)
         };
         let now = std::time::Instant::now();
         let (guessed, touched, is_pending) = read(&mut cache, &lines, 130..140, Some(now));
@@ -354,5 +359,35 @@ mod tests {
         lines.splice(51..53, ["fin".to_owned()]);
         cache.edit(51, 1, 0);
         assert!(read(&mut cache, &lines, 130..140, None).0 == shown);
+    }
+
+    #[test]
+    fn tree_sitter_brackets_and_token_kinds() {
+        let registry = TreeSitterRegistry::new();
+        let pairs = [("{", "}"), ("(", ")"), ("<", ">"), ("[", "]")].map(|(a, b)| (a.to_owned(), b.to_owned()));
+        let source = "f({\n  a: '(', // (\n  b: g<X>(`${[1]}` < 2),\n}))";
+        let doc = registry.parse_document("typescript", source).unwrap();
+        let levels = |range: std::ops::Range<usize>| -> Vec<(&str, Option<u32>)> {
+            doc.brackets_in(range, &pairs).into_iter().map(|b| (&source[b.range], b.level)).collect()
+        };
+        let second = source.find("b:").unwrap();
+        let last = source.find("}))").unwrap();
+        let inside = [("<", 2), (">", 2), ("(", 2), ("{", 3), ("[", 4), ("]", 4), ("}", 3), (")", 2)].map(|(b, level)| (b, Some(level)));
+        assert_eq!(levels(second..last), inside);
+        assert_eq!(levels(last..source.len()), [("}", Some(1)), (")", Some(0)), (")", None)]);
+        assert_eq!(levels(0..source.len()).len(), 13);
+
+        let source = "f(() => a >> b)";
+        let doc = registry.parse_document("typescript", source).unwrap();
+        assert_eq!(doc.brackets_in(0..source.len(), &pairs).len(), 4);
+
+        let source = "let a = \"x{y}\"; // z\nlet b = /* c */ 'd';";
+        let doc = registry.parse_document("rust", source).unwrap();
+        let kind = |text: &str| {
+            let at = source.find(text).unwrap() + text.len();
+            doc.token_kind_at(at, source[..at].rsplit('\n').next().unwrap())
+        };
+        assert_eq!([kind("let a = "), kind("\"x"), kind("y}\"")], [TokenKind::Code, TokenKind::String, TokenKind::Code]);
+        assert_eq!([kind("// z"), kind("/* c"), kind("c */")], [TokenKind::Comment, TokenKind::Comment, TokenKind::Code]);
     }
 }

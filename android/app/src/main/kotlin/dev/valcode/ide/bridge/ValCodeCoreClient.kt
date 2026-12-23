@@ -432,6 +432,9 @@ enum class CoreMoveDir {
 
 sealed interface CoreEditorAction {
     data class InsertText(val text: String, val timestampMs: Long) : CoreEditorAction
+
+    /** Lo que se teclea: a diferencia de [InsertText], cierra paréntesis, sangra, etcétera. */
+    data class TypeText(val text: String, val timestampMs: Long) : CoreEditorAction
     data class SetComposing(val text: String) : CoreEditorAction
     data object FinishComposing : CoreEditorAction
     data class Backspace(val timestampMs: Long) : CoreEditorAction
@@ -449,6 +452,7 @@ sealed interface CoreEditorAction {
     data object SelectAll : CoreEditorAction
     data object SelectNextOccurrence : CoreEditorAction
     data class ToggleComment(val timestampMs: Long) : CoreEditorAction
+    data class ToggleBlockComment(val timestampMs: Long) : CoreEditorAction
     data class MoveLines(val delta: Int, val timestampMs: Long) : CoreEditorAction
     data class Indent(val timestampMs: Long) : CoreEditorAction
     data class Outdent(val timestampMs: Long) : CoreEditorAction
@@ -1670,6 +1674,7 @@ private fun CoreMoveDir.toRust(): MoveDir = when (this) {
 
 private fun CoreEditorAction.toRust(): EditorAction = when (this) {
     is CoreEditorAction.InsertText -> EditorAction.InsertText(text, timestampMs.toULong())
+    is CoreEditorAction.TypeText -> EditorAction.TypeText(text, timestampMs.toULong())
     is CoreEditorAction.SetComposing -> EditorAction.SetComposing(text)
     CoreEditorAction.FinishComposing -> EditorAction.FinishComposing
     is CoreEditorAction.Backspace -> EditorAction.Backspace(timestampMs.toULong())
@@ -1686,6 +1691,7 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
     CoreEditorAction.SelectAll -> EditorAction.SelectAll
     CoreEditorAction.SelectNextOccurrence -> EditorAction.SelectNextOccurrence
     is CoreEditorAction.ToggleComment -> EditorAction.ToggleComment(timestampMs.toULong())
+    is CoreEditorAction.ToggleBlockComment -> EditorAction.ToggleBlockComment(timestampMs.toULong())
     is CoreEditorAction.MoveLines -> EditorAction.MoveLines(delta, timestampMs.toULong())
     is CoreEditorAction.Indent -> EditorAction.Indent(timestampMs.toULong())
     is CoreEditorAction.Outdent -> EditorAction.Outdent(timestampMs.toULong())

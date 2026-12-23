@@ -1,7 +1,11 @@
 //! Declarative multi-language registry loaded from `languages.toml` (Rule R-08).
 
+pub mod configuration;
+
+use configuration::LanguageConfiguration;
 use serde::Deserialize;
 use std::path::Path;
+use std::sync::Arc;
 use thiserror::Error;
 
 const BUILTIN_LANGUAGES_TOML: &str = include_str!("../../../../assets/languages/languages.toml");
@@ -68,6 +72,9 @@ pub struct LanguageDefinition {
     pub lsp: Option<LspConfig>,
     #[serde(default)]
     pub dap: Option<DapConfig>,
+    /// Cómo se escribe en él, si VS Code o una extensión lo dicen.
+    #[serde(skip)]
+    pub configuration: Option<Arc<LanguageConfiguration>>,
 }
 
 fn default_tab_size() -> u8 {
@@ -146,6 +153,10 @@ impl LanguageRegistry {
                 Some(known) => {
                     known.extensions.append(&mut language.extensions);
                     known.filenames.append(&mut language.filenames);
+                    known.configuration = match (known.configuration.take(), language.configuration) {
+                        (Some(before), Some(own)) => Some(Arc::new(before.extended_with(&own))),
+                        (before, own) => own.or(before),
+                    };
                     if known.comment_line.is_empty() {
                         known.comment_line = language.comment_line;
                     }
@@ -161,6 +172,14 @@ impl LanguageRegistry {
 
     pub fn by_id(&self, id: &str) -> Option<&LanguageDefinition> {
         self.languages.iter().find(|l| l.id == id)
+    }
+
+    /// Cómo se escribe en un lenguaje, aunque no se sepa nada de él.
+    pub fn configuration(&self, id: &str) -> &LanguageConfiguration {
+        match self.by_id(id) {
+            Some(language) => language.configuration.as_deref().unwrap_or(LanguageConfiguration::basic()),
+            None => LanguageConfiguration::plain_text(),
+        }
     }
 
     /// El primero que cumple, con los de las extensiones por delante: para eso se instalaron.
@@ -264,6 +283,7 @@ mod tests {
             insert_spaces: true,
             lsp: None,
             dap: None,
+            configuration: None,
         };
         let contributed = vec![
             language("terraform", &["tf"], "#"),

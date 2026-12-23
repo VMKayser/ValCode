@@ -7,6 +7,7 @@
 pub mod encoding;
 pub mod find;
 pub mod selection;
+pub mod typing;
 pub mod undo;
 mod fold;
 pub mod wrap;
@@ -20,6 +21,7 @@ use ropey::{Rope, RopeSlice};
 use selection::{next_word_boundary, prev_word_boundary, word_bounds_at, Selection, SelectionSet};
 use std::collections::BTreeSet;
 use undo::{TextEdit, Transaction, UndoHistory};
+use typing::AutoClosed;
 use fold::{all_blocks, block_at, innermost_open_block, is_foldable, FoldSet};
 use wrap::{RowLayout, RowMetrics, WrapMap};
 
@@ -91,6 +93,9 @@ pub fn detect_line_ending(text: &str) -> LineEnding {
 /// Revisión que ningún documento alcanza (empiezan en 1).
 const NEVER_SAVED: u64 = 0;
 
+/// Hasta dónde se busca la pareja de un paréntesis.
+const MAX_SCAN_BYTES: usize = 32 * 1024;
+
 /// Anchos distintos que se mantienen al día a la vez: el mismo archivo en varios paneles.
 const MAX_WRAP_MAPS: usize = 3;
 
@@ -107,6 +112,10 @@ pub struct Document {
     line_ending: LineEnding,
     selections: SelectionSet,
     composing: Option<(usize, usize)>,
+    /// Paréntesis y comillas que se cerraron solos, mientras el cursor siga dentro.
+    auto_closed: Vec<AutoClosed>,
+    /// La revisión en que un Intro dejó puesto el sangrado, si no se ha escrito nada más.
+    auto_indented: Option<u64>,
     history: UndoHistory,
     find: FindState,
     folds: FoldSet,
@@ -128,6 +137,8 @@ impl Document {
             line_ending: detect_line_ending(text),
             selections: SelectionSet::single(0),
             composing: None,
+            auto_closed: Vec::new(),
+            auto_indented: None,
             history: UndoHistory::default(),
             find: FindState::default(),
             folds: FoldSet::default(),
@@ -539,12 +550,24 @@ impl Document {
 
     /// Deletes one grapheme cluster (or line break) backward at each cursor, or deletes selections.
     pub fn backspace(&mut self, now_ms: u64) {
+        self.delete_backward(now_ms, |_, _| None);
+    }
+
+    /// La tecla Retroceso: además se lleva la pareja recién cerrada y borra el sangrado por niveles.
+    pub fn type_backspace(&mut self, tab_size: u8, now_ms: u64) {
+        self.delete_backward(now_ms, |doc, at| doc.backspace_range(at, tab_size));
+    }
+
+    /// `special` puede decidir qué borrar en un cursor.
+    fn delete_backward(&mut self, now_ms: u64, special: impl Fn(&Self, usize) -> Option<(usize, usize)>) {
         self.finish_composing_text();
         let mut edits = Vec::with_capacity(self.selections.ranges.len());
 
         for sel in &self.selections.ranges {
             let (del_start, del_end) = if !sel.is_empty() {
                 (sel.start(), sel.end())
+            } else if let Some(range) = special(self, sel.start()) {
+                range
             } else {
                 let pos = sel.start().min(self.rope.len_bytes());
                 if pos == 0 {
@@ -1649,7 +1672,6 @@ impl Document {
     }
 
     fn match_bracket_bytes(&self) -> Option<(usize, usize)> {
-        const MAX_SCAN_BYTES: usize = 32 * 1024;
         let len = self.rope.len_bytes();
         if len == 0 {
             return None;
@@ -1689,18 +1711,23 @@ impl Document {
                 }
             }
         } else {
-            let mut bytes = self.rope.bytes_at(origin);
-            let mut walked = 0usize;
-            while walked < MAX_SCAN_BYTES {
-                let Some(b) = bytes.prev() else { break };
-                walked += 1;
-                if b == close_ch {
-                    depth += 1;
-                } else if b == open_ch {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some((origin, origin - walked));
-                    }
+            return self.bracket_before(origin, open_ch, close_ch).map(|open| (origin, open));
+        }
+        None
+    }
+
+    /// Dónde se abrió lo que se cierra en `at`.
+    fn bracket_before(&self, at: usize, open: u8, close: u8) -> Option<usize> {
+        let mut depth = 1i32;
+        let mut bytes = self.rope.bytes_at(at);
+        for walked in 1..=MAX_SCAN_BYTES {
+            let byte = bytes.prev()?;
+            if byte == close {
+                depth += 1;
+            } else if byte == open {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at - walked);
                 }
             }
         }
@@ -1747,6 +1774,7 @@ impl Document {
         if self.folds.apply_edit(&edit) {
             self.sync_hidden_rows();
         }
+        self.auto_closed.retain_mut(|closed| closed.apply_edit(s, e, new_end_byte));
         self.pending_edits.push(edit);
     }
 

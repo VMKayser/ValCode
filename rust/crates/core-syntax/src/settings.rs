@@ -29,6 +29,14 @@ pub struct EditorSettings {
     pub sticky_scroll_enabled: bool,
     #[serde(rename = "editor.bracketPairColorization.enabled")]
     pub bracket_pair_colorization: bool,
+    #[serde(rename = "editor.autoClosingBrackets")]
+    pub auto_closing_brackets: String,
+    #[serde(rename = "editor.autoClosingQuotes")]
+    pub auto_closing_quotes: String,
+    #[serde(rename = "editor.autoSurround")]
+    pub auto_surround: String,
+    #[serde(rename = "editor.autoIndent")]
+    pub auto_indent: String,
     #[serde(rename = "files.autoSave")]
     pub auto_save: String,
     #[serde(rename = "valcode.inputMode")]
@@ -50,6 +58,10 @@ impl Default for EditorSettings {
             minimap_enabled: true,
             sticky_scroll_enabled: true,
             bracket_pair_colorization: true,
+            auto_closing_brackets: "languageDefined".to_owned(),
+            auto_closing_quotes: "languageDefined".to_owned(),
+            auto_surround: "languageDefined".to_owned(),
+            auto_indent: "full".to_owned(),
             auto_save: "afterDelay".to_owned(),
             input_mode: "auto".to_owned(),
             keyboard_suggestions: false,
@@ -90,6 +102,10 @@ impl EditorSettings {
             toggle("editor.minimap.enabled", &mut merged.minimap_enabled);
             toggle("editor.stickyScroll.enabled", &mut merged.sticky_scroll_enabled);
             toggle("editor.bracketPairColorization.enabled", &mut merged.bracket_pair_colorization);
+            text("editor.autoClosingBrackets", &mut merged.auto_closing_brackets);
+            text("editor.autoClosingQuotes", &mut merged.auto_closing_quotes);
+            text("editor.autoSurround", &mut merged.auto_surround);
+            text("editor.autoIndent", &mut merged.auto_indent);
             text("files.autoSave", &mut merged.auto_save);
             text("valcode.inputMode", &mut merged.input_mode);
             toggle("valcode.keyboardSuggestions", &mut merged.keyboard_suggestions);
@@ -141,6 +157,13 @@ const TEXT_EDITOR: &str = "Editor de texto";
 const WORKBENCH: &str = "Área de trabajo";
 const VALCODE: &str = "ValCode";
 
+const AUTO_CLOSING: &[(&str, &str)] = &[
+    ("always", "Siempre."),
+    ("languageDefined", "Usa las reglas de cada lenguaje para decidir cuándo cerrar."),
+    ("beforeWhitespace", "Solo cuando el cursor está a la izquierda de un espacio en blanco."),
+    ("never", "Nunca."),
+];
+
 /// Todo lo que ValCode entiende de `settings.json`, en el orden en que se muestra.
 pub const SETTINGS: &[SettingDef] = &[
     def(TEXT_EDITOR, "files.autoSave", SettingKind::Choice(&[
@@ -159,6 +182,18 @@ pub const SETTINGS: &[SettingDef] = &[
     def(TEXT_EDITOR, "editor.minimap.enabled", SettingKind::Toggle, "Controla si se muestra el minimapa."),
     def(TEXT_EDITOR, "editor.stickyScroll.enabled", SettingKind::Toggle,
         "Muestra los ámbitos actuales anidados durante el desplazamiento en la parte superior del editor."),
+    def(TEXT_EDITOR, "editor.autoClosingBrackets", SettingKind::Choice(AUTO_CLOSING),
+        "Controla si el editor debe cerrar automáticamente los corchetes después de que el usuario agregue un corchete de apertura."),
+    def(TEXT_EDITOR, "editor.autoClosingQuotes", SettingKind::Choice(AUTO_CLOSING),
+        "Controla si el editor debe cerrar automáticamente las comillas después de que el usuario agregue una comilla de apertura."),
+    def(TEXT_EDITOR, "editor.autoSurround", SettingKind::Choice(&[
+        ("languageDefined", "Usa las reglas de cada lenguaje para decidir qué rodea la selección."),
+        ("never", "Escribir reemplaza siempre la selección."),
+    ]), "Controla si el editor debe rodear automáticamente las selecciones al escribir comillas o corchetes."),
+    def(TEXT_EDITOR, "editor.autoIndent", SettingKind::Choice(&[
+        ("full", "Mantiene el sangrado de la línea actual y sigue las reglas de cada lenguaje."),
+        ("keep", "Mantiene el sangrado de la línea actual."),
+    ]), "Controla si el editor debe ajustar automáticamente el sangrado al escribir, pegar o mover líneas."),
     def(TEXT_EDITOR, "editor.bracketPairColorization.enabled", SettingKind::Toggle,
         "Controla si está habilitada o no la coloración de pares de corchetes."),
     def(WORKBENCH, "workbench.colorTheme", SettingKind::ColorTheme,

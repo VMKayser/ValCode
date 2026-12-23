@@ -20,11 +20,13 @@ use core_protocol::{
     OneshotSpec, OutputSignal,
     ProcessSpawnSpec, ProtocolError, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
+use core_buffer::typing::{AutoClosing, Typing};
+use core_languages::configuration::TokenKind;
 use core_syntax::{
-    bundled_languages,
+    bundled_languages, Bracket, HighlightRequest,
     describe_extension, import_vsix_file, scan_installed_extensions, ContributedLanguage, GrammarSource, uninstall_extension_dir, ByteStyleSpan,
     DocumentSymbol, EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
-    ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors, STYLE_BOLD,
+    ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors,
 };
 use core_syntax::settings::{SettingKind, SETTINGS};
 use ignore::WalkBuilder;
@@ -32,7 +34,7 @@ use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
     Config as NucleoConfig, Matcher, Utf32Str,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::Write as _;
 use std::ops::Range;
@@ -629,6 +631,8 @@ pub enum MoveDir {
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum EditorAction {
     InsertText { text: String, timestamp_ms: u64 },
+    /// Lo que se teclea: a diferencia de [`Self::InsertText`], cierra paréntesis, sangra, etcétera.
+    TypeText { text: String, timestamp_ms: u64 },
     SetComposing { text: String },
     FinishComposing,
     Backspace { timestamp_ms: u64 },
@@ -646,6 +650,7 @@ pub enum EditorAction {
     SelectAll,
     SelectNextOccurrence,
     ToggleComment { timestamp_ms: u64 },
+    ToggleBlockComment { timestamp_ms: u64 },
     MoveLines { delta: i32, timestamp_ms: u64 },
     Indent { timestamp_ms: u64 },
     Outdent { timestamp_ms: u64 },
@@ -1011,11 +1016,10 @@ impl EngineState {
         let colored: Vec<String> = grammars.iter().filter_map(|g| g.language.as_deref()).map(|id| canonical_id(id).to_owned()).collect();
         let languages = extensions.iter().flat_map(|extension| &extension.languages).map(contributed_language).collect();
         self.languages.set_contributed(languages, &colored);
-        if !self.tm_engine.set_grammars(grammars) {
-            return;
-        }
+        self.tm_engine.set_grammars(grammars);
         // Los archivos abiertos cambian de lenguaje sin tener que cerrarlos.
         for entry in self.docs.values_mut() {
+            entry.tm_cache = TextMateDocCache::default();
             let is_known = self.languages.by_id(&entry.language_id).is_some();
             if !is_known || entry.language_id == "plaintext" {
                 let text = entry.doc.full_text();
@@ -1695,7 +1699,8 @@ impl ValCodeEngine {
 
         let mut text_mutated = false;
         {
-            let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
+            let EngineState { docs, languages, tm_engine, settings, .. } = &mut *guard;
+            let entry = docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
                 detail: doc_id.to_string(),
             })?;
             match action {
@@ -1712,7 +1717,7 @@ impl ValCodeEngine {
                     text_mutated = true;
                 }
                 EditorAction::Backspace { timestamp_ms } => {
-                    entry.doc.backspace(timestamp_ms);
+                    entry.doc.type_backspace(tab_size, timestamp_ms);
                     text_mutated = true;
                 }
                 EditorAction::DeleteForward { timestamp_ms } => {
@@ -1753,9 +1758,34 @@ impl ValCodeEngine {
                 }
                 EditorAction::SelectAll => entry.doc.select_all(),
                 EditorAction::SelectNextOccurrence => entry.doc.select_next_occurrence(),
-                EditorAction::ToggleComment { timestamp_ms } => {
-                    entry.doc.toggle_line_comment(&comment_prefix, timestamp_ms);
+                EditorAction::TypeText { text, timestamp_ms } => {
+                    let kinds = token_kinds_at_cursors(tm_engine, entry, &text);
+                    let typing = Typing {
+                        language: languages.configuration(&entry.language_id),
+                        tab_size,
+                        insert_spaces,
+                        closes_brackets: AutoClosing::from_setting(&settings.auto_closing_brackets),
+                        closes_quotes: AutoClosing::from_setting(&settings.auto_closing_quotes),
+                        surrounds: settings.auto_surround != "never",
+                        indents: !matches!(settings.auto_indent.as_str(), "none" | "keep"),
+                        token_at: &|at| kinds.iter().find(|(byte, _)| *byte == at).map_or(TokenKind::Code, |(_, kind)| *kind),
+                    };
+                    entry.doc.type_text(&text, &typing, timestamp_ms);
                     text_mutated = true;
+                }
+                EditorAction::ToggleComment { timestamp_ms } => {
+                    let block = languages.configuration(&entry.language_id).block_comment.as_ref();
+                    match block.filter(|_| comment_prefix.is_empty()) {
+                        Some((open, close)) => entry.doc.toggle_lines_in_block_comment((open, close), timestamp_ms),
+                        None => entry.doc.toggle_line_comment(&comment_prefix, timestamp_ms),
+                    }
+                    text_mutated = true;
+                }
+                EditorAction::ToggleBlockComment { timestamp_ms } => {
+                    if let Some((open, close)) = &languages.configuration(&entry.language_id).block_comment {
+                        entry.doc.toggle_block_comment((open, close), timestamp_ms);
+                        text_mutated = true;
+                    }
                 }
                 EditorAction::MoveLines { delta, timestamp_ms } => {
                     entry.doc.move_lines(delta, timestamp_ms);
@@ -1965,6 +1995,11 @@ impl ValCodeEngine {
         // Compute TextMate lines upfront via checkpoint-sliced incremental feeder (O(viewport))
         let shown_lines: Vec<Range<usize>> =
             layout.visible_runs(first_line as usize..end_line as usize).collect();
+        let bracket_pairs = match guard.docs.get(&query.doc_id) {
+            Some(entry) if bracket_colors_enabled => guard.languages.configuration(&entry.language_id).colored_brackets.clone(),
+            _ => Vec::new(),
+        };
+        let mut brackets_by_line: HashMap<usize, Vec<Bracket>> = HashMap::new();
         let mut is_highlight_pending = false;
         let tm_spans_by_line: Option<HashMap<usize, Vec<ByteStyleSpan>>> = if use_textmate {
             let deadline = Some(Instant::now() + HIGHLIGHT_BUDGET);
@@ -1982,12 +2017,11 @@ impl ValCodeEngine {
                 } = *entry;
                 let mut by_line = HashMap::new();
                 for run in &shown_lines {
-                    let (spans, is_pending) =
-                        tm_engine.highlight_lines(language_id, tm_cache, run.clone(), &theme, deadline, |line| {
-                            doc.line_text(line).unwrap_or_default()
-                        });
-                    is_highlight_pending |= is_pending;
-                    by_line.extend(run.clone().zip(spans));
+                    let request = HighlightRequest { language_id, lines: run.clone(), theme: &theme, brackets: &bracket_pairs, deadline };
+                    let found = tm_engine.highlight_lines(request, tm_cache, |line| doc.line_text(line).unwrap_or_default());
+                    is_highlight_pending |= found.is_pending;
+                    by_line.extend(run.clone().zip(found.spans));
+                    brackets_by_line.extend(run.clone().zip(found.brackets));
                 }
                 Some(by_line)
             } else {
@@ -2020,6 +2054,15 @@ impl ValCodeEngine {
                     rope.line_to_byte(run.end),
                     &theme,
                 ));
+                if bracket_pairs.is_empty() {
+                    continue;
+                }
+                for bracket in ts_doc.brackets_in(rope.line_to_byte(run.start)..rope.line_to_byte(run.end), &bracket_pairs) {
+                    let line = rope.byte_to_line(bracket.range.start);
+                    let start = rope.line_to_byte(line);
+                    let range = bracket.range.start - start..bracket.range.end - start;
+                    brackets_by_line.entry(line).or_default().push(Bracket { range, ..bracket });
+                }
             }
         }
 
@@ -2082,6 +2125,14 @@ impl ValCodeEngine {
                     .collect()
             };
 
+            let brackets = brackets_by_line.get(&l_idx).map_or(&[][..], Vec::as_slice);
+            let bracket_color = |bracket: &Bracket| match bracket.level {
+                Some(level) => theme.bracket_colors.get(level as usize % theme.bracket_colors.len().max(1)).copied(),
+                None => Some(theme.unexpected_bracket_fg),
+            };
+            let colored: Vec<_> = brackets.iter().filter_map(|b| Some((b.range.clone(), bracket_color(b)?))).collect();
+            let line_byte_spans = paint_brackets(line_byte_spans, &colored);
+
             let window_u16 = to_utf16(window.start);
             let mut styled_spans = Vec::with_capacity(line_byte_spans.len());
             for bs in line_byte_spans {
@@ -2101,10 +2152,6 @@ impl ValCodeEngine {
                         style_flags: bs.style_flags,
                     });
                 }
-            }
-
-            if bracket_colors_enabled && window.len() <= 1024 {
-                apply_bracket_highlights(&full_line_text[window.clone()], &mut styled_spans);
             }
 
             let indent_guides_cols = compute_indent_guides(&full_line_text, tab_size);
@@ -2566,7 +2613,7 @@ impl ValCodeEngine {
     /// Guarda lo que cambie respecto a los `settings.json`, sin tocar lo demás que haya en ellos.
     pub fn update_settings(&self, dto: EditorSettingsDto) -> Result<EditorSettingsDto, ValCodeError> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.settings_files.update_to(&EditorSettings {
+        let settings = EditorSettings {
             color_theme: dto.color_theme,
             icon_theme: dto.icon_theme,
             font_size: dto.font_size,
@@ -2579,7 +2626,10 @@ impl ValCodeEngine {
             auto_save: dto.auto_save,
             input_mode: dto.input_mode,
             keyboard_suggestions: dto.keyboard_suggestions,
-        })?;
+            // Los que solo se cambian desde la configuración.
+            ..guard.settings.clone()
+        };
+        guard.settings_files.update_to(&settings)?;
         Ok(apply_settings(&mut guard))
     }
 
@@ -4351,6 +4401,50 @@ fn apply_settings(state: &mut EngineState) -> EditorSettingsDto {
     EditorSettingsDto::from(&state.settings)
 }
 
+/// En qué clase de texto está cada cursor, si `text` es algo que dependa de ello.
+fn token_kinds_at_cursors(tm_engine: &mut TextMateEngine, entry: &OpenDocumentEntry, text: &str) -> Vec<(usize, TokenKind)> {
+    if text != "\n" && !text.starts_with(|c: char| c.is_ascii_punctuation()) {
+        return Vec::new();
+    }
+    let mut kind_at = |at: usize| {
+        let (line, byte) = entry.doc.byte_to_line_col(at);
+        let line_text = entry.doc.line_text(line).unwrap_or_default();
+        let byte = byte.min(line_text.len());
+        match &entry.ts_doc {
+            Some(ts_doc) => ts_doc.token_kind_at(at, &line_text[..byte]),
+            None => tm_engine.token_kind_at(&entry.language_id, &entry.tm_cache, line, &line_text, byte),
+        }
+    };
+    entry.doc.selections().ranges.iter().map(|sel| sel.start()).map(|at| (at, kind_at(at))).collect()
+}
+
+/// `spans` con los paréntesis de otro color por encima, sin tocar su letra.
+fn paint_brackets(spans: Vec<ByteStyleSpan>, brackets: &[(Range<usize>, u32)]) -> Vec<ByteStyleSpan> {
+    if brackets.is_empty() {
+        return spans;
+    }
+    let mut out = Vec::with_capacity(spans.len() + brackets.len() * 2);
+    let mut pending = VecDeque::from(spans);
+    for (range, color) in brackets {
+        let mut style_flags = 0;
+        while let Some(span) = pending.pop_front_if(|span| span.start_byte < range.end) {
+            if span.start_byte < range.start {
+                out.push(ByteStyleSpan { end_byte: span.end_byte.min(range.start), ..span });
+            }
+            if span.end_byte > range.start {
+                style_flags = span.style_flags;
+            }
+            if span.end_byte > range.end {
+                pending.push_front(ByteStyleSpan { start_byte: range.end, ..span });
+                break;
+            }
+        }
+        out.push(ByteStyleSpan { start_byte: range.start, end_byte: range.end, fg_argb: *color, style_flags });
+    }
+    out.extend(pending);
+    out
+}
+
 fn sync_syntax_incremental(ts_registry: &TreeSitterRegistry, entry: &mut OpenDocumentEntry) {
     let edits = entry.doc.take_pending_edits();
     if edits.is_empty() {
@@ -4491,11 +4585,12 @@ fn contributed_language(language: &ContributedLanguage) -> LanguageDefinition {
         extensions: language.extensions.clone(),
         filenames: language.filenames.clone(),
         shebangs: Vec::new(),
-        comment_line: language.line_comment.clone().unwrap_or_default(),
+        comment_line: language.configuration.as_ref().and_then(|c| c.line_comment.clone()).unwrap_or_default(),
         tab_size: 4,
         insert_spaces: true,
         lsp: None,
         dap: None,
+        configuration: language.configuration.clone(),
     }
 }
 
@@ -4611,52 +4706,6 @@ fn compute_indent_guides(line_text: &str, tab_size: u32) -> Vec<u16> {
         c += tab;
     }
     guides
-}
-
-fn apply_bracket_highlights(text: &str, spans: &mut Vec<StyledSpan>) {
-    const BRACKET_PALETTE: [u32; 3] = [0xFFFF_D700, 0xFFDA_70D6, 0xFF17_9FFF];
-    let mut depth = 0usize;
-    let mut bracket_spans = Vec::new();
-    for (utf16_idx, ch) in text.encode_utf16().enumerate() {
-        match ch as u8 as char {
-            '(' | '[' | '{' if ch < 128 => {
-                let color = BRACKET_PALETTE[depth % BRACKET_PALETTE.len()];
-                depth += 1;
-                bracket_spans.push(StyledSpan {
-                    start_col_utf16: utf16_idx as u32,
-                    end_col_utf16: utf16_idx as u32 + 1,
-                    fg_argb: color,
-                    bg_argb: 0,
-                    style_flags: STYLE_BOLD,
-                });
-            }
-            ')' | ']' | '}' if ch < 128 => {
-                depth = depth.saturating_sub(1);
-                let color = BRACKET_PALETTE[depth % BRACKET_PALETTE.len()];
-                bracket_spans.push(StyledSpan {
-                    start_col_utf16: utf16_idx as u32,
-                    end_col_utf16: utf16_idx as u32 + 1,
-                    fg_argb: color,
-                    bg_argb: 0,
-                    style_flags: STYLE_BOLD,
-                });
-            }
-            _ => {}
-        }
-    }
-    if bracket_spans.is_empty() {
-        return;
-    }
-    // Keep bracket colors simple by splitting only non-overlapping or appending where unstyled.
-    for bs in bracket_spans {
-        if !spans
-            .iter()
-            .any(|s| s.start_col_utf16 <= bs.start_col_utf16 && s.end_col_utf16 >= bs.end_col_utf16)
-        {
-            spans.push(bs);
-        }
-    }
-    spans.sort_by_key(|s| s.start_col_utf16);
 }
 
 /// Una línea del documento con alguna fila a la vista.
@@ -5225,6 +5274,47 @@ mod tests {
         assert_eq!(shown(demo.doc_id, 0).0.len(), 2);
         engine.uninstall_extension(storage, imported.slug).unwrap();
         assert_eq!(engine.get_document_meta(demo.doc_id).unwrap().language_id, "plaintext");
+    }
+
+    #[test]
+    fn typing_follows_the_language_and_brackets_are_colored_by_level() {
+        let engine = ValCodeEngine::new().unwrap();
+        let type_keys = |name: &str, keys: &str| {
+            let doc = engine.open_scratch(name.to_owned(), String::new(), None).unwrap().doc_id;
+            for key in keys.chars() {
+                engine.apply_action(doc, EditorAction::TypeText { text: key.to_string(), timestamp_ms: 1 }).unwrap();
+                frame_with_wrap(&engine, doc, 0, 0);
+            }
+            doc
+        };
+        let text = |doc| document_text(&engine, doc);
+        assert_eq!(text(type_keys("a.rs", "fn a() {\nb(\"x\");")), "fn a() {\n    b(\"x\");\n}");
+        assert_eq!(text(type_keys("a.lua", "if a then\nb = 'x'\nend")), "if a then\n    b = 'x'\nend");
+        assert_eq!(text(type_keys("a.py", "def f(x):\nreturn f\"{x}\"")), "def f(x):\n    return f\"{x}\"");
+        assert_eq!(text(type_keys("a.html", "<p>\n")), "<p>\n    ");
+        assert_eq!(text(type_keys("b.html", "<div class=\"a\">\n<p>b")), "<div class=\"a\">\n    <p>b");
+        assert_eq!(text(type_keys("a.txt", "don't (a")), "don't (a)");
+
+        // Un nivel, un color, también a través de las líneas; en un texto o comentario, ninguno.
+        let [gold, orchid, blue, red] = [0xFFFF_D700, 0xFFDA_70D6, 0xFF17_9FFF, 0xCCFF_1212];
+        let colors = |name: &str, source: &str, line: usize| -> Vec<(String, u32)> {
+            let doc = engine.open_scratch(name.to_owned(), source.to_owned(), None).unwrap().doc_id;
+            let row = &frame_with_wrap(&engine, doc, 0, 0).lines[line];
+            let part = |s: &StyledSpan| row.text[s.start_col_utf16 as usize..s.end_col_utf16 as usize].to_owned();
+            row.spans.iter().map(|s| (part(s), s.fg_argb)).filter(|(_, color)| [gold, orchid, blue, red].contains(color)).collect()
+        };
+        let own = |list: &[(&str, u32)]| list.iter().map(|(text, color)| ((*text).to_owned(), *color)).collect::<Vec<_>>();
+        let nested = own(&[("(", orchid), ("[", blue), ("]", blue), (")", orchid)]);
+        assert_eq!(colors("b.rs", "fn a() {\n  b([\"(\"]) // (\n}", 1), nested);
+        assert_eq!(colors("b.lua", "a = {\n  b([')']) -- (\n}", 1), nested);
+        assert_eq!(colors("b.swift", "a {\n}}", 1), own(&[("}", gold), ("}", red)]));
+        assert_eq!(colors("b.txt", "(a)", 0), []);
+
+        let css = type_keys("a.css", "a { }");
+        engine.apply_action(css, EditorAction::ToggleComment { timestamp_ms: 1 }).unwrap();
+        assert_eq!(text(css), "/* a { } */");
+        engine.apply_action(css, EditorAction::ToggleBlockComment { timestamp_ms: 1 }).unwrap();
+        assert_eq!(text(css), "a { }");
     }
 
     #[test]

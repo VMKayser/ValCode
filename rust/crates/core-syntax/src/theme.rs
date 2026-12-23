@@ -142,6 +142,9 @@ pub struct WorkbenchThemeColors {
     pub list_highlight_fg: u32,
     pub text_link_fg: u32,
     pub widget_border: u32,
+    /// Los colores de los paréntesis, del nivel de fuera al de dentro y vuelta a empezar.
+    pub bracket_colors: Vec<u32>,
+    pub unexpected_bracket_fg: u32,
     pub symbol_function_fg: u32,
     pub symbol_class_fg: u32,
     pub symbol_type_fg: u32,
@@ -390,6 +393,13 @@ impl ThemeRegistry {
             !matches!(raw.theme_type.as_deref(), Some("light" | "hcLight"))
         });
         let by_kind = |dark: u32, light: u32| if is_dark { dark } else { light };
+        // Los niveles que el tema deja transparentes no cuentan; de fábrica hay tres.
+        let own_brackets = [by_kind(0xFFFF_D700, 0xFF04_31FA), by_kind(0xFFDA_70D6, 0xFF31_9331), by_kind(0xFF17_9FFF, 0xFF7B_3814), 0, 0, 0];
+        let bracket_color = |(level, own): (usize, u32)| {
+            let hex = raw.colors.get(&format!("editorBracketHighlight.foreground{}", level + 1)).cloned().flatten();
+            hex.and_then(|hex| parse_vscode_hex_to_argb(&hex).ok()).unwrap_or(own)
+        };
+        let bracket_colors = own_brackets.into_iter().enumerate().map(bracket_color).filter(|color| color >> 24 != 0).collect();
         let by_kind_f = |dark: f32, light: f32| if is_dark { dark } else { light };
         let pick = |key: &str, fallback: u32| -> Result<u32, SyntaxError> {
             match raw.colors.get(key) {
@@ -523,6 +533,8 @@ impl ThemeRegistry {
             git_deleted_fg: pick("gitDecoration.deletedResourceForeground", by_kind(0xFFC7_4E39, 0xFFAD_0707))?,
             git_untracked_fg: pick("gitDecoration.untrackedResourceForeground", by_kind(0xFF73_C991, 0xFF00_7100))?,
             quick_input_bg: pick("quickInput.background", by_kind(0xFF25_2526, 0xFFF3_F3F3))?,
+            bracket_colors,
+            unexpected_bracket_fg: pick("editorBracketHighlight.unexpectedBracket.foreground", 0xCCFF_1212)?,
             widget_border: pick("widget.border", by_kind(0xFF45_4545, 0xFFC8_C8C8))?,
             text_link_fg: pick("textLink.foreground", by_kind(0xFF37_94FF, 0xFF00_6AB1))?,
             list_highlight_fg: pick("list.highlightForeground", by_kind(0xFF2A_AAFF, 0xFF00_66BF))?,

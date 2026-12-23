@@ -29,6 +29,7 @@ enum class KeyCommand {
     ADD_CURSOR_ABOVE,
     ADD_CURSOR_BELOW,
     TOGGLE_COMMENT,
+    TOGGLE_BLOCK_COMMENT,
     MOVE_LINE_UP,
     MOVE_LINE_DOWN,
     DUPLICATE_LINE_UP,
@@ -123,7 +124,8 @@ object KeybindingCatalog {
         ShortcutDescriptor("Editar", "Coincidencia anterior", "Shift+F3", KeyCommand.FIND_PREVIOUS),
         ShortcutDescriptor("Editar", "Reemplazar en archivo", "Ctrl+H", KeyCommand.REPLACE),
         ShortcutDescriptor("Editar", "Buscar en archivos", "Ctrl+Shift+F", KeyCommand.GLOBAL_SEARCH),
-        ShortcutDescriptor("Editar", "Comentar / Descomentar línea", "Ctrl+/", KeyCommand.TOGGLE_COMMENT),
+        ShortcutDescriptor("Editar", "Alternar comentario de línea", "Ctrl+/", KeyCommand.TOGGLE_COMMENT),
+        ShortcutDescriptor("Editar", "Alternar comentario de bloque", "Shift+Alt+A", KeyCommand.TOGGLE_BLOCK_COMMENT),
         ShortcutDescriptor("Editar", "Eliminar línea", "Ctrl+Shift+K", KeyCommand.DELETE_LINE),
         ShortcutDescriptor("Editar", "Insertar línea debajo", "Ctrl+Enter", KeyCommand.INSERT_LINE_BELOW),
         ShortcutDescriptor("Editar", "Insertar línea encima", "Ctrl+Shift+Enter", KeyCommand.INSERT_LINE_ABOVE),
@@ -309,6 +311,7 @@ class KeybindingEngine(
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_L -> KeyCommand.SELECT_LINE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_D -> KeyCommand.SELECT_NEXT_OCCURRENCE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_SLASH -> KeyCommand.TOGGLE_COMMENT
+            !stroke.ctrl && stroke.shift && stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_A -> KeyCommand.TOGGLE_BLOCK_COMMENT
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F -> KeyCommand.FIND
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_H -> KeyCommand.REPLACE
             stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_G -> KeyCommand.GOTO_LINE

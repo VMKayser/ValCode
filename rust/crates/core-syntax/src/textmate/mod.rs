@@ -6,8 +6,10 @@ mod pattern;
 mod selector;
 mod tokenizer;
 
+use crate::brackets::{marks_in, Mark, Nesting};
 use crate::theme::{is_within, WorkbenchThemeColors};
-use crate::ByteStyleSpan;
+use crate::{Bracket, ByteStyleSpan};
+use core_languages::configuration::{Pair, TokenKind};
 use grammar::{Injection, Root};
 use selector::Selector;
 use std::collections::HashMap;
@@ -32,6 +34,8 @@ pub struct GrammarSource {
     pub file: GrammarFile,
     /// Los ámbitos de las gramáticas en las que se mete.
     pub injects_into: Vec<String>,
+    /// Ámbitos cuyos paréntesis no van por parejas, como el `<` de una comparación.
+    pub unbalanced: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -122,23 +126,21 @@ impl TextMateEngine {
             }
         }
         injections.sort_by_key(|injection| injection.selector.priority);
-        Some(Root { rule: unit.rule, injections, scopes: self.tokenizer.scopes.root(scope) })
+        let own = self.tokenizer.library.sources.iter().rev().find(|source| source.scope == scope);
+        let unbalanced = own.map_or(Vec::new(), |source| source.unbalanced.clone());
+        Some(Root { rule: unit.rule, injections, scopes: self.tokenizer.scopes.root(scope), unbalanced })
     }
 
-    /// Colorea `[first_line..end_line)` y dice si quedó algo por recorrer: a partir de `deadline` se
-    /// deja para la próxima vez y mientras tanto se da lo último que se supo, o una aproximación.
-    /// `get_line` da cada línea sin su salto.
+    /// Colorea unas líneas. `get_line` da cada una sin su salto.
     pub fn highlight_lines(
         &mut self,
-        language_id: &str,
+        request: HighlightRequest,
         cache: &mut TextMateDocCache,
-        lines: Range<usize>,
-        theme: &WorkbenchThemeColors,
-        deadline: Option<Instant>,
         mut get_line: impl FnMut(usize) -> String,
-    ) -> (Vec<Vec<ByteStyleSpan>>, bool) {
+    ) -> Highlighted {
+        let HighlightRequest { language_id, lines, theme, brackets, deadline } = request;
         let Some(root) = self.root(language_id) else {
-            return (vec![Vec::new(); lines.len()], false);
+            return Highlighted { spans: vec![Vec::new(); lines.len()], brackets: vec![Vec::new(); lines.len()], is_pending: false };
         };
         if cache.generation != self.generation {
             *cache = TextMateDocCache { generation: self.generation, ..TextMateDocCache::default() };
@@ -155,7 +157,9 @@ impl TextMateEngine {
             let line = cache.checked;
             if !cache.lines[line].is_known {
                 let before = start(cache, line);
-                let (tokens, after) = self.tokenize(&root, line, &get_line(line), &before);
+                let text = get_line(line);
+                let (tokens, after) = self.tokenize(&root, line, &text, &before);
+                cache.lines[line].marks = self.marks(&root, &tokens, &text, brackets);
                 cache.keep(line, lines.contains(&line).then_some(tokens));
                 cache.lines[line].is_known = true;
                 if let Some(next) = cache.lines.get_mut(line + 1) {
@@ -175,14 +179,55 @@ impl TextMateEngine {
         for line in lines.clone() {
             if cache.lines[line].tokens.is_none() {
                 let before = if line < cache.checked { start(cache, line) } else { guessed.unwrap_or_else(|| start(cache, line)) };
-                let (tokens, after) = self.tokenize(&root, line, &get_line(line), &before);
+                let text = get_line(line);
+                let (tokens, after) = self.tokenize(&root, line, &text, &before);
+                cache.lines[line].marks = self.marks(&root, &tokens, &text, brackets);
                 cache.keep(line, Some(tokens));
                 guessed = Some(after);
             }
         }
         self.styles.use_theme(theme);
-        let is_pending = cache.checked < lines.end;
-        (lines.map(|line| self.spans(cache.lines[line].tokens.as_deref().unwrap_or_default(), theme)).collect(), is_pending)
+        let mut nesting = Nesting::new(brackets);
+        cache.lines[..lines.start].iter().flat_map(|line| &line.marks).for_each(|mark| {
+            nesting.enter(*mark);
+        });
+        let mut paired = |mark: &Mark| {
+            let start = mark.start as usize;
+            Bracket { range: start..start + usize::from(mark.length), level: nesting.enter(*mark) }
+        };
+        Highlighted {
+            brackets: lines.clone().map(|line| cache.lines[line].marks.iter().map(&mut paired).collect()).collect(),
+            is_pending: cache.checked < lines.end,
+            spans: lines.map(|line| self.spans(cache.lines[line].tokens.as_deref().unwrap_or_default(), theme)).collect(),
+        }
+    }
+
+    /// Qué sería una letra escrita en el byte `at` de la línea `line`, que ahora es `text`.
+    pub fn token_kind_at(&mut self, language_id: &str, cache: &TextMateDocCache, line: usize, text: &str, at: usize) -> TokenKind {
+        let known = cache.lines.get(line).filter(|_| cache.generation == self.generation && line <= cache.checked);
+        let (Some(root), Some(start)) = (self.root(language_id), known) else { return TokenKind::Code };
+        let start = start.start.clone().unwrap_or_else(|| Arc::new(vec![Frame::new(root.rule, root.scopes)]));
+        let (before, after) = text.split_at(at);
+        let (tokens, _) = self.tokenize(&root, line, &format!("{before}x{after}"), &start);
+        tokens.iter().find(|(end, _)| *end > at).map_or(TokenKind::Code, |(_, scopes)| self.tokenizer.scopes.kind(*scopes))
+    }
+
+    /// Los paréntesis que son código, no parte de un texto o de un comentario.
+    fn marks(&self, root: &Root, tokens: &[Token], text: &str, pairs: &[Pair]) -> Vec<Mark> {
+        let scopes = &self.tokenizer.scopes;
+        let mut marks = Vec::new();
+        let mut from = 0;
+        for &(end, scope) in tokens {
+            let part = &text[from..end];
+            if scopes.kind(scope) == TokenKind::Code && !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ') {
+                let is_unbalanced = |scope: &str| root.unbalanced.iter().any(|unbalanced| is_within(scope, unbalanced));
+                if root.unbalanced.is_empty() || !scopes.path(scope).any(is_unbalanced) {
+                    marks.extend(marks_in(part, from, pairs));
+                }
+            }
+            from = end;
+        }
+        marks
     }
 
     /// Los tramos de una línea y los bloques que deja abiertos.
@@ -244,6 +289,25 @@ impl Styles {
     }
 }
 
+/// Qué líneas colorear y cómo.
+pub struct HighlightRequest<'a> {
+    pub language_id: &'a str,
+    pub lines: Range<usize>,
+    pub theme: &'a WorkbenchThemeColors,
+    /// Los que se colorean por parejas.
+    pub brackets: &'a [Pair],
+    /// A partir de aquí, lo que falte por recorrer se deja para la próxima vez.
+    pub deadline: Option<Instant>,
+}
+
+/// Los colores de cada línea pedida.
+pub struct Highlighted {
+    pub spans: Vec<Vec<ByteStyleSpan>>,
+    pub brackets: Vec<Vec<Bracket>>,
+    /// Quedaron líneas por recorrer: estos son los últimos colores que se supieron, o aproximados.
+    pub is_pending: bool,
+}
+
 #[derive(Clone, Default)]
 struct CachedLine {
     /// Los bloques abiertos al empezar la línea. Ninguno si aún no se llegó a ella.
@@ -251,6 +315,7 @@ struct CachedLine {
     /// Si, empezando así, deja abiertos los que dice la línea siguiente.
     is_known: bool,
     tokens: Option<Vec<Token>>,
+    marks: Vec<Mark>,
 }
 
 /// Lo que se sabe de un documento. Tras editarlo se conserva lo demás, a falta de comprobarlo.
@@ -325,6 +390,7 @@ mod tests {
                     language: Some(format!("lang{i}")),
                     file: GrammarFile::Path(path),
                     injects_into: Vec::new(),
+                    unbalanced: Vec::new(),
                 }
             })
             .collect();
@@ -456,10 +522,34 @@ mod tests {
         for language in languages {
             let lines = ["# uno // dos", "\"tres\" <a b='1'> { }"];
             let mut cache = TextMateDocCache::default();
-            let (spans, _) = engine.highlight_lines(&language, &mut cache, 0..2, &theme, None, |i| lines[i].to_owned());
+            let request = HighlightRequest { language_id: &language, lines: 0..2, theme: &theme, brackets: &[], deadline: None };
+            let spans = engine.highlight_lines(request, &mut cache, |i| lines[i].to_owned()).spans;
             assert!(spans.iter().zip(lines).all(|(spans, line)| spans.last().unwrap().end_byte == line.len()), "{language}");
         }
-        assert!(bundled_languages().iter().any(|l| l.id == "powershell" && l.line_comment.as_deref() == Some("#")));
+        let languages = bundled_languages();
+        let powershell = languages.iter().find(|l| l.id == "powershell").and_then(|l| l.configuration.as_ref()).unwrap();
+        assert_eq!(powershell.line_comment.as_deref(), Some("#"));
+    }
+
+    #[test]
+    fn brackets_nest_across_lines_outside_strings_and_comments() {
+        let mut engine = TextMateEngine::new();
+        let theme = crate::ThemeRegistry::load_builtin("Dark Modern").unwrap();
+        let pairs = [("{", "}"), ("(", ")")].map(|(a, b)| (a.to_owned(), b.to_owned()));
+        let lines = ["f({ -- (", "  a = '(' }", "))"];
+        let mut cache = TextMateDocCache::default();
+        let request = HighlightRequest { language_id: "lua", lines: 1..3, theme: &theme, brackets: &pairs, deadline: None };
+        let levels: Vec<Vec<_>> = engine
+            .highlight_lines(request, &mut cache, |i| lines[i].to_owned())
+            .brackets
+            .into_iter()
+            .map(|line| line.into_iter().map(|b| (b.range.start, b.level)).collect())
+            .collect();
+        assert_eq!(levels, [vec![(10, Some(1))], vec![(0, Some(0)), (1, None)]]);
+
+        let mut kind = |line: usize, at: usize| engine.token_kind_at("lua", &cache, line, lines[line], at);
+        assert_eq!([kind(0, 0), kind(0, 6), kind(0, 8)], [TokenKind::Code, TokenKind::Comment, TokenKind::Comment]);
+        assert_eq!([kind(1, 6), kind(1, 7), kind(1, 8), kind(1, 9)], [TokenKind::Code, TokenKind::String, TokenKind::String, TokenKind::Code]);
     }
 
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {

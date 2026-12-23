@@ -628,6 +628,7 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.ADD_CURSOR_ABOVE -> mutateDoc(state, docId, CoreEditorAction.AddCursorVertical(-1))
             KeyCommand.ADD_CURSOR_BELOW -> mutateDoc(state, docId, CoreEditorAction.AddCursorVertical(1))
             KeyCommand.TOGGLE_COMMENT -> mutateDoc(state, docId, CoreEditorAction.ToggleComment(now))
+            KeyCommand.TOGGLE_BLOCK_COMMENT -> mutateDoc(state, docId, CoreEditorAction.ToggleBlockComment(now))
             KeyCommand.MOVE_LINE_UP -> mutateDoc(state, docId, CoreEditorAction.MoveLines(-1, now))
             KeyCommand.MOVE_LINE_DOWN -> mutateDoc(state, docId, CoreEditorAction.MoveLines(1, now))
             KeyCommand.DUPLICATE_LINE_UP -> mutateDoc(state, docId, CoreEditorAction.DuplicateLines(true, now))

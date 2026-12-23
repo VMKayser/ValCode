@@ -24,7 +24,7 @@ class ValCodeInputConnection(
         val str = text?.toString().orEmpty()
         coreClient.applyAction(
             docId,
-            CoreEditorAction.InsertText(str, SystemClock.uptimeMillis()),
+            CoreEditorAction.TypeText(str, SystemClock.uptimeMillis()),
         )
         onAfterMutation(true)
         return true

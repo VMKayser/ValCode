@@ -141,6 +141,8 @@ pub struct Injection {
 /// Por dónde empieza un lenguaje.
 #[derive(Debug)]
 pub struct Root {
+    /// Ámbitos cuyos paréntesis no van por parejas.
+    pub unbalanced: Vec<String>,
     pub rule: RuleId,
     pub scopes: super::tokenizer::ScopeId,
     /// Por prioridad.

@@ -1,7 +1,9 @@
 //! El `package.json` de una extensión: sus textos traducidos y una descripción de lo que aporta.
 
 use crate::textmate::{GrammarFile, GrammarSource};
+use core_languages::configuration::LanguageConfiguration;
 use serde_json::{Map, Value};
+use std::sync::Arc;
 
 /// Lo que se cuenta de una extensión en su página.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -180,31 +182,35 @@ fn items_of(point: &str, value: &Value, manifest: &Value) -> Vec<ContributionIte
 }
 
 /// Un lenguaje que declara una extensión, con los datos de su `language-configuration.json`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ContributedLanguage {
     pub id: String,
     pub name: Option<String>,
     /// Sin el punto inicial; puede tener varios (`html.erb`).
     pub extensions: Vec<String>,
     pub filenames: Vec<String>,
-    pub line_comment: Option<String>,
+    pub configuration: Option<Arc<LanguageConfiguration>>,
+}
+
+fn texts_of(value: &Value, key: &str) -> Vec<String> {
+    list_of(value, key).iter().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 /// Los lenguajes de un `contributes`; `read` lee un archivo de la extensión.
 pub fn contributed_languages(contributes: &Value, read: &dyn Fn(&str) -> Option<String>) -> Vec<ContributedLanguage> {
     let language = |entry: &Value| {
-        let texts = |key: &str| list_of(entry, key).iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+        let texts = |key: &str| texts_of(entry, key);
         let configuration = text_of(entry, "configuration")
             .and_then(|path| read(&path))
-            .and_then(|text| crate::jsonc::parse_object(&text).ok());
-        let comment = configuration.as_ref().and_then(|c| c.get("comments")).and_then(|c| c.get("lineComment"));
+            .and_then(|text| crate::jsonc::parse_object(&text).ok())
+            .map(|json| Arc::new(LanguageConfiguration::parse(&json)));
         Some(ContributedLanguage {
             id: text_of(entry, "id")?,
             name: texts("aliases").into_iter().find(|alias| !alias.is_empty()),
             extensions: texts("extensions").iter().map(|ext| ext.trim_start_matches('.').to_owned()).collect(),
             filenames: texts("filenames"),
             // Antes era un texto; ahora también puede ser `{ "comment": "//" }`.
-            line_comment: comment.and_then(|c| c.as_str().or_else(|| c.get("comment")?.as_str())).map(str::to_owned),
+            configuration,
         })
     };
     list_of(contributes, "languages").iter().filter_map(language).collect()
@@ -217,7 +223,8 @@ pub fn contributed_grammars(contributes: &Value, locate: &dyn Fn(&str) -> Option
             scope: text_of(entry, "scopeName")?,
             language: text_of(entry, "language"),
             file: locate(&text_of(entry, "path")?)?,
-            injects_into: list_of(entry, "injectTo").iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+            injects_into: texts_of(entry, "injectTo"),
+            unbalanced: texts_of(entry, "unbalancedBracketScopes"),
         })
     };
     list_of(contributes, "grammars").iter().filter_map(grammar).collect()
