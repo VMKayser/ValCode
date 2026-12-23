@@ -346,6 +346,8 @@ internal fun SideBarSectionHeader(
     isOpen: Boolean,
     touch: Boolean,
     onToggle: () -> Unit,
+    /** Se ve también con la sección plegada. */
+    badge: @Composable () -> Unit = {},
     buttons: @Composable () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
@@ -370,6 +372,7 @@ internal fun SideBarSectionHeader(
             modifier = Modifier.weight(1f),
         )
         if (isOpen) buttons()
+        badge()
     }
 }
 
@@ -486,7 +489,7 @@ private fun TreeRowIcons(
     }
 }
 
-private fun GitMark.color(colors: ValCodeThemeTokens): Color = when (this) {
+internal fun GitMark.color(colors: ValCodeThemeTokens): Color = when (this) {
     GitMark.CONFLICT -> colors.errorFg
     GitMark.DELETED -> colors.gitDeletedFg
     GitMark.MODIFIED -> colors.gitModifiedFg

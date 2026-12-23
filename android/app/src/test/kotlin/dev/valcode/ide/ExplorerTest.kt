@@ -1,6 +1,7 @@
 package dev.valcode.ide
 
 import dev.valcode.ide.bridge.CoreDirEntry
+import dev.valcode.ide.bridge.CoreGitAvailability
 import dev.valcode.ide.bridge.CoreGitFileChange
 import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.ui.workbench.ExplorerRow
@@ -76,7 +77,7 @@ class ExplorerTest {
         fun change(path: String, code: String) = CoreGitFileChange(path, "$root/$path", code)
         val git = GitDecorations(
             CoreGitStatus(
-                isRepo = true, branch = "main", ahead = 0, behind = 0,
+                availability = CoreGitAvailability.READY, branch = "main", ahead = 0, behind = 0,
                 staged = listOf(change("src/nuevo.rs", "A")),
                 unstaged = listOf(change("src/ui/a.kt", "M"), change("src/nuevo.rs", "M")),
                 untracked = listOf(change("build/", "??")),

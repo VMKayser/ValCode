@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.IntentCompat
+import dev.valcode.ide.bridge.CoreCompareSource
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreAgentReconnect
 import dev.valcode.ide.bridge.CoreAgentStatus
@@ -44,6 +45,7 @@ import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.NativeValCodeCoreClient
 import dev.valcode.ide.bridge.reason
+import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.marketplace.ExtensionPages
 import dev.valcode.ide.marketplace.OpenVsxClient
 import dev.valcode.ide.session.PendingTermuxSession
@@ -67,6 +69,7 @@ import dev.valcode.ide.ui.terminal.TerminalMirror
 import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
+import dev.valcode.ide.ui.workbench.ComparisonActions
 import dev.valcode.ide.ui.workbench.ExplorerActions
 import dev.valcode.ide.ui.workbench.EditorPage
 import dev.valcode.ide.ui.workbench.FileTreeNode
@@ -77,6 +80,7 @@ import dev.valcode.ide.ui.workbench.ExtensionQuery
 import dev.valcode.ide.ui.workbench.ExtensionsState
 import dev.valcode.ide.ui.workbench.FocusTarget
 import dev.valcode.ide.ui.workbench.OpenTab
+import dev.valcode.ide.ui.workbench.SourceControlActions
 import dev.valcode.ide.ui.workbench.TerminalTabState
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
@@ -145,6 +149,9 @@ class MainActivity : ComponentActivity() {
 
     private val termuxRpcExecutor = Executors.newSingleThreadExecutor()
     private val marketplaceExecutor = Executors.newSingleThreadExecutor()
+
+    /** Lo de Git que pasa por la red: puede tardar minutos. */
+    private val gitExecutor = Executors.newSingleThreadExecutor()
     private var extensionSearch: Job? = null
     private val ptyPollerExecutor = Executors.newSingleThreadScheduledExecutor()
 
@@ -536,20 +543,11 @@ class MainActivity : ComponentActivity() {
                     },
                     onRunGlobalSearch = { runGlobalSearchAsync() },
                     onJumpToLocation = { path, line0, col -> jumpToLocationAsync(path, line0, col) },
-                    onRefreshGit = { refreshGitStatusAsync() },
-                    onGitCommitMessageChange = { msg ->
-                        uiState?.let { uiState = controller.updateGitCommitMessage(it, msg) }
+                    sourceControl = sourceControlActions,
+                    comparisons = comparisonActions,
+                    onCompareWithDisk = { docId, title ->
+                        uiState = uiState?.let { controller.openPage(it, EditorPage.Comparison(title, CoreCompareSource.Disk(docId))) }
                     },
-                    onGitStageFile = { rel -> runGitActionAsync { coreClient.gitStage(it, rel) } },
-                    onGitUnstageFile = { rel -> runGitActionAsync { coreClient.gitUnstage(it, rel) } },
-                    onGitDiscardFile = { rel ->
-                        runGitActionAsync {
-                            coreClient.gitDiscard(it, rel)
-                            // El archivo descartado puede estar abierto.
-                            runOnUiThread { refreshFromDiskAsync() }
-                        }
-                    },
-                    onGitCommit = { commitGitAsync() },
                     onOpenLanguagePicker = {
                         uiState?.let { uiState = controller.setOverlay(it, WorkbenchOverlay.LanguagePicker("")) }
                     },
@@ -748,6 +746,7 @@ class MainActivity : ComponentActivity() {
         autoSaveDebounceTask?.cancel(false)
         termuxRpcExecutor.shutdownNow()
         marketplaceExecutor.shutdownNow()
+        gitExecutor.shutdownNow()
         ptyPollerExecutor.shutdownNow()
         ptyInputExecutor.shutdownNow()
         ptyResizeExecutor.shutdownNow()
@@ -1121,9 +1120,10 @@ class MainActivity : ComponentActivity() {
         if (uiState?.agentStatus?.connected == true) openTermuxTerminalTab() else openLocalTerminalTab()
     }
 
-    private fun openTermuxTerminalTab() {
-        val cwd = uiState?.agentStatus?.home?.ifBlank { null }
-        openTerminalTabOn(termuxRpcExecutor, isLocal = false) { cols, rows -> coreClient.ptySpawnShell(cwd, cols, rows) }
+    /** Con [command], lo escribe y lo ejecuta en cuanto la terminal está lista. */
+    private fun openTermuxTerminalTab(command: String? = null, folder: String? = null) {
+        val cwd = folder ?: uiState?.agentStatus?.home?.ifBlank { null }
+        openTerminalTabOn(termuxRpcExecutor, isLocal = false, command) { cols, rows -> coreClient.ptySpawnShell(cwd, cols, rows) }
     }
 
     /** Shell de Android como proceso de la propia app: funciona sin Termux. */
@@ -1136,7 +1136,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openTerminalTabOn(executor: Executor, isLocal: Boolean, open: (cols: Int, rows: Int) -> CorePtySession) {
+    private fun openTerminalTabOn(
+        executor: Executor,
+        isLocal: Boolean,
+        command: String? = null,
+        open: (cols: Int, rows: Int) -> CorePtySession,
+    ) {
         val cols = lastPtyCols
         val rows = lastPtyRows
         executor.execute {
@@ -1149,6 +1154,7 @@ class MainActivity : ComponentActivity() {
                     if (cols != lastPtyCols || rows != lastPtyRows) resizeTerminals(listOf(session.channelId to isLocal))
                     uiState = withActiveTerminal(controller.addTerminalTab(cur, session.channelId, isLocal))
                     ensurePtyReader()
+                    if (command != null) sendPtyBytesAsync("$command\r".toByteArray(Charsets.UTF_8))
                 }.onFailure { err ->
                     uiState = controller.setStatusMessage(cur, "No se pudo abrir la terminal: ${err.reason}")
                 }
@@ -1362,6 +1368,45 @@ class MainActivity : ComponentActivity() {
         probeTools = ::probeTermuxToolsAsync,
         connectTermux = ::connectTermuxAsync,
         disconnectTermux = ::disconnectTermuxAsync,
+    )
+
+    private val sourceControl by lazy {
+        SourceControl(
+            core = coreClient,
+            controller = controller,
+            quickWorker = termuxRpcExecutor,
+            slowWorker = gitExecutor,
+            mainThread = ::runOnUiThread,
+            host = object : SourceControl.Host {
+                override var state by this@MainActivity::uiState
+                override fun filesChanged() = refreshFromDiskAsync()
+                override fun repaintEditors() = activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+                override fun runInTerminal(command: String, folder: String) {
+                    uiState = uiState?.let { controller.selectPanelTab(it, BottomPanelTab.TERMINAL) }
+                    openTermuxTerminalTab(command, folder)
+                }
+                override fun openFolder(path: String) = openTermuxFolderAsync(path)
+                override fun openFile(path: String) = explorerActions.openFile(path, true)
+                override fun connectTermux() = showTermuxSetup(visible = true)
+            },
+        )
+    }
+
+    private val sourceControlActions by lazy {
+        SourceControlActions(
+            git = sourceControl,
+            openFile = { explorerActions.openFile(it, true) },
+            connectTermux = { showTermuxSetup(visible = true) },
+            installGit = { installLanguageToolInTerminal("pkg install -y git") },
+        )
+    }
+
+    private val comparisonActions = ComparisonActions(
+        openAt = { path, line -> jumpToLocationAsync(path, line, 0) },
+        settle = { docId, keepMine ->
+            uiState = uiState?.let { controller.closeComparisonsWithDisk(it, docId) }
+            resolveConflictAsync(docId, keepMine)
+        },
     )
 
     private val explorerActions = ExplorerActions(
@@ -1698,7 +1743,7 @@ class MainActivity : ComponentActivity() {
             selectTerminalTab(tab.channelId)
             sendPtyBytesAsync("$installCmd\r".toByteArray(Charsets.UTF_8))
         } else {
-            openTermuxTerminalTab()
+            openTermuxTerminalTab(installCmd)
         }
     }
 
@@ -1758,22 +1803,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun refreshGitStatusAsync() {
-        val ws = uiState?.workspaceRoot ?: return
-        val docId = uiState?.activeTab()?.docId
-        termuxRpcExecutor.execute {
-            val git = coreClient.gitStatus(ws)
-            if (docId != null) {
-                runCatching { coreClient.gitRefreshFileMarkers(docId, ws) }
-            }
-            runOnUiThread {
-                uiState?.let { cur ->
-                    uiState = controller.updateGitStatus(cur, git, busy = false)
-                }
-                activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-            }
-        }
-    }
+    private fun refreshGitStatusAsync() = sourceControl.refresh()
 
     private fun refreshGitMarkersAsync() {
         val st = uiState ?: return
@@ -1782,55 +1812,6 @@ class MainActivity : ComponentActivity() {
         termuxRpcExecutor.execute {
             runCatching { coreClient.gitRefreshFileMarkers(docId, ws) }
             runOnUiThread { activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() } }
-        }
-    }
-
-    private fun runGitActionAsync(action: (String) -> Unit) {
-        val st = uiState ?: return
-        val ws = st.workspaceRoot
-        uiState = controller.setGitBusy(st, true)
-        termuxRpcExecutor.execute {
-            val res = runCatching { action(ws) }
-            val updated = coreClient.gitStatus(ws)
-            st.activeTab()?.docId?.let { runCatching { coreClient.gitRefreshFileMarkers(it, ws) } }
-            runOnUiThread {
-                uiState?.let { cur ->
-                    var next = controller.updateGitStatus(cur, updated, busy = false)
-                    res.onFailure { err ->
-                        next = controller.setStatusMessage(next, "Git: ${err.reason}")
-                    }
-                    uiState = next
-                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-                }
-            }
-        }
-    }
-
-    private fun commitGitAsync() {
-        val st = uiState ?: return
-        val msg = st.gitCommitMessage.trim()
-        if (msg.isEmpty()) {
-            uiState = controller.setStatusMessage(st, "Escribe un mensaje para el commit")
-            return
-        }
-        val ws = st.workspaceRoot
-        uiState = controller.setGitBusy(st, true)
-        termuxRpcExecutor.execute {
-            val res = runCatching { coreClient.gitCommit(ws, msg) }
-            val updated = coreClient.gitStatus(ws)
-            st.activeTab()?.docId?.let { runCatching { coreClient.gitRefreshFileMarkers(it, ws) } }
-            runOnUiThread {
-                uiState?.let { cur ->
-                    var next = controller.updateGitStatus(cur, updated, busy = false)
-                    res.onSuccess { summary ->
-                        next = controller.updateGitCommitMessage(next, "").copy(statusMessage = summary)
-                    }.onFailure { err ->
-                        next = controller.setStatusMessage(next, "Git commit: ${err.reason}")
-                    }
-                    uiState = next
-                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-                }
-            }
         }
     }
 

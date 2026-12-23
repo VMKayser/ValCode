@@ -3,6 +3,10 @@ package dev.valcode.ide.bridge
 import dev.valcode.ide.rust.AgentStatusDto
 import dev.valcode.ide.rust.BufferProbeResult
 import dev.valcode.ide.rust.CellRect
+import dev.valcode.ide.rust.CompareSourceDto
+import dev.valcode.ide.rust.ComparedRowDto
+import dev.valcode.ide.rust.ComparedTextDto
+import dev.valcode.ide.rust.ComparisonDto
 import dev.valcode.ide.rust.CursorVisual
 import dev.valcode.ide.rust.DapBreakpointDto
 import dev.valcode.ide.rust.DapConsoleLineDto
@@ -20,7 +24,10 @@ import dev.valcode.ide.rust.FileIconDto
 import dev.valcode.ide.rust.FindMove
 import dev.valcode.ide.rust.FindQueryDto
 import dev.valcode.ide.rust.FindStatusDto
+import dev.valcode.ide.rust.GitActionDto
+import dev.valcode.ide.rust.GitAvailabilityDto
 import dev.valcode.ide.rust.GitFileChangeDto
+import dev.valcode.ide.rust.GitOutcomeKindDto
 import dev.valcode.ide.rust.GitStatusDto
 import dev.valcode.ide.rust.InstalledExtensionDto
 import dev.valcode.ide.rust.LanguageSummary
@@ -378,8 +385,14 @@ sealed interface CoreFileIcon {
 data class CoreGitFileChange(
     val relPath: String,
     val fullPath: String,
+    /** La letra de `git status`; `??` si Git no lo conoce y `U` si está en conflicto. */
     val statusCode: String,
-)
+    /** Cómo se llamaba antes, si se renombró. */
+    val originalPath: String? = null,
+) {
+    val isNew: Boolean get() = statusCode == "??"
+    val isConflict: Boolean get() = statusCode == "U"
+}
 
 /** Una extensión instalada. [filesDir] es donde están su `package.json`, su README y su icono. */
 data class CoreInstalledExtension(
@@ -477,8 +490,21 @@ data class CoreWasmExecResult(
     val message: String,
 )
 
+/** Si hay algo que enseñar de Git en la carpeta abierta y, si no, qué lo impide. */
+enum class CoreGitAvailability {
+    /** Aún no se ha mirado. */
+    UNKNOWN,
+    READY,
+    NO_REPOSITORY,
+    /** La carpeta es de otro dueño y Git no se fía: pasa en el almacenamiento compartido. */
+    UNTRUSTED,
+    NOT_INSTALLED,
+    /** Termux no contesta. */
+    UNREACHABLE,
+}
+
 data class CoreGitStatus(
-    val isRepo: Boolean,
+    val availability: CoreGitAvailability,
     val branch: String,
     val ahead: Int,
     val behind: Int,
@@ -487,11 +513,108 @@ data class CoreGitStatus(
     val untracked: List<CoreGitFileChange>,
     /** Rutas completas; las de carpetas acaban en `/`. */
     val ignored: List<String> = emptyList(),
+    /** La rama del servidor a la que se suben los cambios; vacío si no tiene. */
+    val upstream: String = "",
+    val hasCommits: Boolean = true,
 ) {
+    val isRepo: Boolean get() = availability == CoreGitAvailability.READY
+
     companion object {
-        val EMPTY = CoreGitStatus(false, "", 0, 0, emptyList(), emptyList(), emptyList())
+        val EMPTY = CoreGitStatus(CoreGitAvailability.UNKNOWN, "", 0, 0, emptyList(), emptyList(), emptyList())
     }
 }
+
+data class CoreGitBranch(
+    val name: String,
+    /** Solo está en el servidor: elegirla la trae. */
+    val isRemote: Boolean,
+    val isCurrent: Boolean,
+    val lastCommitSeconds: Long,
+    val subject: String,
+)
+
+/** Lo que se le puede pedir a Git. Los caminos van desde la raíz del repositorio. */
+sealed interface CoreGitAction {
+    data object Init : CoreGitAction
+    data object TrustFolder : CoreGitAction
+    /** Clona en la carpeta en la que se pide. */
+    data class Clone(val url: String) : CoreGitAction
+    data class Stage(val paths: List<String>) : CoreGitAction
+    data object StageAll : CoreGitAction
+    data class Unstage(val paths: List<String>) : CoreGitAction
+    data object UnstageAll : CoreGitAction
+    data class Discard(val paths: List<String>) : CoreGitAction
+    /** Borra archivos que Git no conoce. */
+    data class DeleteNew(val paths: List<String>) : CoreGitAction
+    /** Con [everything] se prepara antes todo lo cambiado. */
+    data class Commit(val message: String, val everything: Boolean) : CoreGitAction
+    data class SetIdentity(val name: String, val email: String) : CoreGitAction
+    data class AddRemote(val url: String) : CoreGitAction
+    data object Fetch : CoreGitAction
+    data object Pull : CoreGitAction
+    data object Push : CoreGitAction
+    /** Bajar y después subir. */
+    data object Sync : CoreGitAction
+    /** Primera subida de una rama. */
+    data object Publish : CoreGitAction
+    data class Switch(val branch: String, val isRemote: Boolean) : CoreGitAction
+    data class CreateBranch(val name: String) : CoreGitAction
+}
+
+enum class CoreGitOutcomeKind { DONE, FAILED, NEEDS_LOGIN, NEEDS_IDENTITY, NEEDS_REMOTE, CONFLICTS }
+
+data class CoreGitOutcome(
+    val kind: CoreGitOutcomeKind,
+    val message: String,
+    /** Para entrar en el servidor desde la terminal. */
+    val command: String? = null,
+    /** Lo que creó [CoreGitAction.Clone]. */
+    val folder: String? = null,
+)
+
+/** Qué dos versiones se comparan. */
+sealed interface CoreCompareSource {
+    /** Lo que entrará en el próximo commit, con el último commit. */
+    data class Staged(val change: CoreGitFileChange) : CoreCompareSource
+    /** Lo que hay ahora en el archivo, con lo preparado. */
+    data class Unstaged(val change: CoreGitFileChange) : CoreCompareSource
+    /** Un documento con cambios sin guardar, con su archivo. */
+    data class Disk(val docId: Long) : CoreCompareSource
+}
+
+data class CoreComparison(
+    val id: Long,
+    val leftTitle: String,
+    val rightTitle: String,
+    /** Filas lado a lado y, aparte, con todo en una columna. */
+    val splitRows: Int,
+    val inlineRows: Int,
+    /** La fila en la que empieza cada cambio. */
+    val splitChanges: List<Int>,
+    val inlineChanges: List<Int>,
+    val added: Int,
+    val removed: Int,
+)
+
+data class CoreComparedText(
+    val text: String,
+    val spans: List<CoreStyledSpan>,
+    /** Las palabras que cambiaron, cuando no es toda la línea. */
+    val changed: List<IntRange>,
+)
+
+/** Una fila. Los números de línea empiezan en 0 y faltan en el lado que no la tiene. */
+data class CoreComparedRow(
+    val isChanged: Boolean,
+    val leftLine: Int?,
+    val rightLine: Int?,
+    /** En una sola columna, lo que no cambió viene solo a la derecha. */
+    val left: CoreComparedText?,
+    val right: CoreComparedText?,
+)
+
+/** [isHighlightPending]: faltan colores por calcular, hay que volver a pedirlas. */
+data class CoreComparedRows(val rows: List<CoreComparedRow>, val isHighlightPending: Boolean)
 
 enum class CoreMoveDir {
     LEFT, RIGHT, UP, DOWN, LINE_START, LINE_END, DOC_START, DOC_END, PAGE_UP, PAGE_DOWN,
@@ -880,6 +1003,11 @@ data class CoreTheme(
     val gitDeletedFg: UInt,
     val gitUntrackedFg: UInt,
     val gitIgnoredFg: UInt,
+    val diffInsertedLineBg: UInt = 0u,
+    val diffRemovedLineBg: UInt = 0u,
+    val diffInsertedTextBg: UInt = 0u,
+    val diffRemovedTextBg: UInt = 0u,
+    val diffDiagonalFill: UInt = 0u,
     val quickInputBg: UInt,
     val listHighlightFg: UInt,
     val textLinkFg: UInt,
@@ -1086,10 +1214,13 @@ interface ValCodeCoreClient {
     ): List<CoreWorkspaceSearchFile>
 
     fun gitStatus(workspaceRoot: String): CoreGitStatus
-    fun gitStage(workspaceRoot: String, relPath: String)
-    fun gitUnstage(workspaceRoot: String, relPath: String)
-    fun gitDiscard(workspaceRoot: String, relPath: String)
-    fun gitCommit(workspaceRoot: String, message: String): String
+    fun gitBranches(workspaceRoot: String): List<CoreGitBranch>
+    /** Lo de la red puede tardar minutos: no va en el hilo de lo demás. */
+    fun gitRun(folder: String, action: CoreGitAction): CoreGitOutcome
+    /** Hay que cerrarla con [closeComparison]. */
+    fun openComparison(workspaceRoot: String, source: CoreCompareSource): CoreComparison
+    fun comparedRows(id: Long, firstRow: Int, count: Int, inline: Boolean): CoreComparedRows
+    fun closeComparison(id: Long)
     fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String): Int
 
     /** Las sugerencias tras un cambio, o null si no hay que enseñarlas. */
@@ -1447,17 +1578,23 @@ class NativeValCodeCoreClient(
     override fun gitStatus(workspaceRoot: String): CoreGitStatus =
         engine.gitStatus(workspaceRoot).toCore()
 
-    override fun gitStage(workspaceRoot: String, relPath: String) =
-        engine.gitStage(workspaceRoot, relPath)
+    override fun gitBranches(workspaceRoot: String): List<CoreGitBranch> =
+        engine.gitBranches(workspaceRoot).map {
+            CoreGitBranch(it.name, it.isRemote, it.isCurrent, it.lastCommitSeconds, it.subject)
+        }
 
-    override fun gitUnstage(workspaceRoot: String, relPath: String) =
-        engine.gitUnstage(workspaceRoot, relPath)
+    override fun gitRun(folder: String, action: CoreGitAction): CoreGitOutcome =
+        engine.gitRun(folder, action.toDto()).let { CoreGitOutcome(it.kind.toCore(), it.message, it.command, it.folder) }
 
-    override fun gitDiscard(workspaceRoot: String, relPath: String) =
-        engine.gitDiscard(workspaceRoot, relPath)
+    override fun openComparison(workspaceRoot: String, source: CoreCompareSource): CoreComparison =
+        engine.openComparison(workspaceRoot, source.toDto()).toCore()
 
-    override fun gitCommit(workspaceRoot: String, message: String): String =
-        engine.gitCommit(workspaceRoot, message)
+    override fun comparedRows(id: Long, firstRow: Int, count: Int, inline: Boolean): CoreComparedRows =
+        engine.comparedRows(id.toULong(), firstRow.toUInt(), count.toUInt(), inline).let { found ->
+            CoreComparedRows(found.rows.map { it.toCore() }, found.isHighlightPending)
+        }
+
+    override fun closeComparison(id: Long) = engine.closeComparison(id.toULong())
 
     override fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String): Int =
         engine.gitRefreshFileMarkers(docId.toULong(), workspaceRoot).toInt()
@@ -1818,10 +1955,84 @@ private fun GitFileChangeDto.toCore(): CoreGitFileChange = CoreGitFileChange(
     relPath = relPath,
     fullPath = fullPath,
     statusCode = statusCode,
+    originalPath = originalPath,
+)
+
+private fun CoreGitFileChange.toDto() = GitFileChangeDto(relPath, fullPath, statusCode, originalPath)
+
+private fun GitAvailabilityDto.toCore(): CoreGitAvailability = when (this) {
+    GitAvailabilityDto.READY -> CoreGitAvailability.READY
+    GitAvailabilityDto.NO_REPOSITORY -> CoreGitAvailability.NO_REPOSITORY
+    GitAvailabilityDto.UNTRUSTED -> CoreGitAvailability.UNTRUSTED
+    GitAvailabilityDto.NOT_INSTALLED -> CoreGitAvailability.NOT_INSTALLED
+    GitAvailabilityDto.UNREACHABLE -> CoreGitAvailability.UNREACHABLE
+}
+
+private fun GitOutcomeKindDto.toCore(): CoreGitOutcomeKind = when (this) {
+    GitOutcomeKindDto.DONE -> CoreGitOutcomeKind.DONE
+    GitOutcomeKindDto.FAILED -> CoreGitOutcomeKind.FAILED
+    GitOutcomeKindDto.NEEDS_LOGIN -> CoreGitOutcomeKind.NEEDS_LOGIN
+    GitOutcomeKindDto.NEEDS_IDENTITY -> CoreGitOutcomeKind.NEEDS_IDENTITY
+    GitOutcomeKindDto.NEEDS_REMOTE -> CoreGitOutcomeKind.NEEDS_REMOTE
+    GitOutcomeKindDto.CONFLICTS -> CoreGitOutcomeKind.CONFLICTS
+}
+
+private fun CoreGitAction.toDto(): GitActionDto = when (this) {
+    CoreGitAction.Init -> GitActionDto.Init
+    CoreGitAction.TrustFolder -> GitActionDto.TrustFolder
+    is CoreGitAction.Clone -> GitActionDto.Clone(url)
+    is CoreGitAction.Stage -> GitActionDto.Stage(paths)
+    CoreGitAction.StageAll -> GitActionDto.StageAll
+    is CoreGitAction.Unstage -> GitActionDto.Unstage(paths)
+    CoreGitAction.UnstageAll -> GitActionDto.UnstageAll
+    is CoreGitAction.Discard -> GitActionDto.Discard(paths)
+    is CoreGitAction.DeleteNew -> GitActionDto.DeleteNew(paths)
+    is CoreGitAction.Commit -> GitActionDto.Commit(message, everything)
+    is CoreGitAction.SetIdentity -> GitActionDto.SetIdentity(name, email)
+    is CoreGitAction.AddRemote -> GitActionDto.AddRemote(url)
+    CoreGitAction.Fetch -> GitActionDto.Fetch
+    CoreGitAction.Pull -> GitActionDto.Pull
+    CoreGitAction.Push -> GitActionDto.Push
+    CoreGitAction.Sync -> GitActionDto.Sync
+    CoreGitAction.Publish -> GitActionDto.Publish
+    is CoreGitAction.Switch -> GitActionDto.Switch(branch, isRemote)
+    is CoreGitAction.CreateBranch -> GitActionDto.CreateBranch(name)
+}
+
+private fun CoreCompareSource.toDto(): CompareSourceDto = when (this) {
+    is CoreCompareSource.Staged -> CompareSourceDto.Staged(change.toDto())
+    is CoreCompareSource.Unstaged -> CompareSourceDto.Unstaged(change.toDto())
+    is CoreCompareSource.Disk -> CompareSourceDto.Disk(docId.toULong())
+}
+
+private fun ComparisonDto.toCore(): CoreComparison = CoreComparison(
+    id = id.toLong(),
+    leftTitle = leftTitle,
+    rightTitle = rightTitle,
+    splitRows = splitRows.toInt(),
+    inlineRows = inlineRows.toInt(),
+    splitChanges = splitChanges.map { it.toInt() },
+    inlineChanges = inlineChanges.map { it.toInt() },
+    added = added.toInt(),
+    removed = removed.toInt(),
+)
+
+private fun ComparedTextDto.toCore(): CoreComparedText = CoreComparedText(
+    text = text,
+    spans = spans.map { it.toCore() },
+    changed = changed.map { it.startUtf16.toInt() until it.endUtf16.toInt() },
+)
+
+private fun ComparedRowDto.toCore(): CoreComparedRow = CoreComparedRow(
+    isChanged = isChanged,
+    leftLine = leftLine?.toInt(),
+    rightLine = rightLine?.toInt(),
+    left = left?.toCore(),
+    right = right?.toCore(),
 )
 
 private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
-    isRepo = isRepo,
+    availability = availability.toCore(),
     branch = branch,
     ahead = ahead.toInt(),
     behind = behind.toInt(),
@@ -1829,6 +2040,8 @@ private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
     unstaged = unstaged.map { it.toCore() },
     untracked = untracked.map { it.toCore() },
     ignored = ignored,
+    upstream = upstream,
+    hasCommits = hasCommits,
 )
 
 private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
@@ -2155,6 +2368,11 @@ private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     gitDeletedFg = gitDeletedFg,
     gitUntrackedFg = gitUntrackedFg,
     gitIgnoredFg = gitIgnoredFg,
+    diffInsertedLineBg = diffInsertedLineBg,
+    diffRemovedLineBg = diffRemovedLineBg,
+    diffInsertedTextBg = diffInsertedTextBg,
+    diffRemovedTextBg = diffRemovedTextBg,
+    diffDiagonalFill = diffDiagonalFill,
     quickInputBg = quickInputBg,
     listHighlightFg = listHighlightFg,
     textLinkFg = textLinkFg,

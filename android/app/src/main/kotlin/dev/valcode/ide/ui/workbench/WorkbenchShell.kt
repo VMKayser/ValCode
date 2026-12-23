@@ -94,10 +94,12 @@ import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
+import dev.valcode.ide.bridge.CoreGitAction
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
@@ -181,12 +183,9 @@ fun WorkbenchShell(
     onToggleSearchCaseSensitive: () -> Unit,
     onRunGlobalSearch: () -> Unit,
     onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
-    onRefreshGit: () -> Unit,
-    onGitCommitMessageChange: (String) -> Unit,
-    onGitStageFile: (String) -> Unit,
-    onGitUnstageFile: (String) -> Unit,
-    onGitDiscardFile: (String) -> Unit,
-    onGitCommit: () -> Unit,
+    sourceControl: SourceControlActions,
+    comparisons: ComparisonActions,
+    onCompareWithDisk: (docId: Long, title: String) -> Unit,
     onOpenLanguagePicker: () -> Unit,
     onChangeIndentation: (CoreEditorAction) -> Unit,
     onPickIndentSize: (insertSpaces: Boolean) -> Unit,
@@ -282,12 +281,7 @@ fun WorkbenchShell(
                 onToggleSearchCaseSensitive = onToggleSearchCaseSensitive,
                 onRunGlobalSearch = onRunGlobalSearch,
                 onJumpToLocation = onJumpToLocation,
-                onRefreshGit = onRefreshGit,
-                onGitCommitMessageChange = onGitCommitMessageChange,
-                onGitStageFile = onGitStageFile,
-                onGitUnstageFile = onGitUnstageFile,
-                onGitDiscardFile = onGitDiscardFile,
-                onGitCommit = onGitCommit,
+                sourceControl = sourceControl,
                 onInstallLanguageTool = onInstallLanguageTool,
                 onStartDebug = onStartDebug,
                 onDapAction = onDapAction,
@@ -388,6 +382,7 @@ fun WorkbenchShell(
                                 onOpenSettingsFile = onOpenSettingsFile,
                                 onSettingsFound = onSettingsFound,
                                 extensions = extensions,
+                                comparisons = comparisons,
                             ) },
                             secondary = state.secondaryPane?.let { secPane -> { paneModifier ->
                                 EditorPaneColumn(
@@ -422,6 +417,7 @@ fun WorkbenchShell(
                                     onOpenSettingsFile = onOpenSettingsFile,
                                     onSettingsFound = onSettingsFound,
                                     extensions = extensions,
+                                    comparisons = comparisons,
                                 )
                             } },
                         )
@@ -517,6 +513,7 @@ fun WorkbenchShell(
                 HorizontalDividerLine(colors.statusBarBorder)
                 StatusBar(
                     state = state,
+                    git = sourceControl.git,
                     compact = layout.compactChrome,
                     onOpenTerminal = { onSelectPanelTab(BottomPanelTab.TERMINAL) },
                     onOpenProblems = { onSelectPanelTab(BottomPanelTab.PROBLEMS) },
@@ -584,7 +581,8 @@ fun WorkbenchShell(
             onPickIndentSize = onPickIndentSize,
             onNewSnippetFile = onNewSnippetFile,
             onCreateSnippetFile = onCreateSnippetFile,
-            onRefreshGit = onRefreshGit,
+            git = sourceControl.git,
+            activePath = state.activeTab()?.path,
             onCycleInputMode = onCycleInputMode,
             onRunWasmPlugin = onRunWasmPlugin,
             onGoToLine = onGoToLine,
@@ -593,6 +591,7 @@ fun WorkbenchShell(
             onDiscardAndClose = onDiscardAndClose,
             onSaveAs = onSaveAs,
             onResolveConflict = onResolveConflict,
+            onCompareWithDisk = { onCompareWithDisk(it.docId, it.title) },
         )
     }
 }
@@ -988,12 +987,7 @@ private fun SideBar(
     onToggleSearchCaseSensitive: () -> Unit,
     onRunGlobalSearch: () -> Unit,
     onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
-    onRefreshGit: () -> Unit,
-    onGitCommitMessageChange: (String) -> Unit,
-    onGitStageFile: (String) -> Unit,
-    onGitUnstageFile: (String) -> Unit,
-    onGitDiscardFile: (String) -> Unit,
-    onGitCommit: () -> Unit,
+    sourceControl: SourceControlActions,
     onInstallLanguageTool: (String) -> Unit,
     onStartDebug: () -> Unit,
     onDapAction: (CoreDapAction) -> Unit,
@@ -1024,6 +1018,7 @@ private fun SideBar(
             )
             if (state.activeActivity == ActivitySection.EXPLORER) ExplorerMoreButton(touch, explorer)
             if (state.activeActivity == ActivitySection.LANGUAGES) ExtensionsMoreButton(touch, extensions)
+            if (state.activeActivity == ActivitySection.SOURCE_CONTROL) SourceControlHeaderButtons(state, touch, sourceControl)
         }
 
         when (state.activeActivity) {
@@ -1042,16 +1037,7 @@ private fun SideBar(
                 )
             }
             ActivitySection.SOURCE_CONTROL -> {
-                SourceControlSideBar(
-                    state = state,
-                    onRefreshGit = onRefreshGit,
-                    onCommitMessageChange = onGitCommitMessageChange,
-                    onStageFile = onGitStageFile,
-                    onUnstageFile = onGitUnstageFile,
-                    onDiscardFile = onGitDiscardFile,
-                    onCommit = onGitCommit,
-                    onOpenFile = { explorer.openFile(it, true) },
-                )
+                SourceControlView(state, touch, sourceControl)
             }
             ActivitySection.RUN_DEBUG -> {
                 RunAndDebugSideBar(
@@ -1114,6 +1100,7 @@ private fun EditorPaneColumn(
     onOpenSettingsFile: (inWorkspace: Boolean) -> Unit,
     onSettingsFound: () -> Unit,
     extensions: ExtensionActions,
+    comparisons: ComparisonActions,
 ) {
     val colors = ValCodeTheme.colors
     val activeTab = pane.activeTab()
@@ -1171,9 +1158,10 @@ private fun EditorPaneColumn(
                             .padding(start = 10.dp, end = if (touch) 2.dp else 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        when (tab.page) {
+                        when (val tabPage = tab.page) {
                             EditorPage.Settings -> CodiconGlyph(Codicons.SETTINGS, colors.sideBarFg, size = 16.sp)
                             is EditorPage.Extension -> CodiconGlyph(Codicons.EXTENSIONS, colors.sideBarFg, size = 16.sp)
+                            is EditorPage.Comparison -> FileIcon(tabPage.name)
                             null -> FileIcon(tab.title, languageId = tab.languageId)
                         }
                         Spacer(Modifier.width(6.dp))
@@ -1264,6 +1252,7 @@ private fun EditorPaneColumn(
                                     onOpenJson = onOpenSettingsFile,
                                 )
                                 is EditorPage.Extension -> ExtensionPage(page.id, state.extensions, touch, extensions)
+                                is EditorPage.Comparison -> ComparisonPage(page, state, coreClient, languageWorker, touch, comparisons)
                             }
                         }
                     } else if (activeTab == null) {
@@ -1950,165 +1939,6 @@ private fun SearchSideBar(
 }
 
 @Composable
-private fun SourceControlSideBar(
-    state: WorkbenchUiState,
-    onRefreshGit: () -> Unit,
-    onCommitMessageChange: (String) -> Unit,
-    onStageFile: (String) -> Unit,
-    onUnstageFile: (String) -> Unit,
-    onDiscardFile: (String) -> Unit,
-    onCommit: () -> Unit,
-    onOpenFile: (String) -> Unit,
-) {
-    val colors = ValCodeTheme.colors
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val branchText = if (state.gitStatus.isRepo) {
-                "${state.gitStatus.branch} (+${state.gitStatus.ahead}/-${state.gitStatus.behind})"
-            } else {
-                "Sin repositorio Git"
-            }
-            Text(branchText, color = colors.sideBarTitleFg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(colors.inputBg)
-                    .clickable(onClick = onRefreshGit)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-                Text(if (state.isGitBusy) "..." else "Actualizar", color = colors.tabActiveBorderTop, fontSize = 10.sp)
-            }
-        }
-
-        if (!state.gitStatus.isRepo) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "Abre un proyecto con .git o inicializa con 'git init' en la Terminal.",
-                color = colors.tabInactiveFg,
-                fontSize = 11.sp,
-            )
-            return
-        }
-
-        Spacer(Modifier.height(8.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(3.dp))
-                .background(colors.inputBg)
-                .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-        ) {
-            if (state.gitCommitMessage.isEmpty()) {
-                Text("Mensaje de commit...", color = colors.tabInactiveFg, fontSize = 11.sp)
-            }
-            BasicTextField(
-                value = state.gitCommitMessage,
-                onValueChange = onCommitMessageChange,
-                singleLine = true,
-                textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
-                cursorBrush = SolidColor(colors.editorCursorFg),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(3.dp))
-                .background(colors.buttonBg)
-                .clickable(onClick = onCommit)
-                .padding(vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("Commit (${state.gitStatus.staged.size} staged)", color = colors.buttonFg, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.height(8.dp))
-
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            if (state.gitStatus.staged.isNotEmpty()) {
-                item {
-                    Text("STAGED (${state.gitStatus.staged.size})", color = colors.editorGutterAddedBg, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                }
-                items(state.gitStatus.staged, key = { "st:${it.relPath}" }) { ch ->
-                    GitChangeRow(ch.relPath, ch.statusCode, primaryActionLabel = "-", onOpen = { onOpenFile(ch.fullPath) }, onPrimaryAction = { onUnstageFile(ch.relPath) })
-                }
-            }
-            if (state.gitStatus.unstaged.isNotEmpty()) {
-                item {
-                    Text("MODIFICADOS (${state.gitStatus.unstaged.size})", color = colors.warningFg, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
-                }
-                items(state.gitStatus.unstaged, key = { "un:${it.relPath}" }) { ch ->
-                    GitChangeRow(
-                        ch.relPath,
-                        ch.statusCode,
-                        primaryActionLabel = "+",
-                        secondaryActionLabel = "↺",
-                        onOpen = { onOpenFile(ch.fullPath) },
-                        onPrimaryAction = { onStageFile(ch.relPath) },
-                        onSecondaryAction = { onDiscardFile(ch.relPath) },
-                    )
-                }
-            }
-            if (state.gitStatus.untracked.isNotEmpty()) {
-                item {
-                    Text("SIN SEGUIMIENTO (${state.gitStatus.untracked.size})", color = colors.tabInactiveFg, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
-                }
-                items(state.gitStatus.untracked, key = { "ut:${it.relPath}" }) { ch ->
-                    GitChangeRow(ch.relPath, "U", primaryActionLabel = "+", onOpen = { onOpenFile(ch.fullPath) }, onPrimaryAction = { onStageFile(ch.relPath) })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GitChangeRow(
-    relPath: String,
-    code: String,
-    primaryActionLabel: String,
-    secondaryActionLabel: String? = null,
-    onOpen: () -> Unit,
-    onPrimaryAction: () -> Unit,
-    onSecondaryAction: (() -> Unit)? = null,
-) {
-    val colors = ValCodeTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        FileNameAndFolder(relPath, Modifier.weight(1f))
-        Text(code, color = colors.tabActiveBorderTop, fontSize = 11.sp)
-        if (secondaryActionLabel != null && onSecondaryAction != null) {
-            Text(
-                text = secondaryActionLabel,
-                color = colors.errorFg,
-                fontSize = 11.sp,
-                modifier = Modifier.clickable(onClick = onSecondaryAction).padding(horizontal = 4.dp),
-            )
-        }
-        Text(
-            text = primaryActionLabel,
-            color = colors.buttonFg,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier
-                .background(colors.buttonBg.copy(alpha = 0.5f), RoundedCornerShape(3.dp))
-                .clickable(onClick = onPrimaryAction)
-                .padding(horizontal = 6.dp, vertical = 1.dp),
-        )
-    }
-}
-
-@Composable
 private fun RunAndDebugSideBar(
     state: WorkbenchUiState,
     onStartDebug: () -> Unit,
@@ -2520,6 +2350,7 @@ private fun DebugConsolePanel(
 @Composable
 private fun StatusBar(
     state: WorkbenchUiState,
+    git: SourceControl,
     compact: Boolean,
     onOpenTerminal: () -> Unit,
     onOpenProblems: () -> Unit,
@@ -2565,8 +2396,16 @@ private fun StatusBar(
                 text = state.gitStatus.branch,
                 glyph = Codicons.GIT_BRANCH,
                 maxTextWidth = if (compact) 90.dp else 220.dp,
-                onClick = onOpenSourceControl,
+                onClick = git::pickBranch,
             )
+            val counts = syncCounts(state.gitStatus)
+            when {
+                state.gitTask != null -> StatusItem(if (compact) "…" else state.gitTask, Codicons.SYNC, onClick = onOpenSourceControl)
+                state.gitStatus.upstream.isNotEmpty() ->
+                    StatusItem(counts, Codicons.SYNC, description = "Sincronizar cambios") { git.run(CoreGitAction.Sync) }
+                state.gitStatus.canPublish ->
+                    StatusItem("", Codicons.CLOUD_UPLOAD, description = "Publicar rama") { git.run(CoreGitAction.Publish) }
+            }
         }
         Row(
             modifier = Modifier
@@ -2625,19 +2464,22 @@ private fun StatusItem(
     text: String,
     glyph: String? = null,
     maxTextWidth: Dp = Dp.Unspecified,
+    /** Lo que hace, si [text] no basta para saberlo. */
+    description: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = ValCodeTheme.colors
     Row(
         modifier = Modifier
             .fillMaxHeight()
+            .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (glyph != null) CodiconGlyph(glyph, colors.statusBarFg, size = 14.sp)
-        Text(
+        if (text.isNotEmpty()) Text(
             text = text,
             color = colors.statusBarFg,
             fontSize = 12.sp,
