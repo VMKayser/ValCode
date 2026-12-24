@@ -65,6 +65,7 @@ class ExtensionRuntimeTest {
         val done = mutableListOf<Any>()
         var terminalReady: ((Int?) -> Unit)? = null
         override fun documentsChanged(ids: List<Long>) = Unit
+        override fun repaintEditors() { done += "pintar" }
         override fun documentSaved(id: Long) = Unit
         override fun reveal(docId: Long, line: Int) = Unit
         override fun openDocument(asked: CoreExtensionErrand.OpenDocument, then: (String?) -> Unit) = then(if (asked.path == "/no") "no existe" else null)
@@ -137,6 +138,12 @@ class ExtensionRuntimeTest {
 
     private fun item(title: String, group: String = "", icon: String? = null) =
         CoreExtensionMenuItem(CoreExtensionCall(title), title, icon?.let { CoreExtensionIcon.Named(it) }, group)
+
+    @Test
+    fun `what extensions paint only needs the editors drawn again`() {
+        ask(CoreExtensionErrand.Repaint)
+        assertEquals(listOf<Any>("pintar"), host.done)
+    }
 
     @Test
     fun `what an extension adds to a menu goes to its place`() {

@@ -69,6 +69,44 @@ class Extensions {
     documents.onDidOpen.event((document) => this.activateBy(`onLanguage:${document.languageId}`, 'onLanguage'));
   }
 
+  /**
+   * Lo que en VS Code traen sus propias extensiones: cómo se escribe en cada lenguaje. Muchas lo buscan
+   * en `extensions.all` para saber, por ejemplo, cómo se comenta.
+   */
+  addLanguages(languages) {
+    const folder = path.join(this.storage, 'languages');
+    // Con su número: el nombre de un lenguaje lo elige una extensión y no tiene por qué valer para un archivo.
+    const contributed = languages.map(({ configuration, ...language }, index) => ({ ...language, configuration: `./${index}.json` }));
+    const manifest = { name: 'languages', publisher: 'vscode', version: '1.0.0', contributes: { languages: contributed } };
+    const files = new Map(languages.map(({ configuration }, index) => [`${index}.json`, configuration]));
+    try {
+      fs.mkdirSync(folder, { recursive: true });
+      for (const [name, content] of files.set('package.json', manifest)) {
+        const text = JSON.stringify(content);
+        const file = path.join(folder, name);
+        if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) fs.writeFileSync(file, text);
+      }
+    } catch (error) {
+      this.log(error);
+      return;
+    }
+    this.languages = Object.freeze({
+      id: 'vscode.languages',
+      extensionPath: folder,
+      extensionUri: Uri.file(folder),
+      packageJSON: manifest,
+      extensionKind: 2,
+      isActive: true,
+      exports: undefined,
+      activate: async () => undefined,
+    });
+  }
+
+  handles() {
+    const installed = [...this.all.values()].map(({ handle }) => handle);
+    return this.languages ? [this.languages, ...installed] : installed;
+  }
+
   /** Lee el `package.json` de cada carpeta. Una que no se entiende no impide las demás. */
   add(folder) {
     const manifest = JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8'));

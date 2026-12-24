@@ -52,6 +52,7 @@ function start(input, output, quit) {
     // De aquí sacan el idioma las extensiones de antes de `vscode.l10n`.
     process.env.VSCODE_NLS_CONFIG = JSON.stringify({ locale: options.language, availableLanguages: {} });
     host.extensions = new Extensions({ peer, configuration, workspace, documents, log, storage: options.storage, createApi: (extension) => createApi(extension, host) });
+    if (options.languages) host.extensions.addLanguages(options.languages);
     configuration.set(options.settings ?? {});
     workspace.open(options.root);
     window.theme = { kind: options.themeKind ?? 2 };

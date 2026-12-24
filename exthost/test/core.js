@@ -50,8 +50,8 @@ class Core {
     });
   }
 
-  async start(folders, { root, settings, language = 'en' } = {}) {
-    await this.peer.request('initialize', { initializationOptions: { root, settings, language, storage: this.storage } });
+  async start(folders, { root, settings, languages, language = 'en' } = {}) {
+    await this.peer.request('initialize', { initializationOptions: { root, settings, languages, language, storage: this.storage } });
     const extensions = folders.map((folder) => (typeof folder === 'string' ? { id: folder, folder: path.join(__dirname, folder) } : folder));
     const problems = await this.peer.request('valcode/load', { extensions });
     this.peer.notify('valcode/start');

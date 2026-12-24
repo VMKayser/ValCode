@@ -224,3 +224,43 @@ fn menus_and_keys_follow_what_is_on_screen() {
     engine.extension_run(mark.call).unwrap();
     play.waits(|_| (titles("editor/context", &editor) == shown(&[("Upper", true), ("Name", true)])).then_some(()));
 }
+
+#[test]
+#[ignore = "necesita node en el PATH"]
+fn what_an_extension_paints_is_seen_until_it_stops() {
+    let play = Play::new();
+    let slug = play.installs("sample").slug;
+    play.engine.trust_extension(play.path("storage"), slug, true).unwrap();
+    let doc = play.opens("a.txt", "uno dos\n");
+    play.starts();
+    let engine = Arc::clone(&play.engine);
+    let run = std::thread::spawn(move || engine.extension_run(ExtensionCallDto { command: "sample.paint".into(), arguments: "[]".into() }));
+    let shows = || {
+        let query = crate::ViewportQuery { doc_id: doc, first_row: 0, visible_rows: 5, first_visual_col: 0, max_visual_cols: 80, wrap_cols: 0, include_minimap: false, find: None };
+        play.engine.get_viewport_frame(query).unwrap()
+    };
+    // Pueden llegar en varias veces, y de cada una se avisa.
+    let frame = play.waits(|errands| {
+        let is_told = errands.iter().any(|errand| matches!(errand, ExtensionErrand::Repaint));
+        Some(shows()).filter(|frame| is_told && !frame.decorations.is_empty() && !frame.line_notes.is_empty())
+    });
+    run.join().unwrap().unwrap();
+    assert_eq!((frame.decorations[0].rect.start_cell, frame.decorations[0].background_argb), (4, 0x80FF_0000));
+    // El color lo añade la propia extensión, con el nombre de otro.
+    assert_eq!((frame.line_notes[0].text.as_str(), frame.line_notes[0].fg_argb), ("nota", 0xFFF1_4C4C));
+    play.engine.extensions_stop();
+    assert!(shows().decorations.is_empty());
+}
+
+#[test]
+fn the_host_knows_how_each_language_is_written() {
+    let engine = ValCodeEngine::new().unwrap();
+    let languages = languages_of(&engine.state.lock().unwrap());
+    let known = |id: &str| languages.as_array().unwrap().iter().find(|language| language["id"] == id).unwrap_or_else(|| panic!("falta {id}")).clone();
+    let react = known("typescriptreact");
+    assert!(react["extensions"].as_array().unwrap().contains(&json!(".tsx")));
+    assert_eq!(known("python")["configuration"]["comments"]["lineComment"], "#");
+    for id in ["javascript", "rust", "html", "css"] {
+        assert!(known(id)["configuration"]["comments"].is_object(), "{id}");
+    }
+}

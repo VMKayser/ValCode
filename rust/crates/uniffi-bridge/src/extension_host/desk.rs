@@ -7,6 +7,8 @@ use core_lsp::{file_uri_to_path, Guest};
 use core_protocol::OutputSignal;
 use serde_json::Value;
 
+use super::decorations::PaintOrders;
+
 /// De cada canal de salida se guarda el final.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
@@ -96,6 +98,7 @@ struct Board {
     listens_to_saving: bool,
     /// Lo que han dicho con `setContext`, para sus menús y atajos.
     context: HashMap<String, Value>,
+    paint: PaintOrders,
 }
 
 #[derive(Default)]
@@ -150,6 +153,10 @@ impl Desk {
 
     pub(super) fn take_errands(&self) -> VecDeque<Errand> {
         std::mem::take(&mut self.board().errands)
+    }
+
+    pub(super) fn take_paint_orders(&self) -> PaintOrders {
+        std::mem::take(&mut self.board().paint)
     }
 
     /// Una extensión que ni siquiera llegó a cargarse.
@@ -263,6 +270,8 @@ impl Board {
                     missing.push(what);
                 }
             }
+            "valcode/decorationType" => self.paint.describe(params),
+            "valcode/decorations" => self.paint.place(params),
             "valcode/output" if !is_on(params, "show") => self.write(params),
             _ => return false,
         }

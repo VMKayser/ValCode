@@ -240,6 +240,26 @@ data class CoreStickyLine(
     val spans: List<CoreStyledSpan> = emptyList(),
 )
 
+/** Lo que pinta una extensión en una fila. [borderSides]: 1 arriba, 2 derecha, 4 abajo, 8 izquierda. */
+data class CoreDecoration(
+    val rect: CoreCellRect,
+    /** De lado a lado del editor, y no solo bajo el texto. */
+    val isWholeLine: Boolean,
+    val backgroundArgb: Int,
+    val borderArgb: Int,
+    val borderSides: Int,
+)
+
+/** Un texto que se enseña detrás de una línea sin ser parte de ella. */
+data class CoreLineNote(
+    val row: Int,
+    val cell: Int,
+    val text: String,
+    val fgArgb: Int,
+    val backgroundArgb: Int,
+    val styleFlags: Int,
+)
+
 /** Un elemento del esquema. Van en el orden del texto, con cada uno detrás del que lo contiene. */
 data class CoreOutlineItem(
     val name: String,
@@ -288,6 +308,8 @@ data class CoreViewportFrame(
     /** Los huecos del snippet que se está rellenando. */
     val snippetStops: List<CoreCellRect> = emptyList(),
     val stickyLines: List<CoreStickyLine> = emptyList(),
+    val decorations: List<CoreDecoration> = emptyList(),
+    val lineNotes: List<CoreLineNote> = emptyList(),
 )
 
 data class CoreLspDiagnostic(
@@ -2327,6 +2349,8 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     matchingBrackets = matchingBrackets.map { it.toCore() },
     snippetStops = snippetStops.map { it.toCore() },
     stickyLines = stickyLines.map { it.toCore() },
+    decorations = decorations.map { CoreDecoration(it.rect.toCore(), it.isWholeLine, it.backgroundArgb.toInt(), it.borderArgb.toInt(), it.borderSides.toInt()) },
+    lineNotes = lineNotes.map { CoreLineNote(it.row.toInt(), it.cell.toInt(), it.text, it.fgArgb.toInt(), it.backgroundArgb.toInt(), it.styleFlags.toInt()) },
 )
 
 private fun CoreMoveDir.toRust(): MoveDir = when (this) {
