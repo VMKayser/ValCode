@@ -8,6 +8,11 @@
 - **Ramas:** cambiar, crear y traer las que solo están en el servidor, tocando la rama en la barra de estado.
 - **Comparar versiones:** tocar un cambio enseña el antes y el después, lado a lado o en una columna si la pantalla es angosta. También cuando un archivo abierto cambió fuera de ValCode, antes de elegir con cuál te quedas.
 - El panel de Git confirma todos los cambios si no hay ninguno preparado, y pregunta el nombre y el correo la primera vez.
+- **Cambiar un nombre en todo el proyecto** (`F2`), también en los archivos que no están abiertos.
+- **Ir a referencias** (`Mayús+F12`): dónde se usa una función o una variable, por archivos.
+- **Corrección rápida** (`Ctrl+.`): una bombilla avisa de que el error de la línea tiene arreglo, como añadir un `import` que falta.
+- **Parámetros de la función** mientras se escribe la llamada.
+- **Dar formato al guardar,** con el ajuste `editor.formatOnSave`.
 
 ### Arreglado
 

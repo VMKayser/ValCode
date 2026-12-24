@@ -1,0 +1,97 @@
+package dev.valcode.ide.code
+
+import dev.valcode.ide.bridge.CoreReference
+import dev.valcode.ide.bridge.CoreWorkspaceChange
+import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.bridge.reason
+import dev.valcode.ide.ui.workbench.WorkbenchController
+import dev.valcode.ide.ui.workbench.WorkbenchOverlay
+import dev.valcode.ide.ui.workbench.WorkbenchUiState
+import java.util.concurrent.Executor
+
+/**
+ * Lo que se le pide al servidor de lenguaje sobre el código del cursor: dónde se usa, cambiarle el
+ * nombre en todo el proyecto y corregirlo.
+ *
+ * @param worker donde se espera al servidor.
+ */
+class CodeHelp(
+    private val core: ValCodeCoreClient,
+    private val controller: WorkbenchController,
+    private val worker: Executor,
+    private val mainThread: Executor,
+    private val host: Host,
+) {
+    interface Host {
+        var state: WorkbenchUiState?
+        fun jumpTo(path: String, line: Int, colUtf16: Int)
+
+        /** Cambió el texto de esos documentos, y quizá también archivos que no están abiertos. */
+        fun documentsChanged(ids: List<Long>)
+    }
+
+    /** El último encargo: lo que conteste el anterior ya no interesa. */
+    private var lastRequest = 0
+
+    fun findReferences() = ask("Buscando dónde se usa…", { core.lspReferences(it) }) { _, found ->
+        when (found.size) {
+            0 -> say("No se usa en ningún sitio")
+            1 -> goTo(found.single())
+            else -> open(WorkbenchOverlay.References(places = found))
+        }
+    }
+
+    fun goTo(place: CoreReference) {
+        open(WorkbenchOverlay.None)
+        host.jumpTo(place.path, place.line, place.colUtf16)
+    }
+
+    fun askNewName() = ask("Mirando el nombre…", { core.lspRenameTarget(it) }) { docId, name ->
+        open(WorkbenchOverlay.RenameSymbol(docId, name))
+    }
+
+    fun rename(asked: WorkbenchOverlay.RenameSymbol) {
+        val name = asked.name.trim()
+        open(WorkbenchOverlay.None)
+        if (name.isEmpty() || name == asked.oldName) return
+        ask("Cambiando el nombre…", { core.lspRename(it, name) }) { _, change ->
+            changed(change, "«${asked.oldName}» ahora es «$name»")
+        }
+    }
+
+    fun openFixes() = ask("Buscando correcciones…", { core.lspCodeActions(it, byHand = true) }) { docId, found ->
+        if (found.isEmpty()) say("No hay correcciones ni cambios para este sitio") else open(WorkbenchOverlay.CodeActions(docId, found))
+    }
+
+    fun apply(asked: WorkbenchOverlay.CodeActions, index: Int) {
+        val action = asked.actions.getOrNull(index) ?: return
+        open(WorkbenchOverlay.None)
+        ask("Aplicando…", { core.lspApplyCodeAction(asked.docId, index) }) { _, change -> changed(change, action.title) }
+    }
+
+    private fun changed(change: CoreWorkspaceChange, what: String) {
+        host.documentsChanged(change.documents)
+        val where = if (change.files == 1) "1 archivo" else "${change.files} archivos"
+        say(if (change.changes == 0) "No hizo falta cambiar nada" else "$what: ${change.changes} cambios en $where")
+    }
+
+    private fun <T> ask(doing: String, request: (docId: Long) -> T, onAnswer: (docId: Long, T) -> Unit) {
+        val docId = host.state?.activeTab()?.docId ?: return
+        val number = ++lastRequest
+        say(doing)
+        worker.execute {
+            val answer = runCatching { request(docId) }
+            mainThread.execute {
+                if (number == lastRequest) answer.onSuccess { onAnswer(docId, it) }.onFailure { say(it.reason) }
+            }
+        }
+    }
+
+    private fun open(overlay: WorkbenchOverlay) {
+        host.state = host.state?.let { controller.setOverlay(it, overlay) }
+    }
+
+    private fun say(text: String) {
+        host.state = host.state?.let { controller.setStatusMessage(it, text) }
+    }
+}

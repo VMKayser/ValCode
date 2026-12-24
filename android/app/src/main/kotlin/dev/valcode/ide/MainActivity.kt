@@ -45,6 +45,7 @@ import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.NativeValCodeCoreClient
 import dev.valcode.ide.bridge.reason
+import dev.valcode.ide.code.CodeHelp
 import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.marketplace.ExtensionPages
 import dev.valcode.ide.marketplace.OpenVsxClient
@@ -544,6 +545,7 @@ class MainActivity : ComponentActivity() {
                     onRunGlobalSearch = { runGlobalSearchAsync() },
                     onJumpToLocation = { path, line0, col -> jumpToLocationAsync(path, line0, col) },
                     sourceControl = sourceControlActions,
+                    codeHelp = codeHelp,
                     comparisons = comparisonActions,
                     onCompareWithDisk = { docId, title ->
                         uiState = uiState?.let { controller.openPage(it, EditorPage.Comparison(title, CoreCompareSource.Disk(docId), it.workspaceRoot)) }
@@ -1401,6 +1403,32 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private val codeHelp by lazy {
+        CodeHelp(
+            core = coreClient,
+            controller = controller,
+            worker = termuxRpcExecutor,
+            mainThread = ::runOnUiThread,
+            host = object : CodeHelp.Host {
+                override var state by this@MainActivity::uiState
+                override fun jumpTo(path: String, line: Int, colUtf16: Int) = jumpToLocationAsync(path, line, colUtf16)
+                override fun documentsChanged(ids: List<Long>) {
+                    showChangedDocuments(ids)
+                    refreshGitStatusAsync()
+                }
+            },
+        )
+    }
+
+    /** El núcleo cambió el texto de esos documentos por su cuenta. */
+    private fun showChangedDocuments(ids: List<Long>) {
+        val cur = uiState ?: return
+        val metas = ids.mapNotNull { runCatching { coreClient.getDocumentMeta(it) }.getOrNull() }
+        uiState = metas.fold(cur, ::syncTabMetaSilently).let { it.copy(mutationTick = it.mutationTick + 1) }
+        activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+        ids.forEach(::syncDocLspSoon)
+    }
+
     private val comparisonActions = ComparisonActions(
         openAt = { path, line -> jumpToLocationAsync(path, line, 0) },
         settle = { docId, keepMine ->
@@ -1919,9 +1947,8 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 val cur = uiState ?: return@runOnUiThread
                 res.onSuccess { count ->
-                    uiState = controller.setStatusMessage(cur.copy(mutationTick = cur.mutationTick + 1), "Formateado ($count cambios LSP)")
-                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-                    syncDocLspSoon(docId)
+                    uiState = controller.setStatusMessage(cur, if (count == 0) "Ya tenía el formato correcto" else "Documento formateado")
+                    showChangedDocuments(listOf(docId))
                 }.onFailure { err ->
                     uiState = controller.setStatusMessage(cur, err.message)
                 }
@@ -1929,7 +1956,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun dispatchCommand(cmd: KeyCommand) {
+    private fun saveInTermuxAsync(docId: Long) {
+        termuxRpcExecutor.execute {
+            val res = runCatching { coreClient.saveDocument(docId) }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                res.onSuccess { meta ->
+                    uiState = syncTabMetaSilently(cur, meta).copy(statusMessage = "Guardado ${meta.title}")
+                    refreshGitStatusAsync()
+                    syncDocLspSoon(meta.docId)
+                }.onFailure { err ->
+                    Log.w(TAG, "Remote save failed doc=$docId: ${err.reason}")
+                    uiState = controller.saveFailed(cur, docId, err, "No se pudo guardar en Termux: ${err.reason}")
+                }
+            }
+        }
+    }
+
+    /** Con formato o, si el servidor no contesta, sin él: guardar no puede depender de eso. */
+    private fun formatAndSaveAsync(docId: Long) {
+        termuxRpcExecutor.execute {
+            val hasChanged = runCatching { coreClient.formatBeforeSaving(docId) }.getOrDefault(false)
+            runOnUiThread {
+                if (hasChanged) showChangedDocuments(listOf(docId))
+                // Mientras tanto se pudo pasar a otra pestaña.
+                if (uiState?.activeTab()?.docId == docId) dispatchCommand(KeyCommand.SAVE, isFormatted = true) else saveInTermuxAsync(docId)
+            }
+        }
+    }
+
+    private fun dispatchCommand(cmd: KeyCommand, isFormatted: Boolean = false) {
         val raw = uiState ?: return
         val current = if (raw.activeTopMenu != null) controller.setTopMenu(raw, null) else raw
         val surface = activeSurfaces[current.focusedPaneId]?.takeIf { it.isAttachedToWindow }
@@ -1997,6 +2053,15 @@ class MainActivity : ComponentActivity() {
                 triggerLspFormatAsync()
                 return
             }
+            KeyCommand.FIND_REFERENCES, KeyCommand.RENAME_SYMBOL, KeyCommand.QUICK_FIX -> {
+                uiState = current
+                when (cmd) {
+                    KeyCommand.FIND_REFERENCES -> codeHelp.findReferences()
+                    KeyCommand.RENAME_SYMBOL -> codeHelp.askNewName()
+                    else -> codeHelp.openFixes()
+                }
+                return
+            }
             KeyCommand.TOGGLE_BREAKPOINT -> {
                 uiState = current
                 val tab = current.activeTab() ?: return
@@ -2034,6 +2099,11 @@ class MainActivity : ComponentActivity() {
             }
             KeyCommand.SAVE -> {
                 val tab = current.activeTab()
+                if (tab != null && !isFormatted && coreClient.formatsOnSave(tab.docId)) {
+                    uiState = current
+                    formatAndSaveAsync(tab.docId)
+                    return
+                }
                 if (tab != null && externalDocs.containsKey(tab.docId)) {
                     uiState = current
                     saveExternalDocumentAsync(tab.docId)
@@ -2042,21 +2112,7 @@ class MainActivity : ComponentActivity() {
                 val isRemote = tab?.path != null && controller.isInTermux(current, tab.path)
                 if (isRemote && tab != null) {
                     uiState = current
-                    val docId = tab.docId
-                    termuxRpcExecutor.execute {
-                        val res = runCatching { coreClient.saveDocument(docId) }
-                        runOnUiThread {
-                            val cur = uiState ?: return@runOnUiThread
-                            res.onSuccess { meta ->
-                                uiState = syncTabMetaSilently(cur, meta).copy(statusMessage = "Guardado ${meta.title}")
-                                refreshGitStatusAsync()
-                                syncDocLspSoon(meta.docId)
-                            }.onFailure { err ->
-                                Log.w(TAG, "Remote save failed doc=$docId: ${err.reason}")
-                                uiState = controller.saveFailed(cur, docId, err, "No se pudo guardar en Termux: ${err.reason}")
-                            }
-                        }
-                    }
+                    saveInTermuxAsync(tab.docId)
                     return
                 }
             }
@@ -2131,7 +2187,7 @@ class MainActivity : ComponentActivity() {
         val pane = uiState?.focusedPane() ?: return false
         val surface = activeSurfaces[pane.paneId]?.takeIf { it.isAttachedToWindow }
         when {
-            surface?.suggest?.close() == true -> Unit
+            surface?.suggest?.close() == true || surface?.help?.close() == true -> Unit
             pane.findVisible -> closeFind(pane.paneId)
             surface?.isFocused == true -> surface.dispatchCoreAction(CoreEditorAction.Cancel)
             else -> return false

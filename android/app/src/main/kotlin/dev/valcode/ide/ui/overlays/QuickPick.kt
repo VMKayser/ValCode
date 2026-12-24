@@ -88,12 +88,14 @@ internal fun QuickPick(
     touch: Boolean,
     /** Clave de la fila marcada al abrir. */
     current: String? = null,
+    /** Lo escrito al abrir sale seleccionado, para cambiarlo entero. */
+    startsSelected: Boolean = false,
     /** Recibe la clave de la fila marcada, al abrir y cada vez que cambia. */
     onHighlight: ((String) -> Unit)? = null,
     onInputChange: (String) -> Unit,
 ) {
     val colors = ValCodeTheme.colors
-    var field by remember { mutableStateOf(TextFieldValue(input, TextRange(input.length))) }
+    var field by remember { mutableStateOf(TextFieldValue(input, TextRange(if (startsSelected) 0 else input.length, input.length))) }
     // Cambió desde fuera: un atajo abrió otro cuadro sin cerrar este.
     if (field.text != input) field = TextFieldValue(input, TextRange(input.length))
     // Un cuadro puede dar paso a otro sin que cambie lo escrito: se nota en el texto de ayuda.

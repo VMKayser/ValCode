@@ -301,6 +301,8 @@ private fun buildMenuEntries(
             cmd("Insertar línea debajo", "Ctrl+Enter", KeyCommand.INSERT_LINE_BELOW, enabled = hasDoc),
             cmd("Insertar línea encima", "Ctrl+Shift+Enter", KeyCommand.INSERT_LINE_ABOVE, enabled = hasDoc),
             cmd("Formatear documento (LSP)", "Alt+Shift+F", KeyCommand.FORMAT_DOCUMENT, enabled = hasDoc),
+            cmd("Cambiar el nombre del símbolo", "F2", KeyCommand.RENAME_SYMBOL, enabled = hasDoc),
+            cmd("Corrección rápida...", "Ctrl+.", KeyCommand.QUICK_FIX, enabled = hasDoc),
         )
 
         TopMenuCategory.SELECTION -> listOf(
@@ -360,6 +362,7 @@ private fun buildMenuEntries(
             cmd("Ir a símbolo en el editor...", "Ctrl+Shift+O", KeyCommand.GOTO_SYMBOL, enabled = hasDoc),
             cmd("Ir a línea / columna...", "Ctrl+G", KeyCommand.GOTO_LINE, enabled = hasDoc),
             cmd("Ir a definición (LSP)", "F12", KeyCommand.GOTO_DEFINITION, enabled = hasDoc),
+            cmd("Ir a referencias", "Shift+F12", KeyCommand.FIND_REFERENCES, enabled = hasDoc),
             cmd("Ir al paréntesis pareja", "Ctrl+Shift+\\", KeyCommand.JUMP_TO_BRACKET, enabled = hasDoc),
             TopMenuEntry.Divider,
             cmd("Siguiente problema", "F8", KeyCommand.NEXT_PROBLEM, enabled = state.diagnostics.isNotEmpty()),

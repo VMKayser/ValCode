@@ -89,6 +89,10 @@ enum class KeyCommand {
     GOTO_DEFINITION,
     SHOW_HOVER,
     FORMAT_DOCUMENT,
+    FIND_REFERENCES,
+    RENAME_SYMBOL,
+    QUICK_FIX,
+    TRIGGER_PARAMETER_HINTS,
     CHANGE_LANGUAGE_MODE,
     CHANGE_INDENTATION,
     DEBUG_START_OR_CONTINUE,
@@ -183,6 +187,10 @@ object KeybindingCatalog {
         ShortcutDescriptor("Ir", "Problema anterior", "Shift+F8", KeyCommand.PREV_PROBLEM),
 
         ShortcutDescriptor("Editar", "Desencadenar sugerencia", "Ctrl+Space", KeyCommand.TRIGGER_COMPLETION),
+        ShortcutDescriptor("Editar", "Cambiar el nombre del símbolo", "F2", KeyCommand.RENAME_SYMBOL),
+        ShortcutDescriptor("Editar", "Corrección rápida", "Ctrl+.", KeyCommand.QUICK_FIX),
+        ShortcutDescriptor("Editar", "Mostrar los parámetros", "Ctrl+Shift+Space", KeyCommand.TRIGGER_PARAMETER_HINTS),
+        ShortcutDescriptor("Ir", "Ir a referencias", "Shift+F12", KeyCommand.FIND_REFERENCES),
         ShortcutDescriptor("LSP", "Mostrar documentación Hover", "Ctrl+K Ctrl+I", KeyCommand.SHOW_HOVER),
 
         ShortcutDescriptor("Depurar", "Iniciar / Continuar depuración", "F5", KeyCommand.DEBUG_START_OR_CONTINUE),
@@ -300,6 +308,10 @@ class KeybindingEngine(
             !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F11 -> KeyCommand.DEBUG_STEP_INTO
             !stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F11 -> KeyCommand.DEBUG_STEP_OUT
             !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F12 -> KeyCommand.GOTO_DEFINITION
+            !stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F12 -> KeyCommand.FIND_REFERENCES
+            !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_F2 -> KeyCommand.RENAME_SYMBOL
+            stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_SPACE -> KeyCommand.TRIGGER_PARAMETER_HINTS
+            stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_PERIOD -> KeyCommand.QUICK_FIX
 
             // Ctrl single-chord shortcuts
             stroke.ctrl && !stroke.shift && !stroke.alt && isEnter -> KeyCommand.INSERT_LINE_BELOW

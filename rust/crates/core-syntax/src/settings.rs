@@ -39,6 +39,10 @@ pub struct EditorSettings {
     pub auto_surround: String,
     #[serde(rename = "editor.autoIndent")]
     pub auto_indent: String,
+    #[serde(rename = "editor.formatOnSave")]
+    pub format_on_save: bool,
+    #[serde(rename = "editor.parameterHints.enabled")]
+    pub parameter_hints: bool,
     #[serde(rename = "editor.quickSuggestions")]
     pub quick_suggestions: bool,
     #[serde(rename = "editor.suggestOnTriggerCharacters")]
@@ -79,6 +83,8 @@ impl Default for EditorSettings {
             auto_closing_quotes: "languageDefined".to_owned(),
             auto_surround: "languageDefined".to_owned(),
             auto_indent: "full".to_owned(),
+            format_on_save: false,
+            parameter_hints: true,
             quick_suggestions: true,
             suggest_on_trigger_characters: true,
             accept_suggestion_on_enter: "on".to_owned(),
@@ -131,6 +137,8 @@ impl EditorSettings {
             text("editor.autoClosingQuotes", &mut merged.auto_closing_quotes);
             text("editor.autoSurround", &mut merged.auto_surround);
             text("editor.autoIndent", &mut merged.auto_indent);
+            toggle("editor.formatOnSave", &mut merged.format_on_save);
+            toggle("editor.parameterHints.enabled", &mut merged.parameter_hints);
             toggle("editor.quickSuggestions", &mut merged.quick_suggestions);
             // La forma larga distingue el código de los textos y comentarios; solo se usa la del código.
             if let Some(code) = layer.get("editor.quickSuggestions").and_then(|v| v.get("other")) {
@@ -232,6 +240,10 @@ pub const SETTINGS: &[SettingDef] = &[
         ("full", "Mantiene el sangrado de la línea actual y sigue las reglas de cada lenguaje."),
         ("keep", "Mantiene el sangrado de la línea actual."),
     ]), "Controla si el editor debe ajustar automáticamente el sangrado al escribir, pegar o mover líneas."),
+    def(TEXT_EDITOR, "editor.formatOnSave", SettingKind::Toggle,
+        "Dar formato a un archivo al guardarlo. Hace falta un servidor de lenguaje que sepa hacerlo, y no se aplica al guardado automático."),
+    def(TEXT_EDITOR, "editor.parameterHints.enabled", SettingKind::Toggle,
+        "Habilita un elemento emergente que muestra documentación de los parámetros e información de los tipos mientras escribe."),
     def(TEXT_EDITOR, "editor.quickSuggestions", SettingKind::Toggle,
         "Controla si las sugerencias deben mostrarse automáticamente al escribir."),
     def(TEXT_EDITOR, "editor.suggestOnTriggerCharacters", SettingKind::Toggle,

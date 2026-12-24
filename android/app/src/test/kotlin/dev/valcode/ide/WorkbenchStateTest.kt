@@ -2,6 +2,7 @@ package dev.valcode.ide
 
 import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreBufferProbe
+import dev.valcode.ide.bridge.CoreCodeAction
 import dev.valcode.ide.bridge.CoreCompareSource
 import dev.valcode.ide.bridge.CoreComparedRows
 import dev.valcode.ide.bridge.CoreComparison
@@ -17,6 +18,8 @@ import dev.valcode.ide.bridge.CoreGitOutcome
 import dev.valcode.ide.bridge.CoreGitOutcomeKind
 import dev.valcode.ide.bridge.CoreOutline
 import dev.valcode.ide.bridge.CoreOutlineItem
+import dev.valcode.ide.bridge.CoreReference
+import dev.valcode.ide.bridge.CoreSignatureHelp
 import dev.valcode.ide.bridge.CoreSuggestionOutcome
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
@@ -55,6 +58,7 @@ import dev.valcode.ide.bridge.CoreVsixImportSummary
 import dev.valcode.ide.bridge.CoreWasmExecResult
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.CoreWasmPluginCommand
+import dev.valcode.ide.bridge.CoreWorkspaceChange
 import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.CoreWorkspaceSearchHit
 import dev.valcode.ide.bridge.ValCodeCoreClient
@@ -408,6 +412,15 @@ class WorkbenchStateTest {
         override fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover? = null
         override fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation? = null
         override fun lspFormatDocument(docId: Long) = 0
+        override fun formatsOnSave(docId: Long) = false
+        override fun formatBeforeSaving(docId: Long) = false
+        override fun lspReferences(docId: Long): List<CoreReference> = emptyList()
+        override fun lspRenameTarget(docId: Long) = ""
+        override fun lspRename(docId: Long, newName: String) = CoreWorkspaceChange(0, 0, emptyList())
+        override fun lspCodeActions(docId: Long, byHand: Boolean): List<CoreCodeAction> = emptyList()
+        override fun lspApplyCodeAction(docId: Long, index: Int) = CoreWorkspaceChange(0, 0, emptyList())
+        override fun signatureOpens(docId: Long, typed: String) = false
+        override fun lspSignatureHelp(docId: Long): CoreSignatureHelp? = null
         override fun lspActiveServers(): List<CoreLspServerStatus> = emptyList()
         override fun lspEvictIdle(maxIdleSecs: Long) {}
         override fun lspShutdownAll() {}

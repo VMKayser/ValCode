@@ -113,7 +113,7 @@ fun SuggestPopup(controller: SuggestController, fontSizeSp: Int, touch: Boolean)
                 val stackedRoom = room - listHeight - 6.dp
                 val isStacked = !isBeside && stackedRoom >= rowHeight * 2
                 if (isStacked && !isBelow) panel(Modifier.width(width).heightIn(max = stackedRoom).padding(bottom = 4.dp))
-                Panel(Modifier.width(width)) {
+                PopupPanel(Modifier.width(width)) {
                     if (items.isEmpty()) {
                         Text(
                             text = if (controller.isAsking) "Cargando…" else "No hay sugerencias.",
@@ -132,8 +132,9 @@ fun SuggestPopup(controller: SuggestController, fontSizeSp: Int, touch: Boolean)
     }
 }
 
+/** El marco de lo que flota sobre el editor. */
 @Composable
-private fun Panel(modifier: Modifier, content: @Composable () -> Unit) {
+internal fun PopupPanel(modifier: Modifier, content: @Composable () -> Unit) {
     val colors = ValCodeTheme.colors
     val shape = RoundedCornerShape(3.dp)
     // Los toques que caen aquí no son para el editor, que está debajo.
@@ -255,7 +256,7 @@ private fun SuggestRow(
 
 @Composable
 private fun DetailsPanel(details: CoreSuggestionDetails, modifier: Modifier) {
-    Panel(modifier) {
+    PopupPanel(modifier) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp)) {
             if (details.detail.isNotEmpty()) {
                 Text(details.detail, color = ValCodeTheme.colors.editorFg, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, lineHeight = 17.sp)

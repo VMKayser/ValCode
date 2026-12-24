@@ -63,6 +63,22 @@ class KeybindingEngineTest {
             engine.match(KeyStroke(KeyEvent.KEYCODE_F12), 770L),
         )
         assertEquals(
+            KeyMatchResult.Matched(KeyCommand.FIND_REFERENCES),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F12, shift = true), 772L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.RENAME_SYMBOL),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F2), 773L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.QUICK_FIX),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_PERIOD, ctrl = true), 774L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.TRIGGER_PARAMETER_HINTS),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_SPACE, ctrl = true, shift = true), 775L),
+        )
+        assertEquals(
             KeyMatchResult.Matched(KeyCommand.FORMAT_DOCUMENT),
             engine.match(KeyStroke(KeyEvent.KEYCODE_F, alt = true, shift = true), 780L),
         )

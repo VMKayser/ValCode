@@ -33,6 +33,7 @@ fn diagnostic(path: &str, rope: &Rope, problem: JsonProblem) -> LspDiagnostic {
         severity: if problem.is_warning { WARNING } else { ERROR },
         message: problem.message,
         source: Some("json".to_owned()),
+        ..LspDiagnostic::default()
     }
 }
 

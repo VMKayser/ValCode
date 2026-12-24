@@ -1,6 +1,7 @@
 package dev.valcode.ide.ui.workbench
 
 import dev.valcode.ide.bridge.CoreAgentStatus
+import dev.valcode.ide.bridge.CoreCodeAction
 import dev.valcode.ide.bridge.CoreCompareSource
 import dev.valcode.ide.bridge.CoreDapBreakpoint
 import dev.valcode.ide.bridge.CoreDapSnapshot
@@ -11,6 +12,7 @@ import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
 import dev.valcode.ide.bridge.CoreGitAction
 import dev.valcode.ide.bridge.CoreGitBranch
+import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.CoreSnippetFile
@@ -228,6 +230,18 @@ sealed interface WorkbenchOverlay {
     /** Lo que se escribe en el cuadro de arriba; su primer signo dice qué se busca, como en VS Code. */
     sealed interface QuickInput : WorkbenchOverlay {
         val input: String
+    }
+
+    data class References(val query: String = "", val places: List<CoreReference>) : QuickInput {
+        override val input get() = query
+    }
+
+    data class RenameSymbol(val docId: Long, val oldName: String, val name: String = oldName) : QuickInput {
+        override val input get() = name
+    }
+
+    data class CodeActions(val docId: Long, val actions: List<CoreCodeAction>, val query: String = "") : QuickInput {
+        override val input get() = query
     }
 
     data class HoverCard(val markdown: String) : WorkbenchOverlay
@@ -853,6 +867,10 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             KeyCommand.GOTO_DEFINITION,
             KeyCommand.SHOW_HOVER,
             KeyCommand.FORMAT_DOCUMENT,
+            KeyCommand.FIND_REFERENCES,
+            KeyCommand.RENAME_SYMBOL,
+            KeyCommand.QUICK_FIX,
+            KeyCommand.TRIGGER_PARAMETER_HINTS,
             KeyCommand.DEBUG_START_OR_CONTINUE,
             KeyCommand.DEBUG_STOP,
             KeyCommand.TOGGLE_BREAKPOINT,
@@ -1004,6 +1022,9 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             is WorkbenchOverlay.SnippetFileName -> return state.copy(overlay = current.copy(name = input))
             is WorkbenchOverlay.BranchPicker -> return state.copy(overlay = current.copy(query = input))
             is WorkbenchOverlay.GitInput -> return state.copy(overlay = current.copy(text = input))
+            is WorkbenchOverlay.References -> return state.copy(overlay = current.copy(query = input))
+            is WorkbenchOverlay.RenameSymbol -> return state.copy(overlay = current.copy(name = input))
+            is WorkbenchOverlay.CodeActions -> return state.copy(overlay = current.copy(query = input))
             else -> Unit
         }
         val query = input.drop(1)

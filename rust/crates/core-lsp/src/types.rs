@@ -3,7 +3,7 @@
 use serde_json::Value;
 use thiserror::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LspDiagnostic {
     pub path: String,
     pub line: u32,
@@ -14,6 +14,8 @@ pub struct LspDiagnostic {
     pub severity: u8,
     pub message: String,
     pub source: Option<String>,
+    /// Tal como lo mandó el servidor, que lo pide así para corregirlo. Los de ValCode no lo tienen.
+    pub raw: Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -110,6 +112,8 @@ pub enum LspError {
     Timeout,
     #[error("error JSON-RPC ({code}): {detail}")]
     Rpc { code: i64, detail: String },
+    #[error("El servidor aún está leyendo el proyecto. Vuelve a intentarlo en un momento.")]
+    StillReading,
     #[error("error parseando mensaje LSP: {0}")]
     Protocol(String),
 }

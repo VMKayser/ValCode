@@ -99,15 +99,19 @@ import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.code.CodeHelp
 import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.editor.CodeHelpController
 import dev.valcode.ide.ui.editor.EditorScrollMemory
 import dev.valcode.ide.ui.editor.EditorSurfaceView
+import dev.valcode.ide.ui.editor.FixLightBulb
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
+import dev.valcode.ide.ui.editor.SignaturePopup
 import dev.valcode.ide.ui.editor.SuggestController
 import dev.valcode.ide.ui.editor.SuggestPopup
 import dev.valcode.ide.ui.editor.TouchAccessoryBar
@@ -184,6 +188,7 @@ fun WorkbenchShell(
     onRunGlobalSearch: () -> Unit,
     onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
     sourceControl: SourceControlActions,
+    codeHelp: CodeHelp,
     comparisons: ComparisonActions,
     onCompareWithDisk: (docId: Long, title: String) -> Unit,
     onOpenLanguagePicker: () -> Unit,
@@ -582,6 +587,7 @@ fun WorkbenchShell(
             onNewSnippetFile = onNewSnippetFile,
             onCreateSnippetFile = onCreateSnippetFile,
             git = sourceControl.git,
+            codeHelp = codeHelp,
             activePath = state.activeTab()?.path,
             onCycleInputMode = onCycleInputMode,
             onRunWasmPlugin = onRunWasmPlugin,
@@ -1266,9 +1272,10 @@ private fun EditorPaneColumn(
                         key(density.density, density.fontScale) {
                             val context = LocalContext.current
                             val suggest = remember { SuggestController(coreClient, languageWorker, ContextCompat.getMainExecutor(context)) }
+                            val help = remember { CodeHelpController(coreClient, languageWorker, ContextCompat.getMainExecutor(context)) }
                             AndroidView(
                                 factory = { ctx ->
-                                    EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory, suggest).also { view ->
+                                    EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory, suggest, help).also { view ->
                                         onRegisterSurface(view)
                                     }
                                 },
@@ -1306,6 +1313,11 @@ private fun EditorPaneColumn(
                                 // Sin alto (la terminal ocupa todo) seguiría pintando encima de lo que tenga al lado.
                                 modifier = Modifier.fillMaxSize().clipToBounds(),
                             )
+                            FixLightBulb(help, touch) {
+                                onFocusPane()
+                                onKeyCommand(KeyCommand.QUICK_FIX)
+                            }
+                            SignaturePopup(help, suggest, state.settings.fontSize, touch)
                             SuggestPopup(suggest, state.settings.fontSize, touch)
                         }
                     }

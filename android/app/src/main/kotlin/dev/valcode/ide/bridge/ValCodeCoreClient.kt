@@ -67,6 +67,7 @@ import dev.valcode.ide.rust.VsixImportSummary
 import dev.valcode.ide.rust.WasmExecResultDto
 import dev.valcode.ide.rust.WasmPluginCommandDto
 import dev.valcode.ide.rust.WasmPluginDto
+import dev.valcode.ide.rust.WorkspaceChangeDto
 import dev.valcode.ide.rust.WorkspaceSearchFileDto
 import dev.valcode.ide.rust.WorkspaceSearchHitDto
 
@@ -347,6 +348,40 @@ data class CoreSuggestionDetails(val detail: String, val documentation: List<Cor
 data class CoreLspHover(
     val markdown: String,
 )
+
+/** Un sitio donde se usa un nombre. El nombre está en [preview] de [nameStart] a [nameEnd]. */
+data class CoreReference(
+    val path: String,
+    val relativePath: String,
+    val line: Int,
+    val colUtf16: Int,
+    val preview: String,
+    val nameStart: Int,
+    val nameEnd: Int,
+)
+
+/** Lo que cambió en varios archivos a la vez; [documents] son los que están abiertos. */
+data class CoreWorkspaceChange(val files: Int, val changes: Int, val documents: List<Long>)
+
+data class CoreCodeAction(
+    val title: String,
+    /** `quickfix`, `refactor.extract`, `source.organizeImports`… */
+    val kind: String,
+    val isPreferred: Boolean = false,
+) {
+    val isFix: Boolean get() = kind.startsWith("quickfix")
+}
+
+/** El parámetro que se escribe está en [label] de [activeStart] a [activeEnd]. */
+data class CoreSignature(
+    val label: String,
+    val activeStart: Int,
+    val activeEnd: Int,
+    val parameterDocumentation: List<CoreMarkdownBlock> = emptyList(),
+    val documentation: List<CoreMarkdownBlock> = emptyList(),
+)
+
+data class CoreSignatureHelp(val signatures: List<CoreSignature>, val active: Int)
 
 data class CoreLspLocation(
     val path: String,
@@ -1253,6 +1288,25 @@ interface ValCodeCoreClient {
     fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover?
     fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation?
     fun lspFormatDocument(docId: Long): Int
+
+    /** Si al guardar hay que darle formato antes con [formatBeforeSaving], que espera al servidor. */
+    fun formatsOnSave(docId: Long): Boolean
+    fun formatBeforeSaving(docId: Long): Boolean
+
+    /** Dónde se usa el nombre del cursor. */
+    fun lspReferences(docId: Long): List<CoreReference>
+
+    /** El nombre que cambiaría [lspRename]. */
+    fun lspRenameTarget(docId: Long): String
+    fun lspRename(docId: Long, newName: String): CoreWorkspaceChange
+
+    /** Sin [byHand] solo pregunta si hay un error en la línea. */
+    fun lspCodeActions(docId: Long, byHand: Boolean): List<CoreCodeAction>
+    fun lspApplyCodeAction(docId: Long, index: Int): CoreWorkspaceChange
+
+    /** Si lo que se acaba de teclear pide enseñar los parámetros de la llamada. */
+    fun signatureOpens(docId: Long, typed: String): Boolean
+    fun lspSignatureHelp(docId: Long): CoreSignatureHelp?
     fun lspActiveServers(): List<CoreLspServerStatus>
     fun lspEvictIdle(maxIdleSecs: Long)
     fun lspShutdownAll()
@@ -1643,6 +1697,39 @@ class NativeValCodeCoreClient(
     override fun lspFormatDocument(docId: Long): Int =
         engine.lspFormatDocument(docId.toULong()).toInt()
 
+    override fun formatsOnSave(docId: Long): Boolean = engine.formatsOnSave(docId.toULong())
+
+    override fun formatBeforeSaving(docId: Long): Boolean = engine.formatBeforeSaving(docId.toULong())
+
+    override fun lspReferences(docId: Long): List<CoreReference> = engine.lspReferences(docId.toULong()).map {
+        CoreReference(it.path, it.relativePath, it.line.toInt(), it.colUtf16.toInt(), it.preview, it.nameStart.toInt(), it.nameEnd.toInt())
+    }
+
+    override fun lspRenameTarget(docId: Long): String = engine.lspRenameTarget(docId.toULong())
+
+    override fun lspRename(docId: Long, newName: String): CoreWorkspaceChange = engine.lspRename(docId.toULong(), newName).toCore()
+
+    override fun lspCodeActions(docId: Long, byHand: Boolean): List<CoreCodeAction> =
+        engine.lspCodeActions(docId.toULong(), byHand).map { CoreCodeAction(it.title, it.kind, it.isPreferred) }
+
+    override fun lspApplyCodeAction(docId: Long, index: Int): CoreWorkspaceChange =
+        engine.lspApplyCodeAction(docId.toULong(), index.toUInt()).toCore()
+
+    override fun signatureOpens(docId: Long, typed: String): Boolean = engine.signatureOpens(docId.toULong(), typed)
+
+    override fun lspSignatureHelp(docId: Long): CoreSignatureHelp? = engine.lspSignatureHelp(docId.toULong())?.let { help ->
+        val signatures = help.signatures.map { signature ->
+            CoreSignature(
+                label = signature.label,
+                activeStart = signature.activeStart.toInt(),
+                activeEnd = signature.activeEnd.toInt(),
+                parameterDocumentation = signature.parameterDocumentation.map { it.toCore() },
+                documentation = signature.documentation.map { it.toCore() },
+            )
+        }
+        CoreSignatureHelp(signatures, help.active.toInt())
+    }
+
     override fun lspActiveServers(): List<CoreLspServerStatus> =
         engine.lspActiveServers().map { it.toCore() }
 
@@ -1927,6 +2014,8 @@ private fun SuggestionsDto.toCore(): CoreSuggestions = CoreSuggestions(
 )
 
 private fun LspHoverDto.toCore(): CoreLspHover = CoreLspHover(markdown = markdown)
+
+private fun WorkspaceChangeDto.toCore() = CoreWorkspaceChange(files.toInt(), changes.toInt(), documents.map { it.toLong() })
 
 private fun LspLocationDto.toCore(): CoreLspLocation = CoreLspLocation(
     path = path,
