@@ -1537,12 +1537,15 @@ impl Document {
         active_line: u32,
         active_col_utf16: u32,
     ) {
-        self.finish_composing_text();
-        let total = self.rope.len_lines().max(1);
-        let al = (anchor_line as usize).min(total - 1);
-        let hl = (active_line as usize).min(total - 1);
+        self.set_selections_utf16(&[[anchor_line, anchor_col_utf16, active_line, active_col_utf16]]);
+    }
 
-        let clamp_col_byte = |line_idx: usize, col_u16: u32| -> usize {
+    /// Lo mismo con varias a la vez; la primera es la principal.
+    pub fn set_selections_utf16(&mut self, places: &[[u32; 4]]) {
+        self.finish_composing_text();
+        let last_line = self.rope.len_lines().max(1) - 1;
+        let clamp_col_byte = |line_idx: u32, col_u16: u32| -> usize {
+            let line_idx = (line_idx as usize).min(last_line);
             let line = self.rope.line(line_idx);
             let content_chars = line_content_char_len(line);
             let max_u16 = line.char_to_utf16_cu(content_chars) as u32;
@@ -1552,10 +1555,15 @@ impl Document {
             self.rope.line_to_byte(line_idx) + rel
         };
 
-        let anchor_b = clamp_col_byte(al, anchor_col_utf16);
-        let head_b = clamp_col_byte(hl, active_col_utf16);
-        self.selections = SelectionSet::single_range(anchor_b, head_b);
-        self.version += 1;
+        let ranges: Vec<Selection> = places
+            .iter()
+            .map(|[anchor_line, anchor_col, line, col]| Selection::new(clamp_col_byte(*anchor_line, *anchor_col), clamp_col_byte(*line, *col)))
+            .collect();
+        if !ranges.is_empty() {
+            self.selections = SelectionSet { ranges, primary_index: 0 };
+            self.selections.normalize();
+            self.version += 1;
+        }
     }
 
     /// Busca `query` y deja las coincidencias al día; no repite el trabajo si nada cambió.
@@ -1712,7 +1720,7 @@ impl Document {
         blocks
     }
 
-    fn byte_to_line_col_utf16(&self, abs_byte: usize) -> (u32, u32) {
+    pub fn byte_to_line_col_utf16(&self, abs_byte: usize) -> (u32, u32) {
         let (line_idx, col_b) = self.byte_to_line_col(abs_byte);
         let slice = self.rope.line(line_idx);
         let u16_col = encoding::line_byte_to_utf16(slice, col_b).map(|u| u.0).unwrap_or(0);

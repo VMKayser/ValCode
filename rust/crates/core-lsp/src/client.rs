@@ -473,6 +473,12 @@ impl LspClient {
         Ok(Some(parse_symbols(&result)))
     }
 
+    /// Lo que quiere cambiar justo antes de que se guarde.
+    pub async fn edits_before_saving(&self, path: &str, wait: Duration) -> Result<Vec<LspTextEdit>, LspError> {
+        let params = json!({ "textDocument": { "uri": path_to_file_uri(path) }, "reason": 1 });
+        Ok(parse_text_edits(&self.send_request_with_timeout("textDocument/willSaveWaitUntil", params, wait).await?))
+    }
+
     pub async fn hover(
         &self,
         path: &str,
@@ -545,6 +551,13 @@ impl LspClient {
 
     pub async fn reply(&self, id: Value, result: Value) -> Result<(), LspError> {
         let encoded = encode_lsp_message(&json!({ "jsonrpc": "2.0", "id": id, "result": result }))?;
+        self.outbound_tx.send(encoded).await.map_err(|_| LspError::ChannelClosed)
+    }
+
+    /// Contesta que no se pudo, y por qué.
+    pub async fn refuse(&self, id: Value, message: &str) -> Result<(), LspError> {
+        const FAILED: i32 = -32803;
+        let encoded = encode_lsp_message(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": FAILED, "message": message } }))?;
         self.outbound_tx.send(encoded).await.map_err(|_| LspError::ChannelClosed)
     }
 
@@ -824,6 +837,7 @@ fn parse_completion_item(item: &Value, line: u32, can_resolve: bool) -> Option<L
             .map(|edit| (edit.start_col_utf16, edit.end_col_utf16)),
         additional_edits: item.get("additionalTextEdits").and_then(Value::as_array).into_iter().flatten().filter_map(parse_text_edit).collect(),
         unresolved: can_resolve.then(|| item.clone()),
+        command: item.get("command").filter(|command| command.is_object()).cloned(),
         label,
     })
 }

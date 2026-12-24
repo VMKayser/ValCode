@@ -56,7 +56,7 @@ pub enum SettingValueDto {
 }
 
 impl SettingValueDto {
-    fn from_json(value: &Value) -> Self {
+    pub(crate) fn from_json(value: &Value) -> Self {
         match value {
             Value::Bool(on) => Self::Toggle { on: *on },
             Value::Number(n) if n.as_f64().is_some() => Self::Number { value: n.as_f64().unwrap_or_default() },
@@ -96,8 +96,9 @@ static SERVER_DEFAULTS: LazyLock<SettingsLayer> = LazyLock::new(|| {
     defaults.as_object().cloned().unwrap_or_default()
 });
 
-/// Lleva a los servidores de lenguaje los ajustes que valen ahora.
+/// Lleva a los servidores de lenguaje y a las extensiones los ajustes que valen ahora.
 pub(crate) fn share_with_servers(state: &EngineState) {
+    crate::extension_host::share_settings(state);
     let own = state.settings.general.to_layer();
     let written: Vec<(&String, &Value)> = state.settings_files.layers().into_iter().flatten().filter(|(key, _)| !own.contains_key(*key)).collect();
     let is_custom = !written.is_empty() || !state.extension_settings.is_empty();

@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const { test } = require('node:test');
 const { Core } = require('./core');
 
@@ -23,6 +24,25 @@ test('an extension starts with its language and offers its features', async (t) 
   assert.deepEqual([status.text, status.alignment, status.command], ['$(check) sample', 2, { title: '', command: 'sample.greet' }]);
   assert.deepEqual(await core.next('valcode/unsupported'), { id: 'test.sample', what: 'window.createTreeView' });
   assert.equal((await core.next('valcode/output', ({ channel }) => channel === 'Extension Host')).text, 'ready\n');
+});
+
+test('what was open before the extensions counts too, and nothing overtakes it', async (t) => {
+  const core = new Core(t);
+  core.answers['workspace/applyEdit'] = () => ({ applied: true });
+  await core.peer.request('initialize', { initializationOptions: { language: 'en', storage: core.storage } });
+  core.open(URI, 'one two');
+  await core.peer.request('valcode/load', { extensions: [{ id: 'sample', folder: path.join(__dirname, 'sample') }] });
+  core.peer.notify('valcode/start');
+  await core.next('valcode/features', ({ features }) => features.includes('hover'));
+
+  // Seguidos, en el mismo envío: la orden ya cuenta con lo seleccionado.
+  core.child.stdin.cork();
+  core.show(URI, [0, 4, 0, 7]);
+  const done = core.peer.request('workspace/executeCommand', { command: 'sample.upper', arguments: [] });
+  core.child.stdin.uncork();
+  await done;
+  const { edit } = await core.next('workspace/applyEdit');
+  assert.equal(edit.documentChanges[0].edits[0].newText, 'TWO');
 });
 
 test('answers what a language server would, even if one provider fails', async (t) => {

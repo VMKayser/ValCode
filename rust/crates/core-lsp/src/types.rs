@@ -43,6 +43,8 @@ pub struct LspCompletionItem {
     pub additional_edits: Vec<LspTextEdit>,
     /// Tal como la mandó el servidor, si todavía puede contar más de ella: su documentación o su `import`.
     pub unresolved: Option<Value>,
+    /// Lo que pide hacer después de escribirla: `command` y `arguments`.
+    pub command: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

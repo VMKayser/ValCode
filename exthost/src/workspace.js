@@ -19,7 +19,8 @@ class Workspace {
     this.folders = undefined;
     this.watchers = new Set();
     this.contentProviders = new Map();
-    this.onWillSave = new EventEmitter();
+    // Solo se retrasa el guardado cuando a alguien le importa.
+    this.onWillSave = new EventEmitter({ onInterest: (isOn) => peer.notify('valcode/willSave', { isOn }) });
     peer.onNotification('workspace/didChangeWatchedFiles', ({ changes }) => changes.forEach((change) => this.fileChanged(change)));
     peer.onRequest('textDocument/willSaveWaitUntil', (params) => this.willSave(params));
     this.api = this.createApi();

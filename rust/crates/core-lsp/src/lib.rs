@@ -7,7 +7,7 @@ mod reading;
 pub mod transport;
 pub mod types;
 
-pub use assist::{LspCodeAction, LspFileEdits, LspRange, LspSignature, LspSignatureHelp, RenameTarget};
+pub use assist::{parse_workspace_edit, LspCodeAction, LspFileEdits, LspRange, LspSignature, LspSignatureHelp, RenameTarget};
 pub use client::{ChangedFile, Diagnostics, Finder, Guest, LspClient, ServerSettings};
 pub use manager::{resolve_project_root, LspManager};
 pub use types::{

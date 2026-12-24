@@ -121,7 +121,7 @@ class Extensions {
     await Promise.all(waiting.map((extension) => this.activate(extension).catch(() => {})));
   }
 
-  /** Lo que arranca con el proyecto: primero lo que lo pide siempre y lo que busca un archivo suyo. */
+  /** Lo que arranca con el proyecto: primero lo que lo pide siempre, lo de los documentos ya abiertos y lo que busca un archivo suyo. */
   async start() {
     const root = this.workspace.folders?.[0].uri.fsPath;
     const contains = async (extension) => {
@@ -133,7 +133,9 @@ class Extensions {
       }
       return undefined;
     };
-    await Promise.all([this.activateBy('*'), ...[...this.all.values()].filter(({ state }) => state === 'idle').map(contains)]);
+    const languages = new Set(this.documents.list().map(({ languageId }) => `onLanguage:${languageId}`));
+    if (languages.size) languages.add('onLanguage');
+    await Promise.all([this.activateBy('*', ...languages), ...[...this.all.values()].filter(({ state }) => state === 'idle').map(contains)]);
     await this.activateBy('onStartupFinished');
   }
 

@@ -68,14 +68,21 @@ class Peer {
     } else if (message.method && message.id !== undefined && message.id !== null) {
       this.answer(message);
     } else if (message.method) {
-      Promise.resolve()
-        .then(() => this.notifications.get(message.method)?.(message.params))
-        .catch((error) => this.onError?.(error));
+      this.takeNote(message);
     } else {
       const waiting = this.waiting.get(message.id);
       this.waiting.delete(message.id);
       if (message.error) waiting?.reject(new Error(message.error.message));
       else waiting?.resolve(message.result);
+    }
+  }
+
+  /** En cuanto llega: lo que se pregunte a continuación ya cuenta con ello. */
+  async takeNote({ method, params }) {
+    try {
+      await this.notifications.get(method)?.(params);
+    } catch (error) {
+      this.onError?.(error);
     }
   }
 

@@ -20,12 +20,16 @@ class Disposable {
 let reportError = () => {};
 
 class EventEmitter {
-  constructor() {
+  /** `onInterest` se entera de cuándo empieza a escuchar alguien y de cuándo ya no queda nadie. */
+  constructor({ onInterest } = {}) {
     this.listeners = new Set();
     this.event = (listener, thisArg, disposables) => {
       const entry = { call: (value) => listener.call(thisArg, value) };
       this.listeners.add(entry);
-      const disposable = new Disposable(() => this.listeners.delete(entry));
+      if (this.listeners.size === 1) onInterest?.(true);
+      const disposable = new Disposable(() => {
+        if (this.listeners.delete(entry) && !this.listeners.size) onInterest?.(false);
+      });
       disposables?.push?.(disposable);
       return disposable;
     };

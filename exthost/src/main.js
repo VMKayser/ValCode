@@ -70,7 +70,7 @@ function start(input, output, quit) {
           await unpack(Buffer.concat(parts.map((part) => fs.readFileSync(part))), draft);
           fs.rmSync(folder, { recursive: true, force: true });
           fs.renameSync(draft, folder);
-          for (const part of parts) fs.rmSync(part, { force: true });
+          forgetOthers(folder);
         }
         if (!fs.existsSync(path.join(folder, 'package.json'))) answers.push({ id, isMissing: true });
         else if (!host.extensions.get(id)) host.extensions.add(folder);
@@ -87,6 +87,14 @@ function start(input, output, quit) {
 
   provideApi((file) => host.extensions?.ownerOf(file));
   return { host, log, write };
+}
+
+/** Junto a una versión solo quedan las anteriores y los trozos de los que salió. */
+function forgetOthers(folder) {
+  const all = path.dirname(folder);
+  for (const name of fs.readdirSync(all)) {
+    if (/^v.+-\d+(\.new|\.part\d+)?$/.test(name) && name !== path.basename(folder)) fs.rmSync(path.join(all, name), { recursive: true, force: true });
+  }
 }
 
 /** En el proceso de verdad, por la salida estándar solo pueden ir mensajes. */
