@@ -3,6 +3,7 @@ package dev.valcode.ide
 import dev.valcode.ide.l10n.L10n
 import dev.valcode.ide.l10n.t
 import dev.valcode.ide.ui.overlays.ageText
+import dev.valcode.ide.ui.workbench.EditorPage
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -36,6 +37,15 @@ class DisplayLanguageTest {
         assertEquals("es", L10n.language)
         assertEquals("es", chosen.settings.displayLanguage)
         assertEquals("en", controller.setDisplayLanguage(chosen, "auto").let { L10n.language })
+    }
+
+    @Test
+    fun `a page that is already open changes its name with the language`() {
+        val controller = WorkbenchController(WorkbenchStateTest.FakeCoreClient())
+        val tab = controller.openPage(controller.initialState("/w", null), EditorPage.Settings).primaryPane.selectedTab()!!
+        assertEquals("Configuración", tab.title)
+        L10n.use("en", mapOf("Configuración" to "Settings"))
+        assertEquals("Settings", tab.title)
     }
 
     @Test

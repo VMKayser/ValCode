@@ -69,7 +69,7 @@ enum class BottomPanelTab(private val text: String) {
 
 data class OpenTab(
     val docId: Long,
-    val title: String,
+    private val name: String,
     val path: String?,
     val languageId: String,
     val isDirty: Boolean,
@@ -83,7 +83,10 @@ data class OpenTab(
     val version: Long = 1L,
     /** Lo que muestra si no es un documento; su [docId] es negativo y el motor no lo conoce. */
     val page: EditorPage? = null,
-)
+) {
+    /** El de una página está en el idioma en uso, aunque se abriera en otro. */
+    val title get() = page?.title ?: name
+}
 
 /** Pestañas del editor que no son archivos. */
 sealed interface EditorPage {
@@ -92,12 +95,12 @@ sealed interface EditorPage {
 
     data object Settings : EditorPage {
         override val tabId = -1L
-        override val title = t("Configuración")
+        override val title get() = t("Configuración")
     }
 
     data class Extension(val id: String, val name: String) : EditorPage {
         override val tabId = -2L - (id.lowercase().hashCode().toLong() and 0xFFFFFFFFL)
-        override val title = t("Extensión: {0}", name)
+        override val title get() = t("Extensión: {0}", name)
     }
 
     /** Dos versiones de un archivo, una al lado de la otra. Al abrir otro proyecto, [root] sigue siendo el suyo. */
@@ -108,7 +111,7 @@ sealed interface EditorPage {
             is CoreCompareSource.Disk -> "disk:${source.docId}"
         }
         override val tabId = -(1L shl 33) - (key.hashCode().toLong() and 0xFFFFFFFFL)
-        override val title = when (source) {
+        override val title get() = when (source) {
             is CoreCompareSource.Staged -> t("{0} (preparado)", name)
             is CoreCompareSource.Unstaged -> t("{0} (cambios)", name)
             is CoreCompareSource.Disk -> t("{0} (disco y editor)", name)
@@ -118,7 +121,7 @@ sealed interface EditorPage {
     /** Un documento con su formato. Sin [path] aún no se guardó y solo lo conoce el motor, por [docId]. */
     data class MarkdownPreview(val path: String?, val docId: Long?, val name: String, val anchor: String? = null) : EditorPage {
         override val tabId = -(1L shl 34) - ((path ?: "$docId").hashCode().toLong() and 0xFFFFFFFFL)
-        override val title = t("Vista previa de {0}", name)
+        override val title get() = t("Vista previa de {0}", name)
 
         /** La pestaña con el texto, si está abierto. */
         fun sourceIn(state: WorkbenchUiState): OpenTab? =
@@ -1138,7 +1141,7 @@ class WorkbenchController(
     }
 
     private fun EditorPaneState.withPage(page: EditorPage): EditorPaneState {
-        val tab = OpenTab(page.tabId, page.title, path = null, languageId = "", isDirty = false, lineEnding = "", page = page)
+        val tab = OpenTab(page.tabId, name = "", path = null, languageId = "", isDirty = false, lineEnding = "", page = page)
         val isOpen = tabs.any { it.docId == tab.docId }
         return copy(tabs = if (isOpen) tabs.map { if (it.docId == tab.docId) tab else it } else tabs + tab, activeDocId = tab.docId)
     }
@@ -1907,7 +1910,7 @@ class WorkbenchController(
 
     fun tabFromMeta(meta: CoreDocumentMeta): OpenTab = OpenTab(
         docId = meta.docId,
-        title = meta.title,
+        name = meta.title,
         path = meta.path,
         languageId = meta.languageId,
         isDirty = meta.isDirty,
@@ -1945,7 +1948,7 @@ class WorkbenchController(
         fun updateList(list: List<OpenTab>): List<OpenTab> = list.map { t ->
             if (t.docId == meta.docId) {
                 t.copy(
-                    title = meta.title,
+                    name = meta.title,
                     path = meta.path,
                     languageId = meta.languageId,
                     isDirty = meta.isDirty,

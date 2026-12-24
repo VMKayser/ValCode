@@ -9,14 +9,14 @@ Editor de código nativo para Android, en tablets y teléfonos, con una interfaz
 
 ValCode es un proyecto independiente. No es un port de VS Code ni tiene relación con Microsoft.
 
-![El editor con sugerencias y la terminal, en una tablet](fastlane/metadata/android/en-US/images/tenInchScreenshots/1.png)
+![El editor con sugerencias y la terminal, en una tablet](fastlane/metadata/android/es-ES/images/tenInchScreenshots/1.png)
 
 <details>
 <summary>Más capturas: Markdown y teléfono</summary>
 
-![Vista previa de Markdown al lado del texto, con el tema claro](fastlane/metadata/android/en-US/images/tenInchScreenshots/2.png)
+![Vista previa de Markdown al lado del texto, con el tema claro](fastlane/metadata/android/es-ES/images/tenInchScreenshots/2.png)
 
-<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="320" alt="Un archivo de Python abierto en un teléfono">
+<img src="fastlane/metadata/android/es-ES/images/phoneScreenshots/1.png" width="320" alt="Un archivo de Python abierto en un teléfono">
 
 </details>
 
