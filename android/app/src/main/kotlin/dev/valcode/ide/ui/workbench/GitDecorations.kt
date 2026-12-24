@@ -20,7 +20,7 @@ class GitDecorations(status: CoreGitStatus) {
 
     init {
         for (change in status.staged + status.unstaged) {
-            mark(change.fullPath, markOf(change.statusCode))
+            mark(change.fullPath, gitMarkOf(change.statusCode))
         }
         for (change in status.untracked) {
             mark(change.fullPath.trimEnd('/'), GitMark.UNTRACKED)
@@ -45,12 +45,14 @@ class GitDecorations(status: CoreGitStatus) {
     private fun ancestorsOf(path: String): Sequence<String> =
         generateSequence(path.substringBeforeLast('/', "")) { it.substringBeforeLast('/', "") }
             .takeWhile { it.isNotEmpty() }
+}
 
-    private fun markOf(statusCode: String): GitMark = when (statusCode) {
-        "A" -> GitMark.ADDED
-        "D" -> GitMark.DELETED
-        "R", "C" -> GitMark.RENAMED
-        "U" -> GitMark.CONFLICT
-        else -> GitMark.MODIFIED
-    }
+/** La marca que corresponde a una letra de `git status`. */
+internal fun gitMarkOf(statusCode: String): GitMark = when (statusCode) {
+    "A" -> GitMark.ADDED
+    "D" -> GitMark.DELETED
+    "R", "C" -> GitMark.RENAMED
+    "U" -> GitMark.CONFLICT
+    "??" -> GitMark.UNTRACKED
+    else -> GitMark.MODIFIED
 }

@@ -1427,6 +1427,7 @@ async fn handle_exec_oneshot(
         let _ = stdin.write_all(&data).await;
     }
 
+    let pid = child.id();
     let wait_dur = Duration::from_millis(spec.timeout_ms.max(100));
     match timeout(wait_dur, child.wait_with_output()).await {
         Ok(Ok(out)) => {
@@ -1441,7 +1442,14 @@ async fn handle_exec_oneshot(
             })
         }
         Ok(Err(e)) => Err((500, format!("Error esperando comando: {e}"))),
-        Err(_) => Err((408, "Timeout en ProcExecOneshot".into())),
+        Err(_) => {
+            // Con SIGTERM le da tiempo a quitar sus archivos de bloqueo, como el `index.lock` de Git.
+            if let Some(pid) = pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
+                // SAFETY: es un hijo directo que nadie ha recogido todavía, así que el número sigue siendo suyo.
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+            }
+            Err((408, "Timeout en ProcExecOneshot".into()))
+        }
     }
 }
 

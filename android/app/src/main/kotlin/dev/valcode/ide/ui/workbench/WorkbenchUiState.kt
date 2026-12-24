@@ -1,6 +1,7 @@
 package dev.valcode.ide.ui.workbench
 
 import dev.valcode.ide.bridge.CoreAgentStatus
+import dev.valcode.ide.bridge.CoreCompareSource
 import dev.valcode.ide.bridge.CoreDapBreakpoint
 import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
@@ -8,6 +9,8 @@ import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreDocumentRefresh
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
+import dev.valcode.ide.bridge.CoreGitAction
+import dev.valcode.ide.bridge.CoreGitBranch
 import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.CoreSnippetFile
@@ -80,6 +83,31 @@ sealed interface EditorPage {
         override val tabId = -2L - (id.lowercase().hashCode().toLong() and 0xFFFFFFFFL)
         override val title = "Extensión: $name"
     }
+
+    /** Dos versiones de un archivo, una al lado de la otra. Al abrir otro proyecto, [root] sigue siendo el suyo. */
+    data class Comparison(val name: String, val source: CoreCompareSource, val root: String) : EditorPage {
+        private val key = when (source) {
+            is CoreCompareSource.Staged -> "staged:${source.change.fullPath}"
+            is CoreCompareSource.Unstaged -> "unstaged:${source.change.fullPath}"
+            is CoreCompareSource.Disk -> "disk:${source.docId}"
+        }
+        override val tabId = -(1L shl 33) - (key.hashCode().toLong() and 0xFFFFFFFFL)
+        override val title = when (source) {
+            is CoreCompareSource.Staged -> "$name (preparado)"
+            is CoreCompareSource.Unstaged -> "$name (cambios)"
+            is CoreCompareSource.Disk -> "$name (disco y editor)"
+        }
+    }
+}
+
+/** Lo que se le pregunta a la persona para seguir con algo de Git. */
+enum class GitQuestion { NEW_BRANCH, REMOTE_URL, CLONE_URL }
+
+/** Lo que se hace si la persona dice que sí en un [WorkbenchOverlay.GitPrompt]. */
+sealed interface GitDecision {
+    data class Run(val actions: List<CoreGitAction>) : GitDecision
+    data class Commit(val andSync: Boolean) : GitDecision
+    data class Terminal(val command: String) : GitDecision
 }
 
 data class EditorPaneState(
@@ -173,6 +201,30 @@ sealed interface WorkbenchOverlay {
         override val input get() = name
     }
 
+    /** Mientras [isLoading], aún se están leyendo. */
+    data class BranchPicker(
+        val query: String = "",
+        val branches: List<CoreGitBranch> = emptyList(),
+        val isLoading: Boolean = true,
+    ) : QuickInput {
+        override val input get() = query
+    }
+
+    data class GitInput(val question: GitQuestion, val text: String = "") : QuickInput {
+        override val input get() = text
+    }
+
+    data class GitPrompt(
+        val title: String,
+        val text: String,
+        val confirmLabel: String,
+        val decision: GitDecision,
+        val isDestructive: Boolean = false,
+    ) : WorkbenchOverlay
+
+    /** Quién firma los commits. */
+    data object GitIdentityDialog : WorkbenchOverlay
+
     /** Lo que se escribe en el cuadro de arriba; su primer signo dice qué se busca, como en VS Code. */
     sealed interface QuickInput : WorkbenchOverlay {
         val input: String
@@ -255,8 +307,13 @@ data class WorkbenchUiState(
     val isSearching: Boolean = false,
     val searchResults: List<CoreWorkspaceSearchFile> = emptyList(),
     val gitStatus: CoreGitStatus = CoreGitStatus.EMPTY,
+    /** Sube cada vez que se vuelve a mirar Git: lo comparado puede haber cambiado. */
+    val gitRevision: Long = 0L,
     val gitCommitMessage: String = "",
-    val isGitBusy: Boolean = false,
+    /** Lo que Git está haciendo («Subiendo…»), o null si nada. */
+    val gitTask: String? = null,
+    /** Por qué no se pudo hacer lo último que se pidió. */
+    val gitNotice: String? = null,
     val diagnostics: List<CoreLspDiagnostic> = emptyList(),
     val lspServers: List<CoreLspServerStatus> = emptyList(),
     val detectedToolPaths: Map<String, String?> = emptyMap(),
@@ -945,6 +1002,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
             is WorkbenchOverlay.IconThemePicker -> return state.copy(overlay = current.copy(query = input))
             is WorkbenchOverlay.SnippetFilePicker -> return state.copy(overlay = current.copy(query = input))
             is WorkbenchOverlay.SnippetFileName -> return state.copy(overlay = current.copy(name = input))
+            is WorkbenchOverlay.BranchPicker -> return state.copy(overlay = current.copy(query = input))
+            is WorkbenchOverlay.GitInput -> return state.copy(overlay = current.copy(text = input))
             else -> Unit
         }
         val query = input.drop(1)
@@ -1020,6 +1079,14 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         val tabs = if (holder != null) pane.tabs else pane.tabs + tab
         return updatePane(state, pane.copy(tabs = tabs, activeDocId = page.tabId)).withDrawerClosed()
             .copy(focusedPaneId = pane.paneId, overlay = WorkbenchOverlay.None, activeTopMenu = null)
+    }
+
+    /** Ya se eligió qué versión de un documento se queda: no hay nada que comparar. */
+    fun closeComparisonsWithDisk(state: WorkbenchUiState, docId: Long): WorkbenchUiState {
+        val tabId = EditorPage.Comparison("", CoreCompareSource.Disk(docId), root = "").tabId
+        return listOfNotNull(state.primaryPane, state.secondaryPane)
+            .filter { pane -> pane.tabs.any { it.docId == tabId } }
+            .fold(state) { acc, pane -> closeTab(acc, pane.paneId, tabId) }
     }
 
     /** Pinta con [name] sin elegirlo; sin nombre, vuelve al tema elegido. */
@@ -1607,17 +1674,8 @@ class WorkbenchController(private val coreClient: ValCodeCoreClient) {
         searchResults = results,
     )
 
-    fun updateGitStatus(
-        state: WorkbenchUiState,
-        status: CoreGitStatus,
-        busy: Boolean = false,
-    ): WorkbenchUiState = state.copy(gitStatus = status, isGitBusy = busy)
-
-    fun updateGitCommitMessage(state: WorkbenchUiState, msg: String): WorkbenchUiState =
-        state.copy(gitCommitMessage = msg)
-
-    fun setGitBusy(state: WorkbenchUiState, busy: Boolean): WorkbenchUiState =
-        state.copy(isGitBusy = busy)
+    fun updateGitStatus(state: WorkbenchUiState, status: CoreGitStatus): WorkbenchUiState =
+        state.copy(gitStatus = status, gitRevision = state.gitRevision + 1)
 
     fun updateDiagnostics(state: WorkbenchUiState, found: List<CoreLspDiagnostic>): WorkbenchUiState =
         state.copy(diagnostics = found, mutationTick = state.mutationTick + 1)

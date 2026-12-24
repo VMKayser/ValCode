@@ -91,6 +91,11 @@ object Codicons {
     const val KEYBOARD = "\uEA65"
     const val PASTE = "\uEAC0"
     const val COPY = "\uEBCC"
+    const val DISCARD = "\uEAE2"
+    const val REMOVE = "\uEB3B"
+    const val SYNC = "\uEA77"
+    const val CLOUD_UPLOAD = "\uEAC3"
+    const val DIFF = "\uEAE1"
 }
 
 @Composable

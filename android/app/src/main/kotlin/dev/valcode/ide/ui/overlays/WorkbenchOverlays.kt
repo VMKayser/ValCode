@@ -55,9 +55,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEngineInfo
+import dev.valcode.ide.bridge.CoreGitAction
 import dev.valcode.ide.bridge.CoreLanguage
 import dev.valcode.ide.bridge.CoreSnippetFile
 import dev.valcode.ide.bridge.CoreWasmPlugin
+import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.editor.KeyCommand
@@ -65,6 +67,7 @@ import dev.valcode.ide.ui.editor.KeybindingCatalog
 import dev.valcode.ide.ui.icons.FileIcon
 import dev.valcode.ide.ui.icons.SymbolIcon
 import dev.valcode.ide.ui.icons.iconThemeLabel
+import dev.valcode.ide.ui.workbench.GitQuestion
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import kotlin.math.roundToInt
 
@@ -109,7 +112,9 @@ fun WorkbenchOverlayHost(
     /** Pide el nombre de un archivo de fragmentos nuevo. */
     onNewSnippetFile: (inWorkspace: Boolean) -> Unit,
     onCreateSnippetFile: (languageId: String, name: String, inWorkspace: Boolean) -> Unit,
-    onRefreshGit: () -> Unit,
+    git: SourceControl,
+    /** El archivo a la vista, para comparar sus cambios. */
+    activePath: String?,
     onCycleInputMode: () -> Unit = {},
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit = { _, _ -> },
     onGoToLine: (line1Based: Int, col1Based: Int) -> Unit = { _, _ -> },
@@ -118,6 +123,7 @@ fun WorkbenchOverlayHost(
     onDiscardAndClose: (WorkbenchOverlay.ConfirmCloseDialog) -> Unit = {},
     onSaveAs: (WorkbenchOverlay.SaveAsDialog, name: String) -> Unit = { _, _ -> },
     onResolveConflict: (docId: Long, keepMine: Boolean) -> Unit = { _, _ -> },
+    onCompareWithDisk: (WorkbenchOverlay.FileConflictDialog) -> Unit = {},
 ) {
     if (overlay is WorkbenchOverlay.None) return
 
@@ -154,6 +160,8 @@ fun WorkbenchOverlayHost(
                         is WorkbenchOverlay.IconThemePicker -> "Seleccionar tema de icono de archivo"
                         is WorkbenchOverlay.SnippetFilePicker -> "Seleccionar archivo de fragmentos de código o crear fragmentos"
                         is WorkbenchOverlay.SnippetFileName -> "Escribir el nombre del archivo de fragmentos de código"
+                        is WorkbenchOverlay.BranchPicker -> "Elegir una rama o escribir el nombre de una nueva"
+                        is WorkbenchOverlay.GitInput -> overlay.question.placeholder()
                         else -> "Buscar archivos por nombre (escribe > para comandos, @ para símbolos o : para ir a una línea)"
                     },
                     current = when (overlay) {
@@ -184,7 +192,8 @@ fun WorkbenchOverlayHost(
                                 onToggleMinimap = onToggleMinimap,
                                 onToggleStickyScroll = onToggleStickyScroll,
                                 onToggleAutoSave = onToggleAutoSave,
-                                onRefreshGit = onRefreshGit,
+                                git = git,
+                                activePath = activePath,
                                 onCycleInputMode = onCycleInputMode,
                                 onRunWasmPlugin = onRunWasmPlugin,
                             )
@@ -255,6 +264,8 @@ fun WorkbenchOverlayHost(
                                 if (file.path.isEmpty()) onCreateSnippetFile(file.languageId, "", false) else onOpenFile(file.path)
                             }
                         }
+                        is WorkbenchOverlay.BranchPicker -> remember(overlay) { branchItems(overlay, System.currentTimeMillis(), git) }
+                        is WorkbenchOverlay.GitInput -> gitInputItems(overlay, git)
                         is WorkbenchOverlay.SnippetFileName -> listOfNotNull(
                             overlay.name.trim().ifEmpty { null }?.let { name ->
                                 QuickPickItem(
@@ -269,6 +280,7 @@ fun WorkbenchOverlayHost(
                         overlay is WorkbenchOverlay.GoToSymbol && overlay.symbols.isEmpty() ->
                             "Este archivo no tiene símbolos que mostrar"
                         overlay is WorkbenchOverlay.SnippetFileName -> "Escribe un nombre y pulsa Intro"
+                        overlay is WorkbenchOverlay.GitInput -> overlay.question.emptyText()
                         overlay !is WorkbenchOverlay.QuickOpen -> "No hay resultados coincidentes"
                         overlay.isLoading -> "Leyendo los archivos del proyecto…"
                         overlay.error != null -> "No se pudieron leer los archivos: ${overlay.error}"
@@ -333,8 +345,13 @@ fun WorkbenchOverlayHost(
                 title = overlay.title,
                 onKeepMine = { onResolveConflict(overlay.docId, true) },
                 onUseDisk = { onResolveConflict(overlay.docId, false) },
+                onCompare = { onCompareWithDisk(overlay) },
                 onDismiss = onDismiss,
             )
+
+            is WorkbenchOverlay.GitPrompt -> GitPromptModal(overlay, onConfirm = { git.decide(overlay.decision) }, onDismiss = onDismiss)
+
+            WorkbenchOverlay.GitIdentityDialog -> GitIdentityModal(onConfirm = git::setIdentity, onDismiss = onDismiss)
 
             is WorkbenchOverlay.SaveAsDialog -> SaveAsModal(
                 parentDir = overlay.parentDir,
@@ -350,7 +367,7 @@ fun WorkbenchOverlayHost(
 }
 
 /** Ancho cómodo en tablet que se encoge, con margen, en un teléfono. */
-private fun Modifier.modalWidth(max: Dp): Modifier =
+internal fun Modifier.modalWidth(max: Dp): Modifier =
     padding(horizontal = 12.dp).widthIn(max = max).fillMaxWidth()
 
 private fun paletteCommands(
@@ -359,7 +376,8 @@ private fun paletteCommands(
     onToggleMinimap: () -> Unit,
     onToggleStickyScroll: () -> Unit,
     onToggleAutoSave: () -> Unit,
-    onRefreshGit: () -> Unit,
+    git: SourceControl,
+    activePath: String?,
     onCycleInputMode: () -> Unit,
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
 ): List<PaletteActionItem> {
@@ -401,7 +419,17 @@ private fun paletteCommands(
         PaletteActionItem(KeyCommand.FORMAT_DOCUMENT, "lsp_fmt", "LSP: Formatear documento", "Alt+Shift+F"),
         PaletteActionItem(KeyCommand.NEXT_PROBLEM, "next_prob", "Problemas: Siguiente error o advertencia", "F8"),
         PaletteActionItem(KeyCommand.PREV_PROBLEM, "prev_prob", "Problemas: Error o advertencia anterior", "Shift+F8"),
-        PaletteActionItem(null, "git_refresh", "Git: Actualizar estado y marcas", "", onRefreshGit),
+        PaletteActionItem(null, "git_sync", "Git: Sincronizar cambios", "") { git.run(CoreGitAction.Sync) },
+        PaletteActionItem(null, "git_push", "Git: Subir cambios", "") { git.run(CoreGitAction.Push) },
+        PaletteActionItem(null, "git_pull", "Git: Bajar cambios", "") { git.run(CoreGitAction.Pull) },
+        PaletteActionItem(null, "git_fetch", "Git: Mirar si hay cambios en el servidor", "") { git.run(CoreGitAction.Fetch) },
+        PaletteActionItem(null, "git_publish", "Git: Publicar rama", "") { git.run(CoreGitAction.Publish) },
+        PaletteActionItem(null, "git_switch", "Git: Cambiar de rama...", "", git::pickBranch),
+        PaletteActionItem(null, "git_branch", "Git: Crear rama...", "") { git.ask(GitQuestion.NEW_BRANCH) },
+        PaletteActionItem(null, "git_clone", "Git: Clonar repositorio...", "") { git.ask(GitQuestion.CLONE_URL) },
+        PaletteActionItem(null, "git_changes", "Git: Abrir los cambios del archivo", "") { git.openChanges(activePath) },
+        PaletteActionItem(null, "git_stage_all", "Git: Preparar todos los cambios", "") { git.run(CoreGitAction.StageAll) },
+        PaletteActionItem(null, "git_refresh", "Git: Actualizar estado y marcas", "", git::refresh),
         PaletteActionItem(KeyCommand.NEW_TERMINAL, "new_term", "Terminal: Nueva terminal integrada", "Ctrl+Shift+`"),
         PaletteActionItem(KeyCommand.SPLIT_EDITOR, "split", "Ver: Dividir Editor (Split View)", "Ctrl+\\"),
         PaletteActionItem(KeyCommand.TOGGLE_SIDEBAR, "sidebar", "Ver: Alternar Barra Lateral", "Ctrl+B"),
@@ -560,7 +588,7 @@ private fun EditorContextMenuPopup(
 }
 
 @Composable
-private fun OverlaySearchField(
+internal fun OverlaySearchField(
     value: String,
     placeholder: String,
     focusRequester: FocusRequester,
@@ -909,6 +937,7 @@ private fun FileConflictModal(
     title: String,
     onKeepMine: () -> Unit,
     onUseDisk: () -> Unit,
+    onCompare: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
@@ -945,6 +974,7 @@ private fun FileConflictModal(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 DialogButton("Decidir después", colors.tabInactiveFg, null, onDismiss)
+                DialogButton("Comparar", colors.textLinkFg, null, onCompare)
                 DialogButton("La del disco", colors.buttonFg, colors.buttonBg, onUseDisk)
                 DialogButton("La mía", colors.buttonFg, colors.buttonBg, onKeepMine)
             }
@@ -1011,7 +1041,7 @@ private fun SaveAsModal(
 }
 
 @Composable
-private fun DialogButton(
+internal fun DialogButton(
     label: String,
     fg: Color,
     bg: Color?,

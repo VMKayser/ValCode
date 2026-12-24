@@ -8,12 +8,16 @@ pub struct ParsedGitFile {
     pub rel_path: String,
     pub full_path: String,
     pub status_code: String,
+    /// Cómo se llamaba antes, si se renombró o se copió.
+    pub original_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedGitStatus {
-    pub is_repo: bool,
     pub branch: String,
+    /// La rama del servidor a la que se suben los cambios; vacío si no tiene.
+    pub upstream: String,
+    pub has_commits: bool,
     pub ahead: u32,
     pub behind: u32,
     pub staged: Vec<ParsedGitFile>,
@@ -25,7 +29,8 @@ pub struct ParsedGitStatus {
 
 /// Argumentos de `git status`. Con `-z` los nombres llegan tal cual: sin él, uno con ñ o tildes llega
 /// entre comillas y con códigos.
-pub const STATUS_ARGS: [&str; 5] = ["status", "--porcelain=v2", "--branch", "-z", "--ignored=matching"];
+/// Lo nuevo se cuenta archivo a archivo, para poder abrirlo y prepararlo por separado.
+pub const STATUS_ARGS: [&str; 6] = ["status", "--porcelain=v2", "--branch", "-z", "--ignored=matching", "-uall"];
 
 /// La raíz del repositorio en el que está la carpeta `folder`. `prefix` es lo que contesta
 /// `git rev-parse --show-prefix`: el camino de una a otra.
@@ -43,8 +48,8 @@ pub fn exact_path(rel_path: &str) -> String {
 /// Lee la salida de [`STATUS_ARGS`]. Git da los caminos desde `root`, la raíz del repositorio.
 pub fn parse_git_status(root: &Path, stdout: &str) -> ParsedGitStatus {
     let mut out = ParsedGitStatus {
-        is_repo: true,
         branch: "HEAD".to_string(),
+        has_commits: true,
         ..Default::default()
     };
     let full_path = |rel: &str| root.join(rel).to_string_lossy().into_owned();
@@ -56,6 +61,10 @@ pub fn parse_git_status(root: &Path, stdout: &str) -> ParsedGitStatus {
             } else {
                 head.trim().to_string()
             };
+        } else if entry == "# branch.oid (initial)" {
+            out.has_commits = false;
+        } else if let Some(upstream) = entry.strip_prefix("# branch.upstream ") {
+            out.upstream = upstream.to_string();
         } else if let Some(ab) = entry.strip_prefix("# branch.ab ") {
             for part in ab.split_whitespace() {
                 if let Some(a) = part.strip_prefix('+') {
@@ -68,14 +77,14 @@ pub fn parse_git_status(root: &Path, stdout: &str) -> ParsedGitStatus {
             // `1 XY sub mH mI mW hH hI path` -> 7 campos antes de `path`.
             let fields: Vec<&str> = rest.splitn(8, ' ').collect();
             if fields.len() == 8 {
-                push_tracked_entry(&mut out, root, fields[0], fields[7]);
+                push_tracked_entry(&mut out, root, fields[0], fields[7], None);
             }
         } else if let Some(rest) = entry.strip_prefix("2 ") {
             // `2 XY sub mH mI mW hH hI Xscore path`, y aparte el camino que tenía antes.
             let fields: Vec<&str> = rest.splitn(9, ' ').collect();
-            entries.next();
+            let original = entries.next();
             if fields.len() == 9 {
-                push_tracked_entry(&mut out, root, fields[0], fields[8]);
+                push_tracked_entry(&mut out, root, fields[0], fields[8], original);
             }
         } else if let Some(rest) = entry.strip_prefix("u ") {
             // `u XY sub m1 m2 m3 mW h1 h2 h3 path`: un conflicto por resolver.
@@ -84,6 +93,7 @@ pub fn parse_git_status(root: &Path, stdout: &str) -> ParsedGitStatus {
                     rel_path: rel.to_string(),
                     full_path: full_path(rel),
                     status_code: "U".to_string(),
+                    original_path: None,
                 });
             }
         } else if let Some(rel) = entry.strip_prefix("? ") {
@@ -91,6 +101,7 @@ pub fn parse_git_status(root: &Path, stdout: &str) -> ParsedGitStatus {
                 rel_path: rel.to_string(),
                 full_path: full_path(rel),
                 status_code: "??".to_string(),
+                original_path: None,
             });
         } else if let Some(rel) = entry.strip_prefix("! ") {
             out.ignored.push(full_path(rel));
@@ -99,7 +110,7 @@ pub fn parse_git_status(root: &Path, stdout: &str) -> ParsedGitStatus {
     out
 }
 
-fn push_tracked_entry(out: &mut ParsedGitStatus, root: &Path, xy: &str, rel: &str) {
+fn push_tracked_entry(out: &mut ParsedGitStatus, root: &Path, xy: &str, rel: &str, original: Option<&str>) {
     let bytes = xy.as_bytes();
     if bytes.len() < 2 {
         return;
@@ -113,6 +124,7 @@ fn push_tracked_entry(out: &mut ParsedGitStatus, root: &Path, xy: &str, rel: &st
             rel_path: rel.to_string(),
             full_path: full.clone(),
             status_code: idx.to_string(),
+            original_path: original.filter(|_| matches!(idx, 'R' | 'C')).map(str::to_owned),
         });
     }
     if wt != '.' {
@@ -120,8 +132,150 @@ fn push_tracked_entry(out: &mut ParsedGitStatus, root: &Path, xy: &str, rel: &st
             rel_path: rel.to_string(),
             full_path: full,
             status_code: wt.to_string(),
+            original_path: original.filter(|_| matches!(wt, 'R' | 'C')).map(str::to_owned),
         });
     }
+}
+
+/// Una rama de este repositorio, o del servidor si aún no se ha traído aquí.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedBranch {
+    pub name: String,
+    pub is_remote: bool,
+    pub is_current: bool,
+    /// Cuándo se hizo su último commit, en segundos desde 1970.
+    pub last_commit: i64,
+    pub subject: String,
+}
+
+pub const BRANCH_ARGS: [&str; 5] = [
+    "for-each-ref",
+    "--sort=-committerdate",
+    "--format=%(refname)%00%(symref)%00%(HEAD)%00%(committerdate:unix)%00%(contents:subject)",
+    "refs/heads",
+    "refs/remotes",
+];
+
+/// Lee la salida de [`BRANCH_ARGS`]: primero la actual, luego las de aquí y después las que solo están
+/// en el servidor.
+pub fn parse_branches(stdout: &str) -> Vec<ParsedBranch> {
+    let mut branches: Vec<ParsedBranch> = stdout
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(5, '\0');
+            let refname = fields.next()?;
+            // `origin/HEAD` solo señala a otra.
+            if !fields.next()?.is_empty() {
+                return None;
+            }
+            let is_current = fields.next()? == "*";
+            let last_commit = fields.next()?.parse().unwrap_or(0);
+            let subject = fields.next().unwrap_or_default().to_owned();
+            let (name, is_remote) = match refname.strip_prefix("refs/heads/") {
+                Some(name) => (name, false),
+                None => (refname.strip_prefix("refs/remotes/")?, true),
+            };
+            Some(ParsedBranch { name: name.to_owned(), is_remote, is_current, last_commit, subject })
+        })
+        .collect();
+    let local: std::collections::HashSet<String> = branches.iter().filter(|b| !b.is_remote).map(|b| b.name.clone()).collect();
+    branches.retain(|b| !b.is_remote || b.name.split_once('/').is_none_or(|(_, name)| !local.contains(name)));
+    branches.sort_by_key(|b| (!b.is_current, b.is_remote));
+    branches
+}
+
+/// El nombre que Git aceptaría para una rama escrita a mano: VS Code también cambia los espacios por guiones.
+pub fn branch_name(typed: &str) -> String {
+    let dashed = typed.split_whitespace().collect::<Vec<_>>().join("-");
+    dashed.trim_start_matches('-').to_owned()
+}
+
+/// Un texto como una sola palabra para la shell.
+pub fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// La carpeta que crea `git clone` para una dirección.
+pub fn clone_folder(url: &str) -> Option<&str> {
+    let name = url.trim().trim_end_matches('/').rsplit(['/', ':']).next()?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    (!name.is_empty() && name != "." && name != "..").then_some(name)
+}
+
+/// Por qué falló una orden de Git.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitFailure {
+    /// El servidor pide entrar. Es el de GitHub si `is_github`, que se resuelve con su programa.
+    NeedsLogin { is_github: bool },
+    NeedsIdentity,
+    NeedsRemote,
+    Conflicts,
+    Other(String),
+}
+
+/// Explica en cristiano lo que contestó Git (en inglés: ver `LANGUAGE` en las órdenes).
+pub fn explain_failure(stdout: &str, stderr: &str) -> GitFailure {
+    let says = |text: &str| stderr.contains(text) || stdout.contains(text);
+    let other = |text: &str| GitFailure::Other(text.to_owned());
+    if ["could not read Username", "could not read Password", "Authentication failed", "Permission denied (publickey", "Host key verification failed"]
+        .into_iter()
+        .any(says)
+    {
+        return GitFailure::NeedsLogin { is_github: stderr.contains("https://github.com") };
+    }
+    if says("Please tell me who you are") || says("unable to auto-detect email address") {
+        return GitFailure::NeedsIdentity;
+    }
+    if says("CONFLICT (") || says("you have unmerged files") || says("because you have unmerged paths") {
+        return GitFailure::Conflicts;
+    }
+    if says("No configured push destination") || says("does not appear to be a git repository") {
+        return GitFailure::NeedsRemote;
+    }
+    if says("cannot run ssh") {
+        return other("Falta SSH en Termux. Instálalo con «pkg install openssh».");
+    }
+    if says("cannot change to") {
+        return other("Termux no puede entrar en esta carpeta.");
+    }
+    if says("Could not resolve host") || says("Could not resolve hostname") || says("Network is unreachable") {
+        return other("No hay conexión con el servidor.");
+    }
+    if says("[rejected]") || says("non-fast-forward") {
+        return other("En el servidor hay cambios que aquí no están. Bájalos antes de subir los tuyos.");
+    }
+    if says("would be overwritten by merge") || says("cannot pull with rebase: You have unstaged changes") {
+        return other("Bajar cambiaría archivos que tienes sin confirmar. Confírmalos o descártalos antes.");
+    }
+    if says("would be overwritten by checkout") {
+        return other("Cambiar de rama pisaría cambios que tienes sin confirmar. Confírmalos o descártalos antes.");
+    }
+    if says("nothing to commit") || says("nothing added to commit") {
+        return other("No hay cambios que confirmar.");
+    }
+    if says("Repository not found") {
+        return other("No existe ese repositorio, o tu cuenta no puede verlo.");
+    }
+    if says("already exists and is not an empty directory") {
+        return other("Ya hay una carpeta con ese nombre.");
+    }
+    if says("is not a valid branch name") {
+        return other("Ese nombre no vale para una rama.");
+    }
+    if says("a branch named") && says("already exists") {
+        return other("Ya hay una rama con ese nombre.");
+    }
+    // Lo que Git destaca; si no, su última línea.
+    let text = if stderr.trim().is_empty() { stdout } else { stderr };
+    let lines = || text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let told = lines().find_map(|line| line.strip_prefix("fatal: ").or_else(|| line.strip_prefix("error: ")));
+    GitFailure::Other(told.or_else(|| lines().next_back()).unwrap_or("Git no dijo qué falló.").to_owned())
+}
+
+/// La carpeta en la que Git no confía por ser de otro dueño, como las del almacenamiento compartido.
+pub fn untrusted_folder(stderr: &str) -> Option<&str> {
+    let (_, rest) = stderr.split_once("detected dubious ownership in repository at '")?;
+    rest.split_once('\'').map(|(folder, _)| folder)
 }
 
 /// Convierte la salida de `git diff -U0 HEAD -- <file>` a un mapa `line_0based -> marcador`:
@@ -195,7 +349,7 @@ mod tests {
         ]
         .join("\0");
         let st = parse_git_status(&repository_root("/repo/app/web", "app/web/\n"), &raw);
-        assert!(st.is_repo);
+        assert_eq!((st.upstream.as_str(), st.has_commits), ("origin/feature/lsp", true));
         assert_eq!((st.branch.as_str(), st.ahead, st.behind), ("feature/lsp", 2, 1));
         let shown = |files: &[ParsedGitFile]| files.iter().map(|f| format!("{} {}", f.status_code, f.full_path)).collect::<Vec<_>>();
         assert_eq!(shown(&st.staged), ["M /repo/src/lib.rs", "M /repo/Cargo.toml", "R /repo/nuevo.rs"]);
@@ -205,6 +359,7 @@ mod tests {
         );
         assert_eq!(shown(&st.untracked), ["?? /repo/nuevo.py"]);
         assert_eq!(st.unstaged[0].rel_path, "año nuevo/piñata [1].rs");
+        assert_eq!(st.staged[2].original_path.as_deref(), Some("viejo.rs"));
         assert_eq!(st.ignored, ["/repo/node_modules/"]);
         assert_eq!(repository_root("/repo", "\n"), Path::new("/repo"));
     }
@@ -224,29 +379,34 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_inside_a_repository_sees_and_stages_its_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("app");
-        std::fs::create_dir(&app).unwrap();
-        std::fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
-        for name in ["piñata [1].py", "p.py", "a.log"] {
-            std::fs::write(app.join(name), "x = 1\n").unwrap();
-        }
-        let git = std::process::Command::new("git").args(["init", "-q"]).current_dir(dir.path()).status();
-        if !git.is_ok_and(|status| status.success()) {
-            return; // Sin Git no hay nada que comprobar.
-        }
-        let engine = crate::ValCodeEngine::new().unwrap();
-        let folder = app.to_string_lossy().into_owned();
-        engine.git_stage(folder.clone(), "app/piñata [1].py".into()).unwrap();
-        let status = engine.git_status(folder.clone());
-        let paths = |files: Vec<crate::GitFileChangeDto>| files.into_iter().map(|file| file.full_path).collect::<Vec<_>>();
-        assert!(status.is_repo);
-        assert_eq!(paths(status.staged), [format!("{folder}/piñata [1].py")]);
-        assert!(paths(status.untracked).contains(&format!("{folder}/p.py")));
-        assert_eq!(status.ignored, [format!("{folder}/a.log")]);
+    fn branches_come_without_duplicates_and_the_current_one_first() {
+        let raw = "refs/remotes/origin/nueva\0\0 \x0050\0Algo nuevo\nrefs/heads/main\0\0 \x0040\0Arreglo\n\
+                   refs/heads/feat/x\0\0*\x0030\0Prueba\nrefs/remotes/origin/HEAD\0refs/remotes/origin/main\0 \x0040\0Arreglo\n\
+                   refs/remotes/origin/main\0\0 \x0040\0Arreglo\n";
+        let shown: Vec<_> = parse_branches(raw).into_iter().map(|b| (b.name, b.is_remote, b.last_commit)).collect();
+        assert_eq!(shown, [("feat/x".into(), false, 30), ("main".into(), false, 40), ("origin/nueva".into(), true, 50)]);
+        assert_eq!(branch_name("  -mi rama  nueva "), "mi-rama-nueva");
+    }
 
-        engine.git_unstage(folder.clone(), "app/piñata [1].py".into()).unwrap();
-        assert!(engine.git_status(folder).staged.is_empty());
+    #[test]
+    fn failures_are_explained() {
+        let github = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+        assert_eq!(explain_failure("", github), GitFailure::NeedsLogin { is_github: true });
+        assert_eq!(
+            explain_failure("", "git@gitlab.com: Permission denied (publickey)."),
+            GitFailure::NeedsLogin { is_github: false }
+        );
+        assert_eq!(explain_failure("CONFLICT (content): Merge conflict in a.txt", ""), GitFailure::Conflicts);
+        assert_eq!(explain_failure("", "warning: x\nfatal: algo raro\n"), GitFailure::Other("algo raro".into()));
+        let dubious = "fatal: detected dubious ownership in repository at '/storage/emulated/0/web'\nTo add an exception";
+        assert_eq!(untrusted_folder(dubious), Some("/storage/emulated/0/web"));
+    }
+
+    #[test]
+    fn names_from_outside_stay_a_single_word() {
+        assert_eq!(shell_word("a'; rm -rf ~"), "'a'\\''; rm -rf ~'");
+        assert_eq!(clone_folder("https://github.com/ana/mi-web.git"), Some("mi-web"));
+        assert_eq!(clone_folder("git@github.com:ana/mi-web/"), Some("mi-web"));
+        assert_eq!(clone_folder("https://ejemplo.com/.."), None);
     }
 }

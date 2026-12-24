@@ -20,6 +20,7 @@ core-markdown = { path = "../core-markdown" }
 core-syntax = { path = "../core-syntax" }
 core-terminal = { path = "../core-terminal" }
 ignore.workspace = true
+imara-diff.workspace = true
 libc.workspace = true
 nucleo-matcher.workspace = true
 ropey.workspace = true

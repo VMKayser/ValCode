@@ -1,5 +1,19 @@
 # Registro de cambios
 
+## Sin publicar
+
+### Nuevo
+
+- **Git con servidor:** subir, bajar y sincronizar cambios, publicar una rama y clonar un repositorio, desde el panel de control de código fuente, la barra de estado o la paleta de comandos. Si el servidor pide entrar, ValCode abre en la terminal el inicio de sesión de GitHub; tu contraseña no pasa por la app.
+- **Ramas:** cambiar, crear y traer las que solo están en el servidor, tocando la rama en la barra de estado.
+- **Comparar versiones:** tocar un cambio enseña el antes y el después, lado a lado o en una columna si la pantalla es angosta. También cuando un archivo abierto cambió fuera de ValCode, antes de elegir con cuál te quedas.
+- El panel de Git confirma todos los cambios si no hay ninguno preparado, y pregunta el nombre y el correo la primera vez.
+
+### Arreglado
+
+- Descartar cambios pide siempre confirmación, y avisa si va a borrar un archivo nuevo.
+- Instalar un servidor de lenguaje sin una terminal de Termux abierta ya ejecuta la orden; antes solo abría la terminal.
+
 ## 0.5.0 — 2026-12-23
 
 Corrige un cierre inesperado de la 0.4.0 y se acerca más a VS Code. Conviene actualizar: se instala encima y conserva tus datos.

@@ -2,11 +2,19 @@ package dev.valcode.ide
 
 import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreBufferProbe
+import dev.valcode.ide.bridge.CoreCompareSource
+import dev.valcode.ide.bridge.CoreComparedRows
+import dev.valcode.ide.bridge.CoreComparison
 import dev.valcode.ide.bridge.CoreDapAction
 import dev.valcode.ide.bridge.CoreDapBreakpoint
 import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
+import dev.valcode.ide.bridge.CoreGitAction
+import dev.valcode.ide.bridge.CoreGitAvailability
+import dev.valcode.ide.bridge.CoreGitBranch
+import dev.valcode.ide.bridge.CoreGitOutcome
+import dev.valcode.ide.bridge.CoreGitOutcomeKind
 import dev.valcode.ide.bridge.CoreOutline
 import dev.valcode.ide.bridge.CoreOutlineItem
 import dev.valcode.ide.bridge.CoreSuggestionOutcome
@@ -352,7 +360,7 @@ class WorkbenchStateTest {
         )
 
         override fun gitStatus(workspaceRoot: String) = CoreGitStatus(
-            isRepo = true,
+            availability = CoreGitAvailability.READY,
             branch = "develop",
             ahead = 1,
             behind = 0,
@@ -361,10 +369,12 @@ class WorkbenchStateTest {
             untracked = emptyList(),
         )
 
-        override fun gitStage(workspaceRoot: String, relPath: String) {}
-        override fun gitUnstage(workspaceRoot: String, relPath: String) {}
-        override fun gitDiscard(workspaceRoot: String, relPath: String) {}
-        override fun gitCommit(workspaceRoot: String, message: String) = "[develop abc1234] $message"
+        override fun gitBranches(workspaceRoot: String): List<CoreGitBranch> = emptyList()
+        override fun gitRun(folder: String, action: CoreGitAction) = CoreGitOutcome(CoreGitOutcomeKind.DONE, "")
+        override fun openComparison(workspaceRoot: String, source: CoreCompareSource) =
+            CoreComparison(1L, "antes", "ahora", 0, 0, emptyList(), emptyList(), 0, 0)
+        override fun comparedRows(id: Long, firstRow: Int, count: Int, inline: Boolean) = CoreComparedRows(emptyList(), false)
+        override fun closeComparison(id: Long) {}
         override fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String) = 0
         override fun lspSyncDocument(docId: Long, workspaceRoot: String) = true
         override fun lspCloseDocuments() {}

@@ -16,8 +16,7 @@ use core_languages::{canonical_id, vscode_id, LanguageDefinition, LanguageRegist
 use core_lsp::{LspManager, LspTextEdit};
 use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
-    decode_hex, generate_session_token, rename_without_replacing, AgentClient, GrepSearchReq, OneshotOutput,
-    OneshotSpec, OutputSignal,
+    decode_hex, generate_session_token, rename_without_replacing, AgentClient, GrepSearchReq, OutputSignal,
     ProcessSpawnSpec, ProtocolError, PtySpawnSpec, RpcMethod, RuntimeBackend, SysEnvInfo,
 };
 use core_buffer::indentation::Indentation;
@@ -56,6 +55,7 @@ const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(6);
 /// Distingue los temporales de guardados simultáneos dentro del mismo proceso.
 static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+mod compare;
 mod extension_page;
 mod git;
 mod json_documents;
@@ -63,11 +63,11 @@ mod outline;
 mod settings_files;
 mod settings_page;
 mod snippet_variables;
+mod source_control;
 mod suggest;
 mod terminals;
 mod user_snippets;
 use extension_page::{ExtensionDetailsDto, MarkdownBlockDto};
-use git::{exact_path, parse_git_status, parse_unified_diff_markers, repository_root};
 use settings_files::SettingsFiles;
 use terminals::{LocalShellSpec, TerminalHub, TerminalSession};
 
@@ -170,6 +170,11 @@ pub struct ThemeTokens {
     pub git_deleted_fg: u32,
     pub git_untracked_fg: u32,
     pub git_ignored_fg: u32,
+    pub diff_inserted_line_bg: u32,
+    pub diff_removed_line_bg: u32,
+    pub diff_inserted_text_bg: u32,
+    pub diff_removed_text_bg: u32,
+    pub diff_diagonal_fill: u32,
     pub quick_input_bg: u32,
     pub list_highlight_fg: u32,
     pub text_link_fg: u32,
@@ -247,6 +252,11 @@ impl From<&WorkbenchThemeColors> for ThemeTokens {
             git_deleted_fg: c.git_deleted_fg,
             git_untracked_fg: c.git_untracked_fg,
             git_ignored_fg: c.git_ignored_fg,
+            diff_inserted_line_bg: c.diff_inserted_line_bg,
+            diff_removed_line_bg: c.diff_removed_line_bg,
+            diff_inserted_text_bg: c.diff_inserted_text_bg,
+            diff_removed_text_bg: c.diff_removed_text_bg,
+            diff_diagonal_fill: c.diff_diagonal_fill,
             quick_input_bg: c.quick_input_bg,
             list_highlight_fg: c.list_highlight_fg,
             text_link_fg: c.text_link_fg,
@@ -463,13 +473,6 @@ pub struct WorkspaceSearchFileDto {
     pub matches: Vec<WorkspaceSearchHitDto>,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct GitFileChangeDto {
-    pub rel_path: String,
-    pub full_path: String,
-    pub status_code: String,
-}
-
 /// Dibujo de un icono de archivo.
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum FileIconDto {
@@ -477,19 +480,6 @@ pub enum FileIconDto {
     Image { path: String },
     /// Carácter de la fuente de Seti, que viaja con la app.
     Seti { glyph: String, argb: u32 },
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct GitStatusDto {
-    pub is_repo: bool,
-    pub branch: String,
-    pub ahead: u32,
-    pub behind: u32,
-    pub staged: Vec<GitFileChangeDto>,
-    pub unstaged: Vec<GitFileChangeDto>,
-    pub untracked: Vec<GitFileChangeDto>,
-    /// Caminos completos; los de carpetas acaban en `/`.
-    pub ignored: Vec<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -974,6 +964,8 @@ struct EngineState {
     tm_engine: TextMateEngine,
     plugins: PluginRegistry,
     docs: HashMap<u64, OpenDocumentEntry>,
+    /// Las que se están enseñando. Sus documentos están también en `docs`.
+    comparisons: HashMap<u64, compare::Comparison>,
     /// Antes que `runtime`: al soltarse termina las shells locales que el runtime espera.
     terminals: Arc<TerminalHub>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -1072,6 +1064,7 @@ impl ValCodeEngine {
         Ok(Arc::new(Self {
             state: Mutex::new(EngineState {
                 next_doc_id: 1,
+                comparisons: HashMap::new(),
                 languages,
                 themes,
                 icon_themes: IconThemeRegistry::new_with_builtins(),
@@ -3235,130 +3228,6 @@ impl ValCodeEngine {
         Ok(results)
     }
 
-    pub fn git_status(&self, workspace_root: String) -> GitStatusDto {
-        let run = |args: &[&str]| self.run_git_command(&workspace_root, args).ok().filter(|out| out.exit_code == 0);
-        let (Some(status), Some(prefix)) = (run(&git::STATUS_ARGS), run(&["rev-parse", "--show-prefix"])) else {
-            return empty_git_status();
-        };
-        let root = repository_root(&workspace_root, &String::from_utf8_lossy(&prefix.stdout));
-        let parsed = parse_git_status(&root, &String::from_utf8_lossy(&status.stdout));
-        let to_dto = |list: Vec<git::ParsedGitFile>| -> Vec<GitFileChangeDto> {
-            list.into_iter()
-                .map(|f| GitFileChangeDto {
-                    rel_path: f.rel_path,
-                    full_path: f.full_path,
-                    status_code: f.status_code,
-                })
-                .collect()
-        };
-        GitStatusDto {
-            is_repo: parsed.is_repo,
-            branch: parsed.branch,
-            ahead: parsed.ahead,
-            behind: parsed.behind,
-            staged: to_dto(parsed.staged),
-            unstaged: to_dto(parsed.unstaged),
-            untracked: to_dto(parsed.untracked),
-            ignored: parsed.ignored,
-        }
-    }
-
-    pub fn git_stage(&self, workspace_root: String, rel_path: String) -> Result<(), ValCodeError> {
-        let out = self.run_git_command(&workspace_root, &["add", "--", &exact_path(&rel_path)])?;
-        if out.exit_code == 0 {
-            Ok(())
-        } else {
-            Err(ValCodeError::IoError {
-                detail: String::from_utf8_lossy(&out.stderr).into_owned(),
-            })
-        }
-    }
-
-    pub fn git_unstage(&self, workspace_root: String, rel_path: String) -> Result<(), ValCodeError> {
-        let out = self.run_git_command(&workspace_root, &["restore", "--staged", "--", &exact_path(&rel_path)])?;
-        if out.exit_code == 0 {
-            Ok(())
-        } else {
-            // Repos sin primer commit usan `git rm --cached`.
-            let fallback = self.run_git_command(&workspace_root, &["rm", "--cached", "--", &exact_path(&rel_path)])?;
-            if fallback.exit_code == 0 {
-                Ok(())
-            } else {
-                Err(ValCodeError::IoError {
-                    detail: String::from_utf8_lossy(&out.stderr).into_owned(),
-                })
-            }
-        }
-    }
-
-    pub fn git_discard(&self, workspace_root: String, rel_path: String) -> Result<(), ValCodeError> {
-        let out = self.run_git_command(&workspace_root, &["restore", "--", &exact_path(&rel_path)])?;
-        if out.exit_code == 0 {
-            Ok(())
-        } else {
-            Err(ValCodeError::IoError {
-                detail: String::from_utf8_lossy(&out.stderr).into_owned(),
-            })
-        }
-    }
-
-    pub fn git_commit(&self, workspace_root: String, message: String) -> Result<String, ValCodeError> {
-        let clean = message.trim();
-        if clean.is_empty() {
-            return Err(ValCodeError::IoError {
-                detail: "El mensaje de commit no puede estar vacío".into(),
-            });
-        }
-        let out = self.run_git_command(&workspace_root, &["commit", "-m", clean])?;
-        if out.exit_code == 0 {
-            let summary = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .next()
-                .unwrap_or("Commit creado")
-                .to_string();
-            Ok(summary)
-        } else {
-            let err_txt = String::from_utf8_lossy(&out.stderr).into_owned();
-            if err_txt.contains("Please tell me who you are") {
-                return Err(ValCodeError::IoError {
-                    detail: "Configura en terminal: git config --global user.name \"Tu Nombre\" && git config --global user.email \"tu@correo\"".into(),
-                });
-            }
-            Err(ValCodeError::IoError { detail: err_txt })
-        }
-    }
-
-    pub fn git_refresh_file_markers(
-        &self,
-        doc_id: u64,
-        workspace_root: String,
-    ) -> Result<u32, ValCodeError> {
-        let file_path = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
-                detail: doc_id.to_string(),
-            })?;
-            match entry.doc.file_path() {
-                Some(p) => p.to_owned(),
-                None => return Ok(0),
-            }
-        };
-        let Ok(out) = self.run_git_command(&workspace_root, &["diff", "-U0", "HEAD", "--", &file_path]) else {
-            return Ok(0);
-        };
-        let markers = if out.exit_code == 0 {
-            parse_unified_diff_markers(&String::from_utf8_lossy(&out.stdout))
-        } else {
-            HashMap::new()
-        };
-        let count = markers.len() as u32;
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(entry) = guard.docs.get_mut(&doc_id) {
-            entry.git_markers = markers;
-        }
-        Ok(count)
-    }
-
     /// Le cuenta al servidor de lenguaje cómo va un documento, y lo arranca si hace falta. Devuelve si
     /// hubo algo que contarle.
     pub fn lsp_sync_document(&self, doc_id: u64, workspace_root: String) -> bool {
@@ -4092,49 +3961,6 @@ impl ValCodeEngine {
             .map_err(|e| agent_error(e.to_string()))?;
         Ok(DocumentServer { path, client, runtime, is_news })
     }
-
-    fn run_git_command(
-        &self,
-        workspace_root: &str,
-        args: &[&str],
-    ) -> Result<OneshotOutput, ValCodeError> {
-        let (runtime, agent) = {
-            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            (
-                Arc::clone(&guard.runtime),
-                guard.agent.as_ref().filter(|c| c.is_connected()).cloned(),
-            )
-        };
-
-        if let Some(client) = agent {
-            let spec = OneshotSpec {
-                cmd: "git".to_string(),
-                args: args.iter().map(|s| (*s).to_string()).collect(),
-                cwd: Some(workspace_root.to_string()),
-                env: BTreeMap::new(),
-                stdin_data: None,
-                timeout_ms: 8_000,
-            };
-            return runtime
-                .block_on(client.exec_oneshot(spec))
-                .map_err(|e| ValCodeError::AgentError {
-                    detail: e.to_string(),
-                });
-        }
-
-        let output = std::process::Command::new("git")
-            .args(args)
-            .current_dir(workspace_root)
-            .output()
-            .map_err(|e| ValCodeError::IoError {
-                detail: format!("git local no disponible: {e}"),
-            })?;
-        Ok(OneshotOutput {
-            exit_code: output.status.code().unwrap_or(-1),
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
-    }
 }
 
 fn dap_snapshot_dto_from(s: &DapSnapshot) -> DapSnapshotDto {
@@ -4192,19 +4018,6 @@ fn wasm_plugin_dto_from(info: &WasmPluginInfo) -> WasmPluginDto {
                 languages: c.languages.clone(),
             })
             .collect(),
-    }
-}
-
-fn empty_git_status() -> GitStatusDto {
-    GitStatusDto {
-        is_repo: false,
-        branch: String::new(),
-        ahead: 0,
-        behind: 0,
-        staged: Vec::new(),
-        unstaged: Vec::new(),
-        untracked: Vec::new(),
-        ignored: Vec::new(),
     }
 }
 

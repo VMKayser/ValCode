@@ -441,7 +441,9 @@ impl EngineState {
         if self.settings.word_based_suggestions == "off" {
             return Vec::new();
         }
-        for (_, other) in self.docs.iter_mut().filter(|(id, other)| **id != doc_id && is_wanted(other)) {
+        let compared: Vec<u64> = self.comparisons.values().flat_map(|comparison| comparison.docs).collect();
+        let is_other = |id: &u64| *id != doc_id && !compared.contains(id);
+        for (_, other) in self.docs.iter_mut().filter(|(id, other)| is_other(id) && is_wanted(other)) {
             let revision = other.doc.text_revision();
             if other.words.0 != revision {
                 other.words = (revision, other.doc.words_around_cursor(WORDS_BYTES).into_iter().collect());
