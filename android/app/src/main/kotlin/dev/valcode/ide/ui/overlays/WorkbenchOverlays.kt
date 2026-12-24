@@ -411,7 +411,7 @@ private fun paletteCommands(
         PaletteActionItem(KeyCommand.FIND_PREVIOUS, "find_previous", "Editar: Coincidencia anterior", "Shift+F3"),
         PaletteActionItem(KeyCommand.REPLACE, "replace", "Editar: Reemplazar en archivo", "Ctrl+H"),
         PaletteActionItem(KeyCommand.TOGGLE_COMMENT, "comment", "Alternar comentario de línea", "Ctrl+/"),
-        PaletteActionItem(KeyCommand.TOGGLE_BLOCK_COMMENT, "comment", "Alternar comentario de bloque", "Shift+Alt+A"),
+        PaletteActionItem(KeyCommand.TOGGLE_BLOCK_COMMENT, "block_comment", "Alternar comentario de bloque", "Shift+Alt+A"),
         PaletteActionItem(KeyCommand.DELETE_LINE, "del_line", "Editar: Eliminar línea", "Ctrl+Shift+K"),
         PaletteActionItem(KeyCommand.DUPLICATE_LINE_DOWN, "dup_down", "Selección: Duplicar línea abajo", "Shift+Alt+↓"),
         PaletteActionItem(KeyCommand.SELECT_NEXT_OCCURRENCE, "ctrl_d", "Selección: Añadir siguiente ocurrencia", "Ctrl+D"),
