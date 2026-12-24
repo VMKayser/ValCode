@@ -8,6 +8,20 @@ const WORD = /(-?\d*\.\d\w*)|([^`~!@#%^&*()\-=+[{\]}\\|;:'",.<>/?\s]+)/g;
 const LINE_END = /\r\n|\r|\n/;
 
 /** Un documento tal como lo ve la extensión. El de verdad está en el núcleo. */
+const isHalf = (text, at) => at > 0 && at < text.length && /[\r\ud800-\udbff]/.test(text[at - 1]) && /[\n\udc00-\udfff]/.test(text[at]);
+
+/** Lo único que cambió de un texto a otro, para que la extensión vea lo que se escribió y no el archivo entero. */
+function difference(before, after) {
+  const shortest = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < shortest && before.charCodeAt(start) === after.charCodeAt(start)) start++;
+  while (isHalf(before, start) || isHalf(after, start)) start--;
+  let same = 0;
+  while (same < shortest - start && before.charCodeAt(before.length - 1 - same) === after.charCodeAt(after.length - 1 - same)) same++;
+  while (same > 0 && (isHalf(before, before.length - same) || isHalf(after, after.length - same))) same--;
+  return { start, end: before.length - same, text: after.slice(start, after.length - same) };
+}
+
 class Document {
   constructor(uri, languageId, version, text, wordPattern) {
     this.uri = uri;
@@ -29,7 +43,8 @@ class Document {
 
   /** Como en `textDocument/didChange`; sin `range` llega el documento entero. Devuelve lo que cambió. */
   change(changes, version) {
-    const done = changes.map((change) => {
+    const done = changes.map((sent) => {
+      const change = sent.range ? sent : this.narrowed(sent.text);
       const start = change.range ? this.validPosition(change.range.start) : new Position(0, 0);
       const end = change.range ? this.validPosition(change.range.end) : this.end();
       const rangeOffset = this.offsetAt(start);
@@ -49,7 +64,15 @@ class Document {
       return { range: new Range(start, end), rangeOffset, rangeLength, text: change.text };
     });
     this.version = version;
-    return done;
+    return done.filter(({ rangeLength, text }) => rangeLength || text);
+  }
+
+  /** El mismo cambio, contado solo con lo distinto. Si cambian los finales de línea, sí es todo el texto. */
+  narrowed(text) {
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
+    if (eol !== this.eol) return { text };
+    const found = difference(this.getText(), text);
+    return { range: { start: this.positionAt(found.start), end: this.positionAt(found.end) }, text: found.text };
   }
 
   end() {
@@ -204,6 +227,14 @@ class Documents {
 
   open({ uri, languageId, version, text }) {
     const parsed = Uri.parse(uri);
+    // Lo había abierto una extensión para leerlo: sigue siendo el mismo documento.
+    const known = this.get(uri);
+    if (known?.languageId === languageId) {
+      this.change({ uri, version }, [{ text }]);
+      known.isDirty = false;
+      return known;
+    }
+    if (known) this.close({ uri });
     const document = new Document(parsed, languageId, version, text, (language) => this.wordPatterns.get(language));
     document.save = () => this.peer.request('valcode/save', { uri: parsed.toString() });
     this.all.set(parsed.toString(), document);
@@ -215,6 +246,7 @@ class Documents {
     const document = this.get(uri);
     if (!document) return;
     const contentChanges = document.change(changes, version);
+    if (!contentChanges.length) return;
     document.isDirty = true;
     this.onDidChange.fire({ document: document.api, contentChanges, reason: undefined });
   }

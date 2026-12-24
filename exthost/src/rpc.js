@@ -36,7 +36,10 @@ class Peer {
   }
 
   send(message) {
-    const body = Buffer.from(JSON.stringify(message));
+    let text = JSON.stringify(message);
+    // Media letra suelta, de un texto cortado por donde no era, no es JSON para el núcleo.
+    if (text.includes('\\ud')) text = JSON.stringify(message, (key, value) => (typeof value === 'string' ? value.toWellFormed() : value));
+    const body = Buffer.from(text);
     this.output.write(`Content-Length: ${body.length}\r\n\r\n`);
     this.output.write(body);
   }

@@ -17,6 +17,19 @@ const { Workspace } = require('./workspace');
 const { unpack } = require('./zip');
 
 const LOG = 'Extension Host';
+/** Lo que alguna extensión podría atender. Lo que atienden en cada documento se avisa con `valcode/features`. */
+const CAPABILITIES = {
+  textDocumentSync: 1,
+  completionProvider: { resolveProvider: true },
+  hoverProvider: true,
+  definitionProvider: true,
+  referencesProvider: true,
+  documentSymbolProvider: true,
+  documentFormattingProvider: true,
+  renameProvider: { prepareProvider: true },
+  codeActionProvider: { resolveProvider: true },
+  signatureHelpProvider: {},
+};
 
 function start(input, output, quit) {
   const peer = new Peer(input, output);
@@ -43,7 +56,7 @@ function start(input, output, quit) {
     workspace.open(options.root);
     window.theme = { kind: options.themeKind ?? 2 };
     commands.beforeRun = (id) => host.extensions.activateBy(`onCommand:${id}`);
-    return { capabilities: { textDocumentSync: 2 } };
+    return { capabilities: CAPABILITIES };
   });
 
   /** Prepara las extensiones que falten de su `.vsix`, que llega en trozos, y las da por conocidas. */

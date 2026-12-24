@@ -14,7 +14,7 @@ use core_buffer::{
 };
 use core_dap::{DapClient, DapSnapshot};
 use core_languages::{canonical_id, vscode_id, LanguageDefinition, LanguageRegistry, LanguageTier};
-use core_lsp::LspManager;
+use core_lsp::{Finder, LspManager};
 use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
     decode_hex, generate_session_token, rename_without_replacing, AgentClient, GrepFileMatch, GrepLineMatch, GrepSearchReq, OutputSignal,
@@ -3781,7 +3781,7 @@ impl EngineState {
         let Some(entry) = self.docs.get_mut(&doc_id) else { return };
         let was_opened = std::mem::take(&mut entry.lsp_opened);
         let Some(path) = entry.doc.file_path().map(str::to_owned) else { return };
-        self.lsp_manager.diagnostics().set_own(&path, Vec::new());
+        self.lsp_manager.diagnostics().set(Finder::ValCode, &path, Vec::new());
         if was_opened {
             self.left_servers.push(path);
         }

@@ -58,3 +58,16 @@ test('describes each line', () => {
   assert.deepEqual(api.lineAt(0).rangeIncludingLineBreak, new Range(0, 0, 1, 0));
   assert.throws(() => api.lineAt(2));
 });
+
+test('a whole new text is told as just what was typed', () => {
+  const document = new Document(Uri.file('/w/a.html'), 'html', 1, '<b>\r\n😀 hi\r\n', () => undefined);
+  const [typed] = document.change([{ text: '<b></b>\r\n😀 hi\r\n' }], 2);
+  assert.deepEqual([typed.rangeOffset, typed.rangeLength, typed.text], [3, 0, '</b>']);
+  // Ni las parejas ni los finales de línea se parten por la mitad.
+  const [smile] = document.change([{ text: '<b></b>\r\n😁 hi\r\n' }], 3);
+  assert.deepEqual([smile.range.start.character, smile.range.end.character, smile.text], [0, 2, '😁']);
+  assert.equal(document.getText(), '<b></b>\r\n😁 hi\r\n');
+  assert.deepEqual(document.change([{ text: document.getText() }], 4), []);
+  const [all] = document.change([{ text: 'a\nb' }], 5);
+  assert.deepEqual([all.rangeOffset, all.text, document.getText(), document.eol], [0, 'a\nb', 'a\nb', '\n']);
+});
