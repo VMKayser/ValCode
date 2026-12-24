@@ -914,6 +914,7 @@ class WorkbenchController(
                 overlay = WorkbenchOverlay.LanguagePicker(""),
             )
             KeyCommand.OPEN_LICENSES,
+            KeyCommand.TOGGLE_TERMUX,
             KeyCommand.TRIGGER_COMPLETION,
             KeyCommand.GOTO_DEFINITION,
             KeyCommand.SHOW_HOVER,

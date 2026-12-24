@@ -68,6 +68,7 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.IconText
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.uniqueKeys
 import dev.valcode.ide.ui.workbench.SmallButton
 import java.text.Normalizer
 
@@ -139,6 +140,7 @@ internal fun QuickPick(
     val highlighted = items.getOrNull(selected)?.key
     LaunchedEffect(highlighted) { if (highlighted != null) onHighlight?.invoke(highlighted) }
     val list = rememberLazyListState()
+    val keys = remember(items) { uniqueKeys(items) { it.key } }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     LaunchedEffect(input, placeholder) { list.scrollToItem((selected - 3).coerceAtLeast(0)) }
@@ -245,7 +247,7 @@ internal fun QuickPick(
                 )
             }
             LazyColumn(state = list, modifier = Modifier.weight(1f, fill = false).heightIn(max = 440.dp).padding(horizontal = 6.dp)) {
-                itemsIndexed(items, key = { _, item -> item.key }) { index, item ->
+                itemsIndexed(items, key = { index, _ -> keys[index] }) { index, item ->
                     val startsGroup = item.group.isNotEmpty() && items.getOrNull(index - 1)?.group != item.group
                     if (startsGroup && index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(colors.widgetBorder))
                     QuickPickRow(item, isSelected = index == selected, group = if (startsGroup) item.group else "", touch = touch)

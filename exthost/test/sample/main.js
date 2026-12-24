@@ -19,6 +19,9 @@ exports.activate = (context) => {
       await context.globalState.update('times', context.globalState.get('times', 0) + 1);
       return context.globalState.get('times');
     }),
+    vscode.commands.registerCommand('sample.name', () =>
+      vscode.window.showInputBox({ prompt: 'Name', value: 'a', validateInput: (text) => (text.includes(' ') ? 'no spaces' : text.length < 3 ? { message: 'short', severity: 1 } : undefined) }),
+    ),
     vscode.commands.registerTextEditorCommand('sample.upper', (editor, edit) => {
       edit.replace(editor.selection, editor.document.getText(editor.selection).toUpperCase());
     }),
@@ -38,6 +41,7 @@ exports.activate = (context) => {
       },
       '.',
     ),
+    vscode.languages.registerCompletionItemProvider('*', { provideCompletionItems: () => [new vscode.CompletionItem('anywhere')] }),
     vscode.languages.registerHoverProvider('*', { provideHover: (document, position) => new vscode.Hover(document.getText(document.getWordRangeAtPosition(position))) }),
     vscode.languages.registerHoverProvider('plaintext', {
       provideHover() {

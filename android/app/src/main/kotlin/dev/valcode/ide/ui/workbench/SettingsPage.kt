@@ -80,6 +80,7 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.icons.iconThemeLabel
+import dev.valcode.ide.ui.uniqueKeys
 import dev.valcode.ide.ui.overlays.wordMatches
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
@@ -93,6 +94,8 @@ import org.json.JSONObject
 @Composable
 internal fun SettingsPage(
     settings: List<CoreSetting>,
+    /** Si esa extensión tiene un programa y la persona no quiso ejecutarlo. */
+    isStopped: (extensionId: String) -> Boolean,
     touch: Boolean,
     takeFocus: Boolean,
     onFocusTaken: () -> Unit,
@@ -106,6 +109,7 @@ internal fun SettingsPage(
     var query by rememberSaveable { mutableStateOf("") }
     var inWorkspace by rememberSaveable { mutableStateOf(false) }
     val shown = remember(settings, query, inWorkspace) { settings.filter { it.matches(query, inWorkspace) } }
+    val keys = remember(shown) { uniqueKeys(shown) { it.key } }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // Buscar otra cosa empieza desde arriba; volver a la pestaña, no: sigue donde estaba.
@@ -161,7 +165,7 @@ internal fun SettingsPage(
                     }
                 }
                 LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    itemsIndexed(shown, key = { _, it -> it.key }) { index, setting ->
+                    itemsIndexed(shown, key = { index, _ -> keys[index] }) { index, setting ->
                         val before = shown.getOrNull(index - 1)
                         if (setting.place != before?.place) {
                             Text(
@@ -171,9 +175,9 @@ internal fun SettingsPage(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(start = 14.dp, top = 16.dp, bottom = 6.dp),
                             )
-                            if (setting.extensionId.isNotEmpty()) {
+                            if (setting.extensionId.isNotEmpty() && isStopped(setting.extensionId)) {
                                 Text(
-                                    t("Estos valores llegan a los servidores de lenguaje. Los que solo usa el código de la extensión no cambian nada aquí."),
+                                    t("Esta extensión está instalada, pero su programa no se ejecuta. Mientras tanto, estos valores solo llegan a los servidores de lenguaje."),
                                     color = colors.tabInactiveFg,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,

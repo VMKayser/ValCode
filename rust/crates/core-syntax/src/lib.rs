@@ -216,9 +216,10 @@ mod tests {
             let mut zw = ZipWriter::new(std::io::Cursor::new(&mut buf));
             let opts = SimpleFileOptions::default();
             zw.start_file("extension/package.json", opts).unwrap();
-            zw.write_all(br#"{"name":"cat-demo","displayName":"Cat Demo","contributes":{"themes":[{"label":"Cat Demo Dark","path":"./themes/cat.json"}]}}"#).unwrap();
+            zw.write_all(br#"{"name":"cat-demo","displayName":"Cat Demo","icon":"images/logo.png","contributes":{"themes":[{"label":"Cat Demo Dark","path":"./themes/cat.json"}]}}"#).unwrap();
             zw.start_file("extension/themes/cat.json", opts).unwrap();
             zw.write_all(br##"{"name":"Cat Demo Dark","type":"dark","colors":{"editor.background":"#1E1E2E","editor.foreground":"#CDD6F4"}}"##).unwrap();
+            zw.start_file("extension/images/logo.png", opts).unwrap();
             zw.start_file("extension/out/extension.js", opts).unwrap();
             zw.write_all(b"console.log('ignored');").unwrap();
             zw.finish().unwrap();
@@ -226,6 +227,7 @@ mod tests {
         let extension = import_vsix(std::io::Cursor::new(&buf), dir.path()).unwrap();
         assert_eq!(extension.themes[0].name, "Cat Demo Dark");
         assert_eq!((extension.program, extension.is_trusted), (None, false));
+        assert_eq!(extension.icon, Some(dir.path().join("cat-demo/extension/images/logo.png")));
         assert!(!dir.path().join("cat-demo/extension/out/extension.js").exists());
 
         // 2. ZIP Slip traversal must be rejected

@@ -442,7 +442,7 @@ data class CoreGitFileChange(
     val isConflict: Boolean get() = statusCode == "U"
 }
 
-/** Una extensión instalada. [filesDir] es donde están su `package.json`, su README y su icono. */
+/** Una extensión instalada. [filesDir] es donde están su `package.json` y su README. */
 data class CoreInstalledExtension(
     val slug: String,
     val id: String,
@@ -459,6 +459,8 @@ data class CoreInstalledExtension(
     val hasProgram: Boolean = false,
     val isTrusted: Boolean = false,
     val commands: List<CoreExtensionCommand> = emptyList(),
+    /** El archivo de su imagen, si trae una. */
+    val icon: String? = null,
 )
 
 data class CoreDapBreakpoint(
@@ -2413,6 +2415,7 @@ private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstall
     version = version,
     description = description,
     filesDir = filesDir,
+    icon = icon,
     themes = themes,
     grammars = grammars,
     iconThemes = iconThemes,

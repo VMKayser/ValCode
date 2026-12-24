@@ -50,6 +50,8 @@ pub struct InstalledExtensionInfo {
     pub description: String,
     /// Carpeta con su `package.json`, su README y sus recursos.
     pub files_dir: PathBuf,
+    /// La imagen que la representa, si trae una.
+    pub icon: Option<PathBuf>,
     pub themes: Vec<WorkbenchThemeColors>,
     pub grammars: Vec<GrammarSource>,
     pub languages: Vec<ContributedLanguage>,
@@ -216,10 +218,11 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
     let strings: Vec<String> = [own_language.as_str(), "package.nls.json"].into_iter().filter_map(read).collect();
     let manifest = localized_manifest(&read("package.json")?, &strings).ok()?;
     let contributes = manifest.get("contributes").unwrap_or(&Value::Null);
-    let resource = |entry: &Value| {
-        let path = files_dir.join(normalize_manifest_rel_path(&text_of(entry, "path")?).ok()?);
+    let own_file = |path: &str| {
+        let path = files_dir.join(normalize_manifest_rel_path(path).ok()?);
         path.is_file().then_some(path)
     };
+    let resource = |entry: &Value| own_file(&text_of(entry, "path")?);
 
     let id = extension_id(&manifest, slug);
     let name = text_of(&manifest, "displayName").or_else(|| text_of(&manifest, "name")).unwrap_or_else(|| slug.to_owned());
@@ -230,10 +233,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
             ThemeRegistry::load_from_extension(&resource(entry)?, &files_dir, label.as_deref(), base.as_deref()).ok()
         })
         .collect();
-    let locate = |path: &str| {
-        let path = files_dir.join(normalize_manifest_rel_path(path).ok()?);
-        path.is_file().then_some(ContributedFile::Path(path))
-    };
+    let locate = |path: &str| own_file(path).map(ContributedFile::Path);
     let grammars = contributed_grammars(contributes, &locate);
     let snippets = contributed_snippets(contributes, &name, &locate);
     let languages = contributed_languages(contributes, &|path| read(normalize_manifest_rel_path(path).ok()?.to_str()?));
@@ -249,6 +249,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         .collect();
 
     let settings = contributed_settings(contributes, &id, &name);
+    let icon = text_of(&manifest, "icon").and_then(|path| own_file(&path));
 
     Some(InstalledExtensionInfo {
         slug: slug.to_owned(),
@@ -258,6 +259,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         id,
         name,
         files_dir,
+        icon,
         themes,
         grammars,
         languages,

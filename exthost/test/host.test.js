@@ -57,6 +57,10 @@ test('answers what a language server would, even if one provider fails', async (
 
   const { items } = await core.ask('textDocument/completion', URI, { line: 0, character: 7 });
   const [hello, line] = items;
+  // El proveedor general solo se usa donde no hay otro más concreto.
+  assert.equal(items.length, 2);
+  core.open('file:///w/b.md', '', 'markdown');
+  assert.deepEqual((await core.ask('textDocument/completion', 'file:///w/b.md', { line: 0, character: 0 })).items.map(({ label }) => label), ['anywhere']);
   assert.deepEqual([hello.label, hello.kind, hello.insertTextFormat, hello.textEdit], ['hello', 15, 2, { range: { start: { line: 0, character: 4 }, end: { line: 0, character: 7 } }, newText: 'hello ${1:you}' }]);
   assert.deepEqual([line.label, line.insertTextFormat, line.textEdit.newText], ['line 0', 1, 'line 0']);
   assert.deepEqual((await core.peer.request('completionItem/resolve', hello)).documentation, { kind: 'markdown', value: '**more**' });
@@ -83,6 +87,28 @@ test('a command starts its extension, asks, and remembers', async (t) => {
 
   core.answers['valcode/executeCommand'] = ({ command, arguments: args }) => `${command}(${args})`;
   assert.equal(await core.peer.request('workspace/executeCommand', { command: 'editor.action.x', arguments: [1] }), 'editor.action.x(1)');
+});
+
+test('what is typed is checked at once, and only what is right is accepted', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  const answer = core.peer.request('workspace/executeCommand', { command: 'sample.name' });
+  const { id } = await core.next('valcode/pick', ({ prompt, problem }) => prompt === 'short' && !problem);
+  const type = (value) => core.peer.notify('valcode/pickEvent', { id, value });
+  const accept = () => core.peer.notify('valcode/pickEvent', { id, accepted: [] });
+  type('a b');
+  assert.equal((await core.next('valcode/pick', ({ problem }) => problem)).problem, 'no spaces');
+  accept();
+  type('abc');
+  assert.equal((await core.next('valcode/pick', ({ value, problem }) => value === 'abc' && !problem)).prompt, 'Name');
+  accept();
+  await core.next('valcode/pickClosed');
+  assert.equal(await answer, 'abc');
+
+  const left = core.peer.request('workspace/executeCommand', { command: 'sample.name' });
+  const again = await core.next('valcode/pick', ({ id: other }) => other !== id);
+  core.peer.notify('valcode/pickEvent', { id: again.id, hidden: true });
+  assert.equal((await left) ?? null, null);
 });
 
 test('a text command edits what is selected', async (t) => {

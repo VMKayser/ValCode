@@ -75,6 +75,7 @@ class ExtensionRuntime(
         fun execute(command: KeyCommand)
         fun openExtension(id: String)
         fun installNode()
+        fun connectTermux()
 
         /** La abre sin ponerla delante. Con su canal, o null si no se pudo. */
         fun openTerminal(name: String, cwd: String?, then: (channelId: Int?) -> Unit)
@@ -426,6 +427,12 @@ class ExtensionRuntime(
 
     fun run(call: CoreExtensionCall) {
         if (runOwn(call)) return
+        if (host.state?.agentStatus?.connected != true) {
+            notice(ExtensionNotice("sin-termux", 2, t("Las extensiones se ejecutan en Termux, y no está conectado."), listOf(t("Conectar Termux")))) {
+                if (it == 0) host.connectTermux()
+            }
+            return
+        }
         threads.commands.execute {
             runCatching { core.extensionRun(call) }.onFailure { error ->
                 threads.main.execute { notice(ExtensionNotice("orden:${call.command}", 1, error.reason)) {} }

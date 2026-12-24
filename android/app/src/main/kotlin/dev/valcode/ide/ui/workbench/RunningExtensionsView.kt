@@ -191,7 +191,7 @@ private fun StatusLabel(text: IconText, tooltip: String, background: String?, on
     ) {
         Text(
             text.styled(),
-            color = if (fill != null) colors.editorBg else colors.statusBarFg,
+            color = if (fill != null) colors.statusBarRemoteFg else colors.statusBarFg,
             fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

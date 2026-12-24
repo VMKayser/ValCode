@@ -5,7 +5,7 @@
   "main": "./main.js",
   "activationEvents": ["onLanguage:plaintext"],
   "contributes": {
-    "commands": [{ "command": "sample.greet", "title": "Greet" }],
+    "commands": [{ "command": "sample.greet", "title": "Greet" }, { "command": "sample.name", "title": "Name" }],
     "configuration": { "properties": { "sample.name": { "type": "string", "default": "world" } } }
   }
 }

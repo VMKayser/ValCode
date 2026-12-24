@@ -177,19 +177,32 @@ class Window {
     return options.canPickMany ? picked : picked[0];
   }
 
-  /** Pregunta un texto, y otra vez mientras la extensión no lo dé por bueno. */
+  /** Pregunta un texto. Si la extensión lo comprueba, dice por qué no vale mientras se escribe. */
   async inputBox(options = {}) {
-    let { value = '' } = options;
-    let problem;
-    for (;;) {
-      const text = await this.peer.request('valcode/inputBox', { title: options.title, prompt: options.prompt, placeholder: options.placeHolder, password: Boolean(options.password), value, problem });
-      if (text === undefined || text === null) return undefined;
-      const answer = await options.validateInput?.(text);
-      problem = typeof answer === 'object' ? answer?.message : answer;
-      const isOnlyAdvice = typeof answer === 'object' && answer?.severity < 3;
-      if (!problem || isOnlyAdvice) return text;
-      value = text;
-    }
+    const { title, prompt, placeHolder: placeholder, password = false, value = '' } = options;
+    if (!options.validateInput) return (await this.peer.request('valcode/inputBox', { title, prompt, placeholder, password, value })) ?? undefined;
+    const box = Object.assign(this.createPick(false), { title, prompt, placeholder, password, value });
+    let turn = 0;
+    const check = async () => {
+      const mine = ++turn;
+      const answer = (await Promise.resolve(box.value).then((text) => options.validateInput(text)).catch(() => undefined)) || undefined;
+      // Lo de antes puede contestar después.
+      if (mine === turn) box.validationMessage = answer;
+      return answer;
+    };
+    return new Promise((resolve) => {
+      box.onDidChangeValue(check);
+      box.onDidHide(() => resolve(undefined));
+      box.onDidAccept(async () => {
+        const text = box.value;
+        const answer = await check();
+        if (answer && !isOnlyAdvice(answer)) return;
+        resolve(text);
+        box.dispose();
+      });
+      box.show();
+      check();
+    });
   }
 
   /** Una lista o un texto que la extensión maneja por su cuenta mientras está a la vista. */
@@ -205,20 +218,22 @@ class Window {
       sending = setImmediate(() => {
         sending = undefined;
         if (!isShown) return;
-        const problem = state.validationMessage?.message ?? state.validationMessage;
+        const answer = state.validationMessage;
+        const said = answer?.message ?? answer;
+        const isAdvice = isOnlyAdvice(answer);
         peer.notify('valcode/pick', {
           id,
           isList,
           title: state.title,
           placeholder: state.placeholder,
-          prompt: state.prompt,
+          prompt: isAdvice ? said : state.prompt,
           value: state.value,
           password: state.password,
           busy: state.busy,
           many: state.canSelectMany,
           byDescription: state.matchOnDescription,
           byDetail: state.matchOnDetail,
-          problem,
+          problem: isAdvice ? undefined : said,
           items: state.items.map(shownItem),
         });
       });
@@ -494,6 +509,9 @@ class Window {
     };
   }
 }
+
+/** Una observación, que no impide aceptar lo escrito. */
+const isOnlyAdvice = (answer) => typeof answer === 'object' && answer?.severity < 3;
 
 const shownItem = (item) =>
   typeof item === 'string' ? { label: item } : { label: item.label, description: item.description, detail: item.detail, picked: Boolean(item.picked), isSeparator: item.kind === -1 };

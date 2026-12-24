@@ -41,6 +41,8 @@ object OpenVsxClient {
     private const val BASE_URL = "https://open-vsx.org/api"
     private const val MAX_VSIX_BYTES = 100 * 1024 * 1024
     private const val MAX_TEXT_BYTES = 4 * 1024 * 1024
+    /** `editor.nombre`. */
+    private val ID = Regex("""[\w-]+\.[\w-]+""")
     private const val USER_AGENT = "ValCode/0.1.0 (Android)"
 
     fun search(
@@ -56,8 +58,14 @@ object OpenVsxClient {
         val order = if (query.isBlank()) "downloadCount" else "relevance"
         val url = "$BASE_URL/-/search?query=$encodedQ&size=${size.coerceIn(1, 50)}&sortBy=$order&sortOrder=desc$catParam"
 
-        return parseSearchJson(getText(url))
+        val found = parseSearchJson(getText(url))
+        // La tienda no pone delante la del identificador exacto, y a veces ni la da.
+        val id = query.trim().takeIf(ID::matches) ?: return found
+        return exactFirst(found, found.find { it.id.equals(id, ignoreCase = true) } ?: runCatching { find(id) }.getOrNull())
     }
+
+    internal fun exactFirst(found: List<MarketplaceExtension>, exact: MarketplaceExtension?): List<MarketplaceExtension> =
+        listOfNotNull(exact) + found.filter { it.id != exact?.id }
 
     /** La ficha de una extensión: lo mismo que da la búsqueda y además dónde está su README. */
     fun find(id: String): MarketplaceExtension {

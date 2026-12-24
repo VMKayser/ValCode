@@ -70,9 +70,13 @@ class Languages {
   }
 
   /** El que falla no deja sin respuesta a los demás. */
-  async ask(feature, document, call) {
+  ask(feature, document, call) {
+    return this.askThese(this.serving(feature, document), call);
+  }
+
+  async askThese(entries, call) {
     const answers = await Promise.all(
-      this.serving(feature, document).map(async (entry) => {
+      entries.map(async (entry) => {
         try {
           return await call(entry.provider, entry);
         } catch (error) {
@@ -209,15 +213,21 @@ class Languages {
     const kept = [];
     const items = [];
     let isIncomplete = false;
-    await this.ask('completion', document, async (provider, { options }) => {
-      if (asked.triggerCharacter && !options.triggers?.includes(asked.triggerCharacter)) return;
+    const add = async (provider) => {
       const answer = await provider.provideCompletionItems(document, at, token, asked);
       isIncomplete ||= Boolean(answer?.isIncomplete);
       for (const item of Array.isArray(answer) ? answer : (answer?.items ?? [])) {
         items.push(this.completionItem(item, document, at, { list: id, index: kept.length }));
         kept.push({ item, provider });
       }
-    });
+    };
+    const { triggerCharacter } = asked;
+    const entries = this.serving('completion', document).filter(({ options }) => !triggerCharacter || options.triggers?.includes(triggerCharacter));
+    // Si el más concreto propone algo, no se pregunta a los generales: repetirían lo mismo.
+    for (const wanted of new Set(entries.map((entry) => entry.score))) {
+      await this.askThese(entries.filter((entry) => entry.score === wanted), add);
+      if (items.length) break;
+    }
     this.lists.set(id, kept);
     if (this.lists.size > LISTS_KEPT) this.lists.delete(this.lists.keys().next().value);
     return { isIncomplete, items };

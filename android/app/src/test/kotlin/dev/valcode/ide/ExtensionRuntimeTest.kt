@@ -59,6 +59,7 @@ class ExtensionRuntimeTest {
         override fun execute(command: KeyCommand) { done += command }
         override fun openExtension(id: String) { done += "ficha $id" }
         override fun installNode() { done += "node" }
+        override fun connectTermux() { done += "termux" }
         override fun openTerminal(name: String, cwd: String?, then: (Int?) -> Unit) { terminalReady = then }
         override fun writeToTerminal(channelId: Int, text: String) { done += "$channelId<$text" }
         override fun showTerminal(channelId: Int) { done += "ver $channelId" }
@@ -108,6 +109,15 @@ class ExtensionRuntimeTest {
         runtime.closeNotice(state.running.notices.single().key, 0)
         assertEquals("start null", core.log.first())
         assertTrue(state.running.notices.isEmpty())
+    }
+
+    @Test
+    fun `without Termux a command offers to connect it, and nothing runs`() {
+        host.state = state.copy(agentStatus = state.agentStatus.copy(connected = false))
+        runtime.run(CoreExtensionCall("sample.greet", "[]"))
+        runtime.closeNotice(state.running.notices.single().key, 0)
+        assertEquals(listOf<Any>("termux"), host.done)
+        assertTrue(core.log.none { it is CoreExtensionCall })
     }
 
     @Test

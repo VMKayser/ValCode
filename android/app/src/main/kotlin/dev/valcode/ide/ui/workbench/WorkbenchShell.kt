@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -530,7 +531,7 @@ fun WorkbenchShell(
                     runtime = runtime,
                     git = sourceControl.git,
                     compact = layout.compactChrome,
-                    onOpenTerminal = { onSelectPanelTab(BottomPanelTab.TERMINAL) },
+                    onRemote = { if (state.agentStatus.connected) onSelectPanelTab(BottomPanelTab.TERMINAL) else onKeyCommand(KeyCommand.TOGGLE_TERMUX) },
                     onOpenProblems = { onSelectPanelTab(BottomPanelTab.PROBLEMS) },
                     onOpenSourceControl = { onSelectActivity(ActivitySection.SOURCE_CONTROL) },
                     onOpenRunDebug = { onSelectActivity(ActivitySection.RUN_DEBUG) },
@@ -583,6 +584,7 @@ fun WorkbenchShell(
             engineInfo = state.engineInfo,
             themesCount = state.themesList.size,
             installedExtensions = state.extensions.installed,
+            isConnected = state.agentStatus.connected,
             runtime = runtime,
             onDismiss = onDismissOverlay,
             onQuickInputChange = onQuickInputChange,
@@ -1266,6 +1268,7 @@ private fun EditorPaneColumn(
                             when (page) {
                                 EditorPage.Settings -> SettingsPage(
                                     settings = remember(state.settings, state.mutationTick) { coreClient.listSettings() },
+                                    isStopped = { id -> state.extensions.installedById(id)?.let { it.hasProgram && !it.isTrusted } == true },
                                     touch = touch,
                                     takeFocus = isFocused && state.pendingFocus == FocusTarget.FIND,
                                     onFocusTaken = onFocusTaken,
@@ -1953,7 +1956,7 @@ private fun SearchSideBar(
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             state.searchResults.forEach { fileRes ->
                 item(key = "hdr:${fileRes.path}") { FileNameAndFolder(fileRes.relativePath, Modifier.padding(top = 6.dp)) }
-                items(fileRes.matches, key = { "${fileRes.path}:${it.lineNumber}:${it.lineText.hashCode()}" }) { hit ->
+                itemsIndexed(fileRes.matches, key = { index, _ -> "${fileRes.path}:$index" }) { _, hit ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2116,7 +2119,7 @@ private fun RunAndDebugSideBar(
                     Text(t("Sin pausa activa o sin variables locales"), color = colors.tabInactiveFg, fontSize = 10.sp)
                 }
             } else {
-                items(snap.variables, key = { "v:${it.name}:${it.varType.orEmpty()}" }) { v ->
+                itemsIndexed(snap.variables, key = { index, it -> "v:$index:${it.name}" }) { _, v ->
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2397,7 +2400,7 @@ private fun StatusBar(
     runtime: ExtensionRuntime,
     git: SourceControl,
     compact: Boolean,
-    onOpenTerminal: () -> Unit,
+    onRemote: () -> Unit,
     onOpenProblems: () -> Unit,
     onOpenSourceControl: () -> Unit,
     onOpenRunDebug: () -> Unit,
@@ -2427,7 +2430,7 @@ private fun StatusBar(
             modifier = Modifier
                 .fillMaxHeight()
                 .background(colors.statusBarRemoteBg)
-                .clickable(onClickLabel = t("Abrir la terminal"), onClick = onOpenTerminal)
+                .clickable(onClickLabel = if (state.agentStatus.connected) t("Abrir la terminal") else t("Conectar Termux"), onClick = onRemote)
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),

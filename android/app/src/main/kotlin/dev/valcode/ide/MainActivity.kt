@@ -1552,6 +1552,7 @@ class MainActivity : ComponentActivity() {
         override fun execute(command: KeyCommand) = dispatchCommand(command)
         override fun openExtension(id: String) = extensionActions.open(id)
         override fun installNode() = installLanguageToolInTerminal("pkg install -y nodejs-lts")
+        override fun connectTermux() = showTermuxSetup(visible = true)
         override fun openTerminal(name: String, cwd: String?, then: (Int?) -> Unit) {
             val st = uiState ?: return then(null)
             val folder = cwd ?: st.workspaceRoot.takeIf { st.isTermuxWorkspace } ?: st.agentStatus.home
@@ -1610,7 +1611,7 @@ class MainActivity : ComponentActivity() {
         if (known != null) return shown(runCatching { controller.showDocument(st, coreClient.getDocumentMeta(known)) })
         localFilesExecutor.execute {
             val temp = File(cacheDir, "extension_${System.nanoTime()}.txt")
-            val name = asked.path.substringAfterLast('/').ifEmpty { t("Sin título") }
+            val name = asked.path.substringAfterLast('/').substringAfterLast(':').ifEmpty { t("Sin título") }
             val meta = runCatching {
                 temp.writeText(text)
                 coreClient.restoreDocument(name, null, temp.absolutePath, asked.languageId.ifEmpty { null }, false, null)
@@ -2347,6 +2348,11 @@ class MainActivity : ComponentActivity() {
                     saveInTermuxAsync(tab.docId)
                     return
                 }
+            }
+            KeyCommand.TOGGLE_TERMUX -> {
+                uiState = current
+                if (current.agentStatus.connected) disconnectTermuxAsync() else showTermuxSetup(visible = true)
+                return
             }
             KeyCommand.OPEN_LICENSES -> {
                 uiState = current
