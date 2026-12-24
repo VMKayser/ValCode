@@ -94,6 +94,8 @@ struct Board {
     outputs: Vec<(String, String)>,
     errands: VecDeque<Errand>,
     listens_to_saving: bool,
+    /// Lo que han dicho con `setContext`, para sus menús y atajos.
+    context: HashMap<String, Value>,
 }
 
 #[derive(Default)]
@@ -140,6 +142,10 @@ impl Desk {
     /// Alguna quiere saber que se va a guardar, por si cambia algo antes.
     pub(super) fn listens_to_saving(&self) -> bool {
         self.board().listens_to_saving
+    }
+
+    pub(super) fn context(&self, key: &str) -> Option<Value> {
+        self.board().context.get(key).cloned()
     }
 
     pub(super) fn take_errands(&self) -> VecDeque<Errand> {
@@ -210,6 +216,9 @@ impl Board {
                     signature_triggers: texts_of(params, "signatureTriggers"),
                 };
                 self.offers.insert(file_uri_to_path(&text_of(params, "uri")), offer);
+            }
+            "valcode/context" => {
+                self.context.insert(text_of(params, "key"), params.get("value").cloned().unwrap_or_default());
             }
             "valcode/willSave" => self.listens_to_saving = is_on(params, "isOn"),
             "valcode/statusBar" if is_on(params, "hidden") => drop(self.status.remove(&id)),

@@ -1,6 +1,7 @@
 package dev.valcode.ide.ui.editor
 
 import android.view.KeyEvent
+import dev.valcode.ide.bridge.CoreExtensionKeyAnswer
 import dev.valcode.ide.l10n.t
 
 /** Pure-Kotlin key stroke descriptor enabling JVM unit testing without Android framework mocks. */
@@ -10,6 +11,64 @@ data class KeyStroke(
     val shift: Boolean = false,
     val alt: Boolean = false,
     val meta: Boolean = false,
+    /** Con `AltGr` se escribe `@` o `[`: no es un atajo con `Alt`. */
+    val isTyping: Boolean = false,
+) {
+    /** Como las escriben las extensiones, `ctrl+shift+a`, o null si no es una tecla de atajo. */
+    val written: String?
+        get() {
+            val key = keyName(keyCode).takeUnless { isTyping } ?: return null
+            val modifiers = listOf("ctrl+" to ctrl, "shift+" to shift, "alt+" to alt, "meta+" to meta)
+            return modifiers.filter { it.second }.joinToString("") { it.first } + key
+        }
+}
+
+private fun keyName(keyCode: Int): String? = when (keyCode) {
+    in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> ('a' + (keyCode - KeyEvent.KEYCODE_A)).toString()
+    in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> ('0' + (keyCode - KeyEvent.KEYCODE_0)).toString()
+    in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> "f${keyCode - KeyEvent.KEYCODE_F1 + 1}"
+    in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> "numpad${keyCode - KeyEvent.KEYCODE_NUMPAD_0}"
+    KeyEvent.KEYCODE_NUMPAD_ADD -> "numpad_add"
+    KeyEvent.KEYCODE_NUMPAD_SUBTRACT -> "numpad_subtract"
+    KeyEvent.KEYCODE_NUMPAD_MULTIPLY -> "numpad_multiply"
+    KeyEvent.KEYCODE_NUMPAD_DIVIDE -> "numpad_divide"
+    KeyEvent.KEYCODE_NUMPAD_DOT -> "numpad_decimal"
+    KeyEvent.KEYCODE_GRAVE -> "`"
+    KeyEvent.KEYCODE_MINUS -> "-"
+    KeyEvent.KEYCODE_EQUALS -> "="
+    KeyEvent.KEYCODE_LEFT_BRACKET -> "["
+    KeyEvent.KEYCODE_RIGHT_BRACKET -> "]"
+    KeyEvent.KEYCODE_BACKSLASH -> "\\"
+    KeyEvent.KEYCODE_SEMICOLON -> ";"
+    KeyEvent.KEYCODE_APOSTROPHE -> "'"
+    KeyEvent.KEYCODE_COMMA -> ","
+    KeyEvent.KEYCODE_PERIOD -> "."
+    KeyEvent.KEYCODE_SLASH -> "/"
+    KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+    KeyEvent.KEYCODE_DPAD_UP -> "up"
+    KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+    KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+    KeyEvent.KEYCODE_PAGE_UP -> "pageup"
+    KeyEvent.KEYCODE_PAGE_DOWN -> "pagedown"
+    KeyEvent.KEYCODE_MOVE_HOME -> "home"
+    KeyEvent.KEYCODE_MOVE_END -> "end"
+    KeyEvent.KEYCODE_INSERT -> "insert"
+    KeyEvent.KEYCODE_FORWARD_DEL -> "delete"
+    KeyEvent.KEYCODE_DEL -> "backspace"
+    KeyEvent.KEYCODE_TAB -> "tab"
+    KeyEvent.KEYCODE_SPACE -> "space"
+    KeyEvent.KEYCODE_ESCAPE -> "escape"
+    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "enter"
+    else -> null
+}
+
+fun KeyEvent.toStroke() = KeyStroke(
+    keyCode = keyCode,
+    ctrl = isCtrlPressed,
+    shift = isShiftPressed,
+    alt = isAltPressed,
+    meta = isMetaPressed,
+    isTyping = metaState and KeyEvent.META_ALT_RIGHT_ON != 0 && getUnicodeChar(metaState) != 0,
 )
 
 enum class KeyCommand {
@@ -215,6 +274,9 @@ object KeybindingCatalog {
 sealed interface KeyMatchResult {
     data class Matched(val command: KeyCommand) : KeyMatchResult
     data class PendingChord(val hint: String) : KeyMatchResult
+
+    /** Eran de una extensión, y ya lo está haciendo. */
+    data object OfExtension : KeyMatchResult
     data object Unmatched : KeyMatchResult
 }
 
@@ -226,6 +288,11 @@ class KeybindingEngine(
 ) {
     private var pendingPrefix: KeyStroke? = null
     private var pendingTimestampMs: Long = 0L
+
+    /** Pregunta a las extensiones por unas teclas; si son de alguna, al volver ya lo está haciendo. */
+    var askExtensions: (keys: String) -> CoreExtensionKeyAnswer = { CoreExtensionKeyAnswer.Nothing }
+    private var pendingKeys: String? = null
+    private var pendingKeysMs: Long = 0L
 
     fun hasPendingChord(nowMs: Long): Boolean {
         val active = pendingPrefix != null && (nowMs - pendingTimestampMs) <= chordTimeoutMs
@@ -241,7 +308,34 @@ class KeybindingEngine(
         if (isModifierOnlyKey(stroke.keyCode)) {
             return KeyMatchResult.Unmatched
         }
+        // Si las quieren los dos, ganan ellas: por algo se instalaron.
+        val own = matchOwn(stroke, nowMs)
+        return when (matchTheirs(stroke, nowMs)) {
+            CoreExtensionKeyAnswer.Nothing -> own
+            CoreExtensionKeyAnswer.Waits -> KeyMatchResult.PendingChord(t("Se presionó {0}. Esperando segunda tecla...", shownKeys(pendingKeys.orEmpty())))
+            is CoreExtensionKeyAnswer.Runs -> {
+                pendingPrefix = null
+                KeyMatchResult.OfExtension
+            }
+        }
+    }
 
+    private fun matchTheirs(stroke: KeyStroke, nowMs: Long): CoreExtensionKeyAnswer {
+        val before = pendingKeys?.takeIf { nowMs - pendingKeysMs <= chordTimeoutMs }
+        pendingKeys = null
+        val pressed = stroke.written ?: return CoreExtensionKeyAnswer.Nothing
+        val keys = if (before == null) pressed else "$before $pressed"
+        val answer = askExtensions(keys)
+        if (answer == CoreExtensionKeyAnswer.Waits) {
+            pendingKeys = keys
+            pendingKeysMs = nowMs
+        }
+        return answer
+    }
+
+    private fun shownKeys(keys: String): String = keys.split('+').joinToString("+") { it.replaceFirstChar(Char::uppercase) }
+
+    private fun matchOwn(stroke: KeyStroke, nowMs: Long): KeyMatchResult {
         if (pendingPrefix != null && (nowMs - pendingTimestampMs) <= chordTimeoutMs) {
             val first = pendingPrefix!!
             pendingPrefix = null
@@ -271,7 +365,7 @@ class KeybindingEngine(
         if (stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_K) {
             pendingPrefix = stroke
             pendingTimestampMs = nowMs
-            return KeyMatchResult.PendingChord(t("Se presionó Ctrl+K. Esperando segunda tecla..."))
+            return KeyMatchResult.PendingChord(t("Se presionó {0}. Esperando segunda tecla...", "Ctrl+K"))
         }
 
         val isEnter = stroke.keyCode == KeyEvent.KEYCODE_ENTER || stroke.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER

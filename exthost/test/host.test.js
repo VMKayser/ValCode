@@ -45,6 +45,14 @@ test('what was open before the extensions counts too, and nothing overtakes it',
   assert.equal(edit.documentChanges[0].edits[0].newText, 'TWO');
 });
 
+test('a menu gives its command the file, and a command can say what to show', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  const file = { $uri: 'file:///w/a%20b.txt' };
+  assert.equal(await core.peer.request('workspace/executeCommand', { command: 'sample.mark', arguments: [file, [file]] }), '/w/a b.txt');
+  assert.deepEqual(await core.next('valcode/context'), { key: 'sample.marked', value: { 'file:///w/a%20b.txt': 1 } });
+});
+
 test('answers what a language server would, even if one provider fails', async (t) => {
   const core = new Core(t);
   await core.start(['sample']);

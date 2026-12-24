@@ -1,10 +1,17 @@
 'use strict';
 const { Disposable } = require('./events');
+const { Uri } = require('./uri');
 
 /** Con más pendientes que estas ya nadie va a pulsar las primeras. */
 const MAX_REMEMBERED = 2000;
 /** La orden con que el núcleo devuelve una de las que recibió con sus argumentos guardados aquí. */
 const REMEMBERED = '_valcode.remembered';
+
+/** El archivo de un menú llega como `{ $uri }`. */
+function revive(value) {
+  if (Array.isArray(value)) return value.map(revive);
+  return value?.$uri ? Uri.parse(value.$uri) : value;
+}
 
 class Commands {
   constructor(peer) {
@@ -15,7 +22,7 @@ class Commands {
     this.nextId = 1;
     /** Arranca lo que haga falta para que la orden exista. */
     this.beforeRun = async () => {};
-    peer.onRequest('workspace/executeCommand', ({ command, arguments: args }) => this.run(command, args ?? []));
+    peer.onRequest('workspace/executeCommand', ({ command, arguments: args }) => this.run(command, revive(args ?? [])));
 
     this.api = {
       registerCommand: (id, handler, thisArg) => this.register(id, handler, thisArg),
@@ -41,8 +48,8 @@ class Commands {
   }
 
   async run(id, args) {
-    // Para mostrar u ocultar menús según el caso; de eso no hay nada que esperar.
-    if (id === 'setContext') return undefined;
+    // Para mostrar u ocultar menús y atajos según el caso.
+    if (id === 'setContext') return this.peer.notify('valcode/context', { key: String(args[0]), value: args[1] ?? null });
     if (id === REMEMBERED) {
       const command = this.remembered.get(args[0]);
       return command && this.run(command.command, command.arguments ?? []);

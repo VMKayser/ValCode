@@ -1,5 +1,6 @@
 package dev.valcode.ide.ui.workbench
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -41,8 +44,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.valcode.ide.bridge.CoreExtensionCall
+import dev.valcode.ide.bridge.CoreExtensionIcon
+import dev.valcode.ide.bridge.CoreExtensionMenuItem
 import dev.valcode.ide.bridge.CoreExtensionStatus
 import dev.valcode.ide.bridge.CoreExtensionTask
 import dev.valcode.ide.extensions.ExtensionRuntime
@@ -53,6 +60,7 @@ import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.IconText
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.icons.SvgIconCache
 import kotlinx.coroutines.delay
 
 /** Los que caben sin tapar el código; los demás esperan su turno. */
@@ -236,6 +244,33 @@ internal fun OutputPanel(state: WorkbenchUiState, ownText: String, touch: Boolea
             LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)) {
                 items(lines) { Text(it, color = colors.sideBarFg, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, lineHeight = 17.sp) }
             }
+        }
+    }
+}
+
+/** Un botón de una extensión junto a las pestañas, con el icono que ella trae. */
+@Composable
+internal fun ExtensionTitleButton(item: CoreExtensionMenuItem, size: Dp, run: (CoreExtensionCall) -> Unit) {
+    val colors = ValCodeTheme.colors
+    val opacity = if (item.isEnabled) 1f else 0.4f
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(5.dp))
+            .clickable(enabled = item.isEnabled, role = Role.Button) { run(item.call) }
+            .semantics { contentDescription = item.title }
+            .alpha(opacity),
+        contentAlignment = Alignment.Center,
+    ) {
+        val image = (item.icon as? CoreExtensionIcon.Files)?.let { files ->
+            val file = if (colors.isDark) files.dark else files.light
+            remember(file) { SvgIconCache.loadOrNull(file) }
+        }
+        val name = (item.icon as? CoreExtensionIcon.Named)?.name
+        val glyph = remember(name) { name?.let { IconText.parse("$(" + it + ")") }?.takeIf { it.icons.isNotEmpty() }?.text }
+        when {
+            image != null -> Image(image, contentDescription = null, modifier = Modifier.size(16.dp))
+            else -> CodiconGlyph(glyph ?: Codicons.EXTENSIONS, colors.tabInactiveFg, size = 16.sp)
         }
     }
 }

@@ -4,10 +4,14 @@ import dev.valcode.ide.bridge.CoreExtensionAnswer
 import dev.valcode.ide.bridge.CoreExtensionBoard
 import dev.valcode.ide.bridge.CoreExtensionCall
 import dev.valcode.ide.bridge.CoreExtensionErrand
+import dev.valcode.ide.bridge.CoreExtensionFocus
 import dev.valcode.ide.bridge.CoreExtensionHost
 import dev.valcode.ide.bridge.CoreExtensionHostState
+import dev.valcode.ide.bridge.CoreExtensionKeyAnswer
+import dev.valcode.ide.bridge.CoreExtensionMenuItem
 import dev.valcode.ide.bridge.CoreExtensionPick
 import dev.valcode.ide.bridge.CoreExtensionPickEvent
+import dev.valcode.ide.bridge.CoreExtensionPlace
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.l10n.t
@@ -36,6 +40,8 @@ data class RunningExtensions(
     /** El canal que se ve en el panel de salida, o null si es el de ValCode. */
     val outputChannel: String? = null,
     val output: String = "",
+    /** Los botones que ponen junto a las pestañas, por documento a la vista. */
+    val titles: Map<Long, List<CoreExtensionMenuItem>> = emptyMap(),
 )
 
 /**
@@ -103,6 +109,10 @@ class ExtensionRuntime(
     private val terminals = HashMap<Long, Terminal>()
     private val isWatchPending = AtomicBoolean(false)
 
+    /** Sus atajos, con el principio de los que van en dos partes. */
+    @Volatile
+    private var keys: Set<String> = emptySet()
+
     @Volatile
     private var seen = -1L
 
@@ -135,6 +145,7 @@ class ExtensionRuntime(
         when (result) {
             CoreExtensionHostState.Unneeded -> show { it.copy(board = CoreExtensionBoard()) }
             CoreExtensionHostState.Running -> {
+                learnKeys()
                 watchSoon()
                 attend()
             }
@@ -157,6 +168,7 @@ class ExtensionRuntime(
         noticeAnswers.clear()
         waiting.clear()
         terminals.clear()
+        keys = emptySet()
         closeAsked()
         show { RunningExtensions() }
     }
@@ -185,12 +197,53 @@ class ExtensionRuntime(
         }
     }
 
-    private fun watch() {
-        val state = host.state ?: return
-        val panes = listOfNotNull(state.primaryPane, state.secondaryPane)
-        val shown = panes.mapNotNull { pane -> pane.tabs.find { it.docId == pane.activeDocId && it.page == null }?.docId }.distinct()
-        val focused = state.activeTab()?.takeIf { it.page == null }?.docId
-        threads.worker.execute { runCatching { core.extensionsWatch(shown, focused) } }
+    private fun watch(then: () -> Unit = {}) {
+        val state = host.state ?: return then()
+        val shown = shownDocs(state)
+        val focused = focusedDoc(state)
+        threads.worker.execute {
+            runCatching { core.extensionsWatch(shown, focused) }
+            then()
+            val titles = titlesOf(shown)
+            threads.main.execute { show { if (it.board.isRunning) it.copy(titles = titles) else it } }
+        }
+    }
+
+    private fun shownDocs(state: WorkbenchUiState): List<Long> =
+        listOfNotNull(state.primaryPane, state.secondaryPane)
+            .mapNotNull { pane -> pane.tabs.find { it.docId == pane.activeDocId && it.page == null }?.docId }
+            .distinct()
+
+    private fun focusedDoc(state: WorkbenchUiState): Long? = state.activeTab()?.takeIf { it.page == null }?.docId
+
+    // Menús y atajos.
+
+    /** Lo que ponen en un menú; sin [place], el del documento que se está editando. */
+    fun menu(name: String, place: CoreExtensionPlace? = null): List<CoreExtensionMenuItem> {
+        val at = place ?: CoreExtensionPlace(CoreExtensionFocus.EDITOR, host.state?.let(::focusedDoc))
+        return runCatching { core.extensionMenu(name, at) }.getOrDefault(emptyList())
+    }
+
+    private fun titlesOf(docs: List<Long>): Map<Long, List<CoreExtensionMenuItem>> = docs.associateWith { doc ->
+        val place = CoreExtensionPlace(CoreExtensionFocus.EDITOR, doc)
+        val runs = menu("editor/title/run", place)
+        // Como en VS Code, para ejecutar hay un solo botón, el primero.
+        runs.take(1) + menu("editor/title", place) + runs.drop(1).map { it.copy(icon = null) }
+    }.filterValues { it.isNotEmpty() }
+
+    private fun learnKeys() = threads.worker.execute {
+        val all = runCatching { core.extensionKeys() }.getOrDefault(emptyList())
+        keys = all.flatMap { listOf(it, it.substringBefore(' ')) }.toSet()
+    }
+
+    /** Se pulsaron unas teclas. Si son de una extensión, al volver ya se está haciendo lo que piden. */
+    fun press(pressed: String, focus: CoreExtensionFocus): CoreExtensionKeyAnswer {
+        val state = host.state
+        if (pressed !in keys || state == null || state.overlay != WorkbenchOverlay.None) return CoreExtensionKeyAnswer.Nothing
+        val answer = runCatching { core.extensionKey(pressed, CoreExtensionPlace(focus, focusedDoc(state))) }
+            .getOrDefault(CoreExtensionKeyAnswer.Nothing)
+        if (answer is CoreExtensionKeyAnswer.Runs) run(answer.call)
+        return answer
     }
 
     // Lo que piden.
@@ -228,9 +281,10 @@ class ExtensionRuntime(
         val board = runCatching { core.extensionsBoard() }.getOrDefault(CoreExtensionBoard())
         val channel = host.state?.running?.outputChannel
         val output = channel?.let { runCatching { core.extensionOutput(it) }.getOrNull() }.orEmpty()
+        val titles = host.state?.takeIf { board.isRunning }?.let { titlesOf(shownDocs(it)) }.orEmpty()
         threads.main.execute {
             tellNewFailures(board)
-            show { it.copy(board = board, output = if (it.outputChannel == channel) output else it.output) }
+            show { it.copy(board = board, output = if (it.outputChannel == channel) output else it.output, titles = titles) }
             errands.forEach(::attendTo)
         }
         if (!board.isRunning) isAttending = false
@@ -433,9 +487,12 @@ class ExtensionRuntime(
             }
             return
         }
-        threads.commands.execute {
-            runCatching { core.extensionRun(call) }.onFailure { error ->
-                threads.main.execute { notice(ExtensionNotice("orden:${call.command}", 1, error.reason)) {} }
+        // Antes, lo último que se escribió o seleccionó: puede que trabaje con eso.
+        watch {
+            threads.commands.execute {
+                runCatching { core.extensionRun(call) }.onFailure { error ->
+                    threads.main.execute { notice(ExtensionNotice("orden:${call.command}", 1, error.reason)) {} }
+                }
             }
         }
     }

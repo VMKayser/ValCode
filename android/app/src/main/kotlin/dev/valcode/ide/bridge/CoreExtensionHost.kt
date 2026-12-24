@@ -4,15 +4,56 @@ import dev.valcode.ide.rust.ExtensionAnswer
 import dev.valcode.ide.rust.ExtensionBoardDto
 import dev.valcode.ide.rust.ExtensionCallDto
 import dev.valcode.ide.rust.ExtensionErrand
+import dev.valcode.ide.rust.ExtensionFocus
 import dev.valcode.ide.rust.ExtensionHostState
+import dev.valcode.ide.rust.ExtensionIconDto
+import dev.valcode.ide.rust.ExtensionKeyAnswer
+import dev.valcode.ide.rust.ExtensionMenuItemDto
 import dev.valcode.ide.rust.ExtensionPickDto
 import dev.valcode.ide.rust.ExtensionPickEvent
-
-/** Un comando de una extensión, para la paleta. */
-data class CoreExtensionCommand(val id: String, val title: String)
+import dev.valcode.ide.rust.ExtensionPlaceDto
 
 /** Una orden con lo que recibe, tal como hay que devolvérsela a su extensión: una lista en JSON. */
 data class CoreExtensionCall(val command: String, val arguments: String = "[]")
+
+/** Dónde está la persona al abrir un menú o pulsar unas teclas. */
+enum class CoreExtensionFocus { EDITOR, EXPLORER, ELSEWHERE }
+
+/** Sobre qué se abre un menú: un documento abierto, o un archivo o carpeta del explorador. */
+data class CoreExtensionPlace(
+    val focus: CoreExtensionFocus,
+    val docId: Long? = null,
+    val path: String? = null,
+    val isFolder: Boolean = false,
+)
+
+sealed interface CoreExtensionIcon {
+    /** Uno de los de VS Code. */
+    data class Named(val name: String) : CoreExtensionIcon
+    data class Files(val light: String, val dark: String) : CoreExtensionIcon
+}
+
+/** Lo que pone una extensión en un menú, en la paleta o junto a las pestañas. */
+data class CoreExtensionMenuItem(
+    val call: CoreExtensionCall,
+    val title: String,
+    val icon: CoreExtensionIcon? = null,
+    /** Los de un mismo grupo van juntos. */
+    val group: String = "",
+    /** El submenú del que cuelga, si cuelga de alguno. */
+    val submenu: String? = null,
+    val shortcut: String = "",
+    val isEnabled: Boolean = true,
+)
+
+sealed interface CoreExtensionKeyAnswer {
+    /** Esas teclas no son de ninguna. */
+    data object Nothing : CoreExtensionKeyAnswer
+
+    /** Falta la segunda parte. */
+    data object Waits : CoreExtensionKeyAnswer
+    data class Runs(val call: CoreExtensionCall) : CoreExtensionKeyAnswer
+}
 
 /** Algo de la barra de estado que ha puesto una extensión, con sus iconos escritos `$(check)`. */
 data class CoreExtensionStatus(
@@ -173,6 +214,44 @@ interface CoreExtensionHost {
     fun extensionPickEvent(id: Long, event: CoreExtensionPickEvent)
     fun extensionCancel(taskId: Long)
     fun extensionTerminalClosed(id: Long)
+
+    /** Lo que ponen en un menú de VS Code: `editor/context`, `explorer/context`, `commandPalette`… */
+    fun extensionMenu(menu: String, place: CoreExtensionPlace): List<CoreExtensionMenuItem>
+
+    /** Los atajos de las que están en marcha: `ctrl+shift+a`, `ctrl+k v`. Por otras teclas no hace falta preguntar. */
+    fun extensionKeys(): List<String>
+    fun extensionKey(keys: String, place: CoreExtensionPlace): CoreExtensionKeyAnswer
+}
+
+internal fun CoreExtensionPlace.toDto() = ExtensionPlaceDto(
+    focus = when (focus) {
+        CoreExtensionFocus.EDITOR -> ExtensionFocus.EDITOR
+        CoreExtensionFocus.EXPLORER -> ExtensionFocus.EXPLORER
+        CoreExtensionFocus.ELSEWHERE -> ExtensionFocus.ELSEWHERE
+    },
+    docId = docId?.toULong(),
+    path = path,
+    isFolder = isFolder,
+)
+
+internal fun ExtensionMenuItemDto.toCore() = CoreExtensionMenuItem(
+    call = call.toCore(),
+    title = title,
+    icon = when (val icon = icon) {
+        is ExtensionIconDto.Named -> CoreExtensionIcon.Named(icon.name)
+        is ExtensionIconDto.Files -> CoreExtensionIcon.Files(icon.light, icon.dark)
+        null -> null
+    },
+    group = group,
+    submenu = submenu,
+    shortcut = shortcut,
+    isEnabled = isEnabled,
+)
+
+internal fun ExtensionKeyAnswer.toCore(): CoreExtensionKeyAnswer = when (this) {
+    ExtensionKeyAnswer.Nothing -> CoreExtensionKeyAnswer.Nothing
+    ExtensionKeyAnswer.Waits -> CoreExtensionKeyAnswer.Waits
+    is ExtensionKeyAnswer.Runs -> CoreExtensionKeyAnswer.Runs(call.toCore())
 }
 
 internal fun ExtensionHostState.toCore(): CoreExtensionHostState = when (this) {

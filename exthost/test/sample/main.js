@@ -22,6 +22,10 @@ exports.activate = (context) => {
     vscode.commands.registerCommand('sample.name', () =>
       vscode.window.showInputBox({ prompt: 'Name', value: 'a', validateInput: (text) => (text.includes(' ') ? 'no spaces' : text.length < 3 ? { message: 'short', severity: 1 } : undefined) }),
     ),
+    vscode.commands.registerCommand('sample.mark', async (uri, all) => {
+      await vscode.commands.executeCommand('setContext', 'sample.marked', { [uri.toString()]: all?.length ?? 0 });
+      return uri.fsPath;
+    }),
     vscode.commands.registerTextEditorCommand('sample.upper', (editor, edit) => {
       edit.replace(editor.selection, editor.document.getText(editor.selection).toUpperCase());
     }),

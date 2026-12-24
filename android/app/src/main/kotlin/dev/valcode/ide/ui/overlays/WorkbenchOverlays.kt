@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,12 +58,14 @@ import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreGitAction
 import dev.valcode.ide.bridge.CoreLanguage
-import dev.valcode.ide.bridge.CoreExtensionCall
+import dev.valcode.ide.bridge.CoreExtensionMenuItem
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreSnippetFile
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.code.CodeHelp
 import dev.valcode.ide.extensions.ExtensionRuntime
+import dev.valcode.ide.extensions.NAVIGATION
+import dev.valcode.ide.extensions.mergedMenu
 import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.l10n.L10n
 import dev.valcode.ide.l10n.t
@@ -73,7 +76,10 @@ import dev.valcode.ide.ui.editor.KeybindingCatalog
 import dev.valcode.ide.ui.icons.FileIcon
 import dev.valcode.ide.ui.icons.SymbolIcon
 import dev.valcode.ide.ui.icons.iconThemeLabel
+import dev.valcode.ide.ui.uniqueKeys
 import dev.valcode.ide.ui.workbench.GitQuestion
+import dev.valcode.ide.ui.workbench.MenuEntries
+import dev.valcode.ide.ui.workbench.TopMenuEntry
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import kotlin.math.roundToInt
 
@@ -213,7 +219,8 @@ fun WorkbenchOverlayHost(
                                 activePath = activePath,
                                 onCycleInputMode = onCycleInputMode,
                                 onRunWasmPlugin = onRunWasmPlugin,
-                                installedExtensions = installedExtensions,
+                                hasPrograms = installedExtensions.any { it.hasProgram && it.isTrusted },
+                                ofExtensions = remember(installedExtensions) { runtime.menu("commandPalette") },
                                 runtime = runtime,
                                 isConnected = isConnected,
                             )
@@ -336,14 +343,15 @@ fun WorkbenchOverlayHost(
             is WorkbenchOverlay.ContextMenu -> EditorContextMenuPopup(
                 xPx = overlay.xPx,
                 yPx = overlay.yPx,
-                onExecuteCommand = {
-                    onDismiss()
-                    onExecuteCommand(it)
-                },
+                touch = touch,
+                runtime = runtime,
+                onExecuteCommand = onExecuteCommand,
+                onDismiss = onDismiss,
             )
 
             is WorkbenchOverlay.KeyboardShortcuts -> KeyboardShortcutsModal(
                 initialQuery = overlay.query,
+                runtime = runtime,
                 onExecuteCommand = {
                     onDismiss()
                     onExecuteCommand(it)
@@ -417,7 +425,8 @@ private fun paletteCommands(
     activePath: String?,
     onCycleInputMode: () -> Unit,
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
-    installedExtensions: List<CoreInstalledExtension>,
+    hasPrograms: Boolean,
+    ofExtensions: List<CoreExtensionMenuItem>,
     runtime: ExtensionRuntime,
     isConnected: Boolean,
 ): List<PaletteActionItem> {
@@ -504,14 +513,9 @@ private fun paletteCommands(
         PaletteActionItem(KeyCommand.OPEN_ABOUT, "about", t("Ayuda: Acerca de ValCode"), ""),
         PaletteActionItem(KeyCommand.OPEN_LICENSES, "licenses", t("Ayuda: Licencias de terceros"), ""),
     )
-    val running = installedExtensions.filter { it.hasProgram && it.isTrusted }
-    val ofExtensions = running.flatMap { extension ->
-        extension.commands.map { command ->
-            PaletteActionItem(null, "ext:${extension.id}:${command.id}", command.title, "") { runtime.run(CoreExtensionCall(command.id)) }
-        }
-    }
-    val restart = PaletteActionItem(null, "ext_restart", t("Desarrollador: Reiniciar las extensiones"), "", runtime::restart).takeIf { running.isNotEmpty() }
-    return builtin + listOfNotNull(restart) + ofExtensions + wasmPlugins.flatMap { plugin ->
+    val restart = PaletteActionItem(null, "ext_restart", t("Desarrollador: Reiniciar las extensiones"), "", runtime::restart).takeIf { hasPrograms }
+    val theirs = ofExtensions.map { item -> PaletteActionItem(null, "ext:${item.call.command}", item.title, item.shortcut) { runtime.run(item.call) } }
+    return builtin + listOfNotNull(restart) + theirs + wasmPlugins.flatMap { plugin ->
         plugin.commands.map { cmd ->
             PaletteActionItem(
                 command = null,
@@ -591,24 +595,37 @@ private fun HoverCardModal(
 private fun EditorContextMenuPopup(
     xPx: Float,
     yPx: Float,
+    touch: Boolean,
+    runtime: ExtensionRuntime,
     onExecuteCommand: (KeyCommand) -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val colors = ValCodeTheme.colors
-    val items = listOf(
-        Triple(t("Ir a definición"), "F12", KeyCommand.GOTO_DEFINITION),
-        Triple(t("Ir a referencias"), "Shift+F12", KeyCommand.FIND_REFERENCES),
-        Triple(t("Ir a símbolo"), "Ctrl+Shift+O", KeyCommand.GOTO_SYMBOL),
-        Triple(t("Cambiar el nombre"), "F2", KeyCommand.RENAME_SYMBOL),
-        Triple(t("Corrección rápida"), "Ctrl+.", KeyCommand.QUICK_FIX),
-        Triple(t("Formatear documento"), "Alt+Shift+F", KeyCommand.FORMAT_DOCUMENT),
-        Triple(t("Copiar"), "Ctrl+C", KeyCommand.COPY),
-        Triple(t("Cortar"), "Ctrl+X", KeyCommand.CUT),
-        Triple(t("Pegar"), "Ctrl+V", KeyCommand.PASTE),
-        Triple(t("Seleccionar todo"), "Ctrl+A", KeyCommand.SELECT_ALL),
-        Triple(t("Comentar línea"), "Ctrl+/", KeyCommand.TOGGLE_COMMENT),
-        Triple(t("Eliminar línea"), "Ctrl+Shift+K", KeyCommand.DELETE_LINE),
-        Triple(t("Paleta de comandos"), "Ctrl+Shift+P", KeyCommand.COMMAND_PALETTE),
-    )
+    val entries = remember {
+        fun entry(label: String, shortcut: String, command: KeyCommand) = TopMenuEntry.Action(label, shortcut) { onExecuteCommand(command) }
+        val own = mapOf(
+            NAVIGATION to listOf(
+                entry(t("Ir a definición"), "F12", KeyCommand.GOTO_DEFINITION),
+                entry(t("Ir a referencias"), "Shift+F12", KeyCommand.FIND_REFERENCES),
+                entry(t("Ir a símbolo"), "Ctrl+Shift+O", KeyCommand.GOTO_SYMBOL),
+            ),
+            "1_modification" to listOf(
+                entry(t("Cambiar el nombre"), "F2", KeyCommand.RENAME_SYMBOL),
+                entry(t("Corrección rápida"), "Ctrl+.", KeyCommand.QUICK_FIX),
+                entry(t("Formatear documento"), "Alt+Shift+F", KeyCommand.FORMAT_DOCUMENT),
+                entry(t("Comentar línea"), "Ctrl+/", KeyCommand.TOGGLE_COMMENT),
+                entry(t("Eliminar línea"), "Ctrl+Shift+K", KeyCommand.DELETE_LINE),
+            ),
+            "9_cutcopypaste" to listOf(
+                entry(t("Cortar"), "Ctrl+X", KeyCommand.CUT),
+                entry(t("Copiar"), "Ctrl+C", KeyCommand.COPY),
+                entry(t("Pegar"), "Ctrl+V", KeyCommand.PASTE),
+                entry(t("Seleccionar todo"), "Ctrl+A", KeyCommand.SELECT_ALL),
+            ),
+            "z_commands" to listOf(entry(t("Paleta de comandos"), "Ctrl+Shift+P", KeyCommand.COMMAND_PALETTE)),
+        )
+        mergedMenu(own, runtime.menu("editor/context"), runtime::run)
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -623,31 +640,15 @@ private fun EditorContextMenuPopup(
                         .coerceIn(margin, (constraints.maxHeight - menu.height - margin).coerceAtLeast(margin))
                     layout(constraints.maxWidth, constraints.maxHeight) { menu.place(x, y) }
                 }
-                .width(240.dp)
+                .widthIn(min = 240.dp, max = 340.dp)
+                .width(IntrinsicSize.Max)
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.panelBg)
                 .border(1.dp, colors.widgetBorder, RoundedCornerShape(6.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 4.dp),
         ) {
-            items.forEach { (label, shortcut, cmd) ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onExecuteCommand(cmd) }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(label, color = colors.sideBarFg, fontSize = 12.sp)
-                    Text(
-                        shortcut,
-                        color = colors.tabInactiveFg,
-                        fontSize = 10.sp,
-                        fontFamily = JetBrainsMonoFamily,
-                    )
-                }
-            }
+            MenuEntries(entries, touch, onDismiss = onDismiss)
         }
     }
 }
@@ -694,9 +695,12 @@ internal fun OverlaySearchField(
     }
 }
 
+private class ShortcutRow(val category: String, val label: String, val shortcut: String, val run: () -> Unit)
+
 @Composable
 private fun KeyboardShortcutsModal(
     initialQuery: String,
+    runtime: ExtensionRuntime,
     onExecuteCommand: (KeyCommand) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -705,14 +709,18 @@ private fun KeyboardShortcutsModal(
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
+    val all = remember {
+        val theirs = runtime.menu("commandPalette").filter { it.shortcut.isNotEmpty() }.map { item ->
+            ShortcutRow(t("Extensión"), item.title, item.shortcut) {
+                onDismiss()
+                runtime.run(item.call)
+            }
+        }
+        KeybindingCatalog.all.map { ShortcutRow(it.category, it.label, it.shortcut) { onExecuteCommand(it.command) } } + theirs
+    }
     val filtered = remember(query) {
         val q = query.trim()
-        if (q.isEmpty()) KeybindingCatalog.all
-        else KeybindingCatalog.all.filter {
-            it.label.contains(q, ignoreCase = true) ||
-                it.category.contains(q, ignoreCase = true) ||
-                it.shortcut.contains(q, ignoreCase = true)
-        }
+        all.filter { row -> listOf(row.label, row.category, row.shortcut).any { it.contains(q, ignoreCase = true) } }
     }
 
     Box(
@@ -752,16 +760,18 @@ private fun KeyboardShortcutsModal(
                 placeholder = t("Buscar atajo por acción, categoría o tecla (Ctrl+K Ctrl+R)..."),
                 focusRequester = focusRequester,
                 onValueChange = { query = it },
-                onSubmit = { filtered.firstOrNull()?.let { onExecuteCommand(it.command) } },
+                onSubmit = { filtered.firstOrNull()?.run?.invoke() },
             )
             Spacer(Modifier.height(6.dp))
             LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
-                items(filtered, key = { "${it.category}:${it.label}" }) { item ->
+                val keys = uniqueKeys(filtered) { "${it.category}:${it.label}" }
+                items(filtered.size, key = { keys[it] }) { index ->
+                    val item = filtered[index]
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(4.dp))
-                            .clickable { onExecuteCommand(item.command) }
+                            .clickable(onClick = item.run)
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

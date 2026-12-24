@@ -42,16 +42,25 @@ flowchart LR
 | Parte de la API | En ValCode |
 | :--- | :--- |
 | `languages.*` | Sugerencias, información, definición, referencias, símbolos, correcciones, parámetros, cambio de nombre, formato y diagnósticos |
-| `commands` | En la paleta, y los de VS Code que tienen equivalente (`EditorCommands.kt`) |
+| `commands` | En la paleta, en los menús y con sus teclas (abajo), y los de VS Code que tienen equivalente (`EditorCommands.kt`) |
 | `window` | Avisos con botones, diálogos, listas, textos con comprobación, progreso, barra de estado, canales de salida y terminales |
 | `workspace` | Abrir, editar y guardar documentos, `applyEdit`, participantes al guardar y vigilancia de archivos |
 | `env` | Portapapeles y enlaces |
+
+### Menús y atajos
+
+Salen de `package.json`, así que se ven antes de que la extensión arranque. Solo cuentan las de confianza.
+
+- **Menús:** `commandPalette`, `editor/context`, `explorer/context`, `editor/title` y `editor/title/run`, con sus submenús, en los grupos y el orden de VS Code. Los demás no se enseñan.
+- **Condiciones (`when` y `enablement`):** la gramática completa (`core-syntax/src/when.rs`), sobre el archivo, el lenguaje, la selección, el foco, los ajustes (`config.…`) y lo que la extensión diga con `setContext`. Una clave que ValCode no conoce vale como si no estuviera.
+- **El comando recibe** la `Uri` del archivo sobre el que se abrió el menú, y en el explorador también la lista de lo elegido.
+- **Teclas:** simples o de dos partes, y ganan a las de ValCode si su condición se cumple. Se atienden mientras la extensión está en marcha y ni la terminal ni un cuadro tienen el foco. Quedan fuera las que son de escribir, como `enter` o `tab` sin `ctrl`, `alt` ni `meta`: el editor no espera a una extensión para escribir.
 
 ## 5. Lo que aún no
 
 - Vistas propias: `Webview`, árboles laterales, editores personalizados y cuadernos.
 - Decoraciones en el editor, CodeLens e indicaciones incrustadas.
-- Atajos y menús declarados en `package.json`.
+- Menús de vistas, del control de código fuente y de los comentarios, y atajos con teclas de escribir.
 - Depuradores, tareas y proveedores de control de código fuente.
 - Las opciones `env`, `shellPath` y `shellArgs` de las terminales.
 - Módulos nativos (`.node`) compilados para otro sistema.
