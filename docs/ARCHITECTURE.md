@@ -33,6 +33,7 @@ flowchart TB
         Agent["valcode-agent (Binario Rust ~3 MB, auto-idle exit)"]
         PTY["PTY Shells (bash / zsh / fish vía openpty)"]
         LSPProcs["Servidores LSP y DAP bajo demanda"]
+        ExtHost["exthost: extensiones de confianza en Node.js"]
         FS["Proyectos POSIX en Termux HOME (UFS 4.0 nativo)"]
     end
 
@@ -55,6 +56,7 @@ flowchart TB
     RPCClient <== "TCP Loopback 127.0.0.1 + Bearer Token" ==> Agent
     Agent --> PTY
     Agent --> LSPProcs
+    Agent --> ExtHost
     Agent --> FS
 ```
 
@@ -91,7 +93,9 @@ ValCode/
 │   └── specs/
 │       ├── 01_termux_agent_protocol.md
 │       ├── 02_editor_surface_viewport.md
-│       └── 03_languages_themes_vsix.md
+│       ├── 03_languages_themes_vsix.md
+│       └── 04_extension_host.md
+├── exthost/                           # Módulo `vscode` para las extensiones, en Node.js puro; viaja dentro del núcleo
 ├── l10n/                              # Textos de la interfaz en cada idioma, menos el español del código
 ├── assets/
 │   ├── fonts/                         # JetBrainsMono-*.ttf + codicon.ttf

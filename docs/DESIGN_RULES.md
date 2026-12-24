@@ -67,10 +67,11 @@ Estas **13 reglas (`R-01` a `R-13`)** son contratos técnicos no negociables par
 
 ---
 
-### `R-10` — Seguridad estricta en importación `.vsix`
-- **Regla:** El cargador `.vsix` trata los paquetes exclusivamente como archivos ZIP pasivos de recursos (temas JSON, gramáticas TextMate `.tmLanguage.json`/`.plist`, packs de iconos SVG/JSON). Rechaza *path traversal* (`..`), limita la descompresión (`50 MB` y `500` entradas máximo) y **descarta/ignora estrictamente cualquier archivo ejecutable o script** (`.js`, `.mjs`, `.cjs`, `.wasm`, `.node`, binarios).
-- **Justificación:** Mantiene la compatibilidad visual y sintáctica con el ecosistema VS Code con 0 MB de Node.js y sin superficie de ataque por ejecución de código arbitrario.
-- **Cómo se verifica:** Tests unitarios en `core-syntax` con archivos `.vsix` malformados (ZIP slip, zip bomb simulada y payloads con scripts JS) verificando rechazo seguro.
+### `R-10` — Una extensión solo ejecuta código si la persona confía en ella
+- **Regla:** El programa de una extensión **nunca corre dentro de la app**. De un `.vsix` se extrae solo lo pasivo (temas, gramáticas, iconos, snippets, textos): se rechaza *path traversal* (`..`) y se limita a `100 MB` de paquete, `50 MB` extraídos y `20 000` entradas. Si trae un programa, el paquete se guarda entero sin abrirlo y se ejecuta en Termux, con su Node.js y sus permisos, **únicamente después de que la persona diga que confía en su editor**. Puede retirar esa confianza cuando quiera.
+- **Lo que una extensión pide a la app** pasa por una lista cerrada de encargos (`extension_host::errands`). No puede abrir otras apps, salvo enlaces `http`, `https` y `mailto`.
+- **Justificación:** Quien quiere Prettier o ESLint los tiene, quien no confía en nadie sigue con la app de siempre, y la app no incluye Node.js. Android separa la app de Termux: una extensión no alcanza los datos privados de ValCode.
+- **Cómo se verifica:** Tests de `core-syntax` con paquetes malformados (ZIP slip, zip bomb) y con programas; `extension_host::tests::an_untrusted_program_never_runs` en `uniffi-bridge`.
 
 ---
 
