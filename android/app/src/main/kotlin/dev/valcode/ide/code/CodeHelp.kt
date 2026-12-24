@@ -1,5 +1,6 @@
 package dev.valcode.ide.code
 
+import dev.valcode.ide.bridge.CoreExtensionCall
 import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreWorkspaceChange
 import dev.valcode.ide.bridge.ValCodeCoreClient
@@ -29,6 +30,9 @@ class CodeHelp(
 
         /** Cambió el texto de esos documentos, y quizá también archivos que no están abiertos. */
         fun documentsChanged(ids: List<Long>)
+
+        /** Lo que quedó por hacer, si lo pide quien ofreció el cambio. */
+        fun run(call: CoreExtensionCall)
     }
 
     /** El último encargo: lo que conteste el anterior ya no interesa. */
@@ -72,6 +76,9 @@ class CodeHelp(
 
     private fun changed(change: CoreWorkspaceChange, what: String) {
         host.documentsChanged(change.documents)
+        change.then?.let(host::run)
+        // Una acción puede ser solo un comando, y él contará lo que hizo.
+        if (change.then != null && change.changes == 0) return
         val where = if (change.files == 1) t("1 archivo") else t("{0} archivos", change.files)
         say(if (change.changes == 0) t("No hizo falta cambiar nada") else t("{0}: {1} cambios en {2}", what, change.changes, where))
     }

@@ -1,5 +1,6 @@
 package dev.valcode.ide.ui.workbench
 
+import dev.valcode.ide.bridge.CoreExtensionCall
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.marketplace.ExtensionPageContent
 import dev.valcode.ide.marketplace.MarketplaceExtension
@@ -82,6 +83,9 @@ class ExtensionActions(
     /** Los ajustes que declara, en la pestaña de configuración. */
     val openSettings: (id: String) -> Unit,
     val importVsix: () -> Unit,
+    /** Ejecutar o no el programa que trae. */
+    val trust: (CoreInstalledExtension, isTrusted: Boolean) -> Unit,
+    val run: (CoreExtensionCall) -> Unit,
     val pickTheme: (CoreInstalledExtension) -> Unit,
     val pickIconTheme: (CoreInstalledExtension) -> Unit,
     val installWasm: () -> Unit,

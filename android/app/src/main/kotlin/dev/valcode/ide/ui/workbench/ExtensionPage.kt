@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreContribution
 import dev.valcode.ide.bridge.CoreContributionItem
+import dev.valcode.ide.bridge.CoreExtensionBoard
 import dev.valcode.ide.bridge.CoreExtensionDetails
 import dev.valcode.ide.bridge.CoreMarkdownBlock
 import dev.valcode.ide.l10n.t
@@ -65,7 +66,7 @@ private enum class ExtensionTab(private val text: String) {
 
 /** La ficha de una extensión: qué es, qué aporta y qué de eso funciona en ValCode. */
 @Composable
-internal fun ExtensionPage(id: String, extensions: ExtensionsState, touch: Boolean, actions: ExtensionActions) {
+internal fun ExtensionPage(id: String, extensions: ExtensionsState, running: CoreExtensionBoard, isConnected: Boolean, touch: Boolean, actions: ExtensionActions) {
     val colors = ValCodeTheme.colors
     val item = remember(extensions, id) { extensions.item(id) }
     val page = extensions.pages[id]
@@ -79,7 +80,8 @@ internal fun ExtensionPage(id: String, extensions: ExtensionsState, touch: Boole
         val side = if (isWide) 24.dp else 14.dp
         Column(Modifier.widthIn(max = 1100.dp).fillMaxSize()) {
             // Con el teclado abierto o en apaisado la cabecera se encoge para dejar sitio al texto.
-            Header(item, content?.details, isWide, extensions.busyId, touch, actions, Modifier.padding(start = side, end = side, top = 16.dp))
+            val program = item.installed?.takeIf { it.hasProgram && it.isTrusted }?.let { runningNote(it.id, running, isConnected) }
+            Header(item, content?.details, program, isWide, extensions.busyId, touch, actions, Modifier.padding(start = side, end = side, top = 16.dp))
             val tabs = ExtensionTab.entries.filter {
                 when (it) {
                     ExtensionTab.DETAILS -> true
@@ -122,6 +124,7 @@ internal fun ExtensionPage(id: String, extensions: ExtensionsState, touch: Boole
 private fun Header(
     item: ExtensionItem,
     details: CoreExtensionDetails?,
+    program: ProgramNote?,
     isWide: Boolean,
     busyId: String?,
     touch: Boolean,
@@ -165,6 +168,7 @@ private fun Header(
                     installed != null -> {
                         if (installed.themes.isNotEmpty()) SmallButton(t("Establecer tema de color"), touch) { actions.pickTheme(installed) }
                         if (installed.iconThemes.isNotEmpty()) SmallButton(t("Establecer tema de icono"), touch) { actions.pickIconTheme(installed) }
+                        if (installed.hasProgram && !installed.isTrusted) SmallButton(t("Confiar y ejecutar"), touch) { actions.trust(installed, true) }
                         SmallButton(t("Desinstalar"), touch, isEnabled = busyId == null) { actions.uninstall(installed) }
                         InstalledMenu(installed, touch, actions)
                     }
@@ -173,7 +177,14 @@ private fun Header(
                     }
                 }
             }
-            details?.let(::supportNote)?.let { note ->
+            if (program != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val (glyph, tint) = if (program.isProblem) Codicons.ERROR to colors.errorFg else Codicons.CHECK to colors.gitUntrackedFg
+                    CodiconGlyph(glyph, tint, size = 14.sp)
+                    Text(program.text, color = colors.editorFg, fontSize = 12.5.sp, lineHeight = 17.sp)
+                }
+            }
+            details?.let(::supportNote)?.takeIf { program == null || details.contributions.any { !it.works } }?.let { note ->
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     CodiconGlyph(if (details.isUseful()) Codicons.INFO else Codicons.WARNING, if (details.isUseful()) colors.textLinkFg else colors.warningFg, size = 14.sp)
                     Text(note, color = colors.editorFg, fontSize = 12.5.sp, lineHeight = 17.sp)
@@ -350,18 +361,34 @@ private val CONTRIBUTION_TITLES = mapOf(
 private fun contributionTitle(point: String): String = CONTRIBUTION_TITLES[point]?.let { t(it) } ?: point
 
 /** Al menos una parte de la extensión sirve en ValCode. */
-internal fun CoreExtensionDetails.isUseful(): Boolean = contributions.any { it.works }
+internal fun CoreExtensionDetails.isUseful(): Boolean = hasCode || contributions.any { it.works }
 
 /** Qué esperar de ella aquí; nada que decir si funciona entera. */
 internal fun supportNote(details: CoreExtensionDetails): String? {
     fun names(works: Boolean) = details.contributions.filter { it.works == works }.joinToString(", ") { contributionTitle(it.point).lowercase() }
     val missing = names(works = false)
     return when {
-        !details.isUseful() && details.hasCode -> t("Esta extensión es un programa en JavaScript y ValCode todavía no los ejecuta.")
+        details.hasCode && missing.isEmpty() -> t("Es un programa en JavaScript: se ejecuta en Termux, con Node.js, si confías en ella.")
+        details.hasCode -> t("Es un programa en JavaScript: se ejecuta en Termux, con Node.js, si confías en ella. Todavía no: {0}.", missing)
         !details.isUseful() -> t("ValCode todavía no usa nada de lo que aporta esta extensión.")
-        details.hasCode && missing.isEmpty() -> t("ValCode usa {0}. La parte en JavaScript no se ejecuta.", names(works = true))
         missing.isNotEmpty() -> t("ValCode usa {0}. Todavía no: {1}.", names(works = true), missing)
         else -> null
+    }
+}
+
+/** Cómo le va al programa de una extensión. */
+internal data class ProgramNote(val text: String, val isProblem: Boolean = false)
+
+internal fun runningNote(id: String, board: CoreExtensionBoard, isConnected: Boolean): ProgramNote {
+    val program = board.extensions.find { it.id.equals(id, ignoreCase = true) }
+    val missing = program?.missing.orEmpty().joinToString(", ")
+    return when {
+        !isConnected -> ProgramNote(t("Se pondrá en marcha al conectar Termux."))
+        program == null -> ProgramNote(t("Todavía no está en marcha."))
+        program.error.isNotEmpty() -> ProgramNote(t("No arrancó: {0}", program.error), isProblem = true)
+        !program.isActive -> ProgramNote(t("Lista: se activará cuando haga falta."))
+        missing.isNotEmpty() -> ProgramNote(t("En marcha. Usa algo que ValCode no tiene todavía: {0}.", missing))
+        else -> ProgramNote(t("En marcha: se activó en {0} ms.", program.tookMs))
     }
 }
 

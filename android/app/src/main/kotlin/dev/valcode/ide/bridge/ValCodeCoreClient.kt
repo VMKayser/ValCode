@@ -65,7 +65,6 @@ import dev.valcode.ide.rust.ThemeTokens
 import dev.valcode.ide.rust.ValCodeEngine
 import dev.valcode.ide.rust.ViewportFrame
 import dev.valcode.ide.rust.ViewportQuery
-import dev.valcode.ide.rust.VsixImportSummary
 import dev.valcode.ide.rust.WasmExecResultDto
 import dev.valcode.ide.rust.WasmPluginCommandDto
 import dev.valcode.ide.rust.WasmPluginDto
@@ -369,7 +368,13 @@ data class CoreReference(
 )
 
 /** Lo que cambió en varios archivos a la vez; [documents] son los que están abiertos. */
-data class CoreWorkspaceChange(val files: Int, val changes: Int, val documents: List<Long>)
+data class CoreWorkspaceChange(
+    val files: Int,
+    val changes: Int,
+    val documents: List<Long>,
+    /** Lo que falta por hacer, si lo ofreció una extensión. */
+    val then: CoreExtensionCall? = null,
+)
 
 data class CoreCodeAction(
     val title: String,
@@ -450,6 +455,10 @@ data class CoreInstalledExtension(
     val grammars: List<String>,
     val iconThemes: List<String> = emptyList(),
     val hasSettings: Boolean = false,
+    /** Trae un programa, que solo se ejecuta si se confía en ella. */
+    val hasProgram: Boolean = false,
+    val isTrusted: Boolean = false,
+    val commands: List<CoreExtensionCommand> = emptyList(),
 )
 
 data class CoreDapBreakpoint(
@@ -752,11 +761,6 @@ data class CoreTextAroundCursor(
     val after: String,
     /** Vacío si no hay nada seleccionado, o si es demasiado para el teclado. */
     val selected: String = "",
-)
-
-data class CoreVsixImportSummary(
-    val extension: CoreInstalledExtension,
-    val ignoredScriptsCount: Int,
 )
 
 /** Lo que dice de sí misma una extensión en su `package.json`. */
@@ -1105,7 +1109,7 @@ interface ValCodeCoreClient {
     fun listThemes(): List<String>
     /** Pinta con otro tema. Para elegirlo hay que guardarlo con [updateSettings]. */
     fun setTheme(name: String): CoreTheme
-    fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary
+    fun importVsixFile(vsixPath: String, storageDir: String): CoreInstalledExtension
     fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension>
     fun uninstallExtension(storageDir: String, slug: String): List<CoreInstalledExtension>
 
@@ -1333,6 +1337,9 @@ interface ValCodeCoreClient {
 
     /** Pone el `import` de la que se acaba de aceptar, esperando al servidor. `true` si cambió algo. */
     fun finishSuggestion(docId: Long): Boolean
+
+    /** Lo que pide hacer la última que se aceptó, una sola vez. */
+    fun takeSuggestionCall(docId: Long): CoreExtensionCall? = null
     fun closeSuggestions(docId: Long)
     fun suggestionDetails(docId: Long, index: Int): CoreSuggestionDetails?
 
@@ -1401,14 +1408,41 @@ interface ValCodeCoreClient {
 
 class NativeValCodeCoreClient(
     private val engine: ValCodeEngine = ValCodeEngine(),
-) : ValCodeCoreClient {
+) : ValCodeCoreClient, CoreExtensionHost {
+
+    override fun trustExtension(storageDir: String, slug: String, isTrusted: Boolean): List<CoreInstalledExtension> =
+        engine.trustExtension(storageDir, slug, isTrusted).map { it.toCore() }
+
+    override fun extensionsStart(storageDir: String, project: String?): CoreExtensionHostState = engine.extensionsStart(storageDir, project).toCore()
+
+    override fun extensionsStop() = engine.extensionsStop()
+
+    override fun extensionsWatch(shown: List<Long>, focused: Long?) = engine.extensionsWatch(shown.map { it.toULong() }, focused?.toULong())
+
+    override fun extensionsWait(seen: Long, timeoutMs: Int): Long = engine.extensionsWait(seen.toULong(), timeoutMs.toUInt()).toLong()
+
+    override fun extensionsTake(): List<CoreExtensionErrand> = engine.extensionsTake().map { it.toCore() }
+
+    override fun extensionsBoard(): CoreExtensionBoard = engine.extensionsBoard().toCore()
+
+    override fun extensionOutput(channel: String): String = engine.extensionOutput(channel)
+
+    override fun extensionRun(call: CoreExtensionCall) = engine.extensionRun(call.toDto())
+
+    override fun extensionAnswer(id: Long, answer: CoreExtensionAnswer) = engine.extensionAnswer(id.toULong(), answer.toDto())
+
+    override fun extensionPickEvent(id: Long, event: CoreExtensionPickEvent) = engine.extensionPickEvent(id.toULong(), event.toDto())
+
+    override fun extensionCancel(taskId: Long) = engine.extensionCancel(taskId.toULong())
+
+    override fun extensionTerminalClosed(id: Long) = engine.extensionTerminalClosed(id.toULong())
 
     override fun engineInfo(): CoreEngineInfo = engine.engineInfo().toCore()
     override fun loadTheme(name: String): CoreTheme = engine.loadBuiltinTheme(name).toCore()
     override fun listThemes(): List<String> = engine.listThemes()
     override fun setTheme(name: String): CoreTheme = engine.setTheme(name).toCore()
 
-    override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary =
+    override fun importVsixFile(vsixPath: String, storageDir: String): CoreInstalledExtension =
         engine.importVsixFile(vsixPath, storageDir).toCore()
 
     override fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension> =
@@ -1760,6 +1794,8 @@ class NativeValCodeCoreClient(
         }
 
     override fun finishSuggestion(docId: Long): Boolean = engine.finishSuggestion(docId.toULong())
+
+    override fun takeSuggestionCall(docId: Long): CoreExtensionCall? = engine.takeSuggestionCall(docId.toULong())?.toCore()
 
     override fun closeSuggestions(docId: Long) = engine.closeSuggestions(docId.toULong())
 
@@ -2115,7 +2151,7 @@ private fun SuggestionsDto.toCore(): CoreSuggestions = CoreSuggestions(
 
 private fun LspHoverDto.toCore(): CoreLspHover = CoreLspHover(markdown = markdown)
 
-private fun WorkspaceChangeDto.toCore() = CoreWorkspaceChange(files.toInt(), changes.toInt(), documents.map { it.toLong() })
+private fun WorkspaceChangeDto.toCore() = CoreWorkspaceChange(files.toInt(), changes.toInt(), documents.map { it.toLong() }, then?.toCore())
 
 private fun LspLocationDto.toCore(): CoreLspLocation = CoreLspLocation(
     path = path,
@@ -2369,9 +2405,6 @@ private fun TextAroundCursor.toCore(): CoreTextAroundCursor = CoreTextAroundCurs
     selected = selected,
 )
 
-private fun VsixImportSummary.toCore(): CoreVsixImportSummary =
-    CoreVsixImportSummary(extension.toCore(), ignoredScriptsCount.toInt())
-
 private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstalledExtension(
     slug = slug,
     id = id,
@@ -2384,6 +2417,9 @@ private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstall
     grammars = grammars,
     iconThemes = iconThemes,
     hasSettings = hasSettings,
+    hasProgram = hasProgram,
+    isTrusted = isTrusted,
+    commands = commands.map { CoreExtensionCommand(it.id, it.title) },
 )
 
 private fun MarkdownBlockDto.toCore(): CoreMarkdownBlock = CoreMarkdownBlock(
@@ -2478,7 +2514,7 @@ private fun WasmExecResultDto.toCore(): CoreWasmExecResult = CoreWasmExecResult(
     message = message,
 )
 
-private fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
+internal fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
     colorTheme = colorTheme,
     iconTheme = iconTheme,
     fontSize = fontSize.toInt(),

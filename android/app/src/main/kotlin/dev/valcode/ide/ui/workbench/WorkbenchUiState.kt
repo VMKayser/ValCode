@@ -22,19 +22,21 @@ import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreGitStatus
+import dev.valcode.ide.bridge.CoreExtensionErrand
+import dev.valcode.ide.bridge.CoreExtensionPick
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
 import dev.valcode.ide.bridge.CoreLspDiagnostic
 import dev.valcode.ide.bridge.CoreLspServerStatus
 import dev.valcode.ide.bridge.CoreQuickOpenMatch
 import dev.valcode.ide.bridge.CoreRefreshOutcome
-import dev.valcode.ide.bridge.CoreVsixImportSummary
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.CoreOutlineItem
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.bridge.isFileChanged
 import dev.valcode.ide.bridge.reason
+import dev.valcode.ide.extensions.RunningExtensions
 import dev.valcode.ide.l10n.L10n
 import dev.valcode.ide.l10n.t
 import dev.valcode.ide.l10n.tLater
@@ -274,6 +276,14 @@ sealed interface WorkbenchOverlay {
         override val input get() = query
     }
 
+    /** Lo que pregunta una extensión: una lista para elegir, con lo ya marcado en [chosen], o un texto. */
+    data class ExtensionPicker(val pick: CoreExtensionPick, override val input: String, val chosen: Set<Int> = emptySet()) : QuickInput
+
+    data class ExtensionMessage(val message: CoreExtensionErrand.Message) : WorkbenchOverlay
+
+    /** Antes de ejecutar el programa de una extensión. */
+    data class TrustExtension(val extension: CoreInstalledExtension) : WorkbenchOverlay
+
     data class HoverCard(val markdown: String) : WorkbenchOverlay
     data class ContextMenu(val xPx: Float, val yPx: Float) : WorkbenchOverlay
     data class KeyboardShortcuts(val query: String = "") : WorkbenchOverlay
@@ -362,6 +372,7 @@ data class WorkbenchUiState(
     val lspServers: List<CoreLspServerStatus> = emptyList(),
     val detectedToolPaths: Map<String, String?> = emptyMap(),
     val extensions: ExtensionsState = ExtensionsState(),
+    val running: RunningExtensions = RunningExtensions(),
     val iconThemesList: List<String> = listOf("vs-seti"),
     val wasmPlugins: List<CoreWasmPlugin> = emptyList(),
     val dapSnapshot: CoreDapSnapshot = CoreDapSnapshot.IDLE,
@@ -1066,6 +1077,7 @@ class WorkbenchController(
             is WorkbenchOverlay.References -> return state.copy(overlay = current.copy(query = input))
             is WorkbenchOverlay.RenameSymbol -> return state.copy(overlay = current.copy(name = input))
             is WorkbenchOverlay.CodeActions -> return state.copy(overlay = current.copy(query = input))
+            is WorkbenchOverlay.ExtensionPicker -> return state.copy(overlay = current.copy(input = input))
             else -> Unit
         }
         val query = input.drop(1)
@@ -1633,6 +1645,10 @@ class WorkbenchController(
         return TerminalTabState(channelId = channelId, label = "$shell #${last + 1}", isLocal = isLocal)
     }
 
+    /** Una terminal que abrió una extensión: no se pone delante hasta que ella lo pida. */
+    fun addExtensionTerminal(state: WorkbenchUiState, channelId: Int, name: String): WorkbenchUiState =
+        state.copy(terminalTabs = state.terminalTabs + TerminalTabState(channelId, name), ptyChannelId = state.ptyChannelId ?: channelId)
+
     fun addTerminalTab(state: WorkbenchUiState, channelId: Int, isLocal: Boolean = false): WorkbenchUiState {
         val tab = nextTab(state.terminalTabs, channelId, isLocal)
         return state.copy(
@@ -1796,13 +1812,12 @@ class WorkbenchController(
         )
     }
 
-    /** Recién instalada: si trae temas, ofrece elegir uno, como VS Code. */
+    /** Recién instalada: si trae un programa, pregunta si se confía en ella; si trae temas, ofrece elegir uno. */
     fun extensionInstalled(
         state: WorkbenchUiState,
-        summary: CoreVsixImportSummary,
+        extension: CoreInstalledExtension,
         installed: List<CoreInstalledExtension>,
     ): WorkbenchUiState {
-        val extension = summary.extension
         val next = updateInstalledExtensions(state, installed)
         // La página pudo leerse de la tienda; al volver a ella se lee de lo instalado.
         val pages = next.extensions.pages.filterKeys { !it.equals(extension.id, ignoreCase = true) }
@@ -1811,6 +1826,7 @@ class WorkbenchController(
             statusMessage = t("{0} {1} instalada", extension.name, extension.version),
         )
         return when {
+            extension.hasProgram && !extension.isTrusted -> ready.copy(overlay = WorkbenchOverlay.TrustExtension(extension))
             extension.themes.isNotEmpty() -> pickTheme(ready, extension.themes)
             extension.iconThemes.isNotEmpty() -> pickIconTheme(ready, extension.iconThemes)
             else -> ready

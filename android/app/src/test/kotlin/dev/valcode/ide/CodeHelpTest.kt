@@ -3,6 +3,7 @@ package dev.valcode.ide
 import dev.valcode.ide.bridge.CoreCodeAction
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreMoveDir
+import dev.valcode.ide.bridge.CoreExtensionCall
 import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreSignature
 import dev.valcode.ide.bridge.CoreSignatureHelp
@@ -51,8 +52,10 @@ class CodeHelpTest {
     private class FakeHost(override var state: WorkbenchUiState?) : CodeHelp.Host {
         val jumps = mutableListOf<String>()
         val changed = mutableListOf<Long>()
+        val calls = mutableListOf<String>()
         override fun jumpTo(path: String, line: Int, colUtf16: Int) { jumps += "$path:$line:$colUtf16" }
         override fun documentsChanged(ids: List<Long>) { changed += ids }
+        override fun run(call: CoreExtensionCall) { calls += call.command }
     }
 
     private val server = FakeServer()

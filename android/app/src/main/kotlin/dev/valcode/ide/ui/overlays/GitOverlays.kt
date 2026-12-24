@@ -109,7 +109,7 @@ private fun SourceControl.switchTo(branch: CoreGitBranch) = switchBranch(CoreGit
 @Composable
 internal fun GitPromptModal(prompt: WorkbenchOverlay.GitPrompt, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     val colors = ValCodeTheme.colors
-    GitModal(prompt.title, if (prompt.isDestructive) colors.errorFg else colors.focusBorder) {
+    TitledModal(prompt.title, if (prompt.isDestructive) colors.errorFg else colors.focusBorder) {
         Text(prompt.text, color = colors.editorFg, fontSize = 13.sp)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -135,7 +135,7 @@ internal fun GitIdentityModal(onConfirm: (name: String, email: String) -> Unit, 
     val emailFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { nameFocus.requestFocus() }
     val confirm = { if (name.isNotBlank() && email.isNotBlank()) onConfirm(name, email) }
-    GitModal(t("¿Quién firma los commits?"), colors.focusBorder) {
+    TitledModal(t("¿Quién firma los commits?"), colors.focusBorder) {
         Text(
             t("Cada commit lleva un nombre y un correo, que verá quien mire el repositorio. Se pregunta una sola vez."),
             color = colors.editorFg,
@@ -154,7 +154,7 @@ internal fun GitIdentityModal(onConfirm: (name: String, email: String) -> Unit, 
 }
 
 @Composable
-private fun GitModal(title: String, border: Color, content: @Composable ColumnScope.() -> Unit) {
+internal fun TitledModal(title: String, border: Color, content: @Composable ColumnScope.() -> Unit) {
     val colors = ValCodeTheme.colors
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(

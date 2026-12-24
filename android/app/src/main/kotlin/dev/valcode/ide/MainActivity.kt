@@ -34,6 +34,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.IntentCompat
 import dev.valcode.ide.bridge.CoreCompareSource
+import dev.valcode.ide.bridge.CoreExtensionCall
+import dev.valcode.ide.bridge.CoreExtensionErrand
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreAgentReconnect
 import dev.valcode.ide.bridge.CoreAgentStatus
@@ -48,6 +50,7 @@ import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.NativeValCodeCoreClient
 import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.code.CodeHelp
+import dev.valcode.ide.extensions.ExtensionRuntime
 import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.l10n.L10n
 import dev.valcode.ide.l10n.t
@@ -134,6 +137,7 @@ class MainActivity : ComponentActivity() {
         private val COMMAND_BYTES = setOf<Byte>(3, 4, 13)
         private const val LOCAL_WAIT_MS = 600_000L
         private val AGENT_RESUME_BACKOFF_MS = longArrayOf(0L, 250L, 750L, 1_500L)
+        private const val EXTENSION_WATCH_MS = 120L
         private const val SESSION_SAVE_INTERVAL_MS = 2_000L
 
         /** Cuánto puede esperar onStop a que la sesión llegue al disco. */
@@ -164,6 +168,14 @@ class MainActivity : ComponentActivity() {
     /** Lo de Git que pasa por la red: puede tardar minutos. */
     private val gitExecutor = Executors.newSingleThreadExecutor()
     private var extensionSearch: Job? = null
+
+    /** Arrancar las extensiones, y contestarles. */
+    private val extensionStarter = Executors.newSingleThreadExecutor()
+    private val extensionWorker = Executors.newSingleThreadExecutor()
+    private val extensionCommands = Executors.newCachedThreadPool()
+
+    /** Lo que enseñan las extensiones y no es un archivo, por el nombre que le dan. */
+    private val extensionDocs = HashMap<String, Long>()
     private val ptyPollerExecutor = Executors.newSingleThreadScheduledExecutor()
 
     /** Entrada del usuario a la terminal: nunca espera detrás de RPC lentas (árbol, git, LSP). */
@@ -413,6 +425,17 @@ class MainActivity : ComponentActivity() {
                     uiState = uiState?.let { controller.updateWasmPlugins(it, loadWasmPlugins()) }
                 }
             }
+            // Qué extensiones deben estar en marcha depende de todo esto.
+            LaunchedEffect(state.agentStatus.connected, state.workspaceRoot, state.extensions.installed, state.detectedToolPaths["node"]) {
+                extensionRuntime.update()
+            }
+            LaunchedEffect(state.overlay) { extensionRuntime.overlayChanged() }
+            LaunchedEffect(state.terminalTabs) {
+                extensionRuntime.terminalsChanged(state.terminalTabs.filter { it.exitCode == null }.map { it.channelId }.toSet())
+            }
+            LaunchedEffect(state.primaryPane.activeDocId, state.secondaryPane?.activeDocId, state.focusedPaneId, state.mutationTick) {
+                extensionRuntime.watchSoon()
+            }
             // Con otro idioma se empieza de cero: hay textos que cada parte ya había preparado.
             ValCodeTheme(tokens = state.theme) { ExactTextInput { ProvideFileIcons(coreClient, state.settings.iconTheme, state.iconThemesList) { key(L10n.language) {
                 WorkbenchShell(
@@ -473,6 +496,7 @@ class MainActivity : ComponentActivity() {
                                 scheduleDebouncedLspSync(docId)
                             }
                             if (autoSavableTabs(updated).isNotEmpty()) scheduleAutoSave()
+                            extensionRuntime.watchSoon()
                         }
                     },
                     onFindQueryChange = { paneId, q ->
@@ -495,6 +519,7 @@ class MainActivity : ComponentActivity() {
                     onQuickInputChange = { input ->
                         val next = controller.updateQuickInput(state, input)
                         uiState = next
+                        extensionRuntime.pickTyped(input)
                         val startsFiles = state.overlay !is WorkbenchOverlay.QuickOpen && next.overlay is WorkbenchOverlay.QuickOpen
                         if (startsFiles) loadQuickOpenAsync(next)
                     },
@@ -562,6 +587,7 @@ class MainActivity : ComponentActivity() {
                     onJumpToLocation = { path, line0, col -> jumpToLocationAsync(path, line0, col) },
                     sourceControl = sourceControlActions,
                     codeHelp = codeHelp,
+                    runtime = extensionRuntime,
                     comparisons = comparisonActions,
                     previews = previewActions,
                     onCompareWithDisk = { docId, title ->
@@ -700,6 +726,7 @@ class MainActivity : ComponentActivity() {
         scheduleAutoSave()
         ensurePtyReader()
         ensureDiagnosticsWatcher()
+        if (st?.running?.board?.isRunning == true) extensionRuntime.attend()
         if (st != null && st.dapSnapshot.state in setOf("initializing", "running", "stopped")) {
             scheduleNextDapPoll(250L)
         }
@@ -749,6 +776,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         // Rule R-05: pause cursor blink, PTY polling, DAP polling, LSP/auto-save debounce & evict idle LSP servers cleanly
         isActivityStarted = false
+        extensionRuntime.pause()
         stopPtyReader()
         cancelDapPoll()
         lspSyncDebounceTask?.cancel(false)
@@ -774,6 +802,9 @@ class MainActivity : ComponentActivity() {
         termuxRpcExecutor.shutdownNow()
         marketplaceExecutor.shutdownNow()
         gitExecutor.shutdownNow()
+        extensionStarter.shutdownNow()
+        extensionWorker.shutdownNow()
+        extensionCommands.shutdownNow()
         ptyPollerExecutor.shutdownNow()
         ptyInputExecutor.shutdownNow()
         ptyResizeExecutor.shutdownNow()
@@ -959,6 +990,7 @@ class MainActivity : ComponentActivity() {
     private fun afterAgentConnected(previous: WorkbenchUiState) {
         ensurePtyReader()
         ensureDiagnosticsWatcher()
+        extensionRuntime.update()
         probeTermuxToolsAsync()
         refreshGitStatusAsync()
         previous.activeTab()?.docId?.let { syncDocLspSoon(it) }
@@ -1383,7 +1415,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val extensionActions = ExtensionActions(
+    private val extensionActions: ExtensionActions = ExtensionActions(
         search = ::searchExtensions,
         loadPopular = ::loadPopularExtensions,
         open = { id ->
@@ -1394,6 +1426,10 @@ class MainActivity : ComponentActivity() {
         uninstall = ::uninstallExtension,
         openSettings = { id -> uiState = uiState?.let { controller.openSettings(it, "@ext:$id ") } },
         importVsix = { vsixPickerLauncher.launch(arrayOf("*/*")) },
+        trust = { extension, isTrusted ->
+            if (isTrusted) uiState = uiState?.let { controller.setOverlay(it, WorkbenchOverlay.TrustExtension(extension)) } else extensionRuntime.trust(extension, false)
+        },
+        run = { extensionRuntime.run(it) },
         pickTheme = { extension -> uiState = uiState?.let { controller.pickTheme(it, extension.themes) } },
         pickIconTheme = { extension -> uiState = uiState?.let { controller.pickIconTheme(it, extension.iconThemes) } },
         installWasm = {
@@ -1470,8 +1506,122 @@ class MainActivity : ComponentActivity() {
                     showChangedDocuments(ids)
                     refreshGitStatusAsync()
                 }
+                override fun run(call: CoreExtensionCall) = extensionRuntime.run(call)
             },
         )
+    }
+
+    private val extensionRuntime: ExtensionRuntime by lazy {
+        ExtensionRuntime(
+            core = coreClient,
+            controller = controller,
+            storageDir = extensionStorageDir.absolutePath,
+            threads = ExtensionRuntime.Threads(
+                starter = extensionStarter,
+                worker = extensionWorker,
+                commands = extensionCommands,
+                main = ::runOnUiThread,
+                soon = { action -> ptyPollerExecutor.schedule({ runOnUiThread(action) }, EXTENSION_WATCH_MS, TimeUnit.MILLISECONDS) },
+            ),
+            host = extensionHost,
+        )
+    }
+
+    private val extensionHost = object : ExtensionRuntime.Host {
+        override var state by this@MainActivity::uiState
+        override fun documentsChanged(ids: List<Long>) = showChangedDocuments(ids)
+        override fun documentSaved(id: Long) {
+            showChangedDocuments(listOf(id))
+            refreshGitStatusAsync()
+        }
+        override fun reveal(docId: Long, line: Int) {
+            val st = uiState ?: return
+            val pane = listOfNotNull(st.focusedPane(), st.primaryPane, st.secondaryPane).find { it.activeDocId == docId } ?: return
+            activeSurfaces[pane.paneId]?.scrollToLine(line)
+        }
+        override fun openDocument(asked: CoreExtensionErrand.OpenDocument, then: (String?) -> Unit) = openForExtension(asked, then)
+        override fun readClipboard(): String = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
+        override fun writeClipboard(text: String) {
+            clipboard?.setPrimaryClip(ClipData.newPlainText("ValCode", text))
+        }
+        override fun openLink(uri: String): Boolean {
+            val link = Uri.parse(uri)
+            // Una extensión no debe poder lanzar cualquier otra app con lo que quiera.
+            return link.scheme in setOf("http", "https", "mailto") && runCatching { startActivity(Intent(Intent.ACTION_VIEW, link)) }.isSuccess
+        }
+        override fun execute(command: KeyCommand) = dispatchCommand(command)
+        override fun openExtension(id: String) = extensionActions.open(id)
+        override fun installNode() = installLanguageToolInTerminal("pkg install -y nodejs-lts")
+        override fun openTerminal(name: String, cwd: String?, then: (Int?) -> Unit) {
+            val st = uiState ?: return then(null)
+            val folder = cwd ?: st.workspaceRoot.takeIf { st.isTermuxWorkspace } ?: st.agentStatus.home
+            termuxRpcExecutor.execute {
+                val session = runCatching { coreClient.ptySpawnShell(folder, lastPtyCols, lastPtyRows) }.getOrNull()
+                runOnUiThread {
+                    val cur = uiState
+                    if (cur == null || session == null) return@runOnUiThread then(null)
+                    uiState = withActiveTerminal(controller.addExtensionTerminal(cur, session.channelId, name))
+                    ensurePtyReader()
+                    then(session.channelId)
+                }
+            }
+        }
+        override fun writeToTerminal(channelId: Int, text: String) {
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            if (agentPulse.sent()) runCatching { coreClient.ptyWakeWaiters() }
+            ptyInputExecutor.execute { runCatching { coreClient.ptyWrite(channelId, bytes) } }
+        }
+        override fun showTerminal(channelId: Int) {
+            uiState = uiState?.let { controller.selectPanelTab(it, BottomPanelTab.TERMINAL) }
+            selectTerminalTab(channelId)
+        }
+        override fun closeTerminal(channelId: Int) = closeTerminalTabAsync(channelId)
+    }
+
+    private val clipboard get() = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+
+    /** Un archivo, o un texto que una extensión quiere enseñar. */
+    private fun openForExtension(asked: CoreExtensionErrand.OpenDocument, then: (problem: String?) -> Unit) {
+        val st = uiState ?: return then("")
+        val text = asked.text
+        val known = extensionDocs[asked.path]?.takeIf { id -> st.allTabs().any { it.docId == id } }
+        fun shown(result: Result<WorkbenchUiState>) {
+            result.onSuccess { uiState = it }
+            then(result.exceptionOrNull()?.reason)
+        }
+        if (text == null) {
+            termuxRpcExecutor.execute {
+                // Lo que está en Termux se lee aquí; al abrirlo ya está en el núcleo.
+                val read = if (controller.isInTermux(st, asked.path)) runCatching { coreClient.termuxOpenFile(asked.path) } else Result.success(Unit)
+                runOnUiThread {
+                    val cur = uiState ?: return@runOnUiThread then("")
+                    val next = read.map {
+                        if (asked.line != null) controller.jumpToFileLocation(cur, asked.path, asked.line, asked.colUtf16) else controller.openFile(cur, asked.path)
+                    }.mapCatching { opened ->
+                        check(opened.activeTab()?.path == asked.path) { opened.statusMessage.orEmpty() }
+                        opened
+                    }
+                    shown(next)
+                    if (next.isSuccess && asked.line != null) activeSurfaces[uiState?.focusedPaneId]?.scrollToLine(asked.line)
+                }
+            }
+            return
+        }
+        if (known != null) return shown(runCatching { controller.showDocument(st, coreClient.getDocumentMeta(known)) })
+        localFilesExecutor.execute {
+            val temp = File(cacheDir, "extension_${System.nanoTime()}.txt")
+            val name = asked.path.substringAfterLast('/').ifEmpty { t("Sin título") }
+            val meta = runCatching {
+                temp.writeText(text)
+                coreClient.restoreDocument(name, null, temp.absolutePath, asked.languageId.ifEmpty { null }, false, null)
+            }
+            temp.delete()
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread then("")
+                meta.onSuccess { extensionDocs[asked.path] = it.docId }
+                shown(meta.map { controller.showDocument(cur, it) })
+            }
+        }
     }
 
     /** El núcleo cambió el texto de esos documentos por su cuenta. */
@@ -2876,17 +3026,17 @@ class MainActivity : ComponentActivity() {
                 try {
                     runCatching {
                         fetch(vsix)
-                        val summary = coreClient.importVsixFile(vsix.absolutePath, extensionStorageDir.absolutePath)
-                        summary to coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
+                        val extension = coreClient.importVsixFile(vsix.absolutePath, extensionStorageDir.absolutePath)
+                        extension to coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
                     }
                 } finally {
                     vsix.delete()
                 }
             }
             val before = uiState ?: return@launch
-            result.onSuccess { (summary, installed) ->
+            result.onSuccess { (extension, installed) ->
                 SvgIconCache.clear()
-                uiState = controller.extensionInstalled(before, summary, installed)
+                uiState = controller.extensionInstalled(before, extension, installed)
                 activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
             }.onFailure { error ->
                 updateExtensions { it.copy(busyId = null) }
