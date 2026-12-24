@@ -43,6 +43,8 @@ import dev.valcode.ide.bridge.CoreContribution
 import dev.valcode.ide.bridge.CoreContributionItem
 import dev.valcode.ide.bridge.CoreExtensionDetails
 import dev.valcode.ide.bridge.CoreMarkdownBlock
+import dev.valcode.ide.l10n.t
+import dev.valcode.ide.l10n.tLater
 import dev.valcode.ide.marketplace.ExtensionPageContent
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
@@ -52,10 +54,13 @@ import dev.valcode.ide.ui.markdown.MarkdownBlock
 import java.io.File
 import java.net.URI
 
-private enum class ExtensionTab(val label: String) {
-    DETAILS("Detalles"),
-    FEATURES("Características"),
-    CHANGELOG("Registro de cambios"),
+private enum class ExtensionTab(private val text: String) {
+    DETAILS(tLater("Detalles")),
+    FEATURES(tLater("Características")),
+    CHANGELOG(tLater("Registro de cambios")),
+    ;
+
+    val label get() = t(text)
 }
 
 /** La ficha de una extensión: qué es, qué aporta y qué de eso funciona en ValCode. */
@@ -92,10 +97,10 @@ internal fun ExtensionPage(id: String, extensions: ExtensionsState, touch: Boole
                     Modifier.padding(side),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("No se pudo leer la ficha: ${page.reason}", color = colors.editorFg, fontSize = 13.sp)
-                    SmallButton("Reintentar", touch) { actions.reload(id) }
+                    Text(t("No se pudo leer la ficha: {0}", page.reason), color = colors.editorFg, fontSize = 13.sp)
+                    SmallButton(t("Reintentar"), touch) { actions.reload(id) }
                 }
-                content == null -> Text("Cargando...", color = colors.tabInactiveFg, fontSize = 13.sp, modifier = Modifier.padding(side))
+                content == null -> Text(t("Cargando..."), color = colors.tabInactiveFg, fontSize = 13.sp, modifier = Modifier.padding(side))
                 tab == ExtensionTab.DETAILS -> Row(Modifier.fillMaxSize()) {
                     Document(content.readme, item, content, Modifier.weight(1f).fillMaxHeight(), side) {
                         if (!isWide) item { AboutPanel(item, content, actions.search, Modifier.padding(top = 24.dp)) }
@@ -156,14 +161,14 @@ private fun Header(
             ) {
                 val installed = item.installed
                 when {
-                    busyId == item.id -> Text("Un momento...", color = colors.tabInactiveFg, fontSize = 13.sp)
+                    busyId == item.id -> Text(t("Un momento..."), color = colors.tabInactiveFg, fontSize = 13.sp)
                     installed != null -> {
-                        if (installed.themes.isNotEmpty()) SmallButton("Establecer tema de color", touch) { actions.pickTheme(installed) }
-                        if (installed.iconThemes.isNotEmpty()) SmallButton("Establecer tema de icono", touch) { actions.pickIconTheme(installed) }
-                        SmallButton("Desinstalar", touch, isEnabled = busyId == null) { actions.uninstall(installed) }
+                        if (installed.themes.isNotEmpty()) SmallButton(t("Establecer tema de color"), touch) { actions.pickTheme(installed) }
+                        if (installed.iconThemes.isNotEmpty()) SmallButton(t("Establecer tema de icono"), touch) { actions.pickIconTheme(installed) }
+                        SmallButton(t("Desinstalar"), touch, isEnabled = busyId == null) { actions.uninstall(installed) }
                         InstalledMenu(installed, touch, actions)
                     }
-                    item.store != null -> SmallButton("Instalar", touch, isEnabled = busyId == null && details?.isUseful() != false) {
+                    item.store != null -> SmallButton(t("Instalar"), touch, isEnabled = busyId == null && details?.isUseful() != false) {
                         actions.install(item)
                     }
                 }
@@ -207,7 +212,7 @@ private fun Document(
     val remote = content.store?.filesUrl
     LazyColumn(modifier.padding(horizontal = side)) {
         item { Spacer(Modifier.height(10.dp)) }
-        if (blocks.isEmpty()) item { Text("Sin README disponible.", color = ValCodeTheme.colors.tabInactiveFg, fontSize = 13.sp) }
+        if (blocks.isEmpty()) item { Text(t("Sin README disponible."), color = ValCodeTheme.colors.tabInactiveFg, fontSize = 13.sp) }
         items(blocks) { block -> MarkdownBlock(block) { resolveImage(it, local, remote) } }
         footer()
         item { Spacer(Modifier.height(24.dp)) }
@@ -232,17 +237,17 @@ private fun AboutPanel(item: ExtensionItem, content: ExtensionPageContent, onSea
     }
     Column(modifier) {
         val details = content.details
-        title(if (item.installed != null) "Instalación" else "Open VSX")
-        fact("Identificador", item.id)
-        fact("Versión", item.version)
+        title(if (item.installed != null) t("Instalación") else "Open VSX")
+        fact(t("Identificador"), item.id)
+        fact(t("Versión"), item.version)
         content.store?.let { store ->
-            if (item.installed != null && store.version != item.installed.version) fact("En la tienda", store.version)
-            fact("Actualizada", store.updatedAt.take(10))
-            fact("Tamaño", store.downloadSize?.let(::sizeText).orEmpty())
+            if (item.installed != null && store.version != item.installed.version) fact(t("En la tienda"), store.version)
+            fact(t("Actualizada"), store.updatedAt.take(10))
+            fact(t("Tamaño"), store.downloadSize?.let(::sizeText).orEmpty())
         }
-        fact("Licencia", details.license)
+        fact(t("Licencia"), details.license)
         if (details.categories.isNotEmpty()) {
-            title("Categorías")
+            title(t("Categorías"))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 details.categories.forEach { category ->
                     Text(
@@ -259,11 +264,11 @@ private fun AboutPanel(item: ExtensionItem, content: ExtensionPageContent, onSea
         }
         val links = listOf(
             "Open VSX" to content.store?.let { "https://open-vsx.org/extension/${it.namespace}/${it.name}" }.orEmpty(),
-            "Repositorio" to details.repository,
-            "Problemas" to details.bugs,
-            "Sitio web" to details.homepage,
+            t("Repositorio") to details.repository,
+            t("Problemas##incidencias") to details.bugs,
+            t("Sitio web") to details.homepage,
         ).filter { it.second.isNotEmpty() }
-        if (links.isNotEmpty()) title("Recursos")
+        if (links.isNotEmpty()) title(t("Recursos"))
         links.forEach { (label, url) ->
             Text(
                 label,
@@ -288,7 +293,7 @@ private fun Features(contributions: List<CoreContribution>, side: Dp) {
                 ) {
                     Text("${contributionTitle(contribution.point)} (${contribution.items.size})", color = colors.editorFg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (contribution.works) "Funciona en ValCode" else "Todavía no en ValCode",
+                        if (contribution.works) t("Funciona en ValCode") else t("Todavía no en ValCode"),
                         color = if (contribution.works) colors.gitUntrackedFg else colors.tabInactiveFg,
                         fontSize = 12.sp,
                     )
@@ -329,20 +334,20 @@ private fun FeatureRow(point: String, item: CoreContributionItem) {
 }
 
 private val CONTRIBUTION_TITLES = mapOf(
-    "themes" to "Temas de color",
-    "iconThemes" to "Temas de icono de archivo",
-    "productIconThemes" to "Temas de icono del producto",
-    "grammars" to "Gramáticas",
-    "languages" to "Lenguajes de programación",
-    "snippets" to "Fragmentos de código",
-    "commands" to "Comandos",
-    "configuration" to "Configuración",
-    "views" to "Vistas",
-    "debuggers" to "Depuradores",
-    "customEditors" to "Editores personalizados",
+    "themes" to tLater("Temas de color"),
+    "iconThemes" to tLater("Temas de icono de archivo"),
+    "productIconThemes" to tLater("Temas de icono del producto"),
+    "grammars" to tLater("Gramáticas"),
+    "languages" to tLater("Lenguajes de programación"),
+    "snippets" to tLater("Fragmentos de código"),
+    "commands" to tLater("Comandos"),
+    "configuration" to tLater("Configuración"),
+    "views" to tLater("Vistas"),
+    "debuggers" to tLater("Depuradores"),
+    "customEditors" to tLater("Editores personalizados"),
 )
 
-private fun contributionTitle(point: String): String = CONTRIBUTION_TITLES[point] ?: point
+private fun contributionTitle(point: String): String = CONTRIBUTION_TITLES[point]?.let { t(it) } ?: point
 
 /** Al menos una parte de la extensión sirve en ValCode. */
 internal fun CoreExtensionDetails.isUseful(): Boolean = contributions.any { it.works }
@@ -352,10 +357,10 @@ internal fun supportNote(details: CoreExtensionDetails): String? {
     fun names(works: Boolean) = details.contributions.filter { it.works == works }.joinToString(", ") { contributionTitle(it.point).lowercase() }
     val missing = names(works = false)
     return when {
-        !details.isUseful() && details.hasCode -> "Esta extensión es un programa en JavaScript y ValCode todavía no los ejecuta."
-        !details.isUseful() -> "ValCode todavía no usa nada de lo que aporta esta extensión."
-        details.hasCode && missing.isEmpty() -> "ValCode usa ${names(works = true)}. La parte en JavaScript no se ejecuta."
-        missing.isNotEmpty() -> "ValCode usa ${names(works = true)}. Todavía no: $missing."
+        !details.isUseful() && details.hasCode -> t("Esta extensión es un programa en JavaScript y ValCode todavía no los ejecuta.")
+        !details.isUseful() -> t("ValCode todavía no usa nada de lo que aporta esta extensión.")
+        details.hasCode && missing.isEmpty() -> t("ValCode usa {0}. La parte en JavaScript no se ejecuta.", names(works = true))
+        missing.isNotEmpty() -> t("ValCode usa {0}. Todavía no: {1}.", names(works = true), missing)
         else -> null
     }
 }

@@ -24,6 +24,8 @@ import dev.valcode.ide.bridge.CoreSignatureHelp
 import dev.valcode.ide.bridge.CoreSuggestionOutcome
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
+import dev.valcode.ide.bridge.CoreDisplayLanguage
+import dev.valcode.ide.bridge.CoreDisplayTexts
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreExtensionDetails
 import dev.valcode.ide.bridge.CoreFileIcon
@@ -473,6 +475,9 @@ class WorkbenchStateTest {
         override fun dapSelectFrame(frameId: Long): CoreDapSnapshot = CoreDapSnapshot.IDLE
         override fun dapEvaluate(expression: String): String = "42"
         override fun listIconThemes(): List<String> = iconThemes.toList()
+        override fun displayLanguages() = listOf(CoreDisplayLanguage("es", "Español"), CoreDisplayLanguage("en", "English"))
+        override fun setDisplayLanguage(tag: String): CoreDisplayTexts =
+            if (tag.startsWith("es")) CoreDisplayTexts("es", emptyMap()) else CoreDisplayTexts("en", mapOf("Modo de entrada: {0}" to "Input mode: {0}", "táctil" to "touch"))
         override fun setIconTheme(name: String): String {
             currentIconTheme = name
             return name

@@ -4,6 +4,7 @@
 
 ### Nuevo
 
+- **ValCode en inglés:** la interfaz sigue el idioma del dispositivo, o el que elijas con «Preferencias: Configurar el idioma para mostrar» o el ajuste `valcode.displayLanguage`. Cambia al momento.
 - **Git con servidor:** subir, bajar y sincronizar cambios, publicar una rama y clonar un repositorio, desde el panel de control de código fuente, la barra de estado o la paleta de comandos. Si el servidor pide entrar, ValCode abre en la terminal el inicio de sesión de GitHub; tu contraseña no pasa por la app.
 - **Ramas:** cambiar, crear y traer las que solo están en el servidor, tocando la rama en la barra de estado.
 - **Comparar versiones:** tocar un cambio enseña el antes y el después, lado a lado o en una columna si la pantalla es angosta. También cuando un archivo abierto cambió fuera de ValCode, antes de elegir con cuál te quedas.
@@ -27,6 +28,7 @@
 
 ### Arreglado
 
+- Los avisos de que no se pudo leer, guardar o crear un archivo salían en inglés.
 - Descartar cambios pide siempre confirmación, y avisa si va a borrar un archivo nuevo.
 - Los colores de un nombre dentro de una expresión dentro de una cadena, como en `f"{a.b}"`, ya no cortan los de alrededor.
 - El código se colorea palabra por palabra como en VS Code: `if`, `return` o `import` van en morado, y los tipos, los números y las constantes con su color.

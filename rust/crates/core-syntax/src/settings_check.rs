@@ -4,6 +4,7 @@ use crate::extension_settings::{ExtensionSetting, ExtensionSettingKind};
 use crate::json_check::{check, CheckedJson, JsonProblem, JsonProperty};
 use crate::language_settings::{is_per_language, languages_of};
 use crate::settings::{SettingKind, SETTINGS};
+use core_l10n::t;
 use serde_json::Value;
 
 /// Lo que se espera de un ajuste.
@@ -18,23 +19,23 @@ enum Expected<'a> {
 impl Expected<'_> {
     /// Qué le pasa a `value`, si no sirve.
     fn problem_with(&self, value: &Value) -> Option<String> {
-        let wrong_type = |name: &str| Some(format!("Tipo incorrecto. Se esperaba «{name}»."));
+        let wrong_type = |name: &str| Some(t!("Tipo incorrecto. Se esperaba «{0}».", name));
         match self {
-            Self::Toggle if !value.is_boolean() => wrong_type("true» o «false"),
-            Self::Text if !value.is_string() => wrong_type("texto"),
-            Self::Patterns if !value.is_object() => wrong_type("objeto"),
+            Self::Toggle if !value.is_boolean() => wrong_type(t!("true» o «false")),
+            Self::Text if !value.is_string() => wrong_type(t!("texto")),
+            Self::Patterns if !value.is_object() => wrong_type(t!("objeto")),
             Self::Number { min, max, is_integer } => {
-                let Some(number) = value.as_f64() else { return wrong_type("número") };
+                let Some(number) = value.as_f64() else { return wrong_type(t!("número")) };
                 match (min, max) {
-                    (Some(min), _) if number < *min => Some(format!("El valor debe ser mayor o igual que {min}.")),
-                    (_, Some(max)) if number > *max => Some(format!("El valor debe ser menor o igual que {max}.")),
-                    _ if *is_integer && number.fract() != 0.0 => Some("El valor debe ser un número entero.".to_owned()),
+                    (Some(min), _) if number < *min => Some(t!("El valor debe ser mayor o igual que {0}.", min)),
+                    (_, Some(max)) if number > *max => Some(t!("El valor debe ser menor o igual que {0}.", max)),
+                    _ if *is_integer && number.fract() != 0.0 => Some(t!("El valor debe ser un número entero.").to_owned()),
                     _ => None,
                 }
             }
             Self::OneOf(options) => {
                 let is_known = value.as_str().is_some_and(|text| options.contains(&text));
-                (!is_known).then(|| format!("ValCode no admite este valor. Valores válidos: «{}».", options.join("», «")))
+                (!is_known).then(|| t!("ValCode no admite este valor. Valores válidos: «{0}».", options.join(t!("», «"))))
             }
             _ => None,
         }
@@ -71,7 +72,7 @@ pub fn check_settings(text: &str, extensions: &[ExtensionSetting]) -> CheckedJso
         let start = text.len() - text.trim_start_matches('\u{feff}').trim_start().len();
         if matches!(text.as_bytes().get(start), Some(b'[' | b'"' | b'0'..=b'9' | b'-' | b't' | b'f' | b'n')) {
             let end = text[start..].find('\n').map_or(text.len(), |end| start + end);
-            let message = "La configuración va entre llaves: { \"ajuste\": valor }.".to_owned();
+            let message = t!("La configuración va entre llaves: { \"ajuste\": valor }.").to_owned();
             found.problems.push(JsonProblem { range: start..end, message, is_warning: false });
         }
     }
@@ -89,7 +90,7 @@ pub fn check_settings(text: &str, extensions: &[ExtensionSetting]) -> CheckedJso
             for inner in check(&text[property.value_range.clone()], true).properties {
                 let is_misplaced = SETTINGS.iter().any(|def| def.key == inner.key) && !is_per_language(&inner.key);
                 let found = if is_misplaced {
-                    let message = "Este ajuste no se puede cambiar para un solo lenguaje.".to_owned();
+                    let message = t!("Este ajuste no se puede cambiar para un solo lenguaje.").to_owned();
                     Some(JsonProblem { range: inner.key_range, message, is_warning: true })
                 } else {
                     warning(&inner, extensions)
@@ -97,7 +98,7 @@ pub fn check_settings(text: &str, extensions: &[ExtensionSetting]) -> CheckedJso
                 warnings.extend(found.map(|problem| JsonProblem { range: start + problem.range.start..start + problem.range.end, ..problem }));
             }
         } else {
-            let message = "Tipo incorrecto. Se esperaba «objeto».".to_owned();
+            let message = t!("Tipo incorrecto. Se esperaba «objeto».").to_owned();
             warnings.push(JsonProblem { range: property.value_range.clone(), message, is_warning: true });
         }
     }

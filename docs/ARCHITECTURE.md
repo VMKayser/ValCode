@@ -86,12 +86,13 @@ ValCode/
 ├── fastlane/                          # Textos y capturas para las tiendas, como F-Droid
 ├── docs/
 │   ├── ARCHITECTURE.md                # Este documento
-│   ├── DESIGN_RULES.md                # Reglas de ingeniería R-01 a R-12
+│   ├── DESIGN_RULES.md                # Reglas de ingeniería R-01 a R-13
 │   ├── ROADMAP.md                     # Plan por fases (Fase 0 a Fase 4)
 │   └── specs/
 │       ├── 01_termux_agent_protocol.md
 │       ├── 02_editor_surface_viewport.md
 │       └── 03_languages_themes_vsix.md
+├── l10n/                              # Textos de la interfaz en cada idioma, menos el español del código
 ├── assets/
 │   ├── fonts/                         # JetBrainsMono-*.ttf + codicon.ttf
 │   ├── vscode/                        # Gramáticas, snippets y temas de VS Code (vscode.zip)
@@ -99,6 +100,7 @@ ValCode/
 ├── rust/
 │   └── crates/
 │       ├── core-buffer/               # ropey, undo/redo, multi-cursor, composing, UTF-8/UTF-16
+│       ├── core-l10n/                 # Elige el idioma y rellena los textos de l10n/
 │       ├── core-languages/            # Registro declarativo de lenguajes y presets LSP/Runners
 │       ├── core-syntax/               # Tree-sitter (18+) + motor TextMate propio + .vsix loader
 │       ├── core-search/               # ignore + globset: lista de archivos, búsqueda y files.exclude

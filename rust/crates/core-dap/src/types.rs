@@ -1,19 +1,20 @@
 //! Tipos y errores para Debug Adapter Protocol (DAP).
 
+use core_l10n::t;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum DapError {
-    #[error("Error de protocolo DAP: {0}")]
+    #[error("{}", t!("Error de protocolo DAP: {0}", .0))]
     Protocol(String),
-    #[error("Error del adaptador DAP: {0}")]
+    #[error("{}", t!("Error del adaptador DAP: {0}", .0))]
     Adapter(String),
-    #[error("Timeout en operación DAP: {0}")]
+    #[error("{}", t!("Timeout en operación DAP: {0}", .0))]
     Timeout(&'static str),
-    #[error("Canal DAP cerrado")]
+    #[error("{}", t!("Canal DAP cerrado"))]
     ChannelClosed,
-    #[error("Estado DAP inválido: {0}")]
+    #[error("{}", t!("Estado DAP inválido: {0}", .0))]
     InvalidState(&'static str),
 }
 

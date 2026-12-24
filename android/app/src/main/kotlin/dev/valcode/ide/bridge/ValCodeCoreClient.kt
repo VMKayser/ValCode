@@ -1,5 +1,6 @@
 package dev.valcode.ide.bridge
 
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.rust.AgentStatusDto
 import dev.valcode.ide.rust.BufferProbeResult
 import dev.valcode.ide.rust.CellRect
@@ -935,6 +936,8 @@ data class CoreEditorSettings(
     val autoSave: String = "afterDelay",
     val inputMode: String = "auto",
     val keyboardSuggestions: Boolean = false,
+    /** «auto» o el código de un idioma. */
+    val displayLanguage: String = "auto",
 )
 
 /** Un ajuste de `settings.json` y lo que vale en cada sitio donde puede estar escrito. */
@@ -1090,6 +1093,12 @@ data class CoreTheme(
  * Abstraction layer isolating UniFFI bindings from UI/ViewModel code so `:app` unit
  * tests execute directly on the JVM without loading the ARM64 `.so` library.
  */
+/** Un idioma de la interfaz, con su nombre en esa misma lengua. */
+data class CoreDisplayLanguage(val id: String, val name: String)
+
+/** El idioma en uso y sus textos; ninguno si es el del código. */
+data class CoreDisplayTexts(val id: String, val texts: Map<String, String>)
+
 interface ValCodeCoreClient {
     fun engineInfo(): CoreEngineInfo
     fun loadTheme(name: String): CoreTheme
@@ -1139,11 +1148,11 @@ interface ValCodeCoreClient {
 
     /** "Guardar como" dentro de Termux; falla si [remotePath] ya existe. */
     fun termuxSaveDocumentAs(docId: Long, remotePath: String): CoreDocumentMeta =
-        throw UnsupportedOperationException("Guardar en Termux no disponible")
+        throw UnsupportedOperationException(t("Guardar en Termux no disponible"))
 
     /** Escribe el texto actual en [targetPath] sin marcar el documento como guardado. */
     fun backupDocument(docId: Long, targetPath: String): CoreDocumentBackup =
-        throw UnsupportedOperationException("Copias de seguridad no disponibles")
+        throw UnsupportedOperationException(t("Copias de seguridad no disponibles"))
 
     /** Reabre con los cambios sin guardar de [backupPath]; el documento queda modificado. */
     fun restoreDocument(
@@ -1153,7 +1162,7 @@ interface ValCodeCoreClient {
         languageId: String?,
         isRemote: Boolean,
         diskMtimeNs: Long?,
-    ): CoreDocumentMeta = throw UnsupportedOperationException("Copias de seguridad no disponibles")
+    ): CoreDocumentMeta = throw UnsupportedOperationException(t("Copias de seguridad no disponibles"))
 
     /** Marca como guardada una revisión escrita por fuera del núcleo. */
     fun markDocumentSaved(docId: Long, textRevision: Long): CoreDocumentMeta = getDocumentMeta(docId)
@@ -1241,7 +1250,7 @@ interface ValCodeCoreClient {
 
     /** Reconecta al mismo agente (puerto y clave en memoria) y reengancha sus PTYs. */
     fun termuxReconnectAgent(): CoreAgentReconnect =
-        throw UnsupportedOperationException("Reconexión no disponible")
+        throw UnsupportedOperationException(t("Reconexión no disponible"))
 
     fun termuxHasResumableSession(): Boolean = false
     fun termuxListDirectory(path: String, showHidden: Boolean = false): List<CoreDirEntry>
@@ -1374,6 +1383,12 @@ interface ValCodeCoreClient {
     fun dapEvaluate(expression: String): String
 
     fun listIconThemes(): List<String>
+
+    /** Los idiomas en los que se puede ver ValCode. */
+    fun displayLanguages(): List<CoreDisplayLanguage>
+
+    /** Pone los textos del núcleo en ese idioma, o en inglés si no lo hay, y devuelve los de la interfaz. */
+    fun setDisplayLanguage(tag: String): CoreDisplayTexts
     fun setIconTheme(name: String): String
     /** Con [languageId] vacío lo deduce del nombre. */
     fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): CoreFileIcon?
@@ -1846,6 +1861,10 @@ class NativeValCodeCoreClient(
         engine.dapEvaluate(expression)
 
     override fun listIconThemes(): List<String> = engine.listIconThemes()
+
+    override fun displayLanguages(): List<CoreDisplayLanguage> = engine.displayLanguages().map { CoreDisplayLanguage(it.id, it.name) }
+
+    override fun setDisplayLanguage(tag: String): CoreDisplayTexts = engine.setDisplayLanguage(tag).let { CoreDisplayTexts(it.id, it.texts) }
 
     override fun setIconTheme(name: String): String = engine.setIconTheme(name)
 
@@ -2472,6 +2491,7 @@ private fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
     autoSave = autoSave,
     inputMode = inputMode,
     keyboardSuggestions = keyboardSuggestions,
+    displayLanguage = displayLanguage,
 )
 
 private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
@@ -2487,6 +2507,7 @@ private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
     autoSave = autoSave,
     inputMode = inputMode,
     keyboardSuggestions = keyboardSuggestions,
+    displayLanguage = displayLanguage,
 )
 
 private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(

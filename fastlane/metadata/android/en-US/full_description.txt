@@ -1,6 +1,6 @@
 ValCode is a code editor for tablets and phones that looks and works like Visual Studio Code. It is native: there is no browser inside.
 
-The interface is in Spanish only for now.
+The interface is in English and Spanish.
 
 Without installing anything else:
 

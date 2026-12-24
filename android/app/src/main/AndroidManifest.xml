@@ -28,9 +28,11 @@
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
         android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
-        android:theme="@style/Theme.ValCode">
+        android:theme="@style/Theme.ValCode"
+        tools:targetApi="tiramisu">
         <!-- configChanges: recrear la actividad cortaría las terminales y el editor en uso. -->
         <activity
             android:name=".MainActivity"

@@ -1,6 +1,7 @@
 //! `settings.json` admite comentarios y comas finales. Aquí se lee, y se cambia una clave dejando
 //! el resto del archivo como lo escribió su dueño.
 
+use core_l10n::t;
 use serde_json::{Map, Value};
 use std::ops::Range;
 
@@ -27,7 +28,7 @@ pub fn set_property(text: &str, key: &str, value: Option<&Value>) -> Result<Stri
     let text = if to_plain_json(text).trim().is_empty() { "{\n}\n" } else { text };
     let plain = to_plain_json(text);
     let mut expected = parse_plain(&plain)?;
-    let properties = properties(&plain).ok_or("no es un objeto JSON")?;
+    let properties = properties(&plain).ok_or(t!("no es un objeto JSON"))?;
     let found = properties.iter().rposition(|p| p.key == key);
     let indent = indent_of(text, &properties);
     let written = |value: &Value| written(value, indent, indent, eol_of(text));
@@ -52,7 +53,7 @@ pub fn set_property(text: &str, key: &str, value: Option<&Value>) -> Result<Stri
     candidates
         .into_iter()
         .find(|c| parse_object(c).is_ok_and(|parsed| parsed == expected))
-        .ok_or_else(|| format!("no se pudo cambiar «{key}» sin tocar lo demás"))
+        .ok_or_else(|| t!("no se pudo cambiar «{0}» sin tocar lo demás", key))
 }
 
 /// Un valor como lo escribe VS Code: los objetos, con una clave por línea.

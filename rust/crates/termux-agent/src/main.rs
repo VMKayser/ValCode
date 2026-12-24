@@ -1,5 +1,6 @@
 //! Binario `valcode-agent` ejecutado nativamente dentro de Termux ARM64 (cero PRoot).
 
+use core_l10n::t;
 use std::fs::OpenOptions;
 use std::io::{BufRead, Read, Write};
 use std::os::fd::FromRawFd;
@@ -165,7 +166,7 @@ fn run_server(
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("No se pudo inicializar Tokio: {e}");
+            eprintln!("{}", t!("No se pudo inicializar Tokio: {0}", e));
             return 1;
         }
     };
@@ -174,14 +175,14 @@ fn run_server(
         let listener = match bind_loopback_sync(port) {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("No se pudo enlazar 127.0.0.1:{port}: {e}");
+                eprintln!("{}", t!("No se pudo enlazar 127.0.0.1:{0}: {1}", port, e));
                 return 1;
             }
         };
         let actual_port = match listener.local_addr() {
             Ok(addr) => addr.port(),
             Err(e) => {
-                eprintln!("Error obteniendo puerto local: {e}");
+                eprintln!("{}", t!("Error obteniendo puerto local: {0}", e));
                 return 1;
             }
         };
@@ -224,7 +225,7 @@ fn run_server(
         if let Err(e) =
             serve_listener_with_orphan_timeout(listener, key, idle, orphan, Some(sig_rx)).await
         {
-            eprintln!("Error en bucle de servidor: {e}");
+            eprintln!("{}", t!("Error en bucle de servidor: {0}", e));
             return 1;
         }
         0
@@ -232,6 +233,11 @@ fn run_server(
 }
 
 fn main() {
+    // Los mensajes van en el idioma de la app. Lo que se lance desde aquí no tiene por qué verlo.
+    if let Ok(language) = std::env::var("VALCODE_LANG") {
+        core_l10n::set_language(&language);
+        std::env::remove_var("VALCODE_LANG");
+    }
     let args = match parse_args() {
         Ok(a) => a,
         Err(msg) => {
@@ -278,12 +284,12 @@ fn main() {
     if args.daemon {
         let mut pipe_fds = [0 as libc::c_int; 2];
         if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } != 0 {
-            eprintln!("Error creando pipe de sincronización");
+            eprintln!("{}", t!("Error creando pipe de sincronización"));
             std::process::exit(1);
         }
         let pid = unsafe { libc::fork() };
         if pid < 0 {
-            eprintln!("Error en fork() para modo daemon");
+            eprintln!("{}", t!("Error en fork() para modo daemon"));
             std::process::exit(1);
         }
         if pid > 0 {
@@ -294,7 +300,7 @@ fn main() {
             let _ = pipe_read.read_to_string(&mut buf);
             let trimmed = buf.trim();
             if trimmed.is_empty() {
-                eprintln!("valcode-agent daemon terminó antes de emitir puerto");
+                eprintln!("{}", t!("valcode-agent daemon terminó antes de emitir puerto"));
                 std::process::exit(1);
             }
             println!("{trimmed}");

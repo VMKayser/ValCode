@@ -1,6 +1,7 @@
 //! Configuración compatible con VS Code: valores de fábrica < `settings.json` del usuario <
 //! `.vscode/settings.json` del proyecto.
 
+use core_l10n::t_later;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
@@ -70,6 +71,9 @@ pub struct EditorSettings {
     /// Sugerencias y autocorrección del teclado en pantalla dentro del editor.
     #[serde(rename = "valcode.keyboardSuggestions")]
     pub keyboard_suggestions: bool,
+    /// «auto» o el código de un idioma de la interfaz.
+    #[serde(rename = "valcode.displayLanguage")]
+    pub display_language: String,
 }
 
 impl Default for EditorSettings {
@@ -103,6 +107,7 @@ impl Default for EditorSettings {
             search_exclude: excluded(&["**/node_modules", "**/bower_components", "**/*.code-search"]),
             input_mode: "auto".to_owned(),
             keyboard_suggestions: false,
+            display_language: "auto".to_owned(),
         }
     }
 }
@@ -173,6 +178,7 @@ impl EditorSettings {
             patterns("search.exclude", &mut merged.search_exclude);
             text("valcode.inputMode", &mut merged.input_mode);
             toggle("valcode.keyboardSuggestions", &mut merged.keyboard_suggestions);
+            text("valcode.displayLanguage", &mut merged.display_language);
         }
         // El primer tema de iconos de ValCode, el mismo dibujo para todo, dejó su sitio a Seti.
         if merged.icon_theme == "codicons-default" {
@@ -219,104 +225,119 @@ const fn def(group: &'static str, key: &'static str, kind: SettingKind, descript
     SettingDef { key, group, description, kind }
 }
 
-const TEXT_EDITOR: &str = "Editor de texto";
-const WORKBENCH: &str = "Área de trabajo";
-const SEARCH: &str = "Buscar";
+const TEXT_EDITOR: &str = t_later!("Editor de texto");
+const WORKBENCH: &str = t_later!("Área de trabajo##grupo");
+const SEARCH: &str = t_later!("Buscar##vista");
 const VALCODE: &str = "ValCode";
 
 const AUTO_CLOSING: &[(&str, &str)] = &[
-    ("always", "Siempre."),
-    ("languageDefined", "Usa las reglas de cada lenguaje para decidir cuándo cerrar."),
-    ("beforeWhitespace", "Solo cuando el cursor está a la izquierda de un espacio en blanco."),
-    ("never", "Nunca."),
+    ("always", t_later!("Siempre.")),
+    ("languageDefined", t_later!("Usa las reglas de cada lenguaje para decidir cuándo cerrar.")),
+    ("beforeWhitespace", t_later!("Solo cuando el cursor está a la izquierda de un espacio en blanco.")),
+    ("never", t_later!("Nunca.")),
 ];
 
 /// Todo lo que ValCode entiende de `settings.json`, en el orden en que se muestra.
 pub const SETTINGS: &[SettingDef] = &[
     def(TEXT_EDITOR, "files.autoSave", SettingKind::Choice(&[
-        ("off", "Un editor con cambios nunca se guarda automáticamente."),
-        ("afterDelay", "Un editor con cambios se guarda solo un segundo después de dejar de escribir."),
-    ]), "Controla el guardado automático de los editores que tienen cambios sin guardar."),
+        ("off", t_later!("Un editor con cambios nunca se guarda automáticamente.")),
+        ("afterDelay", t_later!("Un editor con cambios se guarda solo un segundo después de dejar de escribir.")),
+    ]), t_later!("Controla el guardado automático de los editores que tienen cambios sin guardar.")),
     def(TEXT_EDITOR, "files.exclude", SettingKind::Patterns,
-        "Configura los patrones de los archivos y carpetas que no se enseñan en el explorador ni se buscan. Con «false» se vuelve a enseñar uno de los que ya vienen."),
+        t_later!("Configura los patrones de los archivos y carpetas que no se enseñan en el explorador ni se buscan. Con «false» se vuelve a enseñar uno de los que ya vienen.")),
     def(TEXT_EDITOR, "editor.fontSize", SettingKind::Number { min: FONT_SIZE.0, max: FONT_SIZE.1 },
-        "Controla el tamaño de fuente del editor."),
+        t_later!("Controla el tamaño de fuente del editor.")),
     def(TEXT_EDITOR, "editor.tabSize", SettingKind::Number { min: TAB_SIZE.0, max: TAB_SIZE.1 },
-        "El número de espacios a los que equivale una tabulación."),
-    def(TEXT_EDITOR, "editor.insertSpaces", SettingKind::Toggle, "Insertar espacios al presionar «TAB»."),
+        t_later!("El número de espacios a los que equivale una tabulación.")),
+    def(TEXT_EDITOR, "editor.insertSpaces", SettingKind::Toggle, t_later!("Insertar espacios al presionar «TAB».")),
     def(TEXT_EDITOR, "editor.detectIndentation", SettingKind::Toggle,
-        "Controla si el tamaño y los espacios de la sangría se detectan al abrir un archivo, a partir de su contenido."),
+        t_later!("Controla si el tamaño y los espacios de la sangría se detectan al abrir un archivo, a partir de su contenido.")),
     def(TEXT_EDITOR, "editor.wordWrap", SettingKind::Choice(&[
-        ("off", "Las líneas no se ajustarán nunca."),
-        ("on", "Las líneas se ajustarán al ancho de la ventanilla."),
-    ]), "Controla cómo deben ajustarse las líneas."),
-    def(TEXT_EDITOR, "editor.minimap.enabled", SettingKind::Toggle, "Controla si se muestra el minimapa."),
+        ("off", t_later!("Las líneas no se ajustarán nunca.")),
+        ("on", t_later!("Las líneas se ajustarán al ancho de la ventanilla.")),
+    ]), t_later!("Controla cómo deben ajustarse las líneas.")),
+    def(TEXT_EDITOR, "editor.minimap.enabled", SettingKind::Toggle, t_later!("Controla si se muestra el minimapa.")),
     def(TEXT_EDITOR, "editor.stickyScroll.enabled", SettingKind::Toggle,
-        "Muestra los ámbitos actuales anidados durante el desplazamiento en la parte superior del editor."),
+        t_later!("Muestra los ámbitos actuales anidados durante el desplazamiento en la parte superior del editor.")),
     def(TEXT_EDITOR, "editor.autoClosingBrackets", SettingKind::Choice(AUTO_CLOSING),
-        "Controla si el editor debe cerrar automáticamente los corchetes después de que el usuario agregue un corchete de apertura."),
+        t_later!("Controla si el editor debe cerrar automáticamente los corchetes después de que el usuario agregue un corchete de apertura.")),
     def(TEXT_EDITOR, "editor.autoClosingQuotes", SettingKind::Choice(AUTO_CLOSING),
-        "Controla si el editor debe cerrar automáticamente las comillas después de que el usuario agregue una comilla de apertura."),
+        t_later!("Controla si el editor debe cerrar automáticamente las comillas después de que el usuario agregue una comilla de apertura.")),
     def(TEXT_EDITOR, "editor.autoSurround", SettingKind::Choice(&[
-        ("languageDefined", "Usa las reglas de cada lenguaje para decidir qué rodea la selección."),
-        ("never", "Escribir reemplaza siempre la selección."),
-    ]), "Controla si el editor debe rodear automáticamente las selecciones al escribir comillas o corchetes."),
+        ("languageDefined", t_later!("Usa las reglas de cada lenguaje para decidir qué rodea la selección.")),
+        ("never", t_later!("Escribir reemplaza siempre la selección.")),
+    ]), t_later!("Controla si el editor debe rodear automáticamente las selecciones al escribir comillas o corchetes.")),
     def(TEXT_EDITOR, "editor.autoIndent", SettingKind::Choice(&[
-        ("full", "Mantiene el sangrado de la línea actual y sigue las reglas de cada lenguaje."),
-        ("keep", "Mantiene el sangrado de la línea actual."),
-    ]), "Controla si el editor debe ajustar automáticamente el sangrado al escribir, pegar o mover líneas."),
+        ("full", t_later!("Mantiene el sangrado de la línea actual y sigue las reglas de cada lenguaje.")),
+        ("keep", t_later!("Mantiene el sangrado de la línea actual.")),
+    ]), t_later!("Controla si el editor debe ajustar automáticamente el sangrado al escribir, pegar o mover líneas.")),
     def(TEXT_EDITOR, "editor.formatOnSave", SettingKind::Toggle,
-        "Dar formato a un archivo al guardarlo. Hace falta un servidor de lenguaje que sepa hacerlo, y no se aplica al guardado automático."),
+        t_later!("Dar formato a un archivo al guardarlo. Hace falta un servidor de lenguaje que sepa hacerlo, y no se aplica al guardado automático.")),
     def(TEXT_EDITOR, "editor.parameterHints.enabled", SettingKind::Toggle,
-        "Habilita un elemento emergente que muestra documentación de los parámetros e información de los tipos mientras escribe."),
+        t_later!("Habilita un elemento emergente que muestra documentación de los parámetros e información de los tipos mientras escribe.")),
     def(TEXT_EDITOR, "editor.quickSuggestions", SettingKind::Toggle,
-        "Controla si las sugerencias deben mostrarse automáticamente al escribir."),
+        t_later!("Controla si las sugerencias deben mostrarse automáticamente al escribir.")),
     def(TEXT_EDITOR, "editor.suggestOnTriggerCharacters", SettingKind::Toggle,
-        "Controla si deben aparecer sugerencias de forma automática al escribir caracteres desencadenadores."),
+        t_later!("Controla si deben aparecer sugerencias de forma automática al escribir caracteres desencadenadores.")),
     def(TEXT_EDITOR, "editor.acceptSuggestionOnEnter", SettingKind::Choice(&[
-        ("on", "Intro acepta la sugerencia elegida."),
-        ("smart", "Intro acepta la sugerencia solo si cambia el texto."),
-        ("off", "Intro inserta siempre una línea; las sugerencias se aceptan con «TAB»."),
-    ]), "Controla si las sugerencias deben aceptarse con «Intro», además de «TAB»."),
+        ("on", t_later!("Intro acepta la sugerencia elegida.")),
+        ("smart", t_later!("Intro acepta la sugerencia solo si cambia el texto.")),
+        ("off", t_later!("Intro inserta siempre una línea; las sugerencias se aceptan con «TAB».")),
+    ]), t_later!("Controla si las sugerencias deben aceptarse con «Intro», además de «TAB».")),
     def(TEXT_EDITOR, "editor.tabCompletion", SettingKind::Choice(&[
-        ("off", "Deshabilita la finalización con «TAB»."),
-        ("onlySnippets", "«TAB» completa un snippet cuando su prefijo coincide."),
-    ]), "Habilita la finalización con «TAB»."),
+        ("off", t_later!("Deshabilita la finalización con «TAB».")),
+        ("onlySnippets", t_later!("«TAB» completa un snippet cuando su prefijo coincide.")),
+    ]), t_later!("Habilita la finalización con «TAB».")),
     def(TEXT_EDITOR, "editor.wordBasedSuggestions", SettingKind::Choice(&[
-        ("off", "No sugerir palabras."),
-        ("currentDocument", "Sugerir palabras solo del documento activo."),
-        ("matchingDocuments", "Sugerir palabras de todos los documentos abiertos del mismo idioma."),
-        ("allDocuments", "Sugerir palabras de todos los documentos abiertos."),
-    ]), "Controla si las finalizaciones se deben calcular en función de las palabras del documento y desde qué documentos se calculan."),
+        ("off", t_later!("No sugerir palabras.")),
+        ("currentDocument", t_later!("Sugerir palabras solo del documento activo.")),
+        ("matchingDocuments", t_later!("Sugerir palabras de todos los documentos abiertos del mismo idioma.")),
+        ("allDocuments", t_later!("Sugerir palabras de todos los documentos abiertos.")),
+    ]), t_later!("Controla si las finalizaciones se deben calcular en función de las palabras del documento y desde qué documentos se calculan.")),
     def(TEXT_EDITOR, "editor.snippetSuggestions", SettingKind::Choice(&[
-        ("top", "Mostrar sugerencias de fragmentos de código por encima de otras sugerencias."),
-        ("bottom", "Mostrar sugerencias de fragmentos de código por debajo de otras sugerencias."),
-        ("inline", "Mostrar sugerencias de fragmentos de código con otras sugerencias."),
-        ("none", "No mostrar sugerencias de fragmentos de código."),
-    ]), "Controla si se muestran los fragmentos de código con otras sugerencias y cómo se ordenan."),
+        ("top", t_later!("Mostrar sugerencias de fragmentos de código por encima de otras sugerencias.")),
+        ("bottom", t_later!("Mostrar sugerencias de fragmentos de código por debajo de otras sugerencias.")),
+        ("inline", t_later!("Mostrar sugerencias de fragmentos de código con otras sugerencias.")),
+        ("none", t_later!("No mostrar sugerencias de fragmentos de código.")),
+    ]), t_later!("Controla si se muestran los fragmentos de código con otras sugerencias y cómo se ordenan.")),
     def(TEXT_EDITOR, "editor.suggest.snippetsPreventQuickSuggestions", SettingKind::Toggle,
-        "Controla si un fragmento de código activo impide sugerencias rápidas."),
+        t_later!("Controla si un fragmento de código activo impide sugerencias rápidas.")),
     def(TEXT_EDITOR, "editor.bracketPairColorization.enabled", SettingKind::Toggle,
-        "Controla si está habilitada o no la coloración de pares de corchetes."),
+        t_later!("Controla si está habilitada o no la coloración de pares de corchetes.")),
     def(WORKBENCH, "workbench.colorTheme", SettingKind::ColorTheme,
-        "Especifica el tema de color utilizado en el área de trabajo."),
+        t_later!("Especifica el tema de color utilizado en el área de trabajo.")),
     def(WORKBENCH, "workbench.iconTheme", SettingKind::IconTheme,
-        "Especifica el tema de iconos de archivo utilizado en el área de trabajo."),
+        t_later!("Especifica el tema de iconos de archivo utilizado en el área de trabajo.")),
     def(SEARCH, "search.exclude", SettingKind::Patterns,
-        "Configura los patrones de los archivos y carpetas que no salen en las búsquedas ni en «Ir a archivo», además de los de «files.exclude»."),
+        t_later!("Configura los patrones de los archivos y carpetas que no salen en las búsquedas ni en «Ir a archivo», además de los de «files.exclude».")),
+    def(VALCODE, "valcode.displayLanguage", SettingKind::Choice(&[
+        ("auto", t_later!("El del sistema, o inglés si ValCode aún no está en ese idioma.")),
+        ("es", "Español."),
+        ("en", "English."),
+    ]), t_later!("El idioma en el que se muestra ValCode.")),
     def(VALCODE, "valcode.inputMode", SettingKind::Choice(&[
-        ("auto", "Escritorio si hay un teclado físico conectado; si no, táctil."),
-        ("touch", "Botones y filas grandes, y una barra de teclas sobre el teclado en pantalla."),
-        ("desktop", "La densidad de VS Code en un ordenador."),
-    ]), "Controla si la interfaz se adapta al dedo o al teclado y el ratón."),
+        ("auto", t_later!("Escritorio si hay un teclado físico conectado; si no, táctil.")),
+        ("touch", t_later!("Botones y filas grandes, y una barra de teclas sobre el teclado en pantalla.")),
+        ("desktop", t_later!("La densidad de VS Code en un ordenador.")),
+    ]), t_later!("Controla si la interfaz se adapta al dedo o al teclado y el ratón.")),
     def(VALCODE, "valcode.keyboardSuggestions", SettingKind::Toggle,
-        "Controla si el teclado en pantalla sugiere y corrige palabras dentro del editor."),
+        t_later!("Controla si el teclado en pantalla sugiere y corrige palabras dentro del editor.")),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::jsonc::parse_object;
+
+    #[test]
+    fn the_display_language_setting_offers_every_language_there_is() {
+        let offered = SETTINGS.iter().find(|def| def.key == "valcode.displayLanguage").map(|def| match def.kind {
+            SettingKind::Choice(options) => options.iter().map(|(value, _)| *value).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        });
+        let expected: Vec<_> = std::iter::once("auto").chain(core_l10n::NAMES.iter().map(|(id, _)| *id)).collect();
+        assert_eq!(offered, Some(expected));
+    }
 
     #[test]
     fn layers_merge_and_a_wrong_value_does_not_spoil_the_rest() {

@@ -81,6 +81,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreTerminalLine
 import dev.valcode.ide.bridge.CoreTerminalSpan
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.termux.TermuxEnvironmentCheck
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
@@ -158,27 +159,27 @@ internal fun TerminalToolbar(isTermuxConnected: Boolean, isConnecting: Boolean, 
     val size = if (touch) 38.dp else 24.dp
     val tint = ValCodeTheme.colors.sideBarFg
     Row(verticalAlignment = Alignment.CenterVertically) {
-        IconAction(Codicons.ADD, "Nueva terminal", size, tint, actions.new)
-        MenuButton(Codicons.CHEVRON_DOWN, "Iniciar perfil...", if (touch) 30.dp else 18.dp, touch) {
+        IconAction(Codicons.ADD, t("Nueva terminal"), size, tint, actions.new)
+        MenuButton(Codicons.CHEVRON_DOWN, t("Iniciar perfil..."), if (touch) 30.dp else 18.dp, touch) {
             listOf(
                 if (isTermuxConnected) {
                     TopMenuEntry.Action("Termux (bash)", onClick = actions.new)
                 } else {
-                    TopMenuEntry.Action("Conectar Termux...", enabled = !isConnecting, onClick = actions.connectTermux)
+                    TopMenuEntry.Action(t("Conectar Termux..."), enabled = !isConnecting, onClick = actions.connectTermux)
                 },
-                TopMenuEntry.Action("Shell de Android (sh)", onClick = actions.newLocal),
+                TopMenuEntry.Action(t("Shell de Android (sh)"), onClick = actions.newLocal),
             )
         }
-        if (hasTerminal) IconAction(Codicons.TRASH, "Terminar terminal", size, tint, actions.kill)
-        MenuButton(Codicons.ELLIPSIS, "Vistas y más acciones...", size, touch) {
+        if (hasTerminal) IconAction(Codicons.TRASH, t("Terminar terminal"), size, tint, actions.kill)
+        MenuButton(Codicons.ELLIPSIS, t("Vistas y más acciones..."), size, touch) {
             buildList {
-                add(TopMenuEntry.Action("Borrar terminal", enabled = hasTerminal, onClick = actions.clear))
+                add(TopMenuEntry.Action(t("Borrar terminal"), enabled = hasTerminal, onClick = actions.clear))
                 add(TopMenuEntry.Divider)
                 if (isTermuxConnected) {
-                    add(TopMenuEntry.Action("Detectar herramientas de Termux", onClick = actions.probeTools))
-                    add(TopMenuEntry.Action("Desconectar Termux", onClick = actions.disconnectTermux))
+                    add(TopMenuEntry.Action(t("Detectar herramientas de Termux"), onClick = actions.probeTools))
+                    add(TopMenuEntry.Action(t("Desconectar Termux"), onClick = actions.disconnectTermux))
                 } else {
-                    add(TopMenuEntry.Action("Conectar Termux...", enabled = !isConnecting, onClick = actions.connectTermux))
+                    add(TopMenuEntry.Action(t("Conectar Termux..."), enabled = !isConnecting, onClick = actions.connectTermux))
                 }
             }
         }
@@ -207,7 +208,7 @@ private fun TerminalTab(tab: TerminalTabState, isSelected: Boolean, canClose: Bo
             fontSize = 12.sp,
             maxLines = 1,
         )
-        if (canClose) IconAction(Codicons.CLOSE, "Terminar ${tab.label}", if (touch) 32.dp else 20.dp, fg, onClose)
+        if (canClose) IconAction(Codicons.CLOSE, t("Terminar {0}", tab.label), if (touch) 32.dp else 20.dp, fg, onClose)
     }
 }
 
@@ -350,7 +351,7 @@ private fun TerminalPanelContent(
                     )
                 }
                 if (isConnecting) {
-                    Text("Conectando con Termux…", color = colors.tabInactiveFg, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp))
+                    Text(t("Conectando con Termux…"), color = colors.tabInactiveFg, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp))
                 }
             }
             toolbar?.invoke()
@@ -587,7 +588,7 @@ private fun TerminalPanelContent(
                 decorationBox = { inner ->
                     if (lineInput.isEmpty()) {
                         Text(
-                            text = "Escribir comando y Enter...",
+                            text = t("Escribir comando y Enter..."),
                             color = colors.sideBarFg.copy(alpha = 0.55f),
                             fontSize = 11.sp,
                             fontFamily = JetBrainsMonoFamily,
@@ -598,7 +599,7 @@ private fun TerminalPanelContent(
                     inner()
                 },
             )
-            TerminalChipButton("Enviar", colors.buttonFg, colors.buttonBg) {
+            TerminalChipButton(t("Enviar"), colors.buttonFg, colors.buttonBg) {
                 onSendPtyBytes((lineInput + "\r").toByteArray(Charsets.UTF_8))
                 lineInput = ""
             }
@@ -639,7 +640,7 @@ private fun TouchKeyRow(
             if (ctrlArmed) colors.buttonBg else bg,
             onClick = onToggleCtrl,
         )
-        TerminalChipButton("^C", fg, bg, "Interrumpir (Ctrl+C)") { onSend(byteArrayOf(0x03)) }
+        TerminalChipButton("^C", fg, bg, t("Interrumpir (Ctrl+C)")) { onSend(byteArrayOf(0x03)) }
         TerminalChipButton("↑", fg, bg) { arrow('A') }
         TerminalChipButton("↓", fg, bg) { arrow('B') }
         TerminalChipButton("←", fg, bg) { arrow('D') }
@@ -647,9 +648,9 @@ private fun TouchKeyRow(
         listOf("/", "-", "|", "~").forEach { symbol ->
             TerminalChipButton(symbol, fg, bg) { onSend(symbol.toByteArray()) }
         }
-        IconAction(Codicons.PASTE, "Pegar", 38.dp, fg, onPaste)
-        IconAction(Codicons.COPY, "Copiar la salida", 38.dp, fg, onCopy)
-        IconAction(Codicons.KEYBOARD, "Mostrar el teclado", 38.dp, fg, onShowKeyboard)
+        IconAction(Codicons.PASTE, t("Pegar"), 38.dp, fg, onPaste)
+        IconAction(Codicons.COPY, t("Copiar la salida"), 38.dp, fg, onCopy)
+        IconAction(Codicons.KEYBOARD, t("Mostrar el teclado"), 38.dp, fg, onShowKeyboard)
     }
 }
 
@@ -680,17 +681,16 @@ private fun TermuxSetupWizardCard(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CodiconGlyph(Codicons.REMOTE, tint = colors.statusBarRemoteBg, size = 16.sp)
             Text(
-                text = "Usar también Termux",
+                text = t("Usar también Termux"),
                 color = colors.editorFg,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
-            TerminalChipButton("Volver a la terminal", colors.sideBarFg, colors.widgetBorder, onClick = onBack)
+            TerminalChipButton(t("Volver a la terminal"), colors.sideBarFg, colors.widgetBorder, onClick = onBack)
         }
         Text(
-            text = "La terminal integrada trae los comandos de Android. Termux añade git, Python, Node, " +
-                "compiladores y servidores de lenguaje.",
+            text = t("La terminal integrada trae los comandos de Android. Termux añade git, Python, Node, compiladores y servidores de lenguaje."),
             color = colors.sideBarFg,
             fontSize = 12.sp,
         )
@@ -714,26 +714,25 @@ private fun TermuxSetupWizardCard(
         }
 
         val step1Text = if (termuxEnv.termuxInstalled) {
-            "1. Termux detectado (v${termuxEnv.termuxVersionName ?: "?"})"
+            t("1. Termux detectado (v{0})", termuxEnv.termuxVersionName ?: "?")
         } else {
-            "1. Falta instalar Termux (F-Droid / GitHub >= 0.118)"
+            t("1. Falta instalar Termux (F-Droid / GitHub >= 0.118)")
         }
         val step2Text = if (termuxEnv.hasRunCommandPermission) {
-            "2. Permiso RUN_COMMAND concedido"
+            t("2. Permiso RUN_COMMAND concedido")
         } else {
-            "2. Conceder permiso com.termux.permission.RUN_COMMAND"
+            t("2. Conceder permiso com.termux.permission.RUN_COMMAND")
         }
 
         Text(text = step1Text, color = colors.sideBarFg, fontSize = 12.sp)
         Text(text = step2Text, color = colors.sideBarFg, fontSize = 12.sp)
         Text(
-            text = "3. Instalar ~/.local/bin/valcode-agent y activar allow-external-apps=true en Termux",
+            text = t("3. Instalar ~/.local/bin/valcode-agent y activar allow-external-apps=true en Termux"),
             color = colors.sideBarFg,
             fontSize = 12.sp,
         )
         Text(
-            text = "Si Termux se congela en segundo plano, pon su batería en 'Sin restricciones'. " +
-                "En HyperOS, One UI y similares suele hacer falta.",
+            text = t("Si Termux se congela en segundo plano, pon su batería en 'Sin restricciones'. En HyperOS, One UI y similares suele hacer falta."),
             color = colors.tabInactiveFg,
             fontSize = 11.sp,
         )
@@ -745,15 +744,15 @@ private fun TermuxSetupWizardCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!termuxEnv.hasRunCommandPermission) {
-                TerminalChipButton("Conceder permiso", colors.buttonFg, colors.buttonBg, onClick = onRequestPermission)
+                TerminalChipButton(t("Conceder permiso"), colors.buttonFg, colors.buttonBg, onClick = onRequestPermission)
             }
-            TerminalChipButton("Copiar comando (1 vez)", colors.sideBarFg, colors.widgetBorder, onClick = onCopySetupCommand)
+            TerminalChipButton(t("Copiar comando (1 vez)"), colors.sideBarFg, colors.widgetBorder, onClick = onCopySetupCommand)
             if (termuxEnv.termuxInstalled) {
-                TerminalChipButton("Abrir Termux", colors.sideBarFg, colors.widgetBorder, onClick = onOpenTermuxApp)
+                TerminalChipButton(t("Abrir Termux"), colors.sideBarFg, colors.widgetBorder, onClick = onOpenTermuxApp)
             }
-            TerminalChipButton("Ajustes de batería", colors.sideBarFg, colors.widgetBorder, onClick = onOpenBatterySettings)
+            TerminalChipButton(t("Ajustes de batería"), colors.sideBarFg, colors.widgetBorder, onClick = onOpenBatterySettings)
             TerminalChipButton(
-                if (isConnecting) "Conectando..." else "Conectar valcode-agent",
+                if (isConnecting) t("Conectando...") else t("Conectar valcode-agent"),
                 colors.buttonFg,
                 colors.buttonBg,
                 onClick = onConnectTermux,
@@ -770,7 +769,7 @@ private fun TermuxSetupWizardCard(
                     .padding(8.dp),
             ) {
                 Text(
-                    text = "Copiado al portapapeles (pega una sola vez en Termux):\n$setupCommand",
+                    text = t("Copiado al portapapeles (pega una sola vez en Termux):\n{0}", setupCommand),
                     color = colors.editorFg.copy(alpha = 0.88f),
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 10.sp,

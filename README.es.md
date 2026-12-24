@@ -24,6 +24,8 @@ ValCode es un proyecto independiente. No es un port de VS Code ni tiene relació
 
 Versión 0.5.0, en desarrollo. Las fases 0 a 10 de la [hoja de ruta](docs/ROADMAP.md) están implementadas y la 11, que busca parecerse a VS Code en los detalles, está en curso. Se prueba en una Xiaomi Pad 7 Pro y en un emulador con tamaño de teléfono.
 
+La interfaz está en español y en inglés, y sigue el idioma del dispositivo. Para elegir otro, usa **Preferencias: Configurar el idioma para mostrar** en la paleta de comandos.
+
 ## Instalar
 
 Descarga el APK desde [la última versión](https://github.com/VMKayser/ValCode/releases/latest). Casi todos los teléfonos y tablets usan `ValCode-arm64-release.apk`; si no sabes cuál es el tuyo, `ValCode-universal-release.apk` vale para todos. Requiere Android 9 o posterior.
@@ -96,6 +98,14 @@ El APK queda en `android/app/build/outputs/apk/debug/`. Requiere Android 9 o pos
 - [Reglas de diseño](docs/DESIGN_RULES.md): memoria, codificación de texto, batería, seguridad y calidad.
 - [Hoja de ruta](docs/ROADMAP.md): qué incluye cada fase y cómo se verificó.
 - Especificaciones: [protocolo del agente](docs/specs/01_termux_agent_protocol.md), [superficie de edición](docs/specs/02_editor_surface_viewport.md) y [lenguajes, temas y `.vsix`](docs/specs/03_languages_themes_vsix.md).
+
+### Traducir ValCode
+
+El código lleva cada texto en español, y [`l10n/en.json`](l10n/en.json) dice cómo es en inglés. Para añadir un idioma:
+
+1. Copia `l10n/en.json` como `l10n/<código>.json` y traduce los valores. Deja como están las claves y los huecos `{0}`.
+2. Añádelo a `LANGUAGES` y `NAMES` en [`core-l10n`](rust/crates/core-l10n/src/lib.rs), a `valcode.displayLanguage` en [`settings.rs`](rust/crates/core-syntax/src/settings.rs) y a [`locales_config.xml`](android/app/src/main/res/xml/locales_config.xml).
+3. Ejecuta `cargo test -p core-l10n -p core-syntax`, que comprueba los huecos y la lista de idiomas.
 
 ## Licencia
 

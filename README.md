@@ -24,7 +24,7 @@ ValCode is an independent project. It is not a port of VS Code and has no relati
 
 Version 0.5.0, in development. It is tested on a Xiaomi Pad 7 Pro and on a phone-sized emulator.
 
-**The interface is in Spanish only for now.** The menus are laid out as in VS Code and its keyboard shortcuts work.
+The interface is in English and Spanish and follows the language of your device. To choose one, run **Preferences: Configure Display Language** from the Command Palette.
 
 ## Install
 
@@ -102,6 +102,14 @@ These documents, the code comments and the changelog are in Spanish.
 - Specifications: [agent protocol](docs/specs/01_termux_agent_protocol.md), [editing surface](docs/specs/02_editor_surface_viewport.md) and [languages, themes and `.vsix`](docs/specs/03_languages_themes_vsix.md).
 
 Issues and pull requests are welcome in English or Spanish.
+
+### Translating ValCode
+
+The code carries each text in Spanish, and [`l10n/en.json`](l10n/en.json) says how it reads in English. To add a language:
+
+1. Copy `l10n/en.json` as `l10n/<code>.json` and translate the values. Leave the keys and the `{0}` placeholders as they are.
+2. Add it to `LANGUAGES` and `NAMES` in [`core-l10n`](rust/crates/core-l10n/src/lib.rs), to `valcode.displayLanguage` in [`settings.rs`](rust/crates/core-syntax/src/settings.rs) and to [`locales_config.xml`](android/app/src/main/res/xml/locales_config.xml).
+3. Run `cargo test -p core-l10n -p core-syntax`, which checks the placeholders and the list of languages.
 
 ## License
 

@@ -1,5 +1,6 @@
 //! Cliente DAP asíncrono sobre `ByteDuplexChannel`.
 
+use core_l10n::t;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -89,7 +90,7 @@ impl DapTransport {
         match timeout(dur, rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err(DapError::ChannelClosed),
-            Err(_) => Err(DapError::Timeout("sin respuesta del adaptador DAP")),
+            Err(_) => Err(DapError::Timeout(t!("sin respuesta del adaptador DAP"))),
         }
     }
 
@@ -339,7 +340,7 @@ impl DapClient {
             Ok(Ok(Ok(_))) => {}
             Ok(Ok(Err(e))) => return Err(e),
             Ok(Err(_)) => return Err(DapError::ChannelClosed),
-            Err(_) => return Err(DapError::Timeout("timeout iniciando launch DAP")),
+            Err(_) => return Err(DapError::Timeout(t!("timeout iniciando launch DAP"))),
         }
 
         {
@@ -510,7 +511,7 @@ fn handle_inbound_dap_msg(
                     } else {
                         let err_msg = msg["message"]
                             .as_str()
-                            .unwrap_or("DAP request failed")
+                            .unwrap_or(t!("El adaptador DAP rechazó la petición"))
                             .to_owned();
                         let _ = tx.send(Err(DapError::Adapter(err_msg)));
                     }
@@ -565,7 +566,7 @@ fn handle_inbound_dap_msg(
                     if event_name == "exited" {
                         let code = body["exitCode"].as_i64().unwrap_or(0);
                         drop(inner);
-                        transport.push_console("console".to_owned(), format!("Proceso terminado (código {code})"));
+                        transport.push_console("console".to_owned(), t!("Proceso terminado (código {0})", code));
                     }
                 }
                 _ => {}

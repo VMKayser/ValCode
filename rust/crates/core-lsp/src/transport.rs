@@ -1,5 +1,6 @@
 //! Framing incremental `Content-Length: N\r\n\r\n<JSON>` para LSP sobre `stdio`.
 
+use core_l10n::t;
 use serde_json::Value;
 
 use crate::types::LspError;
@@ -21,13 +22,13 @@ impl LspFramingBuffer {
         let Some(header_end) = find_header_end(&self.buf) else {
             if self.buf.len() > MAX_HEADER_BYTES {
                 self.buf.clear();
-                return Err(LspError::Protocol("Encabezado LSP excede límite de 8 KiB".into()));
+                return Err(LspError::Protocol(t!("Encabezado LSP excede límite de 8 KiB").into()));
             }
             return Ok(None);
         };
 
         let header_str = std::str::from_utf8(&self.buf[..header_end])
-            .map_err(|_| LspError::Protocol("Encabezado LSP no es UTF-8".into()))?;
+            .map_err(|_| LspError::Protocol(t!("Encabezado LSP no es UTF-8").into()))?;
         let mut content_length: Option<usize> = None;
         for line in header_str.split("\r\n") {
             if let Some((name, val)) = line.split_once(':') {
@@ -38,13 +39,11 @@ impl LspFramingBuffer {
         }
 
         let body_len = content_length.ok_or_else(|| {
-            LspError::Protocol("Falta encabezado Content-Length en mensaje LSP".into())
+            LspError::Protocol(t!("Falta encabezado Content-Length en mensaje LSP").into())
         })?;
         if body_len > MAX_LSP_BODY_BYTES {
             self.buf.clear();
-            return Err(LspError::Protocol(format!(
-                "Cuerpo LSP demasiado grande ({body_len} bytes)"
-            )));
+            return Err(LspError::Protocol(t!("Cuerpo LSP demasiado grande ({0} bytes)", body_len)));
         }
 
         let body_start = header_end + 4;
@@ -55,7 +54,7 @@ impl LspFramingBuffer {
 
         let body_slice = &self.buf[body_start..frame_end];
         let parsed: Value = serde_json::from_slice(body_slice)
-            .map_err(|e| LspError::Protocol(format!("JSON LSP inválido: {e}")))?;
+            .map_err(|e| LspError::Protocol(t!("JSON LSP inválido: {0}", e)))?;
         self.buf.drain(..frame_end);
         Ok(Some(parsed))
     }

@@ -3,6 +3,7 @@
 //! Cada versión es un documento del motor que no se enseña en ninguna pestaña: así salen con los mismos
 //! colores que en el editor. La interfaz pide solo las filas que se ven.
 
+use core_l10n::t;
 use std::ops::Range;
 use std::path::Path;
 
@@ -315,7 +316,7 @@ impl ValCodeEngine {
     pub fn compared_rows(&self, id: u64, first_row: u32, count: u32, inline: bool) -> Result<ComparedRowsDto, ValCodeError> {
         let (rows, docs, blocks) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            let comparison = guard.comparisons.get(&id).ok_or_else(|| compare_error("La comparación ya se cerró"))?;
+            let comparison = guard.comparisons.get(&id).ok_or_else(|| compare_error(t!("La comparación ya se cerró")))?;
             let rows = comparison.rows(first_row, count.min(1_000), inline);
             let mut wanted: Vec<usize> = rows.iter().filter_map(|row| row.change).collect();
             wanted.dedup();
@@ -415,8 +416,8 @@ impl ValCodeEngine {
                 return Ok((
                     title.clone(),
                     Some(language),
-                    Version { title: format!("{title} (en el disco)"), text: on_disk },
-                    Version { title: format!("{title} (sin guardar)"), text },
+                    Version { title: t!("{0} (en el disco)", title), text: on_disk },
+                    Version { title: t!("{0} (sin guardar)", title), text },
                 ));
             }
         };
@@ -426,7 +427,7 @@ impl ValCodeEngine {
         let old_name = name(old_path);
         let (left, right) = if is_staged {
             (
-                Version { title: format!("{old_name} (último commit)"), text: self.git_blob(root, &format!("HEAD:{old_path}"))? },
+                Version { title: t!("{0} (último commit)", old_name), text: self.git_blob(root, &format!("HEAD:{old_path}"))? },
                 Version { title: format!("{new_name} (preparado)"), text: self.git_blob(root, &format!(":0:{}", change.rel_path))? },
             )
         } else {
@@ -434,7 +435,7 @@ impl ValCodeEngine {
             let (label, before) = match self.git_object(root, &format!(":0:{old_path}"))? {
                 Some(before) => ("antes", before),
                 None => match self.git_object(root, &format!(":2:{old_path}"))? {
-                    Some(mine) => ("tu versión", mine),
+                    Some(mine) => (t!("tu versión"), mine),
                     None => ("antes", String::new()),
                 },
             };
@@ -465,9 +466,9 @@ impl ValCodeEngine {
             return Ok(None);
         }
         if out.stdout.len() >= MAX_BLOB_BYTES {
-            return Err(compare_error("El archivo es demasiado grande para compararlo"));
+            return Err(compare_error(t!("El archivo es demasiado grande para compararlo")));
         }
-        String::from_utf8(out.stdout).map(Some).map_err(|_| compare_error("No es un archivo de texto: no se puede comparar"))
+        String::from_utf8(out.stdout).map(Some).map_err(|_| compare_error(t!("No es un archivo de texto: no se puede comparar")))
     }
 
     /// Lo que se ve de un archivo: si está abierto, con lo que aún no se guardó.
@@ -480,7 +481,7 @@ impl ValCodeEngine {
     }
 
     fn read_text(&self, path: &str) -> Result<String, ValCodeError> {
-        String::from_utf8(self.read_bytes(path)?).map_err(|_| compare_error("No es un archivo de texto"))
+        String::from_utf8(self.read_bytes(path)?).map_err(|_| compare_error(t!("No es un archivo de texto")))
     }
 
     /// Un archivo de la app o, si ella no lo alcanza, de Termux.
@@ -490,7 +491,7 @@ impl ValCodeEngine {
             Err(error) => error,
         };
         let Ok((runtime, agent)) = self.require_agent() else {
-            return Err(ValCodeError::IoError { detail: format!("No se pudo leer '{path}': {error}") });
+            return Err(ValCodeError::IoError { detail: t!("No se pudo leer '{0}': {1}", path, error) });
         };
         let read = runtime.block_on(agent.fs_read_all(path));
         Ok(read.map_err(|e| ValCodeError::AgentError { detail: e.to_string() })?.bytes)

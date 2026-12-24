@@ -1,12 +1,17 @@
 //! Las variables que un snippet puede usar: el archivo, la fecha, los comentarios del lenguaje…
 
+use core_l10n::{t_later, tr};
 use core_languages::configuration::LanguageConfiguration;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const MONTHS: [&str; 12] =
-    ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
-const DAYS: [&str; 7] = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+const MONTHS: [&str; 12] = [
+    t_later!("enero"), t_later!("febrero"), t_later!("marzo"), t_later!("abril"), t_later!("mayo"), t_later!("junio"),
+    t_later!("julio"), t_later!("agosto"), t_later!("septiembre"), t_later!("octubre"), t_later!("noviembre"), t_later!("diciembre"),
+];
+const DAYS: [&str; 7] = [
+    t_later!("domingo"), t_later!("lunes"), t_later!("martes"), t_later!("miércoles"), t_later!("jueves"), t_later!("viernes"), t_later!("sábado"),
+];
 
 pub(crate) struct SnippetVariables {
     path: String,
@@ -43,7 +48,7 @@ impl SnippetVariables {
     pub fn value(&self, name: &str) -> Option<String> {
         let path = Path::new(&self.path);
         let text = |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
-        let named = |names: &[&str], at: i32| names.get(at as usize).copied().unwrap_or_default().to_owned();
+        let named = |names: &[&str], at: i32| tr(names.get(at as usize).copied().unwrap_or_default()).to_owned();
         let short = |name: String| name.chars().take(3).collect();
         let now = &self.now;
         Some(match name {

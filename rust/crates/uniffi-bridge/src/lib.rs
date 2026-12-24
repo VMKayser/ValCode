@@ -3,6 +3,7 @@
 //! Enforces Rule R-01 (documents stay strictly in Rust), Rule R-02 (single
 //! `get_viewport_frame` call per draw frame), and Rule R-12 (zero panics across FFI).
 
+use core_l10n::t;
 use core_buffer::{
     encoding::{
         line_byte_to_utf16, line_content_char_len, line_has_complex_scripts,
@@ -57,6 +58,7 @@ static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 mod code_help;
 mod compare;
+mod display_language;
 mod extension_page;
 mod git;
 mod json_documents;
@@ -901,6 +903,8 @@ pub struct EditorSettingsDto {
     pub auto_save: String,
     pub input_mode: String,
     pub keyboard_suggestions: bool,
+    /// «auto» o el código de un idioma.
+    pub display_language: String,
 }
 
 impl From<&EditorSettings> for EditorSettingsDto {
@@ -918,6 +922,7 @@ impl From<&EditorSettings> for EditorSettingsDto {
             auto_save: s.auto_save.clone(),
             input_mode: s.input_mode.clone(),
             keyboard_suggestions: s.keyboard_suggestions,
+            display_language: s.display_language.clone(),
         }
     }
 }
@@ -1102,7 +1107,7 @@ impl ValCodeEngine {
             .enable_all()
             .build()
             .map_err(|e| ValCodeError::AgentError {
-                detail: format!("failed to build tokio runtime: {e}"),
+                detail: t!("no se pudo iniciar tokio: {0}", e),
             })?;
         let pty_output_signal = OutputSignal::new();
         Ok(Arc::new(Self {
@@ -1442,7 +1447,7 @@ impl ValCodeEngine {
         // Antes de leer: si cambia entretanto, se notará al comparar.
         let disk_mtime_ns = local_mtime_ns(&path);
         let content = fs::read_to_string(&path).map_err(|e| ValCodeError::IoError {
-            detail: format!("failed to read '{path}': {e}"),
+            detail: t!("no se pudo leer '{0}': {1}", path, e),
         })?;
         let title = Path::new(&path)
             .file_name()
@@ -1480,7 +1485,7 @@ impl ValCodeEngine {
                 .file_path()
                 .map(str::to_owned)
                 .ok_or_else(|| ValCodeError::IoError {
-                    detail: "scratch document has no file path".to_owned(),
+                    detail: t!("el documento aún no tiene archivo").to_owned(),
                 })?;
             (
                 path,
@@ -1495,14 +1500,14 @@ impl ValCodeEngine {
 
         let new_mtime = if is_remote {
             let client = agent.ok_or_else(|| ValCodeError::AgentError {
-                detail: "no hay conexión activa con valcode-agent para guardar archivo de Termux".into(),
+                detail: t!("no hay conexión activa con valcode-agent para guardar archivo de Termux").into(),
             })?;
             let mtime = runtime
                 .block_on(client.fs_write_atomic(&path, expected_mtime_ns, text.into_bytes()))
                 .map_err(|e| match e {
                     ProtocolError::RpcRemote { code: 409, .. } => file_changed(&path),
                     e => ValCodeError::AgentError {
-                        detail: format!("error guardando '{path}' en Termux: {e}"),
+                        detail: t!("error guardando '{0}' en Termux: {1}", path, e),
                     },
                 })?;
             Some(mtime)
@@ -1513,7 +1518,7 @@ impl ValCodeEngine {
                 return Err(file_changed(&path));
             }
             write_file_safely(Path::new(&path), text.as_bytes()).map_err(|e| ValCodeError::IoError {
-                detail: format!("failed to save '{path}': {e}"),
+                detail: t!("no se pudo guardar '{0}': {1}", path, e),
             })?;
             local_mtime_ns(&path)
         };
@@ -1583,13 +1588,13 @@ impl ValCodeEngine {
             }
             None => {
                 let bytes = fs::read(&path).map_err(|e| ValCodeError::IoError {
-                    detail: format!("failed to read '{path}': {e}"),
+                    detail: t!("no se pudo leer '{0}': {1}", path, e),
                 })?;
                 (bytes, mtime)
             }
         };
         let text = String::from_utf8(bytes).map_err(|_| ValCodeError::IoError {
-            detail: format!("'{path}' ya no es un archivo de texto UTF-8"),
+            detail: t!("'{0}' ya no es un archivo de texto UTF-8", path),
         })?;
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1626,7 +1631,7 @@ impl ValCodeEngine {
             let _ = fs::create_dir_all(parent);
         }
         write_file_safely(Path::new(&path), text.as_bytes()).map_err(|e| ValCodeError::IoError {
-            detail: format!("failed to save '{path}': {e}"),
+            detail: t!("no se pudo guardar '{0}': {1}", path, e),
         })?;
         let saved_revision = guard.docs.get(&doc_id).map_or(0, |e| e.doc.text_revision());
         let disk_mtime_ns = local_mtime_ns(&path);
@@ -1652,7 +1657,7 @@ impl ValCodeEngine {
         let mtime = runtime
             .block_on(client.fs_write_atomic(&remote_path, None, text.into_bytes()))
             .map_err(|e| ValCodeError::AgentError {
-                detail: format!("error guardando '{remote_path}' en Termux: {e}"),
+                detail: t!("error guardando '{0}' en Termux: {1}", remote_path, e),
             })?;
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         rebind_document_path(&mut guard, doc_id, remote_path, saved_revision, true, Some(mtime))
@@ -1679,7 +1684,7 @@ impl ValCodeEngine {
         };
         write_file_safely(Path::new(&target_path), text.as_bytes()).map_err(|e| {
             ValCodeError::IoError {
-                detail: format!("failed to back up document to '{target_path}': {e}"),
+                detail: t!("no se pudo respaldar el documento en '{0}': {1}", target_path, e),
             }
         })?;
         Ok(info)
@@ -1697,7 +1702,7 @@ impl ValCodeEngine {
         disk_mtime_ns: Option<u64>,
     ) -> Result<DocumentMeta, ValCodeError> {
         let content = fs::read_to_string(&backup_path).map_err(|e| ValCodeError::IoError {
-            detail: format!("failed to read backup '{backup_path}': {e}"),
+            detail: t!("no se pudo leer la copia '{0}': {1}", backup_path, e),
         })?;
         let meta = self.open_internal(title, path, content, language_id, disk_mtime_ns)?;
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -2514,7 +2519,7 @@ impl ValCodeEngine {
     ) -> Result<Vec<DirEntry>, ValCodeError> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let read_dir = fs::read_dir(&path).map_err(|e| ValCodeError::IoError {
-            detail: format!("cannot read dir '{path}': {e}"),
+            detail: t!("no se pudo leer la carpeta '{0}': {1}", path, e),
         })?;
 
         let mut entries = Vec::new();
@@ -2560,14 +2565,14 @@ impl ValCodeEngine {
             .write(true)
             .open(&path)
             .map_err(|e| ValCodeError::IoError {
-                detail: format!("failed to create file '{path}': {e}"),
+                detail: t!("no se pudo crear el archivo '{0}': {1}", path, e),
             })?;
         Ok(())
     }
 
     pub fn create_dir(&self, path: String) -> Result<(), ValCodeError> {
         fs::create_dir_all(&path).map_err(|e| ValCodeError::IoError {
-            detail: format!("failed to create dir '{path}': {e}"),
+            detail: t!("no se pudo crear la carpeta '{0}': {1}", path, e),
         })
     }
 
@@ -2575,7 +2580,7 @@ impl ValCodeEngine {
     /// Devuelve los documentos mudados.
     pub fn rename_path(&self, from: String, to: String) -> Result<Vec<DocumentMeta>, ValCodeError> {
         rename_without_replacing(Path::new(&from), Path::new(&to)).map_err(|e| ValCodeError::IoError {
-            detail: format!("failed to rename '{from}' -> '{to}': {e}"),
+            detail: t!("no se pudo cambiar el nombre de '{0}' a '{1}': {2}", from, to, e),
         })?;
         Ok(self.move_open_documents(&from, &to))
     }
@@ -2588,7 +2593,7 @@ impl ValCodeEngine {
             fs::remove_file(p)
         }
         .map_err(|e| ValCodeError::IoError {
-            detail: format!("failed to delete '{path}': {e}"),
+            detail: t!("no se pudo eliminar '{0}': {1}", path, e),
         })
     }
 
@@ -2604,7 +2609,7 @@ impl ValCodeEngine {
         } else if Path::new(&workspace_root).is_dir() {
             core_search::list_files(&workspace_root, &exclude, QUICK_OPEN_MAX_FILES as usize)
         } else {
-            return Err(ValCodeError::IoError { detail: format!("workspace root not a directory: '{workspace_root}'") });
+            return Err(ValCodeError::IoError { detail: t!("'{0}' no es una carpeta", workspace_root) });
         };
         files.sort_unstable();
         let count = files.len() as u32;
@@ -2687,6 +2692,7 @@ impl ValCodeEngine {
             auto_save: dto.auto_save,
             input_mode: dto.input_mode,
             keyboard_suggestions: dto.keyboard_suggestions,
+            display_language: dto.display_language,
             // Los que solo se cambian desde la configuración.
             ..files.merged()
         }))
@@ -2818,11 +2824,11 @@ impl ValCodeEngine {
         let (runtime, signal, port, key, known_seqs) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let key = guard.agent_session_key.clone().ok_or_else(|| ValCodeError::AgentError {
-                detail: "No hay una sesión previa de valcode-agent para reanudar".into(),
+                detail: t!("No hay una sesión previa de valcode-agent para reanudar").into(),
             })?;
             if guard.agent_port == 0 {
                 return Err(ValCodeError::AgentError {
-                    detail: "Puerto de la sesión previa desconocido".into(),
+                    detail: t!("Puerto de la sesión previa desconocido").into(),
                 });
             }
             // El cliente anterior se conserva hasta que la reconexión funcione: si falla, un
@@ -3052,7 +3058,7 @@ impl ValCodeEngine {
                 detail: e.to_string(),
             })?;
         let content = String::from_utf8(snap.bytes).map_err(|_| ValCodeError::AgentError {
-            detail: format!("archivo binario no UTF-8: '{remote_path}'"),
+            detail: t!("archivo binario no UTF-8: '{0}'", remote_path),
         })?;
         let title = Path::new(&remote_path)
             .file_name()
@@ -3098,7 +3104,7 @@ impl ValCodeEngine {
             .map_err(|e| ValCodeError::AgentError {
                 detail: match e {
                     ProtocolError::RpcRemote { code: 409, .. } => {
-                        format!("ya existe '{remote_path}'")
+                        t!("ya existe '{0}'", remote_path)
                     }
                     other => other.to_string(),
                 },
@@ -3155,7 +3161,7 @@ impl ValCodeEngine {
         let valid = guard.languages.by_id(&language_id).is_some() || language_id == "plaintext";
         if !valid {
             return Err(ValCodeError::LanguageRegistry {
-                detail: format!("lenguaje desconocido: '{language_id}'"),
+                detail: t!("lenguaje desconocido: '{0}'", language_id),
             });
         }
         let text = {
@@ -3220,7 +3226,7 @@ impl ValCodeEngine {
         } else if Path::new(&root).is_dir() {
             core_search::search(&request)
         } else {
-            return Err(ValCodeError::IoError { detail: format!("directorio inválido para búsqueda: '{root}'") });
+            return Err(ValCodeError::IoError { detail: t!("directorio inválido para búsqueda: '{0}'", root) });
         };
         let hit = |hit: GrepLineMatch| WorkspaceSearchHitDto { line_number: hit.line_number, line_text: hit.line_text };
         let file = |file: GrepFileMatch| WorkspaceSearchFileDto {
@@ -3631,14 +3637,11 @@ impl ValCodeEngine {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let lang_def = guard.languages.by_id(&language_id).cloned().ok_or_else(|| {
                 ValCodeError::LanguageRegistry {
-                    detail: format!("Lenguaje desconocido para DAP: '{language_id}'"),
+                    detail: t!("Lenguaje desconocido para DAP: '{0}'", language_id),
                 }
             })?;
             let dap_cfg = lang_def.dap.ok_or_else(|| ValCodeError::AgentError {
-                detail: format!(
-                    "Sin adaptador DAP configurado para '{}' (prueba Python, Rust, C/C++, Go o JS/TS)",
-                    lang_def.name
-                ),
+                detail: t!("Sin adaptador DAP configurado para '{0}' (prueba Python, Rust, C/C++, Go o JS/TS)", lang_def.name),
             })?;
             let client = guard
                 .agent
@@ -3646,7 +3649,7 @@ impl ValCodeEngine {
                 .filter(|c| c.is_connected())
                 .cloned()
                 .ok_or_else(|| ValCodeError::AgentError {
-                    detail: "Conecta Termux (valcode-agent) para depurar con DAP".into(),
+                    detail: t!("Conecta Termux (valcode-agent) para depurar con DAP").into(),
                 })?;
             let initial_bps: Vec<(String, Vec<u32>)> = guard
                 .breakpoints
@@ -3672,10 +3675,10 @@ impl ValCodeEngine {
             let hint = dap_cfg
                 .termux_install
                 .as_deref()
-                .map(|c| format!(" (instala en Termux: {c})"))
+                .map(|c| t!(" (instala en Termux: {0})", c))
                 .unwrap_or_default();
             ValCodeError::AgentError {
-                detail: format!("No se pudo lanzar DAP '{}'{}: {}", dap_cfg.command, hint, e),
+                detail: t!("No se pudo lanzar DAP '{0}'{1}: {2}", dap_cfg.command, hint, e),
             }
         })?;
 
@@ -3693,10 +3696,10 @@ impl ValCodeEngine {
                 let hint = dap_cfg
                     .termux_install
                     .as_deref()
-                    .map(|c| format!(" · Instala en Termux: {c}"))
+                    .map(|c| t!(" · Instala en Termux: {0}", c))
                     .unwrap_or_default();
                 ValCodeError::AgentError {
-                    detail: format!("Error handshake DAP '{}'{}: {}", dap_cfg.command, hint, e),
+                    detail: t!("Error handshake DAP '{0}'{1}: {2}", dap_cfg.command, hint, e),
                 }
             })?;
 
@@ -3721,7 +3724,7 @@ impl ValCodeEngine {
         let (runtime, dap) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let client = guard.dap_client.clone().ok_or_else(|| ValCodeError::AgentError {
-                detail: "No hay sesión de depuración DAP activa".into(),
+                detail: t!("No hay sesión de depuración DAP activa").into(),
             })?;
             (Arc::clone(&guard.runtime), client)
         };
@@ -3744,7 +3747,7 @@ impl ValCodeEngine {
         let (runtime, dap) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let client = guard.dap_client.clone().ok_or_else(|| ValCodeError::AgentError {
-                detail: "No hay sesión DAP activa".into(),
+                detail: t!("No hay sesión DAP activa").into(),
             })?;
             (Arc::clone(&guard.runtime), client)
         };
@@ -3760,7 +3763,7 @@ impl ValCodeEngine {
         let (runtime, dap) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let client = guard.dap_client.clone().ok_or_else(|| ValCodeError::AgentError {
-                detail: "No hay sesión DAP activa".into(),
+                detail: t!("No hay sesión DAP activa").into(),
             })?;
             (Arc::clone(&guard.runtime), client)
         };
@@ -3837,7 +3840,7 @@ impl ValCodeEngine {
     fn terminal(&self, channel_id: u32) -> Result<Arc<TerminalSession>, ValCodeError> {
         let (_, terminals) = self.terminal_context();
         terminals.get(channel_id).ok_or_else(|| ValCodeError::TerminalError {
-            detail: "esa terminal ya se cerró".into(),
+            detail: t!("esa terminal ya se cerró").into(),
         })
     }
 
@@ -3869,7 +3872,7 @@ impl ValCodeEngine {
             .filter(|c| c.is_connected())
             .cloned()
             .ok_or_else(|| ValCodeError::AgentError {
-                detail: "Termux agent no conectado".into(),
+                detail: t!("Termux agent no conectado").into(),
             })?;
         Ok((Arc::clone(&guard.runtime), client))
     }
@@ -3885,20 +3888,20 @@ impl ValCodeEngine {
                 detail: doc_id.to_string(),
             })?;
             let path = entry.doc.file_path().map(str::to_owned);
-            let path = path.ok_or_else(|| agent_error("Guarda o abre un archivo en disco para usar LSP".into()))?;
+            let path = path.ok_or_else(|| agent_error(t!("Guarda o abre un archivo en disco para usar LSP").into()))?;
             // Ningún servidor sabe qué ajustes hay: de estos se ocupa ValCode.
             if guard.settings_files.is_settings_file(&path) {
-                return Err(agent_error("La configuración la revisa ValCode".into()));
+                return Err(agent_error(t!("La configuración la revisa ValCode").into()));
             }
             let language = guard.languages.by_id(&entry.language_id).cloned();
-            let language = language.ok_or_else(|| agent_error(format!("Sin configuración LSP para '{}'", entry.language_id)))?;
+            let language = language.ok_or_else(|| agent_error(t!("Sin configuración LSP para '{0}'", entry.language_id)))?;
             let agent = guard.agent.clone().filter(|agent| agent.is_connected());
-            let agent = agent.ok_or_else(|| agent_error("Conecta Termux (valcode-agent) para usar autocompletado/LSP".into()))?;
+            let agent = agent.ok_or_else(|| agent_error(t!("Conecta Termux (valcode-agent) para usar autocompletado/LSP").into()))?;
             let home = guard.agent_env.as_ref().map_or_else(|| "/".to_owned(), |env| env.home.clone());
             (path, language, Arc::clone(&guard.runtime), agent, Arc::clone(&guard.lsp_manager), guard.server_root.clone(), home)
         };
         let Some(command) = language.lsp.as_ref().map(|server| server.command.clone()) else {
-            return Err(agent_error(format!("'{}' no define servidor LSP en languages.toml", language.name)));
+            return Err(agent_error(t!("'{0}' no define servidor LSP en languages.toml", language.name)));
         };
 
         // Termux no entra en la carpeta privada de la app: ahí el servidor arranca desde su `home`.
@@ -3920,7 +3923,7 @@ impl ValCodeEngine {
         let client = match started {
             Ok(client) => client,
             Err(e) => {
-                let detail = format!("LSP '{command}' no disponible ({e}). Instálalo en Termux desde panel Languages.");
+                let detail = t!("LSP '{0}' no disponible ({1}). Instálalo en Termux desde panel Languages.", command, e);
                 guard.missing_lsp_commands.insert(command);
                 return Err(agent_error(detail));
             }
@@ -3982,18 +3985,20 @@ fn dap_snapshot_dto_from(s: &DapSnapshot) -> DapSnapshotDto {
 }
 
 fn wasm_plugin_dto_from(info: &WasmPluginInfo) -> WasmPluginDto {
+    // Los que trae ValCode tienen sus textos en la tabla; los de otros se enseñan como vienen.
+    let shown = |text: &str| core_l10n::tr(text).to_owned();
     WasmPluginDto {
         id: info.id.clone(),
         name: info.name.clone(),
         version: info.version.clone(),
-        description: info.description.clone(),
+        description: shown(&info.description),
         is_builtin: info.is_builtin,
         commands: info
             .commands
             .iter()
             .map(|c| WasmPluginCommandDto {
                 id: c.id.clone(),
-                title: c.title.clone(),
+                title: shown(&c.title),
                 languages: c.languages.clone(),
             })
             .collect(),
@@ -4171,7 +4176,7 @@ fn local_mtime_ns(path: &str) -> Option<u64> {
 
 fn file_changed(path: &str) -> ValCodeError {
     ValCodeError::FileChanged {
-        detail: format!("'{path}' cambió en el disco"),
+        detail: t!("'{0}' cambió en el disco", path),
     }
 }
 

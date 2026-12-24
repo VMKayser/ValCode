@@ -18,6 +18,7 @@ pub mod theme;
 pub mod treesitter;
 pub mod vsix;
 
+use core_l10n::t;
 use thiserror::Error;
 
 pub use bundled::{bundled_languages, bundled_snippets};
@@ -41,13 +42,13 @@ pub use vsix::{
 /// Errors produced when loading themes, grammars, or `.vsix` packages.
 #[derive(Debug, Error)]
 pub enum SyntaxError {
-    #[error("unknown built-in theme: {0}")]
+    #[error("{}", t!("no hay ningún tema «{0}»", .0))]
     UnknownTheme(String),
-    #[error("failed to parse theme JSON: {0}")]
+    #[error("{}", t!("el JSON del tema no se entiende: {0}", .0))]
     InvalidJson(#[from] serde_json::Error),
-    #[error("invalid VS Code hex color '{0}'")]
+    #[error("{}", t!("«{0}» no es un color hexadecimal de VS Code", .0))]
     InvalidHexColor(String),
-    #[error("I/O error: {0}")]
+    #[error("{}", t!("Error de I/O: {0}", .0))]
     Io(String),
     /// Una extensión que no se instala, y por qué.
     #[error("{0}")]

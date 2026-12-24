@@ -1,5 +1,6 @@
 //! Cliente JSON-RPC LSP asíncrono sobre `ByteDuplexChannel`.
 
+use core_l10n::t;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
@@ -484,7 +485,7 @@ impl LspClient {
     /// Lo que faltaba saber de una sugerencia. `item` es su [`LspCompletionItem::unresolved`].
     pub async fn resolve_completion(&self, item: Value) -> Result<LspCompletionItem, LspError> {
         let result = self.send_request("completionItem/resolve", item).await?;
-        parse_completion_item(&result, 0, false).ok_or_else(|| LspError::Protocol("sugerencia sin nombre".into()))
+        parse_completion_item(&result, 0, false).ok_or_else(|| LspError::Protocol(t!("sugerencia sin nombre").into()))
     }
 
     /// El esquema del documento, o nada si este servidor no lo sabe.

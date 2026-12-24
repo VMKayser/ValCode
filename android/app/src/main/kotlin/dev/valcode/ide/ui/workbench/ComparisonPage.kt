@@ -52,6 +52,7 @@ import dev.valcode.ide.bridge.CoreComparedRow
 import dev.valcode.ide.bridge.CoreComparedText
 import dev.valcode.ide.bridge.CoreComparison
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
@@ -108,14 +109,14 @@ internal fun ComparisonPage(
                 }
                 Header(page, comparison, changes, list, touch, actions) {
                     if (canSplit) {
-                        val label = if (inline) "Ver lado a lado" else "Ver en una columna"
+                        val label = if (inline) t("Ver lado a lado") else t("Ver en una columna")
                         IconAction(if (inline) Codicons.SPLIT_HORIZONTAL else Codicons.DIFF, label, if (touch) 38.dp else 26.dp) {
                             prefersSplit = inline
                         }
                     }
                 }
                 if (page.source is CoreCompareSource.Disk) ChooseVersion(page.source.docId, touch, actions)
-                if (changes.isEmpty()) Message("No hay diferencias: las dos versiones son iguales.")
+                if (changes.isEmpty()) Message(t("No hay diferencias: las dos versiones son iguales."))
                 val style = remember(state.settings.fontSize, colors) {
                     val size = state.settings.fontSize.sp
                     TextStyle(color = colors.editorFg, fontSize = size, lineHeight = size * 1.5f, fontFamily = JetBrainsMonoFamily)
@@ -134,7 +135,7 @@ internal fun ComparisonPage(
                     }
                 }
             } else {
-                Message(rows.error?.let { "No se pudo comparar: $it" } ?: "Comparando…")
+                Message(rows.error?.let { t("No se pudo comparar: {0}", it) } ?: t("Comparando…"))
             }
         }
     }
@@ -186,13 +187,13 @@ private fun Header(
         Text("+${comparison.added}", color = colors.gitAddedFg, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
         Text("−${comparison.removed}", color = colors.gitDeletedFg, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 6.dp))
         if (changes.isNotEmpty()) {
-            IconAction(Codicons.ARROW_UP, "Cambio anterior", buttonSize) { jump(forward = false) }
-            IconAction(Codicons.ARROW_DOWN, "Cambio siguiente", buttonSize) { jump(forward = true) }
+            IconAction(Codicons.ARROW_UP, t("Cambio anterior"), buttonSize) { jump(forward = false) }
+            IconAction(Codicons.ARROW_DOWN, t("Cambio siguiente"), buttonSize) { jump(forward = true) }
         }
         viewButton()
         val change = (page.source as? CoreCompareSource.Unstaged)?.change ?: (page.source as? CoreCompareSource.Staged)?.change
         if (change != null && gitMarkOf(change.statusCode) != GitMark.DELETED) {
-            IconAction(Codicons.GO_TO_FILE, "Abrir archivo", buttonSize) { actions.openAt(change.fullPath, 0) }
+            IconAction(Codicons.GO_TO_FILE, t("Abrir archivo"), buttonSize) { actions.openAt(change.fullPath, 0) }
         }
     }
 }
@@ -218,8 +219,8 @@ private fun ChooseVersion(docId: Long, touch: Boolean, actions: ComparisonAction
         Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        choice("Quedarme con la del disco", keepMine = false)
-        choice("Quedarme con la mía", keepMine = true)
+        choice(t("Quedarme con la del disco"), keepMine = false)
+        choice(t("Quedarme con la mía"), keepMine = true)
     }
 }
 
@@ -285,7 +286,7 @@ private fun LineNumber(line: Int?, style: TextStyle, width: Dp, onClick: ((Int) 
         softWrap = false,
         modifier = Modifier
             .width(width)
-            .then(if (line != null && onClick != null) Modifier.clickable(onClickLabel = "Abrir en esta línea") { onClick(line) } else Modifier)
+            .then(if (line != null && onClick != null) Modifier.clickable(onClickLabel = t("Abrir en esta línea")) { onClick(line) } else Modifier)
             .padding(end = 6.dp),
     )
 }
