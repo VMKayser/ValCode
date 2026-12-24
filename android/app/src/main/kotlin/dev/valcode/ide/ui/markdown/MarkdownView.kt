@@ -74,10 +74,10 @@ internal fun MarkdownBlock(block: CoreMarkdownBlock, resolveImage: (String) -> S
                 lineHeight = BODY_LINE,
                 textAlign = TextAlign.End,
                 maxLines = 1,
-                modifier = Modifier.width((block.indent * 22).dp).padding(end = 8.dp),
+                modifier = Modifier.alignByBaseline().width((block.indent * 22).dp).padding(end = 8.dp),
             )
         }
-        Box(Modifier.weight(1f), contentAlignment = if (block.isCentered) Alignment.TopCenter else Alignment.TopStart) {
+        Box(Modifier.weight(1f).alignByBaseline(), contentAlignment = if (block.isCentered) Alignment.TopCenter else Alignment.TopStart) {
             when (val content = block.content) {
                 is CoreMarkdownContent.Paragraph -> Spans(content.spans, block.isCentered, resolveImage)
                 is CoreMarkdownContent.Heading -> Column(Modifier.fillMaxWidth()) {
@@ -88,7 +88,7 @@ internal fun MarkdownBlock(block: CoreMarkdownBlock, resolveImage: (String) -> S
                     }
                 }
                 is CoreMarkdownContent.Code -> Text(
-                    text = content.text,
+                    text = remember(content) { content.colored() },
                     color = colors.editorFg,
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 12.5.sp,
@@ -211,6 +211,18 @@ private fun annotated(spans: List<CoreMarkdownSpan>, colors: ValCodeThemeTokens)
                 append(span.text)
             }
         }
+    }
+}
+
+private fun CoreMarkdownContent.Code.colored(): AnnotatedString = buildAnnotatedString {
+    append(text)
+    for (span in colors) {
+        val style = SpanStyle(
+            color = Color(span.fgArgb),
+            fontWeight = if (span.styleFlags and 1 != 0) FontWeight.Bold else null,
+            fontStyle = if (span.styleFlags and 2 != 0) FontStyle.Italic else null,
+        )
+        addStyle(style, span.startColUtf16, span.endColUtf16.coerceAtMost(text.length))
     }
 }
 

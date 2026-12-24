@@ -1,7 +1,7 @@
 //! Las sugerencias que salen junto al cursor al escribir: las del servidor de lenguaje, los snippets y,
 //! si el servidor no da ninguna, las palabras de los archivos abiertos. Es el mismo reparto que hace VS Code.
 
-use crate::extension_page::MarkdownBlockDto;
+use crate::extension_page::{Links, MarkdownBlockDto};
 use crate::snippet_variables::SnippetVariables;
 use crate::{sync_syntax_incremental, token_kind_at, DocumentServer, EngineState, OpenDocumentEntry, ValCodeEngine, ValCodeError};
 use core_buffer::snippet::{Snippet, SnippetPlace};
@@ -375,6 +375,7 @@ impl EngineState {
     fn opens_alone(&mut self, doc_id: u64, typed: &str) -> Option<Option<String>> {
         let Self { docs, settings, tm_engine, .. } = self;
         let entry = docs.get(&doc_id)?;
+        let settings = settings.of(&entry.language_id);
         let (line, col, text) = caret(&entry.doc);
         let last = typed.chars().next_back()?;
         if !is_word_char(last) {
@@ -385,7 +386,7 @@ impl EngineState {
         let is_inside_word = text[col..].starts_with(is_word_char) && word.chars().count() > 1;
         let is_number = word.starts_with(|c: char| c.is_ascii_digit());
         let is_held_back = settings.snippets_prevent_suggestions && entry.doc.is_in_snippet();
-        if !settings.quick_suggestions || is_held_back || is_inside_word || is_number || entry.language_id == "markdown" {
+        if !settings.quick_suggestions || is_held_back || is_inside_word || is_number {
             return None;
         }
         let start = entry.doc.rope().line_to_byte(line) + col;
@@ -419,7 +420,7 @@ impl EngineState {
     }
 
     fn snippet_suggestions(&mut self, language: &str, line: &str, col: usize) -> Vec<Suggestion> {
-        let order = match self.settings.snippet_suggestions.as_str() {
+        let order = match self.settings.of(language).snippet_suggestions.as_str() {
             "none" => return Vec::new(),
             "top" => "\0",
             "bottom" => "\u{10ffff}",
@@ -433,12 +434,13 @@ impl EngineState {
         let Some(entry) = self.docs.get(&doc_id) else { return Vec::new() };
         let mut words: BTreeSet<String> = entry.doc.words_around_cursor(WORDS_BYTES).into_iter().collect();
         let language = entry.language_id.clone();
-        let is_wanted = |other: &OpenDocumentEntry| match self.settings.word_based_suggestions.as_str() {
+        let wanted = self.settings.of(&language).word_based_suggestions.as_str();
+        let is_wanted = |other: &OpenDocumentEntry| match wanted {
             "allDocuments" => true,
             "matchingDocuments" => other.language_id == language,
             _ => false,
         };
-        if self.settings.word_based_suggestions == "off" {
+        if wanted == "off" {
             return Vec::new();
         }
         let compared: Vec<u64> = self.comparisons.values().flat_map(|comparison| comparison.docs).collect();
@@ -474,7 +476,7 @@ impl EngineState {
 
     /// `Tab` justo detrás del nombre de un snippet, si `editor.tabCompletion` lo pide.
     pub(crate) fn expand_snippet_at_cursor(&mut self, doc_id: u64, now_ms: u64) -> bool {
-        let Some(entry) = self.docs.get(&doc_id).filter(|_| self.settings.tab_completion != "off") else { return false };
+        let Some(entry) = self.docs.get(&doc_id).filter(|entry| self.settings.of(&entry.language_id).tab_completion != "off") else { return false };
         let (_, col, text) = caret(&entry.doc);
         let language = entry.language_id.clone();
         if !entry.doc.selections().ranges.iter().all(|sel| sel.is_empty()) {
@@ -581,7 +583,7 @@ impl ValCodeEngine {
         let (line, col, text) = caret(&entry.doc);
         let before = col.saturating_sub(item.start);
         let changes_nothing = !item.is_snippet && text[..col].ends_with(item.insert.as_str());
-        match state.settings.accept_suggestion_on_enter.as_str() {
+        match state.settings.of(&entry.language_id).accept_suggestion_on_enter.as_str() {
             "off" if by_enter => return Rejected,
             "smart" if by_enter && changes_nothing => return Rejected,
             _ => {}
@@ -679,21 +681,24 @@ impl ValCodeEngine {
 
     /// Lo que se cuenta de la que está en ese puesto.
     pub fn suggestion_details(&self, doc_id: u64, index: u32) -> Option<SuggestionDetailsDto> {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = guard.docs.get(&doc_id)?;
-        let open = entry.suggestions.as_ref()?;
-        let item = open.items.get(*open.shown.get(index as usize)?)?;
-        let documentation = if item.source == Source::Snippet {
-            // Un snippet de Markdown puede traer su propio bloque de código.
-            format!("``````{}\n{}\n``````", entry.language_id, Snippet::parse(&item.insert).preview())
-        } else {
-            item.documentation.clone()
+        let (detail, documentation) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.docs.get(&doc_id)?;
+            let open = entry.suggestions.as_ref()?;
+            let item = open.items.get(*open.shown.get(index as usize)?)?;
+            let documentation = if item.source == Source::Snippet {
+                // Un snippet de Markdown puede traer su propio bloque de código.
+                format!("``````{}\n{}\n``````", entry.language_id, Snippet::parse(&item.insert).preview())
+            } else {
+                item.documentation.clone()
+            };
+            (item.detail.clone(), documentation)
         };
-        if item.detail.is_empty() && documentation.is_empty() {
+        if detail.is_empty() && documentation.is_empty() {
             return None;
         }
-        let documentation = core_markdown::parse(&documentation).into_iter().map(MarkdownBlockDto::from).collect();
-        Some(SuggestionDetailsDto { detail: item.detail.clone(), documentation })
+        let documentation = self.colored(core_markdown::parse(&documentation), Links::Web);
+        Some(SuggestionDetailsDto { detail, documentation })
     }
 }
 
@@ -882,7 +887,7 @@ mod tests {
     fn settings_decide_when_indentation_is_not_detected() {
         let dir = tempfile::tempdir().unwrap();
         let play = Play::open("a.ts", "if (a) {\n  b();\n}\n");
-        play.engine.load_settings(Some(dir.path().join("settings.json").to_string_lossy().into_owned()), None);
+        play.engine.load_settings(Some(dir.path().join("settings.json").to_string_lossy().into_owned()), None, false);
         let detect = |on| play.engine.change_setting("editor.detectIndentation".to_owned(), Some(crate::settings_page::SettingValueDto::Toggle { on }), false).unwrap();
         let size = || play.engine.get_document_meta(play.doc).unwrap().tab_size;
         detect(false);

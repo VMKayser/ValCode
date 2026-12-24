@@ -17,6 +17,9 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import dev.valcode.ide.R
 import dev.valcode.ide.bridge.CoreCellRect
@@ -47,6 +50,9 @@ private const val FOLD_MARKER_CELLS = 4
 /** Sitio que se deja libre arriba al mostrar una coincidencia: ahí está el cuadro de búsqueda. */
 private const val FIND_WIDGET_CLEARANCE_DP = 96f
 
+/** Lo que se puede desplazar tras la línea más ancha, como en VS Code. */
+private const val COLS_PAST_THE_END = 4
+
 /** Lo que se veía de un documento: la posición arriba del todo y cuánto se había bajado de ella. */
 class EditorScrollPosition(
     val line: Int,
@@ -59,6 +65,12 @@ class EditorScrollPosition(
 class EditorScrollMemory {
     private val byPane = mutableMapOf<Pair<Int, Long>, EditorScrollPosition>()
 
+    /** El documento que se movió por última vez y su primera línea a la vista, desde 0. */
+    var shown by mutableStateOf<Pair<Long, Int>?>(null)
+
+    /** Por dónde va un documento, esté o no a la vista. */
+    fun topLine(docId: Long): Int? = shown?.takeIf { it.first == docId }?.second ?: find(0, docId)?.line
+
     fun save(paneId: Int, docId: Long, position: EditorScrollPosition) {
         byPane[paneId to docId] = position
     }
@@ -66,6 +78,11 @@ class EditorScrollMemory {
     /** Un archivo recién llegado a este panel empieza donde estaba en el otro. */
     fun find(paneId: Int, docId: Long): EditorScrollPosition? =
         byPane[paneId to docId] ?: byPane.entries.firstOrNull { it.key.second == docId }?.value
+
+    /** Lo que hay arriba del todo en cada panel y documento, para la próxima sesión. */
+    fun topLines(): Map<Pair<Int, Long>, Int> = byPane.mapValues { it.value.line }
+
+    fun returnTo(paneId: Int, docId: Long, topLine: Int) = save(paneId, docId, EditorScrollPosition(topLine, 0, 0f, 0f))
 
     /** Se cerró el panel [from] y sus pestañas pasan a [into]; lo que [into] ya recordaba manda. */
     fun mergePane(from: Int, into: Int) {
@@ -138,6 +155,9 @@ class EditorSurfaceView(
     private var themeTokens: ValCodeThemeTokens? = null
 
     private var scrollXpx: Float = 0f
+
+    /** Las columnas de la línea más ancha vista desde el último cambio del texto. */
+    private var widestCols = 0
     private var scrollYpx: Float = 0f
 
     /** Dónde estaba el texto antes de que el editor encogiera y adónde lo llevó eso, o `NaN` si a ningún sitio. */
@@ -163,6 +183,8 @@ class EditorSurfaceView(
     private var findQuery: CoreFindQuery? = null
     private var lastReportedFind: CoreFindStatus = CoreFindStatus()
     private var lastStickyLines: List<CoreStickyLine> = emptyList()
+    private var lastReportedTop = -1
+    private var lastReportedTopOf = -1L
     private var lastReportedVersion: Long = -1L
     private var lastReportedLine: Int = -1
     private var lastReportedCol: Int = -1
@@ -279,6 +301,7 @@ class EditorSurfaceView(
             scrollYpx = 0f
             scrollAfterShrink = Float.NaN
             cachedFrame = null
+            widestCols = 0
             lastStickyLines = emptyList()
         }
         if (fontChanged) {
@@ -348,7 +371,7 @@ class EditorSurfaceView(
         invalidateFrameFromExternalMutation()
     }
 
-    private fun saveScrollPosition() {
+    fun saveScrollPosition() {
         val id = docId ?: return
         val top = cachedFrame?.lines?.firstOrNull() ?: return
         val rowsBelow = scrollYpx / lineHeightPx - top.row
@@ -609,7 +632,7 @@ class EditorSurfaceView(
     private fun maxScrollX(): Float {
         if (frameWrapCols > 0) return 0f
         val codeWidth = width - gutterWidthPx - minimapWidthPx
-        return max(0f, (cachedFrame?.maxLineCols ?: 80) * charAdvancePx - codeWidth * 0.7f)
+        return max(0f, (widestCols + COLS_PAST_THE_END) * charAdvancePx - codeWidth)
     }
 
     private fun maxScrollY(): Float =
@@ -756,6 +779,8 @@ class EditorSurfaceView(
                 find = findQuery,
             ),
         )
+        val isSameText = cachedFrame?.docVersion == frame.docVersion
+        widestCols = if (isSameText) max(widestCols, frame.maxLineCols) else frame.maxLineCols
         cachedFrame = frame
         frameDirty = frame.isHighlightPending
         if (frame.isHighlightPending) postInvalidateOnAnimation()
@@ -766,8 +791,11 @@ class EditorSurfaceView(
         isSuggestAnchorStale = true
         // Al dividir, el panel nuevo lee aquí por dónde iba este.
         saveScrollPosition()
-        val pastEnd = scrollYpx > maxScrollY()
-        if (pastEnd) scrollYpx = maxScrollY()
+        val pastEnd = scrollYpx > maxScrollY() || scrollXpx > maxScrollX()
+        if (pastEnd) {
+            scrollYpx = min(scrollYpx, maxScrollY())
+            scrollXpx = min(scrollXpx, maxScrollX())
+        }
         return if (pastEnd || (gutterChanged && wordWrap)) refreshFrame(id) else frame
     }
 
@@ -802,7 +830,7 @@ class EditorSurfaceView(
             if (cursorX < scrollXpx) {
                 scrollXpx = max(0f, cursorX - charAdvancePx * 4f)
             } else if (cursorX + charAdvancePx * 2f > scrollXpx + viewCodeWidth) {
-                scrollXpx = max(0f, cursorX + charAdvancePx * 6f - viewCodeWidth)
+                scrollXpx = (cursorX + charAdvancePx * 6f - viewCodeWidth).coerceIn(0f, maxScrollX())
             }
         }
         if (scrollYpx != oldScrollY || scrollXpx != oldScrollX) {
@@ -812,6 +840,12 @@ class EditorSurfaceView(
     }
 
     private fun reportStateIfNeeded(id: Long, frame: CoreViewportFrame) {
+        val top = frame.lines.firstOrNull()?.lineNumber
+        if (top != null && (top != lastReportedTop || id != lastReportedTopOf)) {
+            lastReportedTop = top
+            lastReportedTopOf = id
+            scrollMemory.shown = id to top
+        }
         if (frame.docVersion != lastReportedVersion ||
             frame.primaryLine != lastReportedLine ||
             frame.primaryVisualCol != lastReportedCol ||

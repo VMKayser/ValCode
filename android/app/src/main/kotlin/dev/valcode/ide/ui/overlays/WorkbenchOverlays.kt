@@ -446,6 +446,8 @@ private fun paletteCommands(
         PaletteActionItem(null, "git_refresh", "Git: Actualizar estado y marcas", "", git::refresh),
         PaletteActionItem(KeyCommand.NEW_TERMINAL, "new_term", "Terminal: Nueva terminal integrada", "Ctrl+Shift+`"),
         PaletteActionItem(KeyCommand.SPLIT_EDITOR, "split", "Ver: Dividir Editor (Split View)", "Ctrl+\\"),
+        PaletteActionItem(KeyCommand.MARKDOWN_PREVIEW, "md_preview", "Markdown: Abrir vista previa", "Ctrl+Shift+V"),
+        PaletteActionItem(KeyCommand.MARKDOWN_PREVIEW_BESIDE, "md_beside", "Markdown: Abrir vista previa en el lateral", "Ctrl+K V"),
         PaletteActionItem(KeyCommand.TOGGLE_SIDEBAR, "sidebar", "Ver: Alternar Barra Lateral", "Ctrl+B"),
         PaletteActionItem(KeyCommand.TOGGLE_PANEL, "panel", "Ver: Alternar Panel Inferior", "Ctrl+J"),
         PaletteActionItem(KeyCommand.FIND, "find", "Editar: Buscar en archivo", "Ctrl+F"),

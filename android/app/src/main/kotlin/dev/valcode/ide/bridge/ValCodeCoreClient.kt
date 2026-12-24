@@ -120,6 +120,11 @@ data class CoreDocumentMeta(
     val lineEnding: String,
     val tabSize: Int = 4,
     val insertSpaces: Boolean = true,
+    val wordWrap: Boolean = false,
+    val minimap: Boolean = true,
+    val stickyScroll: Boolean = true,
+    /** Se puede ver con su formato, como un Markdown. */
+    val hasPreview: Boolean = false,
 )
 
 data class CoreViewportQuery(
@@ -691,6 +696,9 @@ sealed interface CoreEditorAction {
 
     /** Rehace la sangría que ya hay. */
     data class ConvertIndentation(val insertSpaces: Boolean, val timestampMs: Long) : CoreEditorAction
+
+    /** Solo en este archivo, digan lo que digan los ajustes. */
+    data object ToggleWordWrap : CoreEditorAction
     data class MoveLines(val delta: Int, val timestampMs: Long) : CoreEditorAction
     data class Indent(val timestampMs: Long) : CoreEditorAction
     data class Outdent(val timestampMs: Long) : CoreEditorAction
@@ -777,11 +785,24 @@ data class CoreMarkdownBlock(
 sealed interface CoreMarkdownContent {
     data class Paragraph(val spans: List<CoreMarkdownSpan>) : CoreMarkdownContent
     data class Heading(val level: Int, val spans: List<CoreMarkdownSpan>) : CoreMarkdownContent
-    data class Code(val language: String, val text: String) : CoreMarkdownContent
+
+    /** Las columnas de [colors] cuentan desde el principio de [text], saltos de línea incluidos. */
+    data class Code(val language: String, val text: String, val colors: List<CoreStyledSpan> = emptyList()) : CoreMarkdownContent
 
     /** Filas de celdas; la primera es la cabecera. */
     data class Table(val rows: List<List<List<CoreMarkdownSpan>>>) : CoreMarkdownContent
     data object Rule : CoreMarkdownContent
+}
+
+/** Una vista previa abierta en el motor. */
+data class CoreMarkdownPreview(
+    val id: Long,
+    /** La línea del archivo en la que empieza cada bloque, desde 0. */
+    val lines: List<Int>,
+    /** Los sitios a los que se va con un enlace `#nombre`, y su bloque. */
+    val anchors: Map<String, Int>,
+) {
+    fun blockOf(anchor: String): Int? = anchors[anchor] ?: anchors[anchor.lowercase()]
 }
 
 data class CoreMarkdownSpan(
@@ -953,6 +974,9 @@ sealed interface CoreSettingKind {
     data object Text : CoreSettingKind
     data class Choice(val options: List<CoreSettingOption>) : CoreSettingKind
 
+    /** Un objeto de globs con `true`, `false` o `{ "when": … }`. Cada archivo se suma a los de abajo. */
+    data object Patterns : CoreSettingKind
+
     /** Solo se edita en `settings.json`. */
     data object Json : CoreSettingKind
 }
@@ -1074,6 +1098,20 @@ interface ValCodeCoreClient {
     /** [strings] son los textos traducidos del `package.json`, el idioma preferido primero. */
     fun describeExtension(manifest: String, strings: List<String>): CoreExtensionDetails
     fun parseMarkdown(text: String): List<CoreMarkdownBlock>
+
+    /**
+     * Interpreta el documento [docId], con lo que aún no se guardó, o el archivo [path]. Hay que
+     * cerrarla con [closeMarkdownPreview]. Es null si nada cambió desde la vista [known].
+     */
+    fun openMarkdownPreview(docId: Long?, path: String?, known: Long?): CoreMarkdownPreview?
+    fun markdownPreviewBlocks(id: Long, first: Int, count: Int): List<CoreMarkdownBlock>
+    fun closeMarkdownPreview(id: Long)
+
+    /** Si el archivo [path] tendría vista previa al abrirlo. */
+    fun hasPreview(path: String): Boolean
+
+    /** Un archivo del proyecto que no se abre en el editor, como una imagen. */
+    fun readProjectFile(path: String, maxBytes: Long): ByteArray
     fun listLanguages(): List<CoreLanguage>
     fun detectLanguage(filename: String, firstLine: String? = null): String
     fun probeBuffer(sampleText: String): CoreBufferProbe
@@ -1159,7 +1197,14 @@ interface ValCodeCoreClient {
     fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean): Int
     fun quickOpenSearch(query: String, maxResults: Int = 40): List<CoreQuickOpenMatch>
 
-    fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings
+    /** Con [inTermux], el `settings.json` del proyecto se lee por el agente. */
+    fun loadSettings(globalPath: String?, workspaceRoot: String?, inTermux: Boolean): CoreEditorSettings
+
+    /** Vuelve a leer los `settings.json`, que pudo cambiar otro programa. Null si siguen igual. */
+    fun refreshSettings(): CoreEditorSettings?
+
+    /** La ruta del `settings.json` del proyecto, que se crea vacío si no existe. */
+    fun createWorkspaceSettings(): String
 
     /** Guarda lo que cambie, sin tocar lo demás de los `settings.json`, y devuelve lo que queda. */
     fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings
@@ -1236,6 +1281,9 @@ interface ValCodeCoreClient {
 
     fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta
     fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long
+
+    /** Dónde está el cursor principal. Null si el documento ya no está abierto. */
+    fun cursorPosition(docId: Long): CoreTextPosition?
 
     fun termuxCreateFile(remotePath: String)
     fun termuxCreateDir(remotePath: String)
@@ -1367,6 +1415,23 @@ class NativeValCodeCoreClient(
 
     override fun parseMarkdown(text: String): List<CoreMarkdownBlock> = engine.parseMarkdown(text).map { it.toCore() }
 
+    override fun openMarkdownPreview(docId: Long?, path: String?, known: Long?): CoreMarkdownPreview? =
+        engine.openMarkdownPreview(docId?.toULong(), path, known?.toULong())?.let { preview ->
+            CoreMarkdownPreview(
+                id = preview.id.toLong(),
+                lines = preview.lines.map { it.toInt() },
+                // Con dos iguales manda el primero, como en un navegador.
+                anchors = preview.anchors.asReversed().associate { it.name to it.block.toInt() },
+            )
+        }
+
+    override fun markdownPreviewBlocks(id: Long, first: Int, count: Int): List<CoreMarkdownBlock> =
+        engine.markdownPreviewBlocks(id.toULong(), first.toUInt(), count.toUInt()).map { it.toCore() }
+
+    override fun closeMarkdownPreview(id: Long) = engine.closeMarkdownPreview(id.toULong())
+    override fun hasPreview(path: String): Boolean = engine.hasPreview(path)
+    override fun readProjectFile(path: String, maxBytes: Long): ByteArray = engine.readProjectFile(path, maxBytes.toULong())
+
     override fun listLanguages(): List<CoreLanguage> = engine.listLanguages().map { it.toCore() }
     override fun detectLanguage(filename: String, firstLine: String?): String =
         engine.detectLanguage(filename, firstLine)
@@ -1495,8 +1560,12 @@ class NativeValCodeCoreClient(
     override fun quickOpenSearch(query: String, maxResults: Int): List<CoreQuickOpenMatch> =
         engine.quickOpenSearch(query, maxResults.toUInt()).map { it.toCore() }
 
-    override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings =
-        engine.loadSettings(globalPath, workspaceRoot).toCore()
+    override fun loadSettings(globalPath: String?, workspaceRoot: String?, inTermux: Boolean): CoreEditorSettings =
+        engine.loadSettings(globalPath, workspaceRoot, inTermux).toCore()
+
+    override fun refreshSettings(): CoreEditorSettings? = engine.refreshSettings()?.toCore()
+
+    override fun createWorkspaceSettings(): String = engine.createWorkspaceSettings()
 
     override fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings =
         engine.updateSettings(settings.toRust()).toCore()
@@ -1510,6 +1579,7 @@ class NativeValCodeCoreClient(
                 SettingKindDto.Toggle -> CoreSettingKind.Toggle
                 is SettingKindDto.Number -> CoreSettingKind.Number(kind.min, kind.max, kind.isInteger)
                 SettingKindDto.Text -> CoreSettingKind.Text
+                SettingKindDto.Patterns -> CoreSettingKind.Patterns
                 SettingKindDto.Json -> CoreSettingKind.Json
                 is SettingKindDto.Choice ->
                     CoreSettingKind.Choice(kind.options.map { CoreSettingOption(it.value, it.description) })
@@ -1610,6 +1680,8 @@ class NativeValCodeCoreClient(
 
     override fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta =
         engine.setDocumentLanguage(docId.toULong(), languageId).toCore()
+
+    override fun cursorPosition(docId: Long): CoreTextPosition? = engine.cursorPosition(docId.toULong())?.toCore()
 
     override fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long =
         engine.jumpToLocation(docId.toULong(), line.coerceAtLeast(0).toUInt(), colUtf16.coerceAtLeast(0).toUInt()).toLong()
@@ -1890,6 +1962,10 @@ private fun DocumentMeta.toCore(): CoreDocumentMeta = CoreDocumentMeta(
     lineEnding = lineEnding,
     tabSize = tabSize.toInt(),
     insertSpaces = insertSpaces,
+    wordWrap = wordWrap,
+    minimap = minimap,
+    stickyScroll = stickyScroll,
+    hasPreview = hasPreview,
 )
 
 private fun CoreViewportQuery.toRust(): ViewportQuery = ViewportQuery(
@@ -2216,6 +2292,7 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
     is CoreEditorAction.SetIndentation -> EditorAction.SetIndentation(tabSize.toUInt(), insertSpaces)
     CoreEditorAction.DetectIndentation -> EditorAction.DetectIndentation
     is CoreEditorAction.ConvertIndentation -> EditorAction.ConvertIndentation(insertSpaces, timestampMs.toULong())
+    CoreEditorAction.ToggleWordWrap -> EditorAction.ToggleWordWrap
     is CoreEditorAction.MoveLines -> EditorAction.MoveLines(delta, timestampMs.toULong())
     is CoreEditorAction.Indent -> EditorAction.Indent(timestampMs.toULong())
     is CoreEditorAction.Outdent -> EditorAction.Outdent(timestampMs.toULong())
@@ -2288,7 +2365,7 @@ private fun MarkdownBlockDto.toCore(): CoreMarkdownBlock = CoreMarkdownBlock(
     content = when (val kind = kind) {
         is MarkdownKindDto.Paragraph -> CoreMarkdownContent.Paragraph(kind.spans.map { it.toCore() })
         is MarkdownKindDto.Heading -> CoreMarkdownContent.Heading(kind.level.toInt(), kind.spans.map { it.toCore() })
-        is MarkdownKindDto.Code -> CoreMarkdownContent.Code(kind.language, kind.text)
+        is MarkdownKindDto.Code -> CoreMarkdownContent.Code(kind.language, kind.text, kind.colors.map { it.toCore() })
         is MarkdownKindDto.Table -> CoreMarkdownContent.Table(kind.rows.map { row -> row.map { cell -> cell.map { it.toCore() } } })
         MarkdownKindDto.Rule -> CoreMarkdownContent.Rule
     },

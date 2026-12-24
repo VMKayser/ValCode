@@ -192,6 +192,16 @@ class KeybindingEngineTest {
             engine.match(KeyStroke(KeyEvent.KEYCODE_S), 1480L),
         )
 
+        assertTrue(engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 1485L) is KeyMatchResult.PendingChord)
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.MARKDOWN_PREVIEW_BESIDE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_V), 1490L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.MARKDOWN_PREVIEW),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_V, ctrl = true, shift = true), 1495L),
+        )
+
         assertTrue(engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 1500L) is KeyMatchResult.PendingChord)
         assertEquals(
             KeyMatchResult.Matched(KeyCommand.SHOW_HOVER),

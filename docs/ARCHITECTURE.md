@@ -100,7 +100,7 @@ ValCode/
 │       ├── core-buffer/               # ropey, undo/redo, multi-cursor, composing, UTF-8/UTF-16
 │       ├── core-languages/            # Registro declarativo de lenguajes y presets LSP/Runners
 │       ├── core-syntax/               # Tree-sitter (18+) + motor TextMate propio + .vsix loader
-│       ├── core-search/               # grep-searcher + ignore + nucleo fuzzy matcher
+│       ├── core-search/               # ignore + globset: lista de archivos, búsqueda y files.exclude
 │       ├── core-git/                  # Diff en gutter + status/stage/commit con gix
 │       ├── core-lsp/                  # Cliente LSP + Semantic Tokens + DAP async (Tokio)
 │       ├── core-terminal/             # Emulador VT100/ANSI: celdas, historial y cambios por línea

@@ -3,6 +3,7 @@ package dev.valcode.ide.ui.workbench
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -19,12 +20,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -70,6 +79,18 @@ internal fun IconAction(
     }
 }
 
+/** Una ventana flotante solo recibe las teclas si algo de ella tiene el foco. */
+@Composable
+internal fun Modifier.closesWithEscape(onDismiss: () -> Unit): Modifier {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(focus) { focus.requestFocus() }
+    return onKeyEvent { event ->
+        val isEscape = event.key == Key.Escape
+        if (isEscape && event.type == KeyEventType.KeyDown) onDismiss()
+        isEscape
+    }.focusRequester(focus).focusable()
+}
+
 /** Menú contextual junto al puntero, entero dentro de la ventana. [at] cuenta desde quien lo abre. */
 @Composable
 internal fun PointerMenu(at: Offset, entries: List<TopMenuEntry>, touch: Boolean, onDismiss: () -> Unit) {
@@ -90,6 +111,7 @@ internal fun PointerMenu(at: Offset, entries: List<TopMenuEntry>, touch: Boolean
     Popup(position, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
         Column(
             Modifier
+                .closesWithEscape(onDismiss)
                 .widthIn(min = 200.dp, max = 340.dp)
                 .width(IntrinsicSize.Max)
                 .clip(RoundedCornerShape(6.dp))

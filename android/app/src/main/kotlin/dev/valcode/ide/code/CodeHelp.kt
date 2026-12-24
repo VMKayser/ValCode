@@ -82,7 +82,11 @@ class CodeHelp(
         worker.execute {
             val answer = runCatching { request(docId) }
             mainThread.execute {
-                if (number == lastRequest) answer.onSuccess { onAnswer(docId, it) }.onFailure { say(it.reason) }
+                if (number != lastRequest) return@execute
+                answer.onSuccess {
+                    say(null)
+                    onAnswer(docId, it)
+                }.onFailure { say(it.reason) }
             }
         }
     }
@@ -91,7 +95,7 @@ class CodeHelp(
         host.state = host.state?.let { controller.setOverlay(it, overlay) }
     }
 
-    private fun say(text: String) {
+    private fun say(text: String?) {
         host.state = host.state?.let { controller.setStatusMessage(it, text) }
     }
 }

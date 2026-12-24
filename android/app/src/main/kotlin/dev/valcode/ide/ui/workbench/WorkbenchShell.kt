@@ -131,6 +131,7 @@ fun WorkbenchShell(
     coreClient: ValCodeCoreClient,
     /** Donde se espera a los servidores de lenguaje. */
     languageWorker: Executor,
+    scrollMemory: EditorScrollMemory,
     onRegisterSurface: (Int, EditorSurfaceView) -> Unit,
     onToggleTheme: () -> Unit,
     onSelectTheme: (String) -> Unit,
@@ -190,6 +191,7 @@ fun WorkbenchShell(
     sourceControl: SourceControlActions,
     codeHelp: CodeHelp,
     comparisons: ComparisonActions,
+    previews: MarkdownPreviewActions,
     onCompareWithDisk: (docId: Long, title: String) -> Unit,
     onOpenLanguagePicker: () -> Unit,
     onChangeIndentation: (CoreEditorAction) -> Unit,
@@ -257,7 +259,6 @@ fun WorkbenchShell(
             WorkbenchLayout.resolve(maxWidth.value, maxHeight.value, touch, keyboardOpen, typingInPanel)
         }
         LaunchedEffect(layout.sidebarAsDrawer) { onWindowLayout(layout.sidebarAsDrawer) }
-        val scrollMemory = remember { EditorScrollMemory() }
         val isSplit = state.secondaryPane != null
         LaunchedEffect(isSplit) { if (!isSplit) scrollMemory.mergePane(from = 2, into = 1) }
         // Hasta que el estado se entere del cambio de ancho no se dibuja la barra: evita que el
@@ -388,6 +389,7 @@ fun WorkbenchShell(
                                 onSettingsFound = onSettingsFound,
                                 extensions = extensions,
                                 comparisons = comparisons,
+                                previews = previews,
                             ) },
                             secondary = state.secondaryPane?.let { secPane -> { paneModifier ->
                                 EditorPaneColumn(
@@ -423,6 +425,7 @@ fun WorkbenchShell(
                                     onSettingsFound = onSettingsFound,
                                     extensions = extensions,
                                     comparisons = comparisons,
+                                    previews = previews,
                                 )
                             } },
                         )
@@ -1107,6 +1110,7 @@ private fun EditorPaneColumn(
     onSettingsFound: () -> Unit,
     extensions: ExtensionActions,
     comparisons: ComparisonActions,
+    previews: MarkdownPreviewActions,
 ) {
     val colors = ValCodeTheme.colors
     val activeTab = pane.activeTab()
@@ -1123,76 +1127,98 @@ private fun EditorPaneColumn(
         knownPages += openPages
     }
 
+    // La línea del texto por la que va cada vista previa, para volver a él por ahí.
+    val previewLines = remember { mutableMapOf<Long, Int>() }
+
     Column(modifier = modifier.background(colors.editorBg)) {
         // Tab bar
         if (layout.showTabs) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(layout.tabHeightDp.dp)
-                .background(colors.tabsBg)
-                .horizontalScroll(rememberScrollState()),
+                .background(colors.tabsBg),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            pane.tabs.forEach { tab ->
-                val isSelected = tab.docId == pane.activeDocId
-                val tabPosition = remember(tab.docId) { BringIntoViewRequester() }
-                val hover = remember(tab.docId) { MutableInteractionSource() }
-                val isHovered by hover.collectIsHoveredAsState()
-                LaunchedEffect(tab.docId, isSelected) {
-                    if (isSelected) tabPosition.bringIntoView()
-                }
-                Box(
-                    modifier = Modifier
-                        .bringIntoViewRequester(tabPosition)
-                        .fillMaxHeight()
-                        .background(if (isSelected) colors.tabActiveBg else colors.tabInactiveBg)
-                        .hoverable(hover)
-                        .clickable { onSelectTab(tab.docId) },
-                ) {
-                    if (isSelected) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(if (isFocused) colors.tabActiveBorderTop else colors.tabBorder),
-                        )
+            // Solo se desplazan las pestañas: los botones están siempre a la vista.
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                pane.tabs.forEach { tab ->
+                    val isSelected = tab.docId == pane.activeDocId
+                    val tabPosition = remember(tab.docId) { BringIntoViewRequester() }
+                    val hover = remember(tab.docId) { MutableInteractionSource() }
+                    val isHovered by hover.collectIsHoveredAsState()
+                    LaunchedEffect(tab.docId, isSelected) {
+                        if (isSelected) tabPosition.bringIntoView()
                     }
-                    Row(
+                    Box(
                         modifier = Modifier
+                            .bringIntoViewRequester(tabPosition)
                             .fillMaxHeight()
-                            .padding(start = 10.dp, end = if (touch) 2.dp else 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .background(if (isSelected) colors.tabActiveBg else colors.tabInactiveBg)
+                            .hoverable(hover)
+                            .clickable { onSelectTab(tab.docId) },
                     ) {
-                        when (val tabPage = tab.page) {
-                            EditorPage.Settings -> CodiconGlyph(Codicons.SETTINGS, colors.sideBarFg, size = 16.sp)
-                            is EditorPage.Extension -> CodiconGlyph(Codicons.EXTENSIONS, colors.sideBarFg, size = 16.sp)
-                            is EditorPage.Comparison -> FileIcon(tabPage.name)
-                            null -> FileIcon(tab.title, languageId = tab.languageId)
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .background(if (isFocused) colors.tabActiveBorderTop else colors.tabBorder),
+                            )
                         }
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = tab.title,
-                            color = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
-                            fontSize = 13.sp,
-                        )
-                        Spacer(Modifier.width(if (touch) 2.dp else 6.dp))
-                        TabCloseButton(
-                            title = tab.title,
-                            isDirty = tab.isDirty,
-                            isHovered = isHovered,
-                            isAlwaysVisible = isSelected || touch,
-                            size = if (touch) 32.dp else 20.dp,
-                            onClose = { onCloseTab(tab.docId) },
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(start = 10.dp, end = if (touch) 2.dp else 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            when (val tabPage = tab.page) {
+                                EditorPage.Settings -> CodiconGlyph(Codicons.SETTINGS, colors.sideBarFg, size = 16.sp)
+                                is EditorPage.Extension -> CodiconGlyph(Codicons.EXTENSIONS, colors.sideBarFg, size = 16.sp)
+                                is EditorPage.Comparison -> FileIcon(tabPage.name)
+                                is EditorPage.MarkdownPreview -> CodiconGlyph(Codicons.PREVIEW, colors.sideBarFg, size = 16.sp)
+                                null -> FileIcon(tab.title, languageId = tab.languageId)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = tab.title,
+                                color = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
+                                fontSize = 13.sp,
+                            )
+                            Spacer(Modifier.width(if (touch) 2.dp else 6.dp))
+                            TabCloseButton(
+                                title = tab.title,
+                                isDirty = tab.isDirty,
+                                isHovered = isHovered,
+                                isAlwaysVisible = isSelected || touch,
+                                size = if (touch) 32.dp else 20.dp,
+                                onClose = { onCloseTab(tab.docId) },
+                            )
+                        }
                     }
+                    VerticalDividerLine(colors.tabBorder)
                 }
-                VerticalDividerLine(colors.tabBorder)
             }
-            Spacer(Modifier.weight(1f))
+            val actionSize = if (touch) 32.dp else 22.dp
+            if (activeTab?.hasPreview == true) {
+                // En un teléfono los paneles van uno sobre otro y no queda sitio para leer.
+                val command = if (layout.stackSplitEditors) KeyCommand.MARKDOWN_PREVIEW else KeyCommand.MARKDOWN_PREVIEW_BESIDE
+                IconAction(Codicons.OPEN_PREVIEW, "Abrir vista previa", actionSize, colors.tabInactiveFg) {
+                    onFocusPane()
+                    onKeyCommand(command)
+                }
+            }
+            if (page is EditorPage.MarkdownPreview) {
+                IconAction(Codicons.GO_TO_FILE, "Mostrar el texto", actionSize, colors.tabInactiveFg) {
+                    previews.showSource(page, previewLines[page.tabId] ?: 0)
+                }
+            }
             Box(
                 modifier = Modifier
-                    .padding(end = 8.dp)
+                    .padding(horizontal = 8.dp)
                     .clickable(onClick = onToggleSplit),
             ) {
                 CodiconGlyph(
@@ -1249,7 +1275,6 @@ private fun EditorPaneColumn(
                                 EditorPage.Settings -> SettingsPage(
                                     settings = remember(state.settings, state.mutationTick) { coreClient.listSettings() },
                                     touch = touch,
-                                    hasWorkspaceFile = !state.isTermuxWorkspace,
                                     takeFocus = isFocused && state.pendingFocus == FocusTarget.FIND,
                                     onFocusTaken = onFocusTaken,
                                     wanted = state.wantedSettings.takeIf { isFocused },
@@ -1259,6 +1284,19 @@ private fun EditorPaneColumn(
                                 )
                                 is EditorPage.Extension -> ExtensionPage(page.id, state.extensions, touch, extensions)
                                 is EditorPage.Comparison -> ComparisonPage(page, state, coreClient, languageWorker, touch, comparisons)
+                                is EditorPage.MarkdownPreview -> {
+                                    val other = if (pane.paneId == 1) state.secondaryPane else state.primaryPane
+                                    MarkdownPreviewPage(
+                                        page = page,
+                                        state = state,
+                                        core = coreClient,
+                                        worker = languageWorker,
+                                        scrollMemory = scrollMemory,
+                                        isBeside = other?.activeDocId != null && other.activeDocId == page.sourceIn(state)?.docId,
+                                        onTopLine = { previewLines[page.tabId] = it },
+                                        actions = previews,
+                                    )
+                                }
                             }
                         }
                     } else if (activeTab == null) {
@@ -1301,10 +1339,10 @@ private fun EditorPaneColumn(
                                         theme = state.theme,
                                         fontSize = state.settings.fontSize,
                                         tabSize = activeTab.tabSize,
-                                        minimap = state.settings.minimapEnabled,
+                                        minimap = activeTab.minimap,
                                         inputMode = state.effectiveInputMode,
-                                        stickyScroll = state.settings.stickyScrollEnabled,
-                                        wordWrap = state.settings.wordWrap != "off",
+                                        stickyScroll = activeTab.stickyScroll,
+                                        wordWrap = activeTab.wordWrap,
                                         keyboardSuggestions = state.settings.keyboardSuggestions,
                                         find = pane.find.takeIf { pane.findVisible },
                                     )

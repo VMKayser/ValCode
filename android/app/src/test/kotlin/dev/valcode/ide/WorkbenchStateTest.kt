@@ -16,6 +16,7 @@ import dev.valcode.ide.bridge.CoreGitAvailability
 import dev.valcode.ide.bridge.CoreGitBranch
 import dev.valcode.ide.bridge.CoreGitOutcome
 import dev.valcode.ide.bridge.CoreGitOutcomeKind
+import dev.valcode.ide.bridge.CoreMarkdownPreview
 import dev.valcode.ide.bridge.CoreOutline
 import dev.valcode.ide.bridge.CoreOutlineItem
 import dev.valcode.ide.bridge.CoreReference
@@ -162,6 +163,11 @@ class WorkbenchStateTest {
             CoreExtensionDetails("", "", "", "", emptyList(), false, emptyList())
 
         override fun parseMarkdown(text: String): List<CoreMarkdownBlock> = emptyList()
+        override fun openMarkdownPreview(docId: Long?, path: String?, known: Long?): CoreMarkdownPreview? = null
+        override fun markdownPreviewBlocks(id: Long, first: Int, count: Int): List<CoreMarkdownBlock> = emptyList()
+        override fun closeMarkdownPreview(id: Long) = Unit
+        override fun hasPreview(path: String): Boolean = path.endsWith(".md")
+        override fun readProjectFile(path: String, maxBytes: Long): ByteArray = ByteArray(0)
 
         override fun listLanguages() = listOf(
             CoreLanguage("rust", "Rust", "tree-sitter", "rs", "rust-analyzer"),
@@ -207,7 +213,8 @@ class WorkbenchStateTest {
         override fun closeDocument(docId: Long): Boolean = docs.remove(docId) != null
 
         override fun applyAction(docId: Long, action: CoreEditorAction): Long {
-            docs[docId] = docs[docId]!!.copy(isDirty = true)
+            val doc = docs[docId]!!
+            docs[docId] = if (action == CoreEditorAction.ToggleWordWrap) doc.copy(wordWrap = !doc.wordWrap) else doc.copy(isDirty = true)
             return 2L
         }
 
@@ -252,7 +259,6 @@ class WorkbenchStateTest {
         override fun listDirectory(path: String, showHidden: Boolean): List<CoreDirEntry> {
             return if (path == "/ws") {
                 listOf(
-                    CoreDirEntry(".git", "/ws/.git", true, 0, ""),
                     CoreDirEntry("main.rs", "/ws/main.rs", false, 100, "rust"),
                     CoreDirEntry("app.py", "/ws/app.py", false, 80, "python"),
                 )
@@ -268,7 +274,9 @@ class WorkbenchStateTest {
         override fun quickOpenSearch(query: String, maxResults: Int) =
             listOf(CoreQuickOpenMatch("app.py", "/ws/app.py", 90))
 
-        override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings = settings
+        override fun loadSettings(globalPath: String?, workspaceRoot: String?, inTermux: Boolean): CoreEditorSettings = settings
+        override fun refreshSettings(): CoreEditorSettings? = null
+        override fun createWorkspaceSettings(): String = "/ws/.vscode/settings.json"
         override fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings {
             check(settingsWritable) { "settings.json: corrige antes el archivo" }
             return settings.also { this.settings = it }
@@ -343,7 +351,12 @@ class WorkbenchStateTest {
             return updated
         }
 
-        override fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long = 5L
+        private val cursors = mutableMapOf<Long, CoreTextPosition>()
+        override fun cursorPosition(docId: Long): CoreTextPosition? = cursors[docId]
+        override fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long {
+            cursors[docId] = CoreTextPosition(line, colUtf16, colUtf16)
+            return 5L
+        }
         override fun termuxCreateFile(remotePath: String) {}
         override fun termuxCreateDir(remotePath: String) {}
         override fun termuxRenamePath(from: String, to: String): List<CoreDocumentMeta> = docsMovedOnRename
@@ -876,7 +889,7 @@ class WorkbenchStateTest {
         val sSticky = controller.toggleStickyScroll(sKeys)
         assertFalse(sSticky.settings.stickyScrollEnabled)
         val sWrap = controller.toggleWordWrap(sSticky)
-        assertEquals("on", sWrap.settings.wordWrap)
+        assertEquals(true to "off", sWrap.activeTab()?.wordWrap to sWrap.settings.wordWrap)
         val sAutoSave = controller.toggleAutoSave(sWrap)
         assertEquals("off", sAutoSave.settings.autoSave)
         assertFalse(sAutoSave.settings.keyboardSuggestions)

@@ -2,7 +2,7 @@
 //! `.vscode/settings.json` del proyecto.
 
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use crate::icons::DEFAULT_ICON_THEME;
 
@@ -59,6 +59,12 @@ pub struct EditorSettings {
     pub snippets_prevent_suggestions: bool,
     #[serde(rename = "files.autoSave")]
     pub auto_save: String,
+    /// Lo que no se enseña: cada glob con `true`, `false` o `{ "when": … }`.
+    #[serde(rename = "files.exclude")]
+    pub files_exclude: SettingsLayer,
+    /// Lo que además no se busca.
+    #[serde(rename = "search.exclude")]
+    pub search_exclude: SettingsLayer,
     #[serde(rename = "valcode.inputMode")]
     pub input_mode: String,
     /// Sugerencias y autocorrección del teclado en pantalla dentro del editor.
@@ -93,10 +99,16 @@ impl Default for EditorSettings {
             snippet_suggestions: "inline".to_owned(),
             snippets_prevent_suggestions: false,
             auto_save: "afterDelay".to_owned(),
+            files_exclude: excluded(&["**/.git", "**/.svn", "**/.hg", "**/.DS_Store", "**/Thumbs.db"]),
+            search_exclude: excluded(&["**/node_modules", "**/bower_components", "**/*.code-search"]),
             input_mode: "auto".to_owned(),
             keyboard_suggestions: false,
         }
     }
+}
+
+fn excluded(globs: &[&str]) -> SettingsLayer {
+    globs.iter().map(|glob| ((*glob).to_owned(), json!(true))).collect()
 }
 
 const FONT_SIZE: (u32, u32) = (8, 36);
@@ -121,6 +133,12 @@ impl EditorSettings {
             let number = |key: &str, (min, max): (u32, u32), into: &mut u32| {
                 if let Some(v) = layer.get(key).and_then(Value::as_f64) {
                     *into = v.round().clamp(f64::from(min), f64::from(max)) as u32;
+                }
+            };
+            // Cada archivo añade los suyos y puede quitar los de abajo con `false`.
+            let patterns = |key: &str, into: &mut SettingsLayer| {
+                if let Some(v) = layer.get(key).and_then(Value::as_object) {
+                    into.extend(v.clone());
                 }
             };
             text("workbench.colorTheme", &mut merged.color_theme);
@@ -151,6 +169,8 @@ impl EditorSettings {
             text("editor.snippetSuggestions", &mut merged.snippet_suggestions);
             toggle("editor.suggest.snippetsPreventQuickSuggestions", &mut merged.snippets_prevent_suggestions);
             text("files.autoSave", &mut merged.auto_save);
+            patterns("files.exclude", &mut merged.files_exclude);
+            patterns("search.exclude", &mut merged.search_exclude);
             text("valcode.inputMode", &mut merged.input_mode);
             toggle("valcode.keyboardSuggestions", &mut merged.keyboard_suggestions);
         }
@@ -181,6 +201,8 @@ pub enum SettingKind {
     Number { min: u32, max: u32 },
     /// Valor y qué significa.
     Choice(&'static [(&'static str, &'static str)]),
+    /// Globs con `true`, `false` o `{ "when": … }`.
+    Patterns,
     ColorTheme,
     IconTheme,
 }
@@ -199,6 +221,7 @@ const fn def(group: &'static str, key: &'static str, kind: SettingKind, descript
 
 const TEXT_EDITOR: &str = "Editor de texto";
 const WORKBENCH: &str = "Área de trabajo";
+const SEARCH: &str = "Buscar";
 const VALCODE: &str = "ValCode";
 
 const AUTO_CLOSING: &[(&str, &str)] = &[
@@ -214,6 +237,8 @@ pub const SETTINGS: &[SettingDef] = &[
         ("off", "Un editor con cambios nunca se guarda automáticamente."),
         ("afterDelay", "Un editor con cambios se guarda solo un segundo después de dejar de escribir."),
     ]), "Controla el guardado automático de los editores que tienen cambios sin guardar."),
+    def(TEXT_EDITOR, "files.exclude", SettingKind::Patterns,
+        "Configura los patrones de los archivos y carpetas que no se enseñan en el explorador ni se buscan. Con «false» se vuelve a enseñar uno de los que ya vienen."),
     def(TEXT_EDITOR, "editor.fontSize", SettingKind::Number { min: FONT_SIZE.0, max: FONT_SIZE.1 },
         "Controla el tamaño de fuente del editor."),
     def(TEXT_EDITOR, "editor.tabSize", SettingKind::Number { min: TAB_SIZE.0, max: TAB_SIZE.1 },
@@ -277,6 +302,8 @@ pub const SETTINGS: &[SettingDef] = &[
         "Especifica el tema de color utilizado en el área de trabajo."),
     def(WORKBENCH, "workbench.iconTheme", SettingKind::IconTheme,
         "Especifica el tema de iconos de archivo utilizado en el área de trabajo."),
+    def(SEARCH, "search.exclude", SettingKind::Patterns,
+        "Configura los patrones de los archivos y carpetas que no salen en las búsquedas ni en «Ir a archivo», además de los de «files.exclude»."),
     def(VALCODE, "valcode.inputMode", SettingKind::Choice(&[
         ("auto", "Escritorio si hay un teclado físico conectado; si no, táctil."),
         ("touch", "Botones y filas grandes, y una barra de teclas sobre el teclado en pantalla."),
@@ -301,6 +328,16 @@ mod tests {
         let old = parse_object(r#"{ "workbench.iconTheme": "codicons-default", "editor.fontSize": 900 }"#).unwrap();
         let merged = EditorSettings::from_layers(&[&old]);
         assert_eq!((merged.icon_theme.as_str(), merged.font_size), (DEFAULT_ICON_THEME, FONT_SIZE.1));
+    }
+
+    #[test]
+    fn each_file_adds_its_patterns_and_can_take_away_the_ones_below() {
+        let user = parse_object(r#"{ "files.exclude": { "**/.git": false, "**/*.pyc": true } }"#).unwrap();
+        let workspace = parse_object(r#"{ "files.exclude": { "**/*.pyc": false, "dist": true }, "search.exclude": 3 }"#).unwrap();
+        let merged = EditorSettings::from_layers(&[&user, &workspace]);
+        let hidden: Vec<&String> = merged.files_exclude.iter().filter(|(_, on)| **on == json!(true)).map(|(glob, _)| glob).collect();
+        assert_eq!(hidden, ["**/.DS_Store", "**/.hg", "**/.svn", "**/Thumbs.db", "dist"]);
+        assert_eq!(merged.search_exclude, EditorSettings::default().search_exclude);
     }
 
     #[test]

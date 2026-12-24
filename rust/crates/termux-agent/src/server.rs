@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use core_protocol::{
     decode_msgpack, encode_msgpack, read_frame, rename_without_replacing, server_handshake, write_frame, DirEntryMeta,
-    FileChunk, FileStatInfo, Frame, FrameType, GrepFileMatch, GrepLineMatch, GrepSearchReq,
+    FileChunk, FileStatInfo, Frame, FrameType,
     OneshotOutput, ProcessSpawnResult, PtyInfo, PtySpawnResult, PtySpawnSpec, RpcEvent, RpcMethod,
     RpcOutcome, RpcRequest, RpcResponse, RpcResult, SysEnvInfo,
 };
@@ -621,12 +621,12 @@ async fn dispatch_rpc(
             }
             RpcOutcome::Ok(RpcResult::Ack)
         }
-        RpcMethod::FsSearchGrep(req) => match handle_search_grep(req).await {
+        RpcMethod::FsSearchGrep(req) => match tokio::task::spawn_blocking(move || core_search::search(&req)).await {
             Ok(matches) => RpcOutcome::Ok(RpcResult::GrepMatches(matches)),
-            Err((code, detail)) => RpcOutcome::Err { code, detail },
+            Err(e) => RpcOutcome::Err { code: 500, detail: format!("Error en tarea grep: {e}") },
         },
-        RpcMethod::FsListFiles { root, max_files } => {
-            match tokio::task::spawn_blocking(move || list_files(&root, max_files as usize)).await {
+        RpcMethod::FsListFiles { root, max_files, exclude } => {
+            match tokio::task::spawn_blocking(move || core_search::list_files(&root, &exclude, max_files as usize)).await {
                 Ok(files) => RpcOutcome::Ok(RpcResult::FileList(files)),
                 Err(e) => RpcOutcome::Err { code: 500, detail: format!("Error listando archivos: {e}") },
             }
@@ -1067,85 +1067,6 @@ fn snapshot_dir_mtimes(root_path: &str) -> HashMap<String, u64> {
         }
     }
     map
-}
-
-fn list_files(root: &str, max_files: usize) -> Vec<String> {
-    WalkBuilder::new(root)
-        .hidden(false)
-        .filter_entry(|e| e.file_name() != ".git")
-        .build()
-        .flatten()
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-        .filter_map(|e| Some(e.path().strip_prefix(root).ok()?.to_string_lossy().into_owned()))
-        .take(max_files)
-        .collect()
-}
-
-async fn handle_search_grep(req: GrepSearchReq) -> Result<Vec<GrepFileMatch>, (i32, String)> {
-    tokio::task::spawn_blocking(move || {
-        if req.query.is_empty() {
-            return Ok(Vec::new());
-        }
-        let max_total = req.max_results.max(1) as usize;
-        let query_lower = req.query.to_lowercase();
-        let mut results = Vec::new();
-        let mut total_hits = 0usize;
-
-        let walker = WalkBuilder::new(&req.root).build();
-        for entry in walker.flatten() {
-            if total_hits >= max_total {
-                break;
-            }
-            if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if meta.len() > 2 * 1024 * 1024 {
-                continue;
-            }
-            let Ok(content) = std::fs::read_to_string(entry.path()) else {
-                continue;
-            };
-            let mut file_matches = Vec::new();
-            for (idx, line) in content.lines().enumerate() {
-                let hit = if req.case_sensitive {
-                    line.contains(&req.query)
-                } else {
-                    line.to_lowercase().contains(&query_lower)
-                };
-                if hit {
-                    let clipped = if line.len() > 240 {
-                        let mut end = 240;
-                        while !line.is_char_boundary(end) && end > 0 {
-                            end -= 1;
-                        }
-                        line[..end].to_string()
-                    } else {
-                        line.to_string()
-                    };
-                    file_matches.push(GrepLineMatch {
-                        line_number: (idx + 1) as u32,
-                        line_text: clipped,
-                    });
-                    total_hits += 1;
-                    if total_hits >= max_total {
-                        break;
-                    }
-                }
-            }
-            if !file_matches.is_empty() {
-                results.push(GrepFileMatch {
-                    path: entry.path().to_string_lossy().into_owned(),
-                    matches: file_matches,
-                });
-            }
-        }
-        Ok(results)
-    })
-    .await
-    .map_err(|e| (500, format!("Error en tarea grep: {e}")))?
 }
 
 async fn handle_pty_spawn(

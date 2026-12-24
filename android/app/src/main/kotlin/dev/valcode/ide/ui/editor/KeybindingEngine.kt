@@ -64,6 +64,8 @@ enum class KeyCommand {
     SHOW_DEBUG_CONSOLE,
     NEW_TERMINAL,
     SPLIT_EDITOR,
+    MARKDOWN_PREVIEW,
+    MARKDOWN_PREVIEW_BESIDE,
     TOGGLE_ZEN_MODE,
     TOGGLE_WORD_WRAP,
     CLOSE_TAB,
@@ -161,6 +163,8 @@ object KeybindingCatalog {
         ShortcutDescriptor("Ver", "Alternar barra lateral", "Ctrl+B", KeyCommand.TOGGLE_SIDEBAR),
         ShortcutDescriptor("Ver", "Alternar panel inferior", "Ctrl+J", KeyCommand.TOGGLE_PANEL),
         ShortcutDescriptor("Ver", "Dividir editor", "Ctrl+\\", KeyCommand.SPLIT_EDITOR),
+        ShortcutDescriptor("Ver", "Vista previa de Markdown", "Ctrl+Shift+V", KeyCommand.MARKDOWN_PREVIEW),
+        ShortcutDescriptor("Ver", "Vista previa de Markdown en el lateral", "Ctrl+K V", KeyCommand.MARKDOWN_PREVIEW_BESIDE),
         ShortcutDescriptor("Ver", "Explorador", "Ctrl+Shift+E", KeyCommand.SHOW_EXPLORER),
         ShortcutDescriptor("Ver", "Control de código fuente (Git)", "Ctrl+Shift+G", KeyCommand.SHOW_SOURCE_CONTROL),
         ShortcutDescriptor("Ver", "Ejecutar y depurar", "Ctrl+Shift+D", KeyCommand.SHOW_RUN_DEBUG),
@@ -249,6 +253,7 @@ class KeybindingEngine(
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_C -> KeyCommand.TOGGLE_COMMENT
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_I -> KeyCommand.SHOW_HOVER
                     !stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_M -> KeyCommand.CHANGE_LANGUAGE_MODE
+                    !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_V -> KeyCommand.MARKDOWN_PREVIEW_BESIDE
                     stroke.ctrl && (stroke.keyCode == KeyEvent.KEYCODE_0 || stroke.keyCode == KeyEvent.KEYCODE_NUMPAD_0) -> KeyCommand.FOLD_ALL
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_J -> KeyCommand.UNFOLD_ALL
                     else -> null
@@ -274,6 +279,7 @@ class KeybindingEngine(
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_Z -> KeyCommand.REDO
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_T -> KeyCommand.REOPEN_CLOSED_TAB
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_K -> KeyCommand.DELETE_LINE
+            stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_V -> KeyCommand.MARKDOWN_PREVIEW
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_L -> KeyCommand.SELECT_ALL_OCCURRENCES
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_O -> KeyCommand.GOTO_SYMBOL
             stroke.ctrl && stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_BACKSLASH -> KeyCommand.JUMP_TO_BRACKET

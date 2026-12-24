@@ -82,7 +82,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = ValCodeEngine::new().unwrap();
         let settings = dir.path().join("settings.json");
-        engine.load_settings(Some(settings.to_string_lossy().into_owned()), Some(dir.path().to_string_lossy().into_owned()));
+        engine.load_settings(Some(settings.to_string_lossy().into_owned()), Some(dir.path().to_string_lossy().into_owned()), false);
         let open = |name: &str, text: &str| {
             fs::write(dir.path().join(name), text).unwrap();
             engine.open_file(dir.path().join(name).to_string_lossy().into_owned()).unwrap().doc_id

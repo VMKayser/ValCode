@@ -56,6 +56,7 @@ import dev.valcode.ide.termux.AgentLaunchOutcome
 import dev.valcode.ide.termux.AgentPulse
 import dev.valcode.ide.termux.TermuxBridgeManager
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.editor.EditorScrollMemory
 import dev.valcode.ide.ui.editor.EditorSurfaceView
 import dev.valcode.ide.ui.editor.ExactTextInput
 import dev.valcode.ide.ui.editor.KeyCommand
@@ -80,6 +81,7 @@ import dev.valcode.ide.ui.workbench.ExtensionPageState
 import dev.valcode.ide.ui.workbench.ExtensionQuery
 import dev.valcode.ide.ui.workbench.ExtensionsState
 import dev.valcode.ide.ui.workbench.FocusTarget
+import dev.valcode.ide.ui.workbench.MarkdownPreviewActions
 import dev.valcode.ide.ui.workbench.OpenTab
 import dev.valcode.ide.ui.workbench.SourceControlActions
 import dev.valcode.ide.ui.workbench.TerminalTabState
@@ -88,6 +90,7 @@ import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import dev.valcode.ide.ui.workbench.WorkbenchShell
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
 import dev.valcode.ide.ui.workbench.isUseful
+import dev.valcode.ide.ui.workbench.lineOfAnchor
 import dev.valcode.ide.ui.workbench.supportNote
 import dev.valcode.ide.workspace.SampleWorkspaceSeeder
 import dev.valcode.ide.workspace.documentRealPath
@@ -170,6 +173,7 @@ class MainActivity : ComponentActivity() {
     /** Archivos locales y sesión, siempre en orden: guardar primero y anotar la sesión después. */
     private val localFilesExecutor = Executors.newSingleThreadExecutor()
     private lateinit var sessionManager: SessionManager
+    private val scrollMemory = EditorScrollMemory()
     private var pendingTermuxSession: PendingTermuxSession? = null
 
     /** Documentos abiertos desde otra app: no tienen ruta, se guardan por su `content://`. */
@@ -330,6 +334,7 @@ class MainActivity : ComponentActivity() {
         val initial = if (savedSession != null) {
             val restored = sessionManager.restore(controller, withThemes, savedSession)
             pendingTermuxSession = restored.pendingTermux
+            restored.topLines.forEach { (place, line) -> scrollMemory.returnTo(place.first, place.second, line) }
             restored.state.copy(isSidebarVisible = savedSession.sidebarVisible)
         } else {
             withThemes
@@ -394,13 +399,14 @@ class MainActivity : ComponentActivity() {
             // Editar a mano un `settings.json` surte efecto al guardarlo.
             val unsavedSettings = state.allTabs().filter { controller.isSettingsFile(state, it.path) }.associate { it.docId to it.isDirty }
             LaunchedEffect(unsavedSettings) {
-                if (unsavedSettings.containsValue(false)) uiState = uiState?.let { withInputMode(controller.reloadSettings(it)) }
+                if (unsavedSettings.containsValue(false)) refreshFromDiskAsync()
             }
             ValCodeTheme(tokens = state.theme) { ExactTextInput { ProvideFileIcons(coreClient, state.settings.iconTheme, state.iconThemesList) {
                 WorkbenchShell(
                     state = state,
                     coreClient = coreClient,
                     languageWorker = termuxRpcExecutor,
+                    scrollMemory = scrollMemory,
                     onRegisterSurface = { paneId, view ->
                         activeSurfaces[paneId] = view
                         if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
@@ -493,10 +499,7 @@ class MainActivity : ComponentActivity() {
                         // Puede estar abierto en otra pestaña.
                         refreshFromDiskAsync()
                     },
-                    onOpenSettingsFile = { inWorkspace ->
-                        uiState = controller.openSettingsFile(state, inWorkspace)
-                        focusEditor()
-                    },
+                    onOpenSettingsFile = { inWorkspace -> openSettingsFile(inWorkspace) },
                     settingsNotice = controller.settingsNotice(state),
                     onOpenSettingsProblem = ::openSettingsProblem,
                     onCloseSettingsNotice = { uiState = uiState?.copy(isSettingsNoticeClosed = true) },
@@ -547,6 +550,7 @@ class MainActivity : ComponentActivity() {
                     sourceControl = sourceControlActions,
                     codeHelp = codeHelp,
                     comparisons = comparisonActions,
+                    previews = previewActions,
                     onCompareWithDisk = { docId, title ->
                         uiState = uiState?.let { controller.openPage(it, EditorPage.Comparison(title, CoreCompareSource.Disk(docId), it.workspaceRoot)) }
                     },
@@ -839,6 +843,8 @@ class MainActivity : ComponentActivity() {
                         if (isTextFieldEditCmd) {
                             return super.dispatchKeyEvent(event)
                         }
+                        // En la terminal es pegar.
+                        if (res.command == KeyCommand.MARKDOWN_PREVIEW && super.dispatchKeyEvent(event)) return true
                         dispatchCommand(res.command)
                         return true
                     }
@@ -942,13 +948,15 @@ class MainActivity : ComponentActivity() {
     /** Lo que quedó abierto en Termux la última vez y no se podía leer sin el agente. */
     private fun reopenPendingTermuxSession() {
         val pending = pendingTermuxSession ?: return
+        val settingsPath = uiState?.globalSettingsPath
         termuxRpcExecutor.execute {
             val expanded = pending.expandedDirs.toSet()
-            val tree = pending.workspaceRoot
+            val project = pending.workspaceRoot
                 ?.takeIf { root -> runCatching { coreClient.termuxListDirectory(root) }.isSuccess }
-                ?.let { controller.buildFileTree(it, expanded, useTermux = true) }
-            val metas = pending.tabs.mapNotNull { tab ->
-                tab.path?.let { path -> runCatching { coreClient.termuxOpenFile(path) }.getOrNull() }
+                ?.let { controller.readTermuxProject(settingsPath, it, expanded) }
+            val reopened = pending.tabs.mapNotNull { tab ->
+                val meta = tab.path?.let { path -> runCatching { coreClient.termuxOpenFile(path) }.getOrNull() }
+                meta?.let { tab to sessionManager.returnTo(tab, it) }
             }
             // Si el agente se cayó a mitad de camino, se reintenta en la próxima conexión.
             val stillConnected = runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)
@@ -957,19 +965,22 @@ class MainActivity : ComponentActivity() {
                 var next = uiState ?: return@runOnUiThread
                 val current = pendingTermuxSession ?: return@runOnUiThread
                 pendingTermuxSession = null
-                val previouslyActive = next.activeTab()
-                metas.forEach { next = controller.showDocument(next, it) }
-                if (previouslyActive != null) {
-                    next = controller.selectTab(next, next.focusedPaneId, previouslyActive.docId)
+                val shown = next.activeTab()
+                val returning = reopened.find { (tab, _) -> tab.docKey == current.activeDocKey }?.second?.docId
+                val active = returning?.takeIf { sessionManager.isWaiting(current, shown) } ?: shown?.docId
+                reopened.forEach { (tab, meta) ->
+                    scrollMemory.returnTo(next.focusedPaneId, meta.docId, tab.topLine)
+                    next = controller.showDocument(next, meta)
                 }
+                if (active != null) next = controller.selectTab(next, next.focusedPaneId, active)
                 val root = current.workspaceRoot
-                if (root != null && tree != null) {
-                    next = controller.openTermuxWorkspace(next, preloadedTree = tree, root = root, expandedDirs = expanded)
+                if (root != null && project != null) {
+                    next = withInputMode(controller.openTermuxWorkspace(next, project, root, expanded))
                     if (next.sidebarIsDrawer) next = next.copy(isSidebarVisible = false)
                 }
-                val missing = pending.tabs.size - metas.size
+                val missing = pending.tabs.size - reopened.size
                 uiState = when {
-                    root != null && tree == null -> controller.setStatusMessage(next, "Ya no se puede abrir la carpeta de Termux ${root.substringAfterLast('/')}")
+                    root != null && project == null -> controller.setStatusMessage(next, "Ya no se puede abrir la carpeta de Termux ${root.substringAfterLast('/')}")
                     missing > 0 -> controller.setStatusMessage(next, "$missing archivo(s) de Termux ya no se pudieron abrir")
                     else -> next
                 }
@@ -1259,16 +1270,37 @@ class MainActivity : ComponentActivity() {
         if (controller.isInTermux(st, path)) {
             openTermuxFolderAsync(path)
         } else {
-            uiState = controller.openWorkspaceRoot(st, path)
+            uiState = withInputMode(controller.openWorkspaceRoot(st, path))
             refreshGitStatusAsync()
         }
     }
 
-    private fun openSettingsProblem(problem: CoreSettingsProblem) {
+    private fun openSettingsProblem(problem: CoreSettingsProblem) =
+        openSettingsFile(problem.inWorkspace) { jumpToLineInActive(problem.line, problem.colUtf16 + 1) }
+
+    /** Abre un `settings.json`, que se crea si no existe. El del proyecto puede estar en Termux. */
+    private fun openSettingsFile(inWorkspace: Boolean, onOpened: () -> Unit = {}) {
         val st = uiState ?: return
-        uiState = controller.openSettingsFile(controller.recordNavigation(st), problem.inWorkspace)
-        jumpToLineInActive(problem.line, problem.colUtf16 + 1)
-        focusEditor()
+        if (!inWorkspace) {
+            uiState = controller.openUserSettingsFile(controller.recordNavigation(st))
+            onOpened()
+            focusEditor()
+            return
+        }
+        val inTermux = st.isTermuxWorkspace
+        (if (inTermux) termuxRpcExecutor else localFilesExecutor).execute {
+            val res = runCatching {
+                coreClient.createWorkspaceSettings().also { if (inTermux) coreClient.termuxOpenFile(it) }
+            }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                res.onSuccess { path ->
+                    uiState = controller.openFile(controller.recordNavigation(cur), path)
+                    onOpened()
+                    focusEditor()
+                }.onFailure { uiState = controller.setStatusMessage(cur, "No se pudo abrir settings.json: ${it.reason}") }
+            }
+        }
     }
 
     private fun createSnippetFile(languageId: String, name: String, inWorkspace: Boolean) {
@@ -1292,11 +1324,12 @@ class MainActivity : ComponentActivity() {
 
     private fun openTermuxFolderAsync(root: String) {
         forgetPendingTermuxWorkspace()
+        val settingsPath = uiState?.globalSettingsPath
         termuxRpcExecutor.execute {
-            val tree = controller.buildFileTree(root, setOf(root), useTermux = true)
+            val project = controller.readTermuxProject(settingsPath, root, setOf(root))
             runOnUiThread {
                 uiState?.let { cur ->
-                    uiState = controller.openTermuxWorkspace(cur, preloadedTree = tree, root = root)
+                    uiState = withInputMode(controller.openTermuxWorkspace(cur, project, root))
                     refreshGitStatusAsync()
                 }
             }
@@ -1436,6 +1469,34 @@ class MainActivity : ComponentActivity() {
             resolveConflictAsync(docId, keepMine)
         },
     )
+
+    private val previewActions = MarkdownPreviewActions(
+        showSource = { page, line ->
+            uiState?.let { showPreviewSource(it, page, line) }
+        },
+        openFile = { from, path, anchor ->
+            val isPreview = coreClient.hasPreview(path)
+            uiState = uiState?.let { controller.focusForLink(it, from, isPreview) }
+            if (isPreview) {
+                val page = EditorPage.MarkdownPreview(path, docId = null, name = path.substringAfterLast('/'), anchor = anchor)
+                uiState = uiState?.let { controller.openPage(it, page) }
+            } else {
+                jumpToLocationAsync(path, lineOfAnchor(anchor) ?: 0, 0)
+            }
+        },
+    )
+
+    private fun showPreviewSource(state: WorkbenchUiState, page: EditorPage.MarkdownPreview, line: Int) {
+        val shown = controller.showSource(state, page)
+        if (shown == null) {
+            page.path?.let { jumpToLocationAsync(it, line, 0) }
+            return
+        }
+        // Si el texto no estaba a la vista, su panel aún se está creando: empezará por ahí.
+        shown.activeTab()?.let { scrollMemory.returnTo(shown.focusedPaneId, it.docId, line) }
+        uiState = shown
+        activeSurfaces[shown.focusedPaneId]?.takeIf { it.isAttachedToWindow }?.scrollToLine(line)
+    }
 
     private val explorerActions = ExplorerActions(
         openFile = { path, focusEditor ->
@@ -2266,11 +2327,13 @@ class MainActivity : ComponentActivity() {
             .filter { it.path != null && !externalDocs.containsKey(it.docId) }
             .partition { isTermuxPath(it.path) }
         val treeInTermux = st.isTermuxWorkspace
-        if (local.isNotEmpty() || !treeInTermux) {
-            localFilesExecutor.execute { refreshFromDiskOnWorker(st, local, withTree = !treeInTermux) }
+        // Quien lee los ajustes lee también el árbol, que depende de ellos.
+        val settingsInTermux = treeInTermux && connected
+        if (local.isNotEmpty() || !settingsInTermux) {
+            localFilesExecutor.execute { refreshFromDiskOnWorker(st, local, withTree = !treeInTermux, withSettings = !settingsInTermux) }
         }
         if (connected && (remote.isNotEmpty() || treeInTermux)) {
-            termuxRpcExecutor.execute { refreshFromDiskOnWorker(st, remote, withTree = treeInTermux) }
+            termuxRpcExecutor.execute { refreshFromDiskOnWorker(st, remote, withTree = treeInTermux, withSettings = settingsInTermux) }
         }
         // `git` corre en Termux: sin conexión no hay estado que actualizar.
         if (connected) {
@@ -2289,7 +2352,8 @@ class MainActivity : ComponentActivity() {
         return null
     }
 
-    private fun refreshFromDiskOnWorker(state: WorkbenchUiState, tabs: List<OpenTab>, withTree: Boolean) {
+    private fun refreshFromDiskOnWorker(state: WorkbenchUiState, tabs: List<OpenTab>, withTree: Boolean, withSettings: Boolean) {
+        val settings = if (withSettings) coreClient.refreshSettings() else null
         val refreshes = tabs.mapNotNull { tab ->
             runCatching { coreClient.refreshDocument(tab.docId, discardChanges = false) }
                 .onFailure { Log.w(TAG, "No se pudo comprobar doc=${tab.docId}: ${it.reason}") }
@@ -2302,7 +2366,8 @@ class MainActivity : ComponentActivity() {
         }
         runOnUiThread {
             val cur = uiState ?: return@runOnUiThread
-            val next = controller.applyRefreshes(cur, refreshes)
+            val refreshed = controller.applyRefreshes(cur, refreshes)
+            val next = if (settings != null) withInputMode(controller.applySettings(refreshed, settings)) else refreshed
             // Si entretanto se abrió otra carpeta, este árbol ya no sirve.
             val treeIsCurrent = cur.workspaceRoot == state.workspaceRoot && cur.expandedDirs == state.expandedDirs
             uiState = if (tree != null && treeIsCurrent) next.copy(fileTree = tree) else next
@@ -2423,11 +2488,17 @@ class MainActivity : ComponentActivity() {
         val state = uiState ?: return
         val pending = pendingTermuxSession
         if (localFilesExecutor.isShutdown) return
-        localFilesExecutor.execute { persistSessionOnWorker(state, pending) }
+        val topLines = topLinesNow()
+        localFilesExecutor.execute { persistSessionOnWorker(state, pending, topLines) }
     }
 
-    private fun persistSessionOnWorker(state: WorkbenchUiState, pending: PendingTermuxSession?) {
-        runCatching { sessionManager.persist(state, pending) }
+    private fun topLinesNow(): Map<Pair<Int, Long>, Int> {
+        activeSurfaces.values.forEach { it.saveScrollPosition() }
+        return scrollMemory.topLines()
+    }
+
+    private fun persistSessionOnWorker(state: WorkbenchUiState, pending: PendingTermuxSession?, topLines: Map<Pair<Int, Long>, Int>) {
+        runCatching { sessionManager.persist(state, pending, topLines) }
             .onFailure { err -> Log.w(TAG, "No se pudo anotar la sesión: ${err.reason}") }
     }
 
@@ -2439,9 +2510,10 @@ class MainActivity : ComponentActivity() {
         val state = uiState ?: return
         val pending = pendingTermuxSession
         val local = autoSavableTabs(state).filter { !isTermuxPath(it.path) }
+        val topLines = topLinesNow()
         val work = localFilesExecutor.submit {
             val saved = if (local.isEmpty()) emptyList() else autoSaveOnWorker(local)
-            persistSessionOnWorker(saved.fold(state, ::syncTabMetaSilently), pending)
+            persistSessionOnWorker(saved.fold(state, ::syncTabMetaSilently), pending, topLines)
         }
         runCatching { work.get(SESSION_FLUSH_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
             .onFailure { Log.w(TAG, "La sesión se sigue guardando en segundo plano") }
@@ -3132,7 +3204,8 @@ class MainActivity : ComponentActivity() {
             !isTermuxPath(path) -> openLocalFolder(path)
             uiState?.agentStatus?.connected == true -> openTermuxFolderAsync(path)
             else -> {
-                pendingTermuxSession = PendingTermuxSession(path, listOf(path), pendingTermuxSession?.tabs.orEmpty())
+                val pending = pendingTermuxSession ?: PendingTermuxSession(path, listOf(path), emptyList())
+                pendingTermuxSession = pending.copy(workspaceRoot = path, expandedDirs = listOf(path))
                 connectTermuxAsync()
             }
         }

@@ -13,6 +13,12 @@ data class SavedTab(
     /** Fecha del archivo del que salió el texto: detecta que otro programa lo cambió entre tanto. */
     val diskMtimeNs: Long? = null,
     val backupFile: String? = null,
+    /** El cursor, desde 0. */
+    val line: Int = 0,
+    val colUtf16: Int = 0,
+    /** Lo que había arriba del todo en su panel. */
+    val topLine: Int = 0,
+    val wordWrap: Boolean? = null,
 )
 
 data class SavedPane(
@@ -28,8 +34,6 @@ data class SavedSession(
     val primary: SavedPane = SavedPane(),
     val secondary: SavedPane? = null,
     val focusedPaneId: Int = 1,
-    val cursorLine: Int = 1,
-    val cursorCol: Int = 1,
     val sidebarVisible: Boolean = true,
     val untitledSeq: Int = 1,
 ) {
@@ -43,8 +47,6 @@ data class SavedSession(
         put("primary", primary.toJsonObject())
         secondary?.let { put("secondary", it.toJsonObject()) }
         put("focusedPaneId", focusedPaneId)
-        put("cursorLine", cursorLine)
-        put("cursorCol", cursorCol)
         put("sidebarVisible", sidebarVisible)
         put("untitledSeq", untitledSeq)
     }.toString()
@@ -63,8 +65,6 @@ data class SavedSession(
                 primary = paneFrom(o.getJSONObject("primary")),
                 secondary = o.optJSONObject("secondary")?.let(::paneFrom),
                 focusedPaneId = o.optInt("focusedPaneId", 1),
-                cursorLine = o.optInt("cursorLine", 1),
-                cursorCol = o.optInt("cursorCol", 1),
                 sidebarVisible = o.optBoolean("sidebarVisible", true),
                 untitledSeq = o.optInt("untitledSeq", 1),
             )
@@ -83,6 +83,10 @@ data class SavedSession(
             isRemote = o.optBoolean("isRemote"),
             diskMtimeNs = o.longOrNull("diskMtimeNs"),
             backupFile = o.stringOrNull("backupFile"),
+            line = o.optInt("line"),
+            colUtf16 = o.optInt("colUtf16"),
+            topLine = o.optInt("topLine"),
+            wordWrap = if (o.has("wordWrap")) o.getBoolean("wordWrap") else null,
         )
 
         private fun SavedPane.toJsonObject() = JSONObject().apply {
@@ -98,6 +102,10 @@ data class SavedSession(
             put("isRemote", isRemote)
             diskMtimeNs?.let { put("diskMtimeNs", it) }
             backupFile?.let { put("backupFile", it) }
+            put("line", line)
+            put("colUtf16", colUtf16)
+            put("topLine", topLine)
+            wordWrap?.let { put("wordWrap", it) }
         }
 
         private fun <T> JSONArray?.orEmptyList(read: JSONArray.(Int) -> T): List<T> =

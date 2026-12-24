@@ -20,7 +20,7 @@ pub use framing::{
     FrameType, ProtocolError, FRAME_MAGIC, HEADER_LEN, MAX_PAYLOAD_LEN, PROTOCOL_VERSION,
 };
 pub use rpc::{
-    DirEntryMeta, FileChunk, FileSnapshot, FileStatInfo, GrepFileMatch, GrepLineMatch,
+    DirEntryMeta, ExcludeRule, FileChunk, FileSnapshot, FileStatInfo, GrepFileMatch, GrepLineMatch,
     GrepSearchReq, OneshotOutput, OneshotSpec, ProcessSpawnResult, ProcessSpawnSpec,
     PtyInfo, PtySpawnResult, PtySpawnSpec, RpcEvent, RpcMethod, RpcOutcome, RpcRequest, RpcResponse,
     RpcResult, SysEnvInfo,

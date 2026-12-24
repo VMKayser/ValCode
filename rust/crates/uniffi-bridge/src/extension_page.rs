@@ -3,6 +3,8 @@
 use core_markdown::{Block, BlockKind, Span};
 use core_syntax::{Contribution, ExtensionDetails};
 
+use crate::StyledSpan;
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ExtensionDetailsDto {
     pub license: String,
@@ -41,7 +43,8 @@ pub struct MarkdownBlockDto {
 pub enum MarkdownKindDto {
     Paragraph { spans: Vec<MarkdownSpanDto> },
     Heading { level: u8, spans: Vec<MarkdownSpanDto> },
-    Code { language: String, text: String },
+    /// Los colores cuentan sus columnas desde el principio de `text`, saltos de línea incluidos.
+    Code { language: String, text: String, colors: Vec<StyledSpan> },
     Table { rows: Vec<Vec<Vec<MarkdownSpanDto>>> },
     Rule,
 }
@@ -83,14 +86,31 @@ impl From<Contribution> for ContributionDto {
     }
 }
 
-impl From<Block> for MarkdownBlockDto {
-    fn from(block: Block) -> Self {
+/// Qué enlaces se pueden seguir: los de fuera, o también los que llevan a otro archivo del proyecto.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Links {
+    Web,
+    Project,
+}
+
+impl Links {
+    fn allows(self, link: &str) -> bool {
+        let is_web = link.starts_with("https://") || link.starts_with("http://");
+        // Lo que va delante de los dos puntos es un esquema si no lleva ninguna barra.
+        let scheme = link.split_once(':').map(|(scheme, _)| scheme).filter(|scheme| !scheme.contains(['/', '#', '?']));
+        is_web || (self == Links::Project && !link.is_empty() && matches!(scheme, None | Some("mailto")))
+    }
+}
+
+impl MarkdownBlockDto {
+    pub(crate) fn new(block: Block, links: Links) -> Self {
+        let spans_of = |spans| spans_of(spans, links);
         let kind = match block.kind {
             BlockKind::Paragraph(spans) => MarkdownKindDto::Paragraph { spans: spans_of(spans) },
             BlockKind::Heading(level, spans) => MarkdownKindDto::Heading { level, spans: spans_of(spans) },
-            BlockKind::Code { language, text } => MarkdownKindDto::Code { language, text },
+            BlockKind::Code { language, text } => MarkdownKindDto::Code { language, text, colors: Vec::new() },
             BlockKind::Table(rows) => MarkdownKindDto::Table {
-                rows: rows.into_iter().map(|row| row.into_iter().map(spans_of).collect()).collect(),
+                rows: rows.into_iter().map(|row| row.into_iter().map(&spans_of).collect()).collect(),
             },
             BlockKind::Rule => MarkdownKindDto::Rule,
         };
@@ -98,7 +118,7 @@ impl From<Block> for MarkdownBlockDto {
     }
 }
 
-fn spans_of(spans: Vec<Span>) -> Vec<MarkdownSpanDto> {
+fn spans_of(spans: Vec<Span>, links: Links) -> Vec<MarkdownSpanDto> {
     spans
         .into_iter()
         .map(|span| {
@@ -109,7 +129,7 @@ fn spans_of(spans: Vec<Span>) -> Vec<MarkdownSpanDto> {
                 italic: span.italic,
                 strike: span.strike,
                 code: span.code,
-                link: span.link.filter(|link| link.starts_with("https://") || link.starts_with("http://")),
+                link: span.link.filter(|link| links.allows(link)),
                 image,
                 image_width,
             }

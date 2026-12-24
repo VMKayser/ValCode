@@ -366,6 +366,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-search"
+version = "0.1.0"
+dependencies = [
+ "core-protocol",
+ "globset",
+ "ignore",
+ "tempfile",
+]
+
+[[package]]
 name = "core-syntax"
 version = "0.1.0"
 dependencies = [
@@ -1196,6 +1206,7 @@ version = "0.1.0"
 dependencies = [
  "core-protocol",
  "core-pty",
+ "core-search",
  "ignore",
  "libc",
  "serde",
@@ -1595,9 +1606,9 @@ dependencies = [
  "core-plugins",
  "core-protocol",
  "core-pty",
+ "core-search",
  "core-syntax",
  "core-terminal",
- "ignore",
  "imara-diff",
  "libc",
  "nucleo-matcher",

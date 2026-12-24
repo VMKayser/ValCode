@@ -17,9 +17,9 @@ core-plugins = { path = "../core-plugins" }
 core-protocol = { path = "../core-protocol" }
 core-pty = { path = "../core-pty" }
 core-markdown = { path = "../core-markdown" }
+core-search = { path = "../core-search" }
 core-syntax = { path = "../core-syntax" }
 core-terminal = { path = "../core-terminal" }
-ignore.workspace = true
 imara-diff.workspace = true
 libc.workspace = true
 nucleo-matcher.workspace = true
