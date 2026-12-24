@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -1920,7 +1921,7 @@ private fun SearchSideBar(
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             state.searchResults.forEach { fileRes ->
                 item(key = "hdr:${fileRes.path}") { FileNameAndFolder(fileRes.relativePath, Modifier.padding(top = 6.dp)) }
-                items(fileRes.matches, key = { "${fileRes.path}:${it.lineNumber}:${it.lineText.hashCode()}" }) { hit ->
+                itemsIndexed(fileRes.matches, key = { index, _ -> "${fileRes.path}:$index" }) { _, hit ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2242,7 +2243,7 @@ private fun RunAndDebugSideBar(
                     Text("Sin pausa activa o sin variables locales", color = colors.tabInactiveFg, fontSize = 10.sp)
                 }
             } else {
-                items(snap.variables, key = { "v:${it.name}:${it.varType.orEmpty()}" }) { v ->
+                itemsIndexed(snap.variables, key = { index, it -> "v:$index:${it.name}" }) { _, v ->
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
