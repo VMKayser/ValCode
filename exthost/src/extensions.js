@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('./events');
 const { findFiles } = require('./files');
+const { loadMain } = require('./loader');
 const { nothing } = require('./unsupported');
 const { Uri } = require('./uri');
 
@@ -158,7 +159,7 @@ class Extensions {
         await this.activate(dependency);
       }
       if (manifest.main) {
-        const module = require(path.join(folder, manifest.main));
+        const module = await loadMain(folder, manifest);
         extension.exports = await module.activate?.(this.contextOf(extension));
         extension.deactivate = module.deactivate;
       }

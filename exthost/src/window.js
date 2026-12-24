@@ -97,8 +97,10 @@ class Window {
       get options() {
         return options;
       },
-      set options(value) {
-        options = { ...options, ...value };
+      set options({ tabSize = options.tabSize, insertSpaces = options.insertSpaces, ...others }) {
+        options = { ...options, ...others, tabSize, insertSpaces };
+        // «auto» deja la que ya se dedujo del archivo.
+        if (typeof tabSize === 'number' && typeof insertSpaces === 'boolean') peer.notify('valcode/indentation', { uri, tabSize, insertSpaces });
       },
       edit: async (callback) => {
         const edits = [];

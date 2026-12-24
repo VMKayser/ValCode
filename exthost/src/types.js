@@ -473,6 +473,28 @@ class TreeItem {
   }
 }
 
+class DataTransfer {
+  constructor() {
+    this.items = new Map();
+  }
+
+  get(mime) {
+    return this.items.get(mime.toLowerCase());
+  }
+
+  set(mime, item) {
+    this.items.set(mime.toLowerCase(), item);
+  }
+
+  forEach(callback, thisArg) {
+    this.items.forEach((item, mime) => callback.call(thisArg, item, mime, this));
+  }
+
+  *[Symbol.iterator]() {
+    yield* this.items;
+  }
+}
+
 class SemanticTokensLegend {
   constructor(tokenTypes, tokenModifiers = []) {
     this.tokenTypes = tokenTypes;
@@ -508,6 +530,57 @@ class SemanticTokensBuilder {
   }
 }
 
+/** Un grupo de tareas o una clase de pegado: un nombre con unos cuantos ya hechos. */
+const withMade = (type, made) => Object.assign(type, Object.fromEntries(Object.entries(made).map(([name, args]) => [name, new type(...args)])));
+
+/** De lo que la interfaz todavía no enseña. Existen porque sin ellas una extensión ni siquiera arranca. */
+const UNSHOWN = {
+  SemanticTokensEdit: record('SemanticTokensEdit', 'start', 'deleteCount', 'data'),
+  SemanticTokensEdits: record('SemanticTokensEdits', 'edits', 'resultId'),
+  CallHierarchyIncomingCall: record('CallHierarchyIncomingCall', 'from', 'fromRanges'),
+  CallHierarchyOutgoingCall: record('CallHierarchyOutgoingCall', 'to', 'fromRanges'),
+  DocumentDropOrPasteEditKind: withMade(
+    class DocumentDropOrPasteEditKind extends CodeActionKind {},
+    { Empty: [''], Text: ['text'], TextUpdateImports: ['text.updateImports'] },
+  ),
+  TaskGroup: withMade(record('TaskGroup', 'id', 'label'), { Clean: ['clean', 'Clean'], Build: ['build', 'Build'], Rebuild: ['rebuild', 'Rebuild'], Test: ['test', 'Test'] }),
+  QuickInputButtons: { Back: { iconPath: new ThemeIcon('arrow-left') } },
+  TimelineItem: record('TimelineItem', 'label', 'timestamp'),
+  NotebookRange: record('NotebookRange', 'start', 'end'),
+  NotebookCellData: record('NotebookCellData', 'kind', 'value', 'languageId'),
+  NotebookData: record('NotebookData', 'cells'),
+  NotebookEdit: record('NotebookEdit', 'range', 'newCells'),
+  NotebookCellOutput: record('NotebookCellOutput', 'items', 'metadata'),
+  NotebookCellOutputItem: record('NotebookCellOutputItem', 'data', 'mime'),
+  NotebookCellStatusBarItem: record('NotebookCellStatusBarItem', 'text', 'alignment'),
+  DebugThread: record('DebugThread', 'session', 'threadId'),
+  DebugStackFrame: record('DebugStackFrame', 'session', 'threadId', 'frameId'),
+  TestMessageStackFrame: record('TestMessageStackFrame', 'label', 'uri', 'position'),
+  TestCoverageCount: record('TestCoverageCount', 'covered', 'total'),
+  FileCoverage: record('FileCoverage', 'uri', 'statementCoverage', 'branchCoverage', 'declarationCoverage', 'includesTests'),
+  StatementCoverage: record('StatementCoverage', 'executed', 'location', 'branches'),
+  BranchCoverage: record('BranchCoverage', 'executed', 'location', 'label'),
+  DeclarationCoverage: record('DeclarationCoverage', 'name', 'executed', 'location'),
+  ChatRequestTurn: record('ChatRequestTurn', 'prompt', 'command', 'references', 'participant', 'toolReferences'),
+  ChatResponseTurn: record('ChatResponseTurn', 'response', 'result', 'participant'),
+  ChatResponseMarkdownPart: record('ChatResponseMarkdownPart', 'value'),
+  ChatResponseFileTreePart: record('ChatResponseFileTreePart', 'value', 'baseUri'),
+  ChatResponseAnchorPart: record('ChatResponseAnchorPart', 'value', 'title'),
+  ChatResponseProgressPart: record('ChatResponseProgressPart', 'value'),
+  ChatResponseReferencePart: record('ChatResponseReferencePart', 'value', 'iconPath'),
+  ChatResponseCommandButtonPart: record('ChatResponseCommandButtonPart', 'value'),
+  LanguageModelChatMessage: record('LanguageModelChatMessage', 'role', 'content', 'name'),
+  LanguageModelError: class LanguageModelError extends Error {},
+  LanguageModelToolCallPart: record('LanguageModelToolCallPart', 'callId', 'name', 'input'),
+  LanguageModelToolResultPart: record('LanguageModelToolResultPart', 'callId', 'content'),
+  LanguageModelToolResult: record('LanguageModelToolResult', 'content'),
+  LanguageModelTextPart: record('LanguageModelTextPart', 'value'),
+  LanguageModelPromptTsxPart: record('LanguageModelPromptTsxPart', 'value'),
+  LanguageModelDataPart: record('LanguageModelDataPart', 'data', 'mimeType'),
+  McpStdioServerDefinition: record('McpStdioServerDefinition', 'label', 'command', 'args', 'env', 'version'),
+  McpHttpServerDefinition: record('McpHttpServerDefinition', 'label', 'uri', 'headers', 'version'),
+};
+
 module.exports = {
   Position,
   Range,
@@ -535,8 +608,10 @@ module.exports = {
   SignatureInformation,
   CodeLens,
   TreeItem,
+  DataTransfer,
   SemanticTokensLegend,
   SemanticTokensBuilder,
+  ...UNSHOWN,
   DiagnosticRelatedInformation: record('DiagnosticRelatedInformation', 'location', 'message'),
   ParameterInformation: record('ParameterInformation', 'label', 'documentation'),
   DocumentHighlight: record('DocumentHighlight', 'range', 'kind'),

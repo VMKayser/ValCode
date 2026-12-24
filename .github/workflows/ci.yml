@@ -29,6 +29,9 @@ jobs:
       - name: Run cargo test --workspace
         run: cargo test --workspace
 
+      - name: Test the extension host with Node
+        run: node --test exthost/test/*.test.js
+
   android-other-abis:
     name: Android ARMv7 & x86_64 Check
     runs-on: ubuntu-latest

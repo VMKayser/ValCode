@@ -1,9 +1,8 @@
 'use strict';
 // El anfitrión de extensiones: corre en Termux y le da a cada extensión su módulo `vscode`.
 const fs = require('node:fs');
-const Module = require('node:module');
 const path = require('node:path');
-const { format } = require('node:util');
+const { format, inspect } = require('node:util');
 const { createApi } = require('./api');
 const { Commands } = require('./commands');
 const { Configuration } = require('./configuration');
@@ -11,6 +10,7 @@ const { Documents } = require('./documents');
 const { CancellationTokenSource, onListenerError } = require('./events');
 const { Extensions } = require('./extensions');
 const { Languages } = require('./languages');
+const { provideApi } = require('./loader');
 const { Peer } = require('./rpc');
 const { Window } = require('./window');
 const { Workspace } = require('./workspace');
@@ -22,7 +22,7 @@ function start(input, output, quit) {
   const peer = new Peer(input, output);
   peer.newCancellation = () => new CancellationTokenSource();
   const write = (text) => peer.notify('valcode/output', { channel: LOG, text: `${text}\n` });
-  const log = (error, extension) => write(`${extension ? `[${extension.id}] ` : ''}${error?.stack ?? error}`);
+  const log = (error, extension) => write(`${extension ? `[${extension.id}] ` : ''}${inspect(error, { depth: 1 })}`);
   peer.onError = log;
   onListenerError(log);
 
@@ -36,6 +36,8 @@ function start(input, output, quit) {
 
   peer.onRequest('initialize', ({ initializationOptions: options }) => {
     host.language = options.language;
+    // De aquí sacan el idioma las extensiones de antes de `vscode.l10n`.
+    process.env.VSCODE_NLS_CONFIG = JSON.stringify({ locale: options.language, availableLanguages: {} });
     host.extensions = new Extensions({ peer, configuration, workspace, documents, log, storage: options.storage, createApi: (extension) => createApi(extension, host) });
     configuration.set(options.settings ?? {});
     workspace.open(options.root);
@@ -70,13 +72,7 @@ function start(input, output, quit) {
   peer.onRequest('shutdown', () => host.extensions?.stop());
   peer.onNotification('exit', quit);
 
-  const load = Module._load;
-  Module._load = function loadWithApi(request, parent, ...rest) {
-    if (request !== 'vscode') return load.call(this, request, parent, ...rest);
-    const extension = host.extensions?.ownerOf(parent?.filename);
-    if (!extension) throw new Error('Only an extension can use the vscode module');
-    return extension.api;
-  };
+  provideApi((file) => host.extensions?.ownerOf(file));
   return { host, log, write };
 }
 

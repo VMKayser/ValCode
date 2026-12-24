@@ -94,3 +94,10 @@ test('says which extensions it still has to be given', async (t) => {
   const core = new Core(t);
   assert.deepEqual(await core.start([{ id: 'x.y', folder: '/nowhere' }]), [{ id: 'x.y', isMissing: true }]);
 });
+
+test('an extension can be an ES module', async (t) => {
+  const core = new Core(t);
+  await core.start(['modern']);
+  assert.equal((await core.next('valcode/extension', ({ state }) => state !== 'activating')).state, 'active');
+  assert.equal((await core.next('valcode/statusBar')).text, 'x and {name}true');
+});

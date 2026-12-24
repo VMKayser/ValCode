@@ -41,6 +41,8 @@ class Commands {
   }
 
   async run(id, args) {
+    // Para mostrar u ocultar menús según el caso; de eso no hay nada que esperar.
+    if (id === 'setContext') return undefined;
     if (id === REMEMBERED) {
       const command = this.remembered.get(args[0]);
       return command && this.run(command.command, command.arguments ?? []);

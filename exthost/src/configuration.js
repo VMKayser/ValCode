@@ -49,8 +49,9 @@ class Configuration {
 
   addDefaults(manifest) {
     for (const group of [manifest.contributes?.configuration ?? []].flat()) {
-      for (const [key, { default: value, type }] of Object.entries(group?.properties ?? {})) {
-        this.extensionDefaults[key] = value ?? { string: '', boolean: false, array: [], object: {}, number: 0, integer: 0 }[type] ?? null;
+      for (const [key, setting] of Object.entries(group?.properties ?? {})) {
+        const ofItsType = { string: '', boolean: false, array: [], object: {}, number: 0, integer: 0 }[setting.type] ?? null;
+        this.extensionDefaults[key] = setting.default === undefined ? ofItsType : setting.default;
       }
     }
     Object.assign(this.extensionDefaults, manifest.contributes?.configurationDefaults);

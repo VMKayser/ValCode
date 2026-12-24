@@ -51,13 +51,14 @@ class Uri {
     return value instanceof Uri || (typeof value?.scheme === 'string' && typeof value.path === 'string' && typeof value.with === 'function');
   }
 
-  constructor(scheme, authority, ofPath, query, fragment) {
+  /** También con todas las partes en un objeto. No se congela: hay extensiones que heredan de ella y le añaden cosas. */
+  constructor(first, ...rest) {
+    const [scheme, authority = '', ofPath = '', query = '', fragment = ''] = typeof first === 'object' ? [first.scheme, first.authority, first.path, first.query, first.fragment] : [first, ...rest];
     this.scheme = scheme;
     this.authority = authority;
     this.path = !ofPath && (scheme === 'file' || scheme === 'http' || scheme === 'https') ? '/' : ofPath;
     this.query = query;
     this.fragment = fragment;
-    Object.freeze(this);
   }
 
   get fsPath() {

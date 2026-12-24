@@ -42,6 +42,8 @@ class Languages {
     this.lists = new Map();
     this.nextList = 1;
     this.diagnostics = new Map();
+    /** Los errores de los servidores de lenguaje de ValCode, para las extensiones que los enseñan a su manera. */
+    this.outside = new Map();
     this.onDidChangeDiagnostics = new EventEmitter();
     this.announced = new Map();
     documents.onDidOpen.event((document) => this.announce(document));
@@ -117,6 +119,12 @@ class Languages {
 
   answerRequests() {
     const { peer } = this;
+    peer.onNotification('valcode/diagnostics', ({ uri, diagnostics }) => {
+      const parsed = Uri.parse(uri);
+      if (diagnostics.length) this.outside.set(parsed.toString(), diagnostics.map(from.diagnostic));
+      else this.outside.delete(parsed.toString());
+      this.onDidChangeDiagnostics.fire({ uris: [parsed] });
+    });
     /** La mayoría recibe el documento, una posición y la señal de que ya no hace falta. */
     const on = (method, answer) =>
       peer.onRequest(method, (params, token = new CancellationTokenSource().token) => {
@@ -253,7 +261,7 @@ class Languages {
 
   async codeActions(document, range, context = {}, token) {
     const only = context.only?.[0] && new types.CodeActionKind(context.only[0]);
-    const known = this.diagnosticsOf(document.uri).filter((diagnostic) => diagnostic.range.intersection(range));
+    const known = this.api.getDiagnostics(document.uri).filter((diagnostic) => diagnostic.range.intersection(range));
     const asked = { diagnostics: known.length ? known : (context.diagnostics ?? []).map(from.diagnostic), only, triggerKind: context.triggerKind ?? 1 };
     const found = await this.ask('codeAction', document, async (provider) =>
       ((await provider.provideCodeActions(document, range, asked, token)) ?? []).filter(Boolean).map((action) => ({ action, provider })),
@@ -353,9 +361,10 @@ class Languages {
       },
       createDiagnosticCollection: (name) => this.diagnosticCollection(name ?? ''),
       getDiagnostics: (uri) => {
-        if (uri) return this.diagnosticsOf(uri);
-        const all = new Set([...this.diagnostics.values()].flatMap((collection) => [...collection.keys()]));
-        return [...all].map((key) => [Uri.parse(key), this.diagnosticsOf(key)]);
+        const of = (key) => [...this.diagnosticsOf(key), ...(this.outside.get(key) ?? [])];
+        if (uri) return of(uri.toString());
+        const all = new Set([...this.outside.keys(), ...[...this.diagnostics.values()].flatMap((collection) => [...collection.keys()])]);
+        return [...all].map((key) => [Uri.parse(key), of(key)]);
       },
       onDidChangeDiagnostics: this.onDidChangeDiagnostics.event,
       createLanguageStatusItem: (id, selector) => ({ id, selector, severity: 0, text: '', busy: false, dispose() {} }),
