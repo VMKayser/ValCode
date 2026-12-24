@@ -58,6 +58,26 @@ fn token_colors<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec
     })
 }
 
+/// Los colores básicos de la terminal si el tema no los define: nombre, tema oscuro y tema claro.
+const ANSI_COLORS: [(&str, u32, u32); 16] = [
+    ("Black", 0xFF00_0000, 0xFF00_0000),
+    ("Red", 0xFFCD_3131, 0xFFCD_3131),
+    ("Green", 0xFF0D_BC79, 0xFF10_7C10),
+    ("Yellow", 0xFFE5_E510, 0xFF94_9800),
+    ("Blue", 0xFF24_72C8, 0xFF04_51A5),
+    ("Magenta", 0xFFBC_3FBC, 0xFFBC_05BC),
+    ("Cyan", 0xFF11_A8CD, 0xFF05_98BC),
+    ("White", 0xFFE5_E5E5, 0xFF55_5555),
+    ("BrightBlack", 0xFF66_6666, 0xFF66_6666),
+    ("BrightRed", 0xFFF1_4C4C, 0xFFF1_4C4C),
+    ("BrightGreen", 0xFF23_D18B, 0xFF14_CE14),
+    ("BrightYellow", 0xFFF5_F543, 0xFFB5_BA00),
+    ("BrightBlue", 0xFF3B_8EEA, 0xFF3B_8EEA),
+    ("BrightMagenta", 0xFFD6_70D6, 0xFFD6_70D6),
+    ("BrightCyan", 0xFF29_B8DB, 0xFF29_B8DB),
+    ("BrightWhite", 0xFFE5_E5E5, 0xFFA5_A5A5),
+];
+
 /// Un `include` puede llevar a otro; más allá de esto es un ciclo.
 const MAX_INCLUDES: usize = 8;
 
@@ -113,6 +133,12 @@ pub struct WorkbenchThemeColors {
     pub breadcrumb_fg: u32,
     pub panel_bg: u32,
     pub panel_border: u32,
+    pub terminal_bg: u32,
+    pub terminal_fg: u32,
+    pub terminal_cursor_bg: u32,
+    pub terminal_cursor_fg: u32,
+    /// Los 16 colores básicos, en su orden.
+    pub terminal_ansi: Vec<u32>,
     pub panel_title_active_border: u32,
     pub panel_title_active_fg: u32,
     pub panel_title_inactive_fg: u32,
@@ -463,6 +489,10 @@ impl ThemeRegistry {
             }
         }
 
+        let panel_bg = pick("panel.background", editor_bg)?;
+        let terminal_bg = pick("terminal.background", panel_bg)?;
+        let terminal_fg = pick("terminal.foreground", by_kind(0xFFCC_CCCC, 0xFF33_3333))?;
+
         Ok(WorkbenchThemeColors {
             name: theme_name,
             is_dark,
@@ -500,8 +530,16 @@ impl ThemeRegistry {
             tab_active_border_top: pick("tab.activeBorderTop", tab_active_bg)?,
             breadcrumb_bg: pick("breadcrumb.background", editor_bg)?,
             breadcrumb_fg: pick("breadcrumb.foreground", faded(foreground, 0.8))?,
-            panel_bg: pick("panel.background", editor_bg)?,
+            panel_bg,
             panel_border: pick("panel.border", 0x5980_8080)?,
+            terminal_bg,
+            terminal_fg,
+            terminal_cursor_bg: pick("terminalCursor.foreground", terminal_fg)?,
+            terminal_cursor_fg: pick("terminalCursor.background", terminal_bg)?,
+            terminal_ansi: ANSI_COLORS
+                .iter()
+                .map(|&(name, dark, light)| pick(&format!("terminal.ansi{name}"), by_kind(dark, light)))
+                .collect::<Result<_, _>>()?,
             panel_title_active_border: pick("panelTitle.activeBorder", panel_title_active_fg)?,
             panel_title_active_fg,
             panel_title_inactive_fg: pick("panelTitle.inactiveForeground", faded(panel_title_active_fg, by_kind_f(0.6, 0.75)))?,

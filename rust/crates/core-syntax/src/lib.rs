@@ -132,6 +132,16 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_paints_the_terminal_and_the_rest_is_what_vs_code_would_use() {
+        let light = ThemeRegistry::load_builtin("Light Modern").unwrap();
+        assert_eq!((light.terminal_fg, light.terminal_bg), (0xFF3B_3B3B, light.panel_bg));
+        assert_eq!((light.terminal_ansi.len(), light.terminal_ansi[2], light.terminal_ansi[15]), (16, 0xFF10_7C10, 0xFFA5_A5A5));
+
+        let own = ThemeRegistry::from_json_str(r##"{"colors":{"terminal.background":"#101010","terminal.ansiRed":"#ff0000","terminalCursor.foreground":"#00ff00"}}"##).unwrap();
+        assert_eq!((own.terminal_bg, own.terminal_ansi[1], own.terminal_cursor_bg, own.terminal_cursor_fg), (0xFF10_1010, 0xFFFF_0000, 0xFF00_FF00, 0xFF10_1010));
+    }
+
+    #[test]
     fn loads_builtin_dark_and_light_modern_themes_with_token_colors() {
         let dark = ThemeRegistry::load_builtin("Dark Modern").unwrap();
         assert!(dark.is_dark);

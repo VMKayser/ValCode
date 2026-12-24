@@ -21,6 +21,7 @@
 - **Los proyectos de Termux tienen su propio `.vscode/settings.json`,** que se lee y se edita como los demás.
 - Al volver a ValCode, cada pestaña sigue con su cursor, su desplazamiento y su ajuste de línea.
 - **Los temas de VS Code, los de verdad:** Dark Modern y Light Modern eran una versión resumida. Ahora son los suyos, y vienen también Dark+, Light+, Monokai, Solarized, Abyss, Quiet Light y los demás. Los de alto contraste aún no.
+- **La terminal usa los colores del tema,** también en lo ya escrito. Con un tema claro el `$` de Termux no se veía; ahora un texto que no se leería sobre su fondo se oscurece o se aclara lo justo, como en VS Code.
 - El código de la ficha de las extensiones y de la ayuda de las sugerencias tiene sus colores.
 
 ### Cambia
