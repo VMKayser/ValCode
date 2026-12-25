@@ -41,7 +41,7 @@ flowchart LR
 
 | Parte de la API | En ValCode |
 | :--- | :--- |
-| `languages.*` | Sugerencias, información, definición, referencias, apariciones, símbolos, correcciones, parámetros, cambio de nombre, formato, CodeLens, pistas dentro del código y diagnósticos |
+| `languages.*` | Sugerencias, información, definición, referencias, apariciones, símbolos, correcciones, parámetros, cambio de nombre, formato, CodeLens, pistas dentro del código, colores y diagnósticos |
 | `commands` | En la paleta, en los menús y con sus teclas (abajo), y los de VS Code que tienen equivalente (`EditorCommands.kt`) |
 | `window` | Avisos con botones, diálogos, listas, textos con comprobación, progreso, barra de estado, canales de salida, terminales, páginas web en una pestaña, y árboles y páginas en la barra lateral (abajo) |
 | `workspace` | Abrir, editar y guardar documentos, `applyEdit`, participantes al guardar y vigilancia de archivos |
@@ -99,6 +99,10 @@ Lo que `createTextEditorDecorationType` y `setDecorations` pintan sobre el texto
 ### Pistas dentro del código
 
 `registerInlayHintsProvider`, con `onDidChangeInlayHints`. Se enseña el texto, también si viene en partes; `resolveInlayHint`, `textEdits`, y el comando o el sitio de cada parte no se usan.
+
+### Colores
+
+De `registerColorProvider` se usa `provideDocumentColors`, que pone una muestra delante de cada color. `provideColorPresentations` no, porque aún no hay selector.
 
 ### Lenguajes
 

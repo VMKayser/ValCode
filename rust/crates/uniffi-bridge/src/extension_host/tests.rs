@@ -136,6 +136,27 @@ fn an_extension_helps_with_a_document() {
 }
 
 #[test]
+#[ignore = "necesita node en el PATH"]
+fn an_extension_finds_colors_that_nobody_else_would() {
+    let play = Play::new();
+    let slug = play.installs("sample").slug;
+    play.engine.trust_extension(play.path("storage"), slug, true).unwrap();
+    let doc = play.opens("a.txt", "rojo #fff\n");
+    let engine = &play.engine;
+    let line = || crate::tests::frame_with_wrap(engine, doc, 0, 0).lines[0].text.clone();
+    // Mientras no hay quien sepa, los de siempre.
+    assert!(engine.fetch_colors(doc) && engine.show_colors(doc));
+    assert_eq!(line(), "rojo   #fff");
+    assert_eq!(play.starts(), ExtensionHostState::Running);
+    play.waits(|_| {
+        if crate::tests::frame_with_wrap(engine, doc, 0, 0).needs_colors && engine.fetch_colors(doc) {
+            engine.show_colors(doc);
+        }
+        (line() == "  rojo #fff").then_some(())
+    });
+}
+
+#[test]
 #[ignore = "necesita node"]
 fn an_extension_writes_inside_the_code() {
     let play = Play::new();

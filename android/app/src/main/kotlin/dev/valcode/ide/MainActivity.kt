@@ -181,6 +181,8 @@ class MainActivity : ComponentActivity() {
     /** Contar referencias por todo el proyecto no puede hacer esperar a las sugerencias. */
     private val lensExecutor = Executors.newSingleThreadExecutor()
     private val occurrencesExecutor = Executors.newSingleThreadExecutor()
+
+    /** Lo que va dentro del código: pistas y colores. */
     private val hintsExecutor = Executors.newSingleThreadExecutor()
 
     /** Arrancar las extensiones, y contestarles. */
@@ -470,6 +472,7 @@ class MainActivity : ComponentActivity() {
                         view.onLensesNeeded = codeLenses::need
                         view.onOccurrencesNeeded = occurrences::need
                         view.onInlayHintsNeeded = inlayHints::need
+                        view.onColorsNeeded = colors::need
                         view.onLensPicked = codeHelp::runLens
                         if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
                             editorWantsFocus = false
@@ -1575,6 +1578,17 @@ class MainActivity : ComponentActivity() {
         LateAnswers(
             fetch = coreClient::fetchInlayHints,
             show = coreClient::showInlayHints,
+            worker = hintsExecutor,
+            mainThread = ::runOnUiThread,
+            soon = ::onceAtRest,
+            onShown = { id -> activeSurfaces.values.forEach { it.rowsChanged(id) } },
+        )
+    }
+
+    private val colors by lazy {
+        LateAnswers(
+            fetch = { id, _ -> coreClient.fetchColors(id) },
+            show = coreClient::showColors,
             worker = hintsExecutor,
             mainThread = ::runOnUiThread,
             soon = ::onceAtRest,

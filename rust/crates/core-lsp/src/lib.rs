@@ -2,6 +2,7 @@
 
 pub mod assist;
 pub mod client;
+mod colors;
 mod hints;
 mod lens;
 pub mod manager;
@@ -11,6 +12,7 @@ pub mod types;
 
 pub use assist::{parse_location, parse_workspace_edit, LspCodeAction, LspFileEdits, LspHighlight, LspRange, LspSignature, LspSignatureHelp, RenameTarget};
 pub use client::{ChangedFile, Diagnostics, Finder, Guest, LspClient, ServerSettings};
+pub use colors::LspColor;
 pub use hints::{HintKind, LspInlayHint};
 pub use lens::{LensOrder, LspCodeLens};
 pub use manager::{resolve_project_root, LspManager};

@@ -66,6 +66,7 @@ private const val STYLE_ROUND = 32
 
 /** Su lado, en veces el tamaño de la letra. */
 private const val SWATCH_EM = 0.8f
+private const val SWATCH_BORDER_EM = 0.1f
 
 /** Lo que se puede desplazar tras la línea más ancha, como en VS Code. */
 private const val COLS_PAST_THE_END = 4
@@ -148,6 +149,7 @@ class EditorSurfaceView(
     var onLensesNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
     var onOccurrencesNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
     var onInlayHintsNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
+    var onColorsNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
     var onLensPicked: ((docId: Long, lens: Long) -> Unit)? = null
 
     private val keybindings = KeybindingEngine()
@@ -248,6 +250,7 @@ class EditorSurfaceView(
     private val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = boldTypeface }
     private val italicPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = italicTypeface }
     private val boldItalicPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = boldItalicTypeface }
+    private val swatchBorderPaint = Paint().apply { style = Paint.Style.STROKE }
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val gutterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = baseTypeface
@@ -936,6 +939,7 @@ class EditorSurfaceView(
             val lines = frame.lines.first().lineNumber..frame.lines.last().lineNumber
             if (frame.needsCodeLenses) onLensesNeeded?.invoke(id, frame.docVersion, lines)
             if (frame.needsInlayHints) onInlayHintsNeeded?.invoke(id, frame.docVersion, lines)
+            if (frame.needsColors) onColorsNeeded?.invoke(id, frame.docVersion, lines)
             if (frame.needsOccurrences) onOccurrencesNeeded?.invoke(id, frame.docVersion, lines)
         }
         return frame
@@ -1345,7 +1349,7 @@ class EditorSurfaceView(
         val paint = pickPaintForStyle(note.styleFlags)
         val right = left + paint.measureText(note.text)
         if (note.styleFlags and STYLE_SWATCH != 0) {
-            return drawTextBackground(canvas, note.backgroundArgb, note.styleFlags, left, right, top + baselineOffsetPx, paint)
+            return drawTextBackground(canvas, note.backgroundArgb, note.fgArgb, note.styleFlags, left, right, top + baselineOffsetPx, paint)
         }
         fillPaint.color = note.backgroundArgb
         canvas.drawRect(left, top, right, top + lineHeightPx, fillPaint)
@@ -1494,7 +1498,7 @@ class EditorSurfaceView(
                 val p = pickPaintForStyle(sp.styleFlags)
                 if (sp.bgArgb != 0) {
                     val width = if (complex) p.measureText(text, s, e) else (e - s) * charAdvancePx
-                    drawTextBackground(canvas, sp.bgArgb, sp.styleFlags, x, x + width, baselineY, p)
+                    drawTextBackground(canvas, sp.bgArgb, sp.fgArgb, sp.styleFlags, x, x + width, baselineY, p)
                 }
                 p.color = sp.fgArgb
                 val nextX = drawSliceExpandingTabs(canvas, text, s, e, x, baselineY, p, lineStartX, complex)
@@ -1510,8 +1514,8 @@ class EditorSurfaceView(
         }
     }
 
-    /** El fondo de un trozo de texto. Si es una muestra de color, un cuadro o un círculo en su centro. */
-    private fun drawTextBackground(canvas: Canvas, argb: Int, styleFlags: Int, left: Float, right: Float, baselineY: Float, paint: Paint) {
+    /** El fondo de un trozo de texto. Si es una muestra de color, un cuadro o un círculo en su centro, con el borde de [borderArgb]. */
+    private fun drawTextBackground(canvas: Canvas, argb: Int, borderArgb: Int, styleFlags: Int, left: Float, right: Float, baselineY: Float, paint: Paint) {
         val top = baselineY + paint.ascent()
         val bottom = baselineY + paint.descent()
         fillPaint.color = argb
@@ -1521,6 +1525,11 @@ class EditorSurfaceView(
         val y = (top + bottom) / 2f
         if (styleFlags and STYLE_ROUND != 0) return canvas.drawCircle(x, y, half, fillPaint)
         canvas.drawRect(x - half, y - half, x + half, y + half, fillPaint)
+        if (borderArgb == 0) return
+        swatchBorderPaint.color = borderArgb
+        swatchBorderPaint.strokeWidth = paint.textSize * SWATCH_BORDER_EM
+        val inset = half - swatchBorderPaint.strokeWidth / 2f
+        canvas.drawRect(x - inset, y - inset, x + inset, y + inset, swatchBorderPaint)
     }
 
     private fun drawSliceExpandingTabs(

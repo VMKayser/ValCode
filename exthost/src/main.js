@@ -34,6 +34,7 @@ const CAPABILITIES = {
   signatureHelpProvider: {},
   codeLensProvider: { resolveProvider: true },
   inlayHintProvider: true,
+  colorProvider: true,
 };
 
 function start(input, output, quit) {

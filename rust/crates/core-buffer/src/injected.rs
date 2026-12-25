@@ -28,6 +28,7 @@ pub struct Injected {
 pub enum InjectedBy {
     Hints,
     Decorations,
+    Colors,
 }
 
 #[derive(Debug, Clone, Default)]

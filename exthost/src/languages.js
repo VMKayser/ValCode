@@ -210,6 +210,9 @@ class Languages {
     peer.onRequest('codeAction/resolve', (action, token) => this.resolveCodeAction(action, token));
 
     on('textDocument/codeLens', (document, { token }) => this.codeLenses(document, token));
+    on('textDocument/documentColor', async (document, { token }) =>
+      (await this.ask('documentColor', document, async (provider) => (await provider.provideDocumentColors(document, token)) ?? [])).flat().map(to.colorIn),
+    );
     on('textDocument/inlayHint', (document, { range, token }) => this.inlayHints(document, document.validateRange(from.range(range)), token));
     peer.onRequest('codeLens/resolve', (lens, token) => this.resolveCodeLens(lens, token));
   }
@@ -436,12 +439,12 @@ class Languages {
       registerDocumentFormattingEditProvider: simple('formatting'),
       registerDocumentRangeFormattingEditProvider: simple('rangeFormatting'),
       registerRenameProvider: simple('rename'),
+      registerColorProvider: simple('documentColor'),
       registerCodeLensProvider: (selector, provider) => this.registerShown('codeLens', selector, provider, provider.onDidChangeCodeLenses),
       registerInlayHintsProvider: (selector, provider) => this.registerShown('inlayHint', selector, provider, provider.onDidChangeInlayHints),
       // Lo que la interfaz aún no enseña se acepta, para que la extensión arranque.
       ...Object.fromEntries(
         [
-          'registerColorProvider',
           'registerDocumentLinkProvider',
           'registerFoldingRangeProvider',
           'registerSelectionRangeProvider',

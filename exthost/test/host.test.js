@@ -14,7 +14,7 @@ test('an extension starts with its language and offers its features', async (t) 
   assert.equal((await core.next('valcode/extension', ({ state }) => state !== 'activating')).state, 'active');
 
   const features = await core.next('valcode/features', ({ features }) => features.length > 0);
-  assert.deepEqual([features.uri, features.features.sort(), features.completionTriggers], [URI, ['codeLens', 'completion', 'documentHighlight', 'formatting', 'hover', 'inlayHint'], ['.']]);
+  assert.deepEqual([features.uri, features.features.sort(), features.completionTriggers], [URI, ['codeLens', 'completion', 'documentColor', 'documentHighlight', 'formatting', 'hover', 'inlayHint'], ['.']]);
 
   const { diagnostics } = await core.next('textDocument/publishDiagnostics');
   assert.deepEqual(diagnostics, [{ range: { start: { line: 0, character: 4 }, end: { line: 0, character: 8 } }, message: 'left to do', severity: 2 }]);
@@ -87,6 +87,18 @@ test('what goes inside a line is asked for the part that is seen, and can change
   await core.peer.request('workspace/executeCommand', { command: 'sample.done', arguments: [1] });
   await core.next('workspace/inlayHint/refresh');
   assert.deepEqual(await ask(2, 2), [hint(2, 4, ' done')]);
+});
+
+test('an extension finds the colors of a text', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  core.open(URI, 'el rojo\ny cielo');
+  await core.next('valcode/features', ({ features }) => features.includes('documentColor'));
+  const at = (line, start, end) => ({ start: { line, character: start }, end: { line, character: end } });
+  assert.deepEqual(await core.ask('textDocument/documentColor', URI), [
+    { range: at(0, 3, 7), color: { red: 1, green: 0, blue: 0, alpha: 1 } },
+    { range: at(1, 2, 7), color: { red: 0, green: 0.5, blue: 1, alpha: 0.5 } },
+  ]);
 });
 
 test('a panel shows its page, talks with it, and knows when it is seen', async (t) => {

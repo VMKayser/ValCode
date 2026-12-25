@@ -58,6 +58,10 @@ pub struct EditorSettings {
     pub code_lens: bool,
     #[serde(rename = "editor.inlayHints.enabled")]
     pub inlay_hints: String,
+    #[serde(rename = "editor.colorDecorators")]
+    pub color_decorators: bool,
+    #[serde(rename = "editor.defaultColorDecorators")]
+    pub default_color_decorators: String,
     #[serde(rename = "editor.quickSuggestions")]
     pub quick_suggestions: bool,
     #[serde(rename = "editor.suggestOnTriggerCharacters")]
@@ -116,6 +120,8 @@ impl Default for EditorSettings {
             parameter_hints: true,
             code_lens: true,
             inlay_hints: "on".to_owned(),
+            color_decorators: true,
+            default_color_decorators: "auto".to_owned(),
             quick_suggestions: true,
             suggest_on_trigger_characters: true,
             accept_suggestion_on_enter: "on".to_owned(),
@@ -193,6 +199,8 @@ impl EditorSettings {
             toggle("editor.formatOnSave", &mut merged.format_on_save);
             toggle("editor.parameterHints.enabled", &mut merged.parameter_hints);
             toggle("editor.codeLens", &mut merged.code_lens);
+            toggle("editor.colorDecorators", &mut merged.color_decorators);
+            text("editor.defaultColorDecorators", &mut merged.default_color_decorators);
             text("editor.inlayHints.enabled", &mut merged.inlay_hints);
             // Las que en VS Code cambian mientras se mantienen Ctrl+Alt: aquí se quedan como sin pulsarlas.
             for (written, meant) in [("onUnlessPressed", "on"), ("offUnlessPressed", "off")] {
@@ -343,6 +351,13 @@ pub const SETTINGS: &[SettingDef] = &[
     def(TEXT_EDITOR, "editor.parameterHints.enabled", SettingKind::Toggle,
         t_later!("Habilita un elemento emergente que muestra documentación de los parámetros e información de los tipos mientras escribe.")),
     def(TEXT_EDITOR, "editor.codeLens", SettingKind::Toggle, t_later!("Controla si el editor muestra CodeLens.")),
+    def(TEXT_EDITOR, "editor.colorDecorators", SettingKind::Toggle,
+        t_later!("Controla si se ve una muestra delante de cada color escrito en el código.")),
+    def(TEXT_EDITOR, "editor.defaultColorDecorators", SettingKind::Choice(&[
+        ("auto", t_later!("Solo si no los da el lenguaje ni una extensión.")),
+        ("always", t_later!("Siempre, también junto a los que den el lenguaje y las extensiones.")),
+        ("never", t_later!("Nunca: solo los que den el lenguaje y las extensiones.")),
+    ]), t_later!("Controla cuándo busca ValCode los colores por su cuenta.")),
     def(TEXT_EDITOR, "editor.inlayHints.enabled", SettingKind::Choice(&[
         ("on", t_later!("Las pistas dentro del código están habilitadas.")),
         ("off", t_later!("Las pistas dentro del código están deshabilitadas.")),

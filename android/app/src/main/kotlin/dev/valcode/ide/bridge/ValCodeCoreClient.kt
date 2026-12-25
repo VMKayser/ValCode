@@ -451,6 +451,8 @@ data class CoreViewportFrame(
     val needsOccurrences: Boolean = false,
     /** Faltan pistas dentro de lo que se ve, como los tipos o los nombres de los parámetros. */
     val needsInlayHints: Boolean = false,
+    /** Hay que buscar otra vez los colores escritos en el código. */
+    val needsColors: Boolean = false,
 )
 
 data class CoreLspDiagnostic(
@@ -1600,6 +1602,12 @@ interface ValCodeCoreClient {
     /** `false` si lo que llegó ya no sirve. */
     fun showInlayHints(docId: Long): Boolean
 
+    /** Busca los colores del documento y espera a que contesten. Los enseña [showColors]. */
+    fun fetchColors(docId: Long): Boolean
+
+    /** `false` si lo que llegó ya no sirve. */
+    fun showColors(docId: Long): Boolean
+
     /** El documento vuelve a estar a la vista: lo que se contó en otros pudo cambiar. */
     fun documentSeenAgain(docId: Long)
     fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome?
@@ -2113,6 +2121,10 @@ class NativeValCodeCoreClient(
 
     override fun showInlayHints(docId: Long): Boolean = engine.showInlayHints(docId.toULong())
 
+    override fun fetchColors(docId: Long): Boolean = engine.fetchColors(docId.toULong())
+
+    override fun showColors(docId: Long): Boolean = engine.showColors(docId.toULong())
+
     override fun documentSeenAgain(docId: Long) = engine.documentSeenAgain(docId.toULong())
 
     override fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome? =
@@ -2622,6 +2634,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     needsCodeLenses = needsCodeLenses,
     needsOccurrences = needsOccurrences,
     needsInlayHints = needsInlayHints,
+    needsColors = needsColors,
 )
 
 private fun DecorationDto.toCore() = CoreDecoration(rect.toCore(), isWholeLine, backgroundArgb.toInt(), borderArgb.toInt(), borderSides.toInt())

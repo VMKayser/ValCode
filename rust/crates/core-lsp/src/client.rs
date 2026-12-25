@@ -728,6 +728,7 @@ fn server_introduction(root_path: &str) -> Value {
                 },
                 "codeLens": {},
                 "inlayHint": {},
+                "colorProvider": {},
                 "signatureHelp": {
                     "contextSupport": false,
                     "signatureInformation": {
