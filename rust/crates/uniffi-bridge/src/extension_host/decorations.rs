@@ -435,7 +435,7 @@ impl Painting {
         let shown_row = vl.first_row + row as u32;
         let end_of_text = || {
             let fold_mark = if entry.doc.is_folded(vl.line as u32) { FOLD_MARK_CELLS } else { 0 };
-            visible.layout.cell_at_byte(vl.line, &vl.rows, row, vl.content_len) + fold_mark
+            visible.layout.cell_of_text(vl.line, &vl.rows, row, vl.content_len) + fold_mark
         };
         let end = self.notes.iter().rev().find(|other| other.row == shown_row).map_or_else(end_of_text, LineNoteDto::end_cell);
         self.notes.push(LineNoteDto {

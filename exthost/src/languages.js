@@ -210,6 +210,7 @@ class Languages {
     peer.onRequest('codeAction/resolve', (action, token) => this.resolveCodeAction(action, token));
 
     on('textDocument/codeLens', (document, { token }) => this.codeLenses(document, token));
+    on('textDocument/inlayHint', (document, { range, token }) => this.inlayHints(document, document.validateRange(from.range(range)), token));
     peer.onRequest('codeLens/resolve', (lens, token) => this.resolveCodeLens(lens, token));
   }
 
@@ -322,10 +323,16 @@ class Languages {
     return { ...sent, command: this.commands.remember(lens.command) };
   }
 
-  registerCodeLenses(selector, provider) {
-    const askAgain = () => this.peer.notify('workspace/codeLens/refresh');
-    const listening = provider.onDidChangeCodeLenses?.(askAgain);
-    const registered = this.register('codeLens', selector, provider);
+  async inlayHints(document, range, token) {
+    const found = await this.ask('inlayHint', document, async (provider) => (await provider.provideInlayHints(document, range, token)) ?? []);
+    return found.flat().filter((hint) => hint?.position && hint.label).map(to.inlayHint);
+  }
+
+  /** Lo que se ve sin pedirlo, y que la extensión puede cambiar: `changed` avisa de que hay que preguntar otra vez. */
+  registerShown(feature, selector, provider, changed) {
+    const askAgain = () => this.peer.notify(`workspace/${feature}/refresh`);
+    const listening = changed?.call(provider, askAgain);
+    const registered = this.register(feature, selector, provider);
     // Detrás del aviso de qué se atiende en cada documento, que sale en la próxima vuelta.
     setImmediate(askAgain);
     return new Disposable(() => {
@@ -429,7 +436,8 @@ class Languages {
       registerDocumentFormattingEditProvider: simple('formatting'),
       registerDocumentRangeFormattingEditProvider: simple('rangeFormatting'),
       registerRenameProvider: simple('rename'),
-      registerCodeLensProvider: (selector, provider) => this.registerCodeLenses(selector, provider),
+      registerCodeLensProvider: (selector, provider) => this.registerShown('codeLens', selector, provider, provider.onDidChangeCodeLenses),
+      registerInlayHintsProvider: (selector, provider) => this.registerShown('inlayHint', selector, provider, provider.onDidChangeInlayHints),
       // Lo que la interfaz aún no enseña se acepta, para que la extensión arranque.
       ...Object.fromEntries(
         [
@@ -444,7 +452,6 @@ class Languages {
           'registerCallHierarchyProvider',
           'registerTypeHierarchyProvider',
           'registerLinkedEditingRangeProvider',
-          'registerInlayHintsProvider',
           'registerInlineValuesProvider',
           'registerInlineCompletionItemProvider',
           'registerEvaluatableExpressionProvider',

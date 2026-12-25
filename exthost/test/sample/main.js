@@ -108,6 +108,17 @@ exports.activate = (context) => {
         return lens;
       },
     }),
+    vscode.languages.registerInlayHintsProvider('plaintext', {
+      onDidChangeInlayHints: tasksChanged.event,
+      provideInlayHints(document, range) {
+        const start = document.offsetAt(range.start);
+        return [...document.getText(range).matchAll(/TODO/g)].map(({ index }) => {
+          const hint = new vscode.InlayHint(document.positionAt(start + index + 4), [new vscode.InlayHintLabelPart(':'), new vscode.InlayHintLabelPart(isDone ? ' done' : ' left')], vscode.InlayHintKind.Type);
+          hint.paddingLeft = true;
+          return hint;
+        });
+      },
+    }),
     vscode.window.registerCustomEditorProvider('sample.editor', {}),
   );
   vscode.workspace.textDocuments.forEach(look);

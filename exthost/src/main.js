@@ -33,6 +33,7 @@ const CAPABILITIES = {
   codeActionProvider: { resolveProvider: true },
   signatureHelpProvider: {},
   codeLensProvider: { resolveProvider: true },
+  inlayHintProvider: true,
 };
 
 function start(input, output, quit) {

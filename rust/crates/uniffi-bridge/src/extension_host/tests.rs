@@ -136,6 +136,28 @@ fn an_extension_helps_with_a_document() {
 }
 
 #[test]
+#[ignore = "necesita node"]
+fn an_extension_writes_inside_the_code() {
+    let play = Play::new();
+    let slug = play.installs("sample").slug;
+    play.engine.trust_extension(play.path("storage"), slug, true).unwrap();
+    let doc = play.opens("a.txt", "TODO a\nb\n");
+    assert_eq!(play.starts(), ExtensionHostState::Running);
+    let engine = &play.engine;
+    let shows = |wanted: &str| {
+        play.waits(|_| {
+            if crate::tests::frame_with_wrap(engine, doc, 0, 0).needs_inlay_hints && engine.fetch_inlay_hints(doc, 0, 9) {
+                engine.show_inlay_hints(doc);
+            }
+            (crate::tests::frame_with_wrap(engine, doc, 0, 0).lines.iter().any(|line| line.text == wanted)).then_some(())
+        });
+    };
+    shows("TODO: left a");
+    engine.extension_run(ExtensionCallDto { command: "sample.done".into(), arguments: "[]".into() }).unwrap();
+    shows("TODO: done a");
+}
+
+#[test]
 #[ignore = "necesita node en el PATH"]
 fn an_extension_tells_where_a_name_is() {
     let play = Play::new();

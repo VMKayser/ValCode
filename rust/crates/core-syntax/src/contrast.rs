@@ -11,7 +11,7 @@ enum Shade {
 }
 
 /// El nombre, y su valor en un tema oscuro y en uno claro. Por orden.
-const COLORS: [(&str, Shade, Shade); 203] = [
+const COLORS: [(&str, Shade, Shade); 205] = [
     ("activityBar.activeBorder", Like("contrastBorder"), Like("contrastBorder")),
     ("activityBar.background", Is(0xFF00_0000), Is(0xFFFF_FFFF)),
     ("activityBar.border", Like("contrastBorder"), Like("contrastBorder")),
@@ -82,6 +82,8 @@ const COLORS: [(&str, Shade, Shade); 203] = [
     ("editorHoverWidget.border", Like("editorWidget.border"), Like("editorWidget.border")),
     ("editorHoverWidget.foreground", Like("editorWidget.foreground"), Like("editorWidget.foreground")),
     ("editorInfo.foreground", Is(0xFF59_A4F9), Is(0xFF00_63D3)),
+    ("editorInlayHint.background", Is(0x1AFF_FFFF), Is(0x1A0F_4A85)),
+    ("editorInlayHint.foreground", Is(0xFFFF_FFFF), Is(0xFF00_0000)),
     ("editorLineNumber.activeForeground", Is(0xFFF3_8518), Is(0xFF00_6BBD)),
     ("editorLineNumber.foreground", Is(0xFFFF_FFFF), Is(0xFF29_2929)),
     ("editorOverviewRuler.addedForeground", Is(0x9948_7E02), Is(0x9948_985D)),

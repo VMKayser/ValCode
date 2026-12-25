@@ -114,7 +114,7 @@ pub fn line_utf16_to_visual_col(
 }
 
 /// Visual column reached after writing `text` from `visual_col`.
-pub(crate) fn advance_visual_col(text: &str, mut visual_col: u32, tab_size: u32) -> u32 {
+pub fn advance_visual_col(text: &str, mut visual_col: u32, tab_size: u32) -> u32 {
     let tab = tab_size.max(1);
     for grapheme in text.graphemes(true) {
         if grapheme == "\t" {

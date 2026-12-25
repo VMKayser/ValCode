@@ -140,6 +140,7 @@ class EditorSurfaceView(
     /** A esas líneas les faltan CodeLens por pedir. */
     var onLensesNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
     var onOccurrencesNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
+    var onInlayHintsNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
     var onLensPicked: ((docId: Long, lens: Long) -> Unit)? = null
 
     private val keybindings = KeybindingEngine()
@@ -325,7 +326,7 @@ class EditorSurfaceView(
             suggest.close()
             help.close()
             help.forgetFix()
-            newDocId?.let(coreClient::codeLensesSeenAgain)
+            newDocId?.let(coreClient::documentSeenAgain)
         }
         docId = newDocId
         docVersion = newDocVersion
@@ -404,12 +405,12 @@ class EditorSurfaceView(
         invalidate()
     }
 
-    /** Aparecieron o se fueron filas encima de las líneas de ese documento. */
     fun occurrencesShown(id: Long) {
         if (id == docId) invalidateFrameFromExternalMutation()
     }
 
-    fun lensesShown(id: Long) {
+    /** Las líneas de ese documento pueden ocupar otras filas: aparecieron CodeLens encima o pistas dentro. */
+    fun rowsChanged(id: Long) {
         if (id != docId) return
         // Desde arriba del todo se tiene que ver también lo que haya encima de la primera.
         keepsTopLine = scrollYpx > 0f
@@ -927,6 +928,7 @@ class EditorSurfaceView(
         if (frame.lines.isNotEmpty()) {
             val lines = frame.lines.first().lineNumber..frame.lines.last().lineNumber
             if (frame.needsCodeLenses) onLensesNeeded?.invoke(id, frame.docVersion, lines)
+            if (frame.needsInlayHints) onInlayHintsNeeded?.invoke(id, frame.docVersion, lines)
             if (frame.needsOccurrences) onOccurrencesNeeded?.invoke(id, frame.docVersion, lines)
         }
         return frame
@@ -1480,6 +1482,11 @@ class EditorSurfaceView(
             }
             if (e > s) {
                 val p = pickPaintForStyle(sp.styleFlags)
+                if (sp.bgArgb != 0) {
+                    val width = if (complex) p.measureText(text, s, e) else (e - s) * charAdvancePx
+                    fillPaint.color = sp.bgArgb
+                    canvas.drawRect(x, baselineY + p.ascent(), x + width, baselineY + p.descent(), fillPaint)
+                }
                 p.color = sp.fgArgb
                 val nextX = drawSliceExpandingTabs(canvas, text, s, e, x, baselineY, p, lineStartX, complex)
                 drawTextLines(canvas, sp.styleFlags, sp.fgArgb, x, nextX, baselineY)

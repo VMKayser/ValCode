@@ -204,7 +204,7 @@ pub struct WorkbenchThemeColors {
 }
 
 /// Los que ValCode no usa pero las extensiones sí: en un tema oscuro y en uno claro.
-const OTHER_COLORS: [(&str, u32, u32); 62] = [
+const OTHER_COLORS: [(&str, u32, u32); 63] = [
     ("badge.background", 0xFF4D_4D4D, 0xFFC4_C4C4),
     ("badge.foreground", 0xFFFF_FFFF, 0xFF33_3333),
     ("charts.blue", 0xFF37_94FF, 0xFF00_63D3),
@@ -225,6 +225,7 @@ const OTHER_COLORS: [(&str, u32, u32); 62] = [
     ("editorError.foreground", 0xFFF1_4C4C, 0xFFE5_1400),
     ("editorHint.foreground", 0xB3EE_EEEE, 0xFF6C_6C6C),
     ("editorInfo.foreground", 0xFF37_94FF, 0xFF1A_85FF),
+    ("editorInlayHint.foreground", 0xFF96_9696, 0xFF96_9696),
     ("editorOverviewRuler.border", 0x4D7F_7F7F, 0x4D7F_7F7F),
     ("editorOverviewRuler.bracketMatchForeground", 0xFFA0_A0A0, 0xFFA0_A0A0),
     ("editorOverviewRuler.errorForeground", 0xB3FF_1212, 0xB3FF_1212),
@@ -270,7 +271,7 @@ const OTHER_COLORS: [(&str, u32, u32); 62] = [
 ];
 
 /// Los que, si el tema no los dice, son otro suyo con esa parte de su fuerza.
-const DERIVED_COLORS: [(&str, &str, f32); 34] = [
+const DERIVED_COLORS: [(&str, &str, f32); 39] = [
     ("button.secondaryBackground", "list.hoverBackground", 1.0),
     ("button.secondaryForeground", "foreground", 1.0),
     ("checkbox.background", "dropdown.background", 1.0),
@@ -283,6 +284,11 @@ const DERIVED_COLORS: [(&str, &str, f32); 34] = [
     ("editorHoverWidget.background", "editorWidget.background", 1.0),
     ("editorHoverWidget.border", "editorWidget.border", 1.0),
     ("editorHoverWidget.foreground", "foreground", 1.0),
+    ("editorInlayHint.background", "badge.background", 0.1),
+    ("editorInlayHint.parameterBackground", "editorInlayHint.background", 1.0),
+    ("editorInlayHint.parameterForeground", "editorInlayHint.foreground", 1.0),
+    ("editorInlayHint.typeBackground", "editorInlayHint.background", 1.0),
+    ("editorInlayHint.typeForeground", "editorInlayHint.foreground", 1.0),
     ("editorOverviewRuler.addedForeground", "editorGutter.addedBackground", 0.6),
     ("editorOverviewRuler.currentContentForeground", "merge.currentHeaderBackground", 1.0),
     ("editorOverviewRuler.deletedForeground", "editorGutter.deletedBackground", 0.6),

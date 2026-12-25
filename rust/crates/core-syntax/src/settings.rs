@@ -56,6 +56,8 @@ pub struct EditorSettings {
     pub parameter_hints: bool,
     #[serde(rename = "editor.codeLens")]
     pub code_lens: bool,
+    #[serde(rename = "editor.inlayHints.enabled")]
+    pub inlay_hints: String,
     #[serde(rename = "editor.quickSuggestions")]
     pub quick_suggestions: bool,
     #[serde(rename = "editor.suggestOnTriggerCharacters")]
@@ -113,6 +115,7 @@ impl Default for EditorSettings {
             format_on_save: false,
             parameter_hints: true,
             code_lens: true,
+            inlay_hints: "on".to_owned(),
             quick_suggestions: true,
             suggest_on_trigger_characters: true,
             accept_suggestion_on_enter: "on".to_owned(),
@@ -190,6 +193,13 @@ impl EditorSettings {
             toggle("editor.formatOnSave", &mut merged.format_on_save);
             toggle("editor.parameterHints.enabled", &mut merged.parameter_hints);
             toggle("editor.codeLens", &mut merged.code_lens);
+            text("editor.inlayHints.enabled", &mut merged.inlay_hints);
+            // Las que en VS Code cambian mientras se mantienen Ctrl+Alt: aquí se quedan como sin pulsarlas.
+            for (written, meant) in [("onUnlessPressed", "on"), ("offUnlessPressed", "off")] {
+                if merged.inlay_hints == written {
+                    merged.inlay_hints = meant.to_owned();
+                }
+            }
             toggle("editor.quickSuggestions", &mut merged.quick_suggestions);
             // La forma larga distingue el código de los textos y comentarios; solo se usa la del código.
             if let Some(code) = layer.get("editor.quickSuggestions").and_then(|v| v.get("other")) {
@@ -333,6 +343,10 @@ pub const SETTINGS: &[SettingDef] = &[
     def(TEXT_EDITOR, "editor.parameterHints.enabled", SettingKind::Toggle,
         t_later!("Habilita un elemento emergente que muestra documentación de los parámetros e información de los tipos mientras escribe.")),
     def(TEXT_EDITOR, "editor.codeLens", SettingKind::Toggle, t_later!("Controla si el editor muestra CodeLens.")),
+    def(TEXT_EDITOR, "editor.inlayHints.enabled", SettingKind::Choice(&[
+        ("on", t_later!("Las pistas dentro del código están habilitadas.")),
+        ("off", t_later!("Las pistas dentro del código están deshabilitadas.")),
+    ]), t_later!("Controla si se muestran dentro del código los tipos y los nombres de los parámetros que da cada lenguaje.")),
     def(TEXT_EDITOR, "editor.quickSuggestions", SettingKind::Toggle,
         t_later!("Controla si las sugerencias deben mostrarse automáticamente al escribir.")),
     def(TEXT_EDITOR, "editor.suggestOnTriggerCharacters", SettingKind::Toggle,
