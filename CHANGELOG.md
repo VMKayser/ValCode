@@ -31,6 +31,7 @@
 ### Cambia
 
 - Los menús del editor y del explorador van por grupos, en el orden de VS Code.
+- «Abrir carpeta...» está también en la paleta de comandos y en `Ctrl+K Ctrl+O`.
 - El botón azul de la barra de estado conecta Termux, y la paleta tiene «Termux: Conectar».
 - `Alt+Z` ajusta las líneas solo del archivo que se ve, como en VS Code. Para todos, el ajuste es `editor.wordWrap`.
 
@@ -38,6 +39,9 @@
 
 - **ValCode se cerraba** al escribir «coment» en la paleta de comandos, desde la 0.4.0.
 - El texto que un tema tacha ahora sale tachado.
+- **Con un teclado físico, algunas letras salían cambiadas de orden** al escribir rápido justo después de volver al editor.
+- Al escribir rápido, la lista de sugerencias podía quedarse en la letra anterior, y aceptar una escribía otra.
+- Las sugerencias que van detrás de un punto marcan en azul las letras escritas, como las demás.
 - Buscar una extensión por su identificador (`editor.nombre`) la pone la primera.
 - Las extensiones instaladas enseñan su icono, también sin conexión.
 - Los avisos de que no se pudo leer, guardar o crear un archivo salían en inglés.

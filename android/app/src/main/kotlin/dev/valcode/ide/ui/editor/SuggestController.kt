@@ -63,6 +63,9 @@ class SuggestController(
     private var lastRequest = 0
     @Volatile private var lastDetailsRequest = 0
 
+    /** Cuántas veces se ha rehecho la lista porque cambió la palabra. */
+    @Volatile private var timesAsked = 0
+
     /** Se pidió con `Ctrl+Espacio`: entonces también se dice que no hay ninguna. */
     private var isInvoked = false
 
@@ -177,6 +180,7 @@ class SuggestController(
         docId = id
         if (trigger != CoreSuggestTrigger.Moved) hasMoved = false
         isInvoked = trigger == CoreSuggestTrigger.Invoked
+        timesAsked++
         show(core.suggest(id, trigger))
     }
 
@@ -207,12 +211,14 @@ class SuggestController(
         val request = ++lastRequest
         isAsking = true
         worker.execute {
+            val before = timesAsked
             val found = core.suggestFromServer(id)
             ui.execute {
                 // Mientras contestaba se pudo cerrar, o abrir otra y volver a preguntar.
                 if (isAsking && request == lastRequest) {
                     isAsking = false
-                    if (found != null) show(found)
+                    // Con otra letra escrita, esta lista ya es vieja, y aceptar una de sus filas escribiría otra.
+                    if (found != null) show(if (before == timesAsked) found else core.suggest(id, CoreSuggestTrigger.Moved))
                 }
             }
         }

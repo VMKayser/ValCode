@@ -78,6 +78,23 @@ class SuggestControllerTest {
     }
 
     @Test
+    fun aLateAnswerDoesNotHideWhatIsBeingTyped() {
+        val screen = ArrayDeque<Runnable>()
+        val controller = SuggestController(core, worker = { waiting += it }, ui = { screen += it })
+        fun type(text: String) = controller.afterAction(1, CoreEditorAction.TypeText(text, 1))
+        core.suggestions = suggestions("fin", needsServer = true)
+        type("f")
+        core.serverSuggestions = suggestions("fill", "flat", "fin")
+        waiting.removeFirst().run()
+        // El servidor ya contestó, pero su lista aún no se ha enseñado.
+        core.suggestions = suggestions("fill", "fin")
+        type("i")
+        screen.removeFirst().run()
+        assertEquals(listOf("fill", "fin"), controller.items?.map { it.label })
+        assertFalse(controller.isAsking)
+    }
+
+    @Test
     fun askingByHandSaysWhenThereAreNone() {
         type("u")
         assertFalse(controller.isOpen)

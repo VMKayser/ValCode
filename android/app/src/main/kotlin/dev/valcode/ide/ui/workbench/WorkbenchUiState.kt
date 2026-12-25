@@ -927,7 +927,7 @@ class WorkbenchController(
             KeyCommand.CHANGE_LANGUAGE_MODE -> state.copy(
                 overlay = WorkbenchOverlay.LanguagePicker(""),
             )
-            KeyCommand.OPEN_LICENSES,
+            KeyCommand.OPEN_FOLDER, KeyCommand.OPEN_LICENSES,
             KeyCommand.TOGGLE_TERMUX,
             KeyCommand.TRIGGER_COMPLETION,
             KeyCommand.GOTO_DEFINITION,

@@ -168,6 +168,9 @@ class EditorSurfaceView(
     /** Con ratón, las flechas de plegar solo se ven al pasar por el margen, como en VS Code. */
     private var isGutterHovered: Boolean = false
     private var keyboardSuggestions: Boolean = false
+
+    /** El teclado en pantalla tiene una palabra a medias. */
+    private var isComposing: Boolean = false
     private var tabSize: Int = 4
     private var fontSizeSp: Int = 14
     private var themeTokens: ValCodeThemeTokens? = null
@@ -318,6 +321,7 @@ class EditorSurfaceView(
         findQuery = find
         if (docChanged || this.keyboardSuggestions != keyboardSuggestions) {
             this.keyboardSuggestions = keyboardSuggestions
+            isComposing = false
             imm?.restartInput(this)
         }
         currentInputMode = if (inputMode == InputMode.TOUCH) InputMode.TOUCH else InputMode.DESKTOP
@@ -524,10 +528,17 @@ class EditorSurfaceView(
 
     override fun onCheckIsTextEditor(): Boolean = true
 
-    /** El teclado en pantalla se queda con `Ctrl+Espacio`, `Ctrl+Z` y otros atajos si no se atienden antes que él. */
+    /**
+     * El teclado en pantalla se queda con `Ctrl+Espacio`, `Ctrl+Z` y otros atajos si no se atienden antes que
+     * él. También ve lo que se escribe en un teclado físico, y Gboard, recién activado, devuelve unas teclas
+     * tarde y otras no: al escribir rápido salían cambiadas de orden. Solo se le dejan a quien le pide que
+     * componga, que hace falta en japonés o chino.
+     */
     override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
         val isShortcut = event.isCtrlPressed && !event.isAltPressed
-        val isTaken = isShortcut && event.action == KeyEvent.ACTION_DOWN && inputStrategy.onKeyDown(event)
+        val isTyping = !keyboardSuggestions && !isComposing &&
+            isTypingKey(keyCode, event.unicodeChar, event.isCtrlPressed, event.isMetaPressed)
+        val isTaken = (isShortcut || isTyping) && event.action == KeyEvent.ACTION_DOWN && inputStrategy.onKeyDown(event)
         return isTaken || super.onKeyPreIme(keyCode, event)
     }
 
@@ -723,6 +734,11 @@ class EditorSurfaceView(
     /** Aplica [action], salvo que sea para la lista de sugerencias, y pone esta al día. */
     private fun applyOrSuggest(id: Long, action: CoreEditorAction) {
         if (suggest.takes(action) || help.takes(action)) return
+        when (action) {
+            is CoreEditorAction.SetComposing -> isComposing = action.text.isNotEmpty()
+            is CoreEditorAction.TypeText, CoreEditorAction.FinishComposing -> isComposing = false
+            else -> Unit
+        }
         docVersion = coreClient.applyAction(id, action)
         suggest.afterAction(id, action)
         help.afterAction(id, action)
