@@ -90,7 +90,7 @@ function createApi(extension, host) {
     extensions: {
       getExtension: (id) => extensions.get(id)?.handle,
       get all() {
-        return [...extensions.all.values()].map(({ handle }) => handle);
+        return extensions.handles();
       },
       get allAcrossExtensionHosts() {
         return this.all;

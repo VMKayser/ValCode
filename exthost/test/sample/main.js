@@ -29,6 +29,21 @@ exports.activate = (context) => {
     vscode.commands.registerTextEditorCommand('sample.upper', (editor, edit) => {
       edit.replace(editor.selection, editor.document.getText(editor.selection).toUpperCase());
     }),
+    vscode.commands.registerCommand('sample.comment', async (id) => {
+      for (const { packageJSON, extensionPath } of vscode.extensions.all) {
+        const known = packageJSON.contributes?.languages?.find((language) => language.id === id);
+        if (known) return JSON.parse(Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.file(`${extensionPath}/${known.configuration}`))).toString()).comments;
+      }
+    }),
+    vscode.commands.registerTextEditorCommand('sample.paint', (editor) => {
+      const box = vscode.window.createTextEditorDecorationType({ backgroundColor: 'rgba(255, 0, 0, 0.5)', isWholeLine: false, fontWeight: 700 });
+      const note = vscode.window.createTextEditorDecorationType({ after: { margin: '0 0 0 1ch', color: new vscode.ThemeColor('sample.note') }, rangeBehavior: 1 });
+      const word = new vscode.Range(0, 4, 0, 7);
+      for (let time = 0; time < 2; time++) {
+        editor.setDecorations(box, [word]);
+        editor.setDecorations(note, [{ range: word, renderOptions: { after: { contentText: 'nota' } } }]);
+      }
+    }),
     vscode.languages.registerCompletionItemProvider(
       { language: 'plaintext', scheme: 'file' },
       {

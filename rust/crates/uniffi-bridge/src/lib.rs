@@ -26,13 +26,14 @@ use core_languages::configuration::TokenKind;
 use core_search::Excluded;
 use core_syntax::{
     bundled_languages, bundled_snippets, Bracket, HighlightRequest, SnippetLibrary,
-    describe_extension, import_vsix_file, scan_installed_extensions, ContributedLanguage, GrammarSource, uninstall_extension_dir, ByteStyleSpan,
+    ContributedColor, describe_extension, import_vsix_file, scan_installed_extensions, ContributedLanguage, GrammarSource, uninstall_extension_dir, ByteStyleSpan,
     EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors,
 };
 use core_syntax::extension_settings::ExtensionSetting;
 use core_syntax::menus::ContributedMenus;
 use core_syntax::jsonc::allows_comments;
+use extension_host::decorations::{tinted, DecorationDto, DecorationStyle, Decorations, LineNoteDto};
 use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
     Config as NucleoConfig, Matcher, Utf32Str,
@@ -585,6 +586,9 @@ pub struct ViewportFrame {
     /// Los huecos del snippet que se está rellenando.
     pub snippet_stops: Vec<CellRect>,
     pub sticky_lines: Vec<StickyLineDto>,
+    /// Lo que pintan las extensiones.
+    pub decorations: Vec<DecorationDto>,
+    pub line_notes: Vec<LineNoteDto>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -992,6 +996,7 @@ struct OpenDocumentEntry {
     shown_lines: (u32, u32),
     /// Lo que quiere hacer después la sugerencia que se acaba de aceptar.
     after_accept: Option<extension_host::ExtensionCallDto>,
+    decorations: Decorations,
 }
 
 struct EngineState {
@@ -1008,6 +1013,10 @@ struct EngineState {
     extension_settings: Arc<[ExtensionSetting]>,
     /// Los menús y atajos de las extensiones en las que se confía.
     extension_menus: Vec<ContributedMenus>,
+    /// Los colores que añaden a los del tema.
+    extension_colors: HashMap<String, ContributedColor>,
+    /// Los tipos de decoración que han creado, por orden.
+    decoration_styles: HashMap<u64, DecorationStyle>,
     /// Los fragmentos de código del usuario, junto a su `settings.json`.
     snippets_dir: Option<PathBuf>,
     workspace_root: Option<String>,
@@ -1054,6 +1063,7 @@ impl EngineState {
     fn use_extensions(&mut self, extensions: &[InstalledExtensionInfo]) {
         extensions.iter().for_each(|extension| self.use_themes(extension));
         self.use_menus(extensions);
+        self.extension_colors = extensions.iter().flat_map(|extension| extension.colors.clone()).collect();
 
         let grammars: Vec<GrammarSource> = extensions
             .iter()
@@ -1165,6 +1175,8 @@ impl ValCodeEngine {
                 excluded: Excluded::default(),
                 extension_settings: Arc::default(),
                 extension_menus: Vec::new(),
+                extension_colors: HashMap::new(),
+                decoration_styles: HashMap::new(),
                 snippets_dir: None,
                 workspace_root: None,
                 is_workspace_in_termux: false,
@@ -2178,6 +2190,9 @@ impl ValCodeEngine {
             })
         });
 
+        let visible = VisibleRows::new(entry.doc.rows(metrics), rope, first_line, first_row..end_row);
+        let painting = guard.painting(entry, &visible, start_byte..end_byte);
+
         // Los colores de `window`, unos bytes de la línea, contados desde donde empieza.
         let spans_of_line = |line: usize, window: Range<usize>| -> Vec<StyledSpan> {
             let start = rope.line_to_byte(line);
@@ -2200,7 +2215,8 @@ impl ValCodeEngine {
             let to_utf16 = |byte: usize| line_byte_to_utf16(slice, byte).map_or(0, |u| u.0);
             let window_u16 = to_utf16(window.start);
             let in_window = |byte: usize| to_utf16(byte.clamp(window.start, window.end)).saturating_sub(window_u16);
-            paint_brackets(spans, &colored)
+            let tints = painting.tints.get(&line).map_or(&[][..], Vec::as_slice);
+            tinted(paint_brackets(spans, &colored), tints, theme.editor_fg)
                 .into_iter()
                 .filter(|span| span.end_byte > window.start && span.start_byte < window.end)
                 .map(|span| StyledSpan {
@@ -2214,10 +2230,10 @@ impl ValCodeEngine {
                 .collect()
         };
 
-        let layout = entry.doc.rows(metrics);
-        let visible = VisibleRows::new(layout, rope, first_line, first_row..end_row);
+        let layout = visible.layout;
         let mut rendered_lines = Vec::with_capacity((end_row - first_row) as usize);
-        let mut max_line_cols = 0u32;
+        let ends_of_notes = painting.notes.iter().map(LineNoteDto::end_cell);
+        let mut max_line_cols = ends_of_notes.max().filter(|_| query.wrap_cols == 0).unwrap_or(0);
 
         for vl in &visible.lines {
             let l_idx = vl.line;
@@ -2450,6 +2466,8 @@ impl ValCodeEngine {
             matching_brackets,
             snippet_stops,
             sticky_lines,
+            decorations: painting.rects,
+            line_notes: painting.notes,
         })
     }
 
@@ -2801,6 +2819,7 @@ impl ValCodeEngine {
             accepted: None,
             outline: None,
             words: (0, Vec::new()),
+            decorations: Decorations::default(),
             shown_lines: (0, 0),
             after_accept: None,
             indentation: Indentation { tab_size: 4, insert_spaces: true },
@@ -4192,6 +4211,7 @@ fn sync_syntax_incremental(ts_registry: &TreeSitterRegistry, entry: &mut OpenDoc
     for edit in &edits {
         let row = edit.start_point.row;
         entry.tm_cache.edit(row, edit.old_end_point.row - row, edit.new_end_point.row - row);
+        entry.decorations.follow_edit(edit.start_byte, edit.old_end_byte, edit.new_end_byte);
     }
 
     let OpenDocumentEntry {

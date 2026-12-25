@@ -19,6 +19,7 @@
       { "command": "sample.greet", "key": "ctrl+alt+g", "args": 7 },
       { "command": "sample.greet", "key": "enter" }
     ],
+    "colors": [{ "id": "sample.note", "description": "Note", "defaults": { "dark": "editorError.foreground", "light": "#00f" } }],
     "configuration": { "properties": { "sample.name": { "type": "string", "default": "world" } } }
   }
 }

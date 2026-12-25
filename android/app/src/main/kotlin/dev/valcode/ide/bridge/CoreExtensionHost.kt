@@ -127,6 +127,9 @@ data class CoreExtensionPick(
 /** Lo que una extensión necesita de la interfaz. Las que llevan `id` esperan una [CoreExtensionAnswer]. */
 sealed interface CoreExtensionErrand {
     data class DocumentsChanged(val docIds: List<Long>) : CoreExtensionErrand
+
+    /** El texto es el mismo, pero hay algo nuevo pintado encima. */
+    data object Repaint : CoreExtensionErrand
     data class DocumentSaved(val docId: Long) : CoreExtensionErrand
     data class SettingsChanged(val settings: CoreEditorSettings) : CoreExtensionErrand
 
@@ -292,6 +295,7 @@ private fun ExtensionPickDto.toCore() = CoreExtensionPick(
 
 internal fun ExtensionErrand.toCore(): CoreExtensionErrand = when (this) {
     is ExtensionErrand.DocumentsChanged -> CoreExtensionErrand.DocumentsChanged(docIds.map { it.toLong() })
+    is ExtensionErrand.Repaint -> CoreExtensionErrand.Repaint
     is ExtensionErrand.DocumentSaved -> CoreExtensionErrand.DocumentSaved(docId.toLong())
     is ExtensionErrand.SettingsChanged -> CoreExtensionErrand.SettingsChanged(settings.toCore())
     is ExtensionErrand.Message -> CoreExtensionErrand.Message(id.toLong(), severity.toInt(), text, detail, isModal, options)

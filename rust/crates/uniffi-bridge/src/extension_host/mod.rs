@@ -2,6 +2,7 @@
 //! módulo `vscode` (carpeta `exthost`), y solo si la persona confía en ellas. Aquí se arranca ese
 //! proceso, se le cuenta lo que pasa en el editor y se atiende lo que pide.
 
+pub(crate) mod decorations;
 mod desk;
 mod errands;
 mod menus;
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use core_l10n::t;
+use core_languages::{vscode_id, LanguageDefinition};
 use core_lsp::{path_to_file_uri, Diagnostics, Finder, LspClient, LspError};
 use core_protocol::{AgentClient, ProcessSpawnSpec, RpcMethod, RuntimeBackend};
 use core_syntax::settings::EditorSettings;
@@ -180,6 +182,25 @@ fn settings_of(state: &EngineState) -> Value {
     json!({ "defaults": EditorSettings::default().to_layer(), "user": user, "workspace": workspace })
 }
 
+/// Los lenguajes como los cuenta VS Code en sus propias extensiones: muchas leen de ahí cómo se comenta.
+fn languages_of(state: &EngineState) -> Value {
+    let dotted = |extensions: &[String]| extensions.iter().map(|extension| format!(".{extension}")).collect::<Vec<_>>();
+    let language = |language: &LanguageDefinition| {
+        let mut configuration = language.configuration.as_ref().map(|known| known.written().clone()).unwrap_or_default();
+        if !language.comment_line.is_empty() {
+            configuration.entry("comments").or_insert_with(|| json!({ "lineComment": language.comment_line }));
+        }
+        json!({
+            "id": vscode_id(&language.id),
+            "aliases": [language.name],
+            "extensions": dotted(&language.extensions),
+            "filenames": language.filenames,
+            "configuration": configuration
+        })
+    };
+    state.languages.all().iter().map(language).collect()
+}
+
 pub(crate) fn share_settings(state: &EngineState) {
     if let Some(host) = state.live_host() {
         host.tell("workspace/didChangeConfiguration", json!({ "settings": settings_of(state) }));
@@ -280,6 +301,7 @@ impl ValCodeEngine {
                 "language": core_l10n::language(),
                 "storage": format!("{home}/.valcode/exthost-data"),
                 "settings": settings_of(&guard),
+                "languages": languages_of(&guard),
                 "root": project,
                 "themeKind": theme_kind(guard.active_theme.is_dark)
             })
@@ -291,7 +313,11 @@ impl ValCodeEngine {
             Ok(host) => Arc::new(host),
             Err(e) => return ExtensionHostState::Failed { reason: e.to_string() },
         };
-        self.state.lock().unwrap_or_else(|p| p.into_inner()).extension_host = Some(Arc::clone(&host));
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.forget_decorations();
+            guard.extension_host = Some(Arc::clone(&host));
+        }
         // Al activarse, una extensión mira qué hay abierto.
         self.update_host();
         runtime.block_on(host.load(&agent, wanted));
@@ -302,6 +328,7 @@ impl ValCodeEngine {
     pub fn extensions_stop(&self) {
         let (host, runtime) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.forget_decorations();
             (guard.extension_host.take(), Arc::clone(&guard.runtime))
         };
         if let Some(host) = host {

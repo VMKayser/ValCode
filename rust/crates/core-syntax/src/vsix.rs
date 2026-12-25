@@ -14,6 +14,7 @@ use crate::theme::{ThemeRegistry, WorkbenchThemeColors};
 use crate::SyntaxError;
 use core_l10n::t;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
@@ -64,6 +65,15 @@ pub struct InstalledExtensionInfo {
     /// La persona dijo que se puede ejecutar.
     pub is_trusted: bool,
     pub menus: ContributedMenus,
+    /// Los colores que añade, por su nombre.
+    pub colors: HashMap<String, ContributedColor>,
+}
+
+/// Un color que una extensión añade a los del tema: escrito a mano o el nombre de otro.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContributedColor {
+    pub dark: String,
+    pub light: String,
 }
 
 pub fn import_vsix_file(vsix_path: &Path, dest_dir: &Path) -> Result<InstalledExtensionInfo, SyntaxError> {
@@ -252,6 +262,12 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
     let settings = contributed_settings(contributes, &id, &name);
     let icon = text_of(&manifest, "icon").and_then(|path| own_file(&path));
     let menus = contributed_menus(contributes, &own_file);
+    let color = |entry: &Value| {
+        let defaults = entry.get("defaults")?;
+        let of_kind = |kind: &str| text_of(defaults, kind).unwrap_or_default();
+        Some((text_of(entry, "id")?, ContributedColor { dark: of_kind("dark"), light: of_kind("light") }))
+    };
+    let colors = list_of(contributes, "colors").iter().filter_map(color).collect();
 
     Some(InstalledExtensionInfo {
         slug: slug.to_owned(),
@@ -271,6 +287,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         program: Some(ext_dir.join(PACKAGE_FILE)).filter(|package| package.is_file()),
         is_trusted: ext_dir.join(TRUST_FILE).is_file(),
         menus,
+        colors,
     })
 }
 

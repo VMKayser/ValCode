@@ -70,6 +70,7 @@ class ExtensionRuntime(
     interface Host {
         var state: WorkbenchUiState?
         fun documentsChanged(ids: List<Long>)
+        fun repaintEditors()
         fun documentSaved(id: Long)
         fun reveal(docId: Long, line: Int)
 
@@ -303,6 +304,7 @@ class ExtensionRuntime(
     private fun attendTo(errand: CoreExtensionErrand) {
         when (errand) {
             is CoreExtensionErrand.DocumentsChanged -> host.documentsChanged(errand.docIds)
+            is CoreExtensionErrand.Repaint -> host.repaintEditors()
             is CoreExtensionErrand.DocumentSaved -> host.documentSaved(errand.docId)
             is CoreExtensionErrand.SettingsChanged -> host.state = host.state?.let { controller.applySettings(it, errand.settings) }
             is CoreExtensionErrand.Message -> if (errand.isModal) {

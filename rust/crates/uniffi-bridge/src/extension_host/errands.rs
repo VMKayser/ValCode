@@ -49,6 +49,8 @@ pub struct ExtensionPickDto {
 pub enum ExtensionErrand {
     /// Hay que volver a dibujar estos documentos.
     DocumentsChanged { doc_ids: Vec<u64> },
+    /// El texto es el mismo, pero hay algo nuevo pintado encima.
+    Repaint,
     DocumentSaved { doc_id: u64 },
     SettingsChanged { settings: EditorSettingsDto },
     /// Se contesta con el puesto de la opción elegida. `severity`: 1 error, 2 aviso, 3 información.
@@ -139,6 +141,11 @@ impl ValCodeEngine {
     pub fn extensions_take(&self) -> Vec<ExtensionErrand> {
         let Some((host, runtime)) = self.host_and_runtime() else { return Vec::new() };
         let mut left = Vec::new();
+        let orders = host.desk.take_paint_orders();
+        if !orders.is_empty() {
+            self.state.lock().unwrap_or_else(|p| p.into_inner()).obey(orders);
+            left.push(ExtensionErrand::Repaint);
+        }
         for Errand { id, method, params } in host.desk.take_errands() {
             let number = id.as_ref().and_then(Value::as_u64).or_else(|| params.get("id")?.as_u64()).unwrap_or_default();
             let answer = match self.attend(number, &method, &params) {

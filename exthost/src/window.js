@@ -67,6 +67,7 @@ class Window {
     let selections = [new types.Selection(0, 0, 0, 0)];
     let visibleRanges = [new types.Range(0, 0, 0, 0)];
     let options = {};
+    const painted = new Map();
     const select = (next) => {
       selections = next;
       peer.notify('valcode/select', { uri, selections: next.map(({ anchor, active }) => ({ anchor: to.position(anchor), active: to.position(active) })) });
@@ -118,9 +119,20 @@ class Window {
         const ranges = where ? list(where).map((each) => (each.start ? each : new types.Range(each, each))) : selections;
         return Boolean(await peer.request('valcode/insertSnippet', { uri, snippet: snippet.value, ranges: ranges.map(to.range) }));
       },
-      setDecorations: (type, ranges) => {
-        const found = ranges.map((each) => ({ range: to.range(each.range ?? each), before: each.renderOptions?.before?.contentText, after: each.renderOptions?.after?.contentText }));
-        peer.notify('valcode/decorations', { uri, type: type.key, ranges: found });
+      setDecorations: (type, found) => {
+        const ranges = [];
+        const own = {};
+        found.forEach((each, index) => {
+          const { start, end } = each.range ?? each;
+          ranges.push(start.line, start.character, end.line, end.character);
+          if (each.renderOptions) own[index] = shownDecoration(each.renderOptions);
+        });
+        const painting = { uri, type: Number(type.key), ranges, own };
+        // Muchas lo repiten todo con cada movimiento del cursor.
+        const told = JSON.stringify([document.version, painting]);
+        if (painted.get(type.key) === told) return;
+        painted.set(type.key, told);
+        peer.notify('valcode/decorations', painting);
       },
       revealRange: (range, how = 0) => peer.notify('valcode/reveal', { uri, range: to.range(range), how }),
       show: () => {},
@@ -482,9 +494,9 @@ class Window {
       withProgress: (options, task) => this.withProgress(options, task),
       withScmProgress: (task) => this.withProgress({}, task),
       createTextEditorDecorationType: (options) => {
-        const key = `d${this.nextId++}`;
-        peer.notify('valcode/decorationType', { key, options: shownDecoration(options) });
-        return { key, dispose: () => peer.notify('valcode/decorationType', { key, removed: true }) };
+        const type = this.nextId++;
+        peer.notify('valcode/decorationType', { type, options: { ...shownDecoration(options), wholeLine: Boolean(options.isWholeLine), rangeBehavior: options.rangeBehavior ?? 0 } });
+        return { key: String(type), dispose: () => peer.notify('valcode/decorationType', { type }) };
       },
       createTerminal: (...args) => this.createTerminal(...args),
       onDidChangeActiveTextEditor: this.events.ActiveTextEditor.event,
@@ -516,21 +528,26 @@ const isOnlyAdvice = (answer) => typeof answer === 'object' && answer?.severity 
 const shownItem = (item) =>
   typeof item === 'string' ? { label: item } : { label: item.label, description: item.description, detail: item.detail, picked: Boolean(item.picked), isSeparator: item.kind === -1 };
 
-/** Lo que se sabe pintar de una decoración: un color puede ser del tema o escrito a mano. */
-function shownDecoration({ dark, light, ...common } = {}) {
-  const colorOf = (value) => value?.id ?? value;
-  const only = (options = {}) => ({
-    background: colorOf(options.backgroundColor),
-    foreground: colorOf(options.color),
-    border: options.border,
-    borderColor: colorOf(options.borderColor),
-    textDecoration: options.textDecoration,
-    fontStyle: options.fontStyle,
-    fontWeight: options.fontWeight,
-    before: options.before && { text: options.before.contentText, color: colorOf(options.before.color) },
-    after: options.after && { text: options.after.contentText, color: colorOf(options.after.color) },
+/** Lo que se sabe pintar de una decoración, siempre con textos: hay quien escribe `fontWeight: 700`. */
+function shownDecoration({ dark = {}, light = {}, ...common }) {
+  const text = (value) => (value === undefined || value === null || value === '' ? undefined : String(value));
+  // Un color puede ser del tema o escrito a mano.
+  const color = (value) => text(value?.id ?? value);
+  const look = (options) => ({
+    background: color(options.backgroundColor),
+    foreground: color(options.color),
+    border: text(options.border ?? options.borderStyle),
+    borderColor: color(options.borderColor),
+    borderWidth: text(options.borderWidth),
+    textDecoration: text(options.textDecoration),
+    fontStyle: text(options.fontStyle),
+    fontWeight: text(options.fontWeight),
+    opacity: text(options.opacity),
+    text: text(options.contentText),
+    margin: text(options.margin),
+    after: options.after && look(options.after),
   });
-  return { ...only(common), wholeLine: Boolean(common.isWholeLine), dark: only(dark), light: only(light) };
+  return { ...look(common), dark: look(dark), light: look(light) };
 }
 
 function sameSelections(editor, { selections }) {

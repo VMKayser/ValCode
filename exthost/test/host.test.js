@@ -45,6 +45,31 @@ test('what was open before the extensions counts too, and nothing overtakes it',
   assert.equal(edit.documentChanges[0].edits[0].newText, 'TWO');
 });
 
+test('what is painted travels once, and compact', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  core.open(URI, 'one two');
+  core.show(URI);
+  await core.peer.request('workspace/executeCommand', { command: 'sample.paint', arguments: [] });
+  const [box, note] = [await core.next('valcode/decorationType'), await core.next('valcode/decorationType')];
+  assert.deepEqual([box.options.background, box.options.fontWeight, box.options.wholeLine, note.options.rangeBehavior], ['rgba(255, 0, 0, 0.5)', '700', false, 1]);
+  assert.deepEqual(note.options.after, { foreground: 'sample.note', margin: '0 0 0 1ch' });
+  const painted = core.heard.filter(({ method }) => method === 'valcode/decorations').map(({ params }) => params);
+  assert.deepEqual(painted, [
+    { uri: URI, type: box.type, ranges: [0, 4, 0, 7], own: {} },
+    { uri: URI, type: note.type, ranges: [0, 4, 0, 7], own: { 0: { after: { text: 'nota' }, dark: {}, light: {} } } },
+  ]);
+});
+
+test('extensions find how each language is written, as if VS Code had brought it', async (t) => {
+  const core = new Core(t);
+  const comments = { lineComment: '//' };
+  await core.start(['sample'], { languages: [{ id: '../x', configuration: {} }, { id: 'javascript', extensions: ['.js'], configuration: { comments } }] });
+  core.open(URI, '');
+  await core.next('valcode/extension', ({ state }) => state === 'active');
+  assert.deepEqual(await core.peer.request('workspace/executeCommand', { command: 'sample.comment', arguments: ['javascript'] }), comments);
+});
+
 test('a menu gives its command the file, and a command can say what to show', async (t) => {
   const core = new Core(t);
   await core.start(['sample']);

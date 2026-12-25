@@ -15,6 +15,7 @@ pub mod settings;
 pub mod settings_check;
 pub mod snippets;
 pub mod textmate;
+pub mod css_color;
 pub mod theme;
 pub mod treesitter;
 pub mod vsix;
@@ -38,7 +39,7 @@ pub use outline::{outline_of_markdown, OutlineSymbol};
 pub use treesitter::{TreeSitterDoc, TreeSitterRegistry};
 pub use vsix::{
     import_vsix, import_vsix_file, scan_installed_extensions, trust_extension_dir, uninstall_extension_dir,
-    InstalledExtensionInfo, VsixIconThemeRef,
+    ContributedColor, InstalledExtensionInfo, VsixIconThemeRef,
 };
 
 /// Errors produced when loading themes, grammars, or `.vsix` packages.

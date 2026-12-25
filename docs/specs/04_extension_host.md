@@ -56,10 +56,23 @@ Salen de `package.json`, así que se ven antes de que la extensión arranque. So
 - **El comando recibe** la `Uri` del archivo sobre el que se abrió el menú, y en el explorador también la lista de lo elegido.
 - **Teclas:** simples o de dos partes, y ganan a las de ValCode si su condición se cumple. Se atienden mientras la extensión está en marcha y ni la terminal ni un cuadro tienen el foco. Quedan fuera las que son de escribir, como `enter` o `tab` sin `ctrl`, `alt` ni `meta`: el editor no espera a una extensión para escribir.
 
+### Decoraciones
+
+Lo que `createTextEditorDecorationType` y `setDecorations` pintan sobre el texto (`extension_host/decorations.rs`).
+
+- **Se ve:** fondos, bordes con sus lados, color y estilo de la letra, opacidad, líneas enteras, y el texto de `after` detrás de la línea. Con los colores del tema (`ThemeColor`), los que añade la extensión y los escritos como en CSS, distintos si hace falta en un tema claro y en uno oscuro.
+- **Siguen al texto** mientras se escribe, según su `rangeBehavior`, sin esperar a que la extensión las mande otra vez.
+- **Viajan juntas:** los tramos son una sola lista de números, y lo que se repite sin cambios no se envía.
+- **No se ve:** `before`, un `after` en medio de la línea, los iconos del margen y las marcas de la barra de desplazamiento.
+
+### Lenguajes
+
+`extensions.all` incluye una extensión `vscode.languages` con la configuración de cada lenguaje (`contributes.languages`), que en VS Code traen las suyas. Better Comments y otras la leen para saber cómo se comenta.
+
 ## 5. Lo que aún no
 
 - Vistas propias: `Webview`, árboles laterales, editores personalizados y cuadernos.
-- Decoraciones en el editor, CodeLens e indicaciones incrustadas.
+- CodeLens e indicaciones incrustadas.
 - Menús de vistas, del control de código fuente y de los comentarios, y atajos con teclas de escribir.
 - Depuradores, tareas y proveedores de control de código fuente.
 - Las opciones `env`, `shellPath` y `shellArgs` de las terminales.

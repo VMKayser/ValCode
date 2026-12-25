@@ -3,9 +3,11 @@
 use crate::{bundled, SyntaxError};
 use core_l10n::t;
 use serde::Deserialize;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 pub const STYLE_BOLD: u8 = 1 << 0;
 pub const STYLE_ITALIC: u8 = 1 << 1;
@@ -183,7 +185,28 @@ pub struct WorkbenchThemeColors {
     pub button_bg: u32,
     pub button_fg: u32,
     pub token_rules: Vec<TokenRule>,
+    /// Todos por su nombre de VS Code, que es como los piden las extensiones.
+    pub by_name: Arc<HashMap<String, u32>>,
 }
+
+/// Los que ValCode no usa pero las extensiones sí: en un tema oscuro y en uno claro.
+const OTHER_COLORS: [(&str, u32, u32); 15] = [
+    ("charts.blue", 0xFF37_94FF, 0xFF00_63D3),
+    ("charts.green", 0xFF89_D185, 0xFF38_8A34),
+    ("charts.orange", 0xFFD1_8616, 0xFFD1_8616),
+    ("charts.purple", 0xFFB1_80D7, 0xFF65_2D90),
+    ("charts.red", 0xFFF1_4C4C, 0xFFE5_1400),
+    ("charts.yellow", 0xFFCC_A700, 0xFFBF_8803),
+    ("descriptionForeground", 0xB3CC_CCCC, 0xFF71_7171),
+    ("editor.findMatchHighlightBackground", 0x55EA_5C00, 0x55EA_5C00),
+    ("editor.wordHighlightBackground", 0xB857_5757, 0x4057_5757),
+    ("editorCodeLens.foreground", 0xFF99_9999, 0xFF91_9191),
+    ("editorError.foreground", 0xFFF1_4C4C, 0xFFE5_1400),
+    ("editorHint.foreground", 0xB3EE_EEEE, 0xFF6C_6C6C),
+    ("editorInfo.foreground", 0xFF37_94FF, 0xFF1A_85FF),
+    ("editorWhitespace.foreground", 0x29E3_E4E2, 0x3333_3333),
+    ("gitDecoration.renamedResourceForeground", 0xFF73_C991, 0xFF00_7100),
+];
 
 impl WorkbenchThemeColors {
     /// Resolves `(fg_argb, style_flags)` for a TextMate scope (or space-separated scope stack)
@@ -420,12 +443,14 @@ impl ThemeRegistry {
         };
         let bracket_colors = own_brackets.into_iter().enumerate().map(bracket_color).filter(|color| color >> 24 != 0).collect();
         let by_kind_f = |dark: f32, light: f32| if is_dark { dark } else { light };
+        let written = raw.colors.iter().filter_map(|(key, hex)| Some((key.clone(), parse_vscode_hex_to_argb(hex.as_ref()?).ok()?)));
+        let by_name: RefCell<HashMap<String, u32>> = RefCell::new(written.collect());
         let pick = |key: &str, fallback: u32| -> Result<u32, SyntaxError> {
-            match raw.colors.get(key) {
-                Some(Some(hex)) => Ok(parse_vscode_hex_to_argb(hex).unwrap_or(fallback)),
-                _ => Ok(fallback),
-            }
+            Ok(*by_name.borrow_mut().entry(key.to_owned()).or_insert(fallback))
         };
+        for (key, dark, light) in OTHER_COLORS {
+            pick(key, by_kind(dark, light))?;
+        }
 
         // Lo que el tema no dice vale lo que en el registro de colores de VS Code. Un borde que allí
         // no existe toma el color de su superficie.
@@ -493,7 +518,7 @@ impl ThemeRegistry {
         let terminal_bg = pick("terminal.background", panel_bg)?;
         let terminal_fg = pick("terminal.foreground", by_kind(0xFFCC_CCCC, 0xFF33_3333))?;
 
-        Ok(WorkbenchThemeColors {
+        let mut theme = WorkbenchThemeColors {
             name: theme_name,
             is_dark,
             title_bar_bg,
@@ -582,7 +607,10 @@ impl ThemeRegistry {
             button_bg: pick("button.background", by_kind(0xFF0E_639C, 0xFF00_7ACC))?,
             button_fg: pick("button.foreground", 0xFFFF_FFFF)?,
             token_rules,
-        })
+            by_name: Arc::default(),
+        };
+        theme.by_name = Arc::new(by_name.take());
+        Ok(theme)
     }
 }
 

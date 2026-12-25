@@ -1629,6 +1629,7 @@ dependencies = [
  "libc",
  "nucleo-matcher",
  "ropey",
+ "serde",
  "serde_json",
  "tempfile",
  "termux-agent",
