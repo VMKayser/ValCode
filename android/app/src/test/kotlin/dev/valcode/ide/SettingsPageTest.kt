@@ -30,6 +30,7 @@ class SettingsPageTest {
     fun titlesReadLikeVsCode() {
         assertEquals("Editor" to "Word Wrap", settingTitle("editor.wordWrap"))
         assertEquals("Editor › Sticky Scroll" to "Enabled", settingTitle("editor.stickyScroll.enabled"))
+        assertEquals("TypeScript › References Code Lens" to "Enabled", settingTitle("typescript.referencesCodeLens.enabled"))
     }
 
     @Test

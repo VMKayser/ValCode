@@ -41,12 +41,15 @@ class Languages {
     this.providers = [];
     this.lists = new Map();
     this.nextList = 1;
+    /** Los CodeLens que se enseñan en cada documento, para detallarlos cuando se vean. */
+    this.lenses = new Map();
     this.diagnostics = new Map();
     /** Los errores de los servidores de lenguaje de ValCode, para las extensiones que los enseñan a su manera. */
     this.outside = new Map();
     this.onDidChangeDiagnostics = new EventEmitter();
     this.announced = new Map();
     documents.onDidOpen.event((document) => this.announce(document));
+    documents.onDidClose.event(({ uri }) => this.lenses.delete(uri.toString()));
     this.answerRequests();
     this.api = this.createApi();
   }
@@ -205,6 +208,9 @@ class Languages {
 
     on('textDocument/codeAction', (document, { range, context, token }) => this.codeActions(document, from.range(range), context, token));
     peer.onRequest('codeAction/resolve', (action, token) => this.resolveCodeAction(action, token));
+
+    on('textDocument/codeLens', (document, { token }) => this.codeLenses(document, token));
+    peer.onRequest('codeLens/resolve', (lens, token) => this.resolveCodeLens(lens, token));
   }
 
   async complete(document, at, context = {}, token) {
@@ -297,6 +303,36 @@ class Languages {
     if (sent.edit || !kept?.provider.resolveCodeAction) return sent;
     const action = (await kept.provider.resolveCodeAction(kept.action, token)) ?? kept.action;
     return { ...sent, ...(action.edit && { edit: to.workspaceEdit(action.edit) }), command: this.commands.remember(action.command) };
+  }
+
+  async codeLenses(document, token) {
+    const found = await this.ask('codeLens', document, async (provider) =>
+      ((await provider.provideCodeLenses(document, token)) ?? []).filter(Boolean).map((lens) => ({ lens, provider })),
+    );
+    const kept = found.flat().sort((a, b) => a.lens.range.start.line - b.lens.range.start.line);
+    const uri = document.uri.toString();
+    this.lenses.set(uri, kept);
+    return kept.map(({ lens }, index) => ({ range: to.range(lens.range), command: this.commands.remember(lens.command), data: { uri, index } }));
+  }
+
+  async resolveCodeLens(sent, token) {
+    const kept = this.lenses.get(sent.data?.uri)?.[sent.data?.index];
+    if (sent.command || !kept?.provider.resolveCodeLens) return sent;
+    const lens = (await kept.provider.resolveCodeLens(kept.lens, token)) ?? kept.lens;
+    return { ...sent, command: this.commands.remember(lens.command) };
+  }
+
+  registerCodeLenses(selector, provider) {
+    const askAgain = () => this.peer.notify('workspace/codeLens/refresh');
+    const listening = provider.onDidChangeCodeLenses?.(askAgain);
+    const registered = this.register('codeLens', selector, provider);
+    // Detrás del aviso de qué se atiende en cada documento, que sale en la próxima vuelta.
+    setImmediate(askAgain);
+    return new Disposable(() => {
+      listening?.dispose();
+      registered.dispose();
+      setImmediate(askAgain);
+    });
   }
 
   diagnosticsOf(uri) {
@@ -393,10 +429,10 @@ class Languages {
       registerDocumentFormattingEditProvider: simple('formatting'),
       registerDocumentRangeFormattingEditProvider: simple('rangeFormatting'),
       registerRenameProvider: simple('rename'),
+      registerCodeLensProvider: (selector, provider) => this.registerCodeLenses(selector, provider),
       // Lo que la interfaz aún no enseña se acepta, para que la extensión arranque.
       ...Object.fromEntries(
         [
-          'registerCodeLensProvider',
           'registerColorProvider',
           'registerDocumentLinkProvider',
           'registerFoldingRangeProvider',

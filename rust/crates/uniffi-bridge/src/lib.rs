@@ -68,6 +68,7 @@ mod extension_page;
 mod git;
 mod json_documents;
 mod markdown_preview;
+mod code_lens;
 mod outline;
 mod settings_files;
 mod settings_page;
@@ -593,6 +594,8 @@ pub struct ViewportFrame {
     pub line_notes: Vec<LineNoteDto>,
     /// Filas sin texto del archivo, con lo que se puede hacer en la línea de debajo.
     pub lenses: Vec<LensRowDto>,
+    /// Hay CodeLens por pedir, con [`ValCodeEngine::fetch_code_lenses`], cuando el texto descanse.
+    pub needs_code_lenses: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1005,10 +1008,12 @@ struct OpenDocumentEntry {
     /// Lo que quiere hacer después la sugerencia que se acaba de aceptar.
     after_accept: Option<extension_host::ExtensionCallDto>,
     decorations: Decorations,
+    code_lenses: code_lens::CodeLenses,
 }
 
 struct EngineState {
     next_doc_id: u64,
+    next_lens_id: u64,
     languages: LanguageRegistry,
     themes: ThemeRegistry,
     icon_themes: IconThemeRegistry,
@@ -1172,6 +1177,7 @@ impl ValCodeEngine {
             extension_news: OutputSignal::new(),
             state: Mutex::new(EngineState {
                 next_doc_id: 1,
+                next_lens_id: 0,
                 comparisons: HashMap::new(),
                 previews: HashMap::new(),
                 languages,
@@ -2210,7 +2216,9 @@ impl ValCodeEngine {
 
         let visible = VisibleRows::new(entry.doc.rows(metrics), rope, first_line, first_row..end_row);
         let painting = guard.painting(entry, &visible, start_byte..end_byte);
-        let lenses = guard.conflict_lenses(entry, &visible, first_row..end_row);
+        let mut lenses = guard.conflict_lenses(entry, &visible, first_row..end_row);
+        guard.add_code_lenses(entry, &visible, first_row..end_row, &mut lenses);
+        let needs_code_lenses = guard.needs_code_lenses(entry, first_line..end_line);
 
         // Los colores de `window`, unos bytes de la línea, contados desde donde empieza.
         let spans_of_line = |line: usize, window: Range<usize>| -> Vec<StyledSpan> {
@@ -2488,6 +2496,7 @@ impl ValCodeEngine {
             decorations: painting.rects,
             line_notes: painting.notes,
             lenses,
+            needs_code_lenses,
         })
     }
 
@@ -2842,6 +2851,7 @@ impl ValCodeEngine {
             decorations: Decorations::default(),
             shown_lines: (0, 0),
             after_accept: None,
+            code_lenses: code_lens::CodeLenses::default(),
             indentation: Indentation { tab_size: 4, insert_spaces: true },
             is_indentation_chosen: false,
             look: DocumentLook::default(),
@@ -4030,14 +4040,21 @@ impl ValCodeEngine {
         let entry = guard.docs.get_mut(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: doc_id.to_string(),
         })?;
-        entry.lsp_opened = true;
+        let is_opening = !std::mem::replace(&mut entry.lsp_opened, true);
+        if is_opening {
+            entry.code_lenses.ask_again();
+        }
         entry.lsp_triggers = client.completion_triggers();
         entry.signature_triggers = client.signature_triggers();
         let (revision, rope, known_as) = (entry.doc.text_revision(), entry.doc.rope().clone(), entry.known_as().to_owned());
+        let diagnostics = guard.lsp_manager.diagnostics();
         drop(guard);
         let is_news = runtime
             .block_on(client.sync_document(&path, &known_as, revision, || rope.to_string()))
             .map_err(|e| agent_error(e.to_string()))?;
+        if is_opening {
+            diagnostics.wake();
+        }
         Ok(DocumentServer { path, client, is_extensions: false, runtime, is_news })
     }
 }

@@ -31,10 +31,11 @@ import dev.valcode.ide.rust.GitAvailabilityDto
 import dev.valcode.ide.rust.GitFileChangeDto
 import dev.valcode.ide.rust.GitOutcomeKindDto
 import dev.valcode.ide.rust.GitStatusDto
-import dev.valcode.ide.rust.LensActionDto
-import dev.valcode.ide.rust.LensRowDto
 import dev.valcode.ide.rust.InstalledExtensionDto
 import dev.valcode.ide.rust.LanguageSummary
+import dev.valcode.ide.rust.LensActionDto
+import dev.valcode.ide.rust.LensOutcomeDto
+import dev.valcode.ide.rust.LensRowDto
 import dev.valcode.ide.rust.LspDiagnosticDto
 import dev.valcode.ide.rust.LspHoverDto
 import dev.valcode.ide.rust.LspLocationDto
@@ -45,8 +46,10 @@ import dev.valcode.ide.rust.MarkdownKindDto
 import dev.valcode.ide.rust.MarkdownSpanDto
 import dev.valcode.ide.rust.MinimapRow
 import dev.valcode.ide.rust.MoveDir
+import dev.valcode.ide.rust.OutlineItemDto
 import dev.valcode.ide.rust.PtySessionDto
 import dev.valcode.ide.rust.QuickOpenMatch
+import dev.valcode.ide.rust.ReferenceDto
 import dev.valcode.ide.rust.RefreshOutcome
 import dev.valcode.ide.rust.RenderedLine
 import dev.valcode.ide.rust.SelectionEnd
@@ -54,7 +57,6 @@ import dev.valcode.ide.rust.SettingKindDto
 import dev.valcode.ide.rust.SettingValueDto
 import dev.valcode.ide.rust.StickyLineDto
 import dev.valcode.ide.rust.StyledSpan
-import dev.valcode.ide.rust.OutlineItemDto
 import dev.valcode.ide.rust.SuggestTrigger
 import dev.valcode.ide.rust.SuggestionDetailsDto
 import dev.valcode.ide.rust.SuggestionOutcome
@@ -276,6 +278,8 @@ data class CoreLensRow(
     val row: Int,
     /** La línea a la que se refiere, que es la de debajo. */
     val line: Int,
+    /** Dónde empieza lo escrito. */
+    val cell: Int,
     val fgArgb: Int,
     val items: List<CoreLensItem>,
 )
@@ -285,6 +289,22 @@ data class CoreLensItem(val title: String, val shortTitle: String, val action: C
 sealed interface CoreLensAction {
     data class ResolveConflict(val side: CoreConflictSide) : CoreLensAction
     data object CompareConflicts : CoreLensAction
+
+    /** Lo que ofrezca un CodeLens, con [ValCodeCoreClient.runCodeLens]. */
+    data class Run(val lens: Long) : CoreLensAction
+
+    /** Solo cuenta algo. */
+    data object Nothing : CoreLensAction
+}
+
+/** Lo que hay que hacer al pulsar un CodeLens. */
+sealed interface CoreLensOutcome {
+    data class References(val places: List<CoreReference>) : CoreLensOutcome
+    data class Terminal(val command: String, val folder: String) : CoreLensOutcome
+    data class Extension(val call: CoreExtensionCall) : CoreLensOutcome
+
+    /** Ya está hecho, y cambió esto. */
+    data class Changed(val change: CoreWorkspaceChange) : CoreLensOutcome
 }
 
 /** Un elemento del esquema. Van en el orden del texto, con cada uno detrás del que lo contiene. */
@@ -339,6 +359,8 @@ data class CoreViewportFrame(
     val lineNotes: List<CoreLineNote> = emptyList(),
     /** Filas sin texto del archivo, con lo que se puede hacer en la línea de debajo. */
     val lenses: List<CoreLensRow> = emptyList(),
+    /** Hay CodeLens por pedir, con [ValCodeCoreClient.fetchCodeLenses], cuando el texto descanse. */
+    val needsCodeLenses: Boolean = false,
 )
 
 data class CoreLspDiagnostic(
@@ -1447,6 +1469,16 @@ interface ValCodeCoreClient {
     fun lspCodeActions(docId: Long, byHand: Boolean): List<CoreCodeAction>
     fun lspApplyCodeAction(docId: Long, index: Int): CoreWorkspaceChange
 
+    /** Pide los CodeLens que falten y espera a que contesten. Si hay algo nuevo, lo enseña [showCodeLenses]. */
+    fun fetchCodeLenses(docId: Long, lines: IntRange): Boolean
+
+    /** `false` si lo que llegó ya no sirve. */
+    fun showCodeLenses(docId: Long): Boolean
+
+    /** El documento vuelve a estar a la vista: habrá que contar otra vez. */
+    fun codeLensesSeenAgain(docId: Long)
+    fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome?
+
     /** Si lo que se acaba de teclear pide enseñar los parámetros de la llamada. */
     fun signatureOpens(docId: Long, typed: String): Boolean
     fun lspSignatureHelp(docId: Long): CoreSignatureHelp?
@@ -1915,9 +1947,23 @@ class NativeValCodeCoreClient(
 
     override fun formatBeforeSaving(docId: Long): Boolean = engine.formatBeforeSaving(docId.toULong())
 
-    override fun lspReferences(docId: Long): List<CoreReference> = engine.lspReferences(docId.toULong()).map {
-        CoreReference(it.path, it.relativePath, it.line.toInt(), it.colUtf16.toInt(), it.preview, it.nameStart.toInt(), it.nameEnd.toInt())
-    }
+    override fun lspReferences(docId: Long): List<CoreReference> = engine.lspReferences(docId.toULong()).map { it.toCore() }
+
+    override fun fetchCodeLenses(docId: Long, lines: IntRange): Boolean =
+        engine.fetchCodeLenses(docId.toULong(), lines.first.toUInt(), lines.last.toUInt())
+
+    override fun showCodeLenses(docId: Long): Boolean = engine.showCodeLenses(docId.toULong())
+
+    override fun codeLensesSeenAgain(docId: Long) = engine.codeLensesSeenAgain(docId.toULong())
+
+    override fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome? =
+        when (val outcome = engine.runCodeLens(docId.toULong(), lens.toULong())) {
+            is LensOutcomeDto.References -> CoreLensOutcome.References(outcome.places.map { it.toCore() })
+            is LensOutcomeDto.Terminal -> CoreLensOutcome.Terminal(outcome.command, outcome.folder)
+            is LensOutcomeDto.Extension -> CoreLensOutcome.Extension(outcome.call.toCore())
+            is LensOutcomeDto.Changed -> CoreLensOutcome.Changed(outcome.change.toCore())
+            null -> null
+        }
 
     override fun lspRenameTarget(docId: Long): String = engine.lspRenameTarget(docId.toULong())
 
@@ -2237,6 +2283,9 @@ private fun SuggestionsDto.toCore(): CoreSuggestions = CoreSuggestions(
 
 private fun LspHoverDto.toCore(): CoreLspHover = CoreLspHover(markdown = markdown)
 
+internal fun ReferenceDto.toCore() =
+    CoreReference(path, relativePath, line.toInt(), colUtf16.toInt(), preview, nameStart.toInt(), nameEnd.toInt())
+
 private fun WorkspaceChangeDto.toCore() = CoreWorkspaceChange(files.toInt(), changes.toInt(), documents.map { it.toLong() }, then?.toCore())
 
 private fun LspLocationDto.toCore(): CoreLspLocation = CoreLspLocation(
@@ -2406,6 +2455,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     decorations = decorations.map { CoreDecoration(it.rect.toCore(), it.isWholeLine, it.backgroundArgb.toInt(), it.borderArgb.toInt(), it.borderSides.toInt()) },
     lineNotes = lineNotes.map { CoreLineNote(it.row.toInt(), it.cell.toInt(), it.text, it.fgArgb.toInt(), it.backgroundArgb.toInt(), it.styleFlags.toInt()) },
     lenses = lenses.map { it.toCore() },
+    needsCodeLenses = needsCodeLenses,
 )
 
 private fun CoreMoveDir.toRust(): MoveDir = when (this) {
@@ -2490,6 +2540,7 @@ private fun CoreConflictSide.toDto(): ConflictSideDto = when (this) {
 private fun LensRowDto.toCore(): CoreLensRow = CoreLensRow(
     row = row.toInt(),
     line = line.toInt(),
+    cell = cell.toInt(),
     fgArgb = fgArgb.toInt(),
     items = items.map { CoreLensItem(it.title, it.shortTitle, it.action.toCore()) },
 )
@@ -2503,6 +2554,8 @@ private fun LensActionDto.toCore(): CoreLensAction = when (this) {
         },
     )
     LensActionDto.CompareConflicts -> CoreLensAction.CompareConflicts
+    is LensActionDto.Run -> CoreLensAction.Run(lens.toLong())
+    LensActionDto.Nothing -> CoreLensAction.Nothing
 }
 
 private fun DirEntry.toCore(): CoreDirEntry = CoreDirEntry(

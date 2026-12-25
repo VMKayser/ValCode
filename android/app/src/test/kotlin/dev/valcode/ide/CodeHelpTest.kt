@@ -4,12 +4,14 @@ import dev.valcode.ide.bridge.CoreCodeAction
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.CoreExtensionCall
+import dev.valcode.ide.bridge.CoreLensOutcome
 import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreSignature
 import dev.valcode.ide.bridge.CoreSignatureHelp
 import dev.valcode.ide.bridge.CoreWorkspaceChange
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.code.CodeHelp
+import dev.valcode.ide.code.CodeLenses
 import dev.valcode.ide.ui.editor.CodeHelpController
 import dev.valcode.ide.ui.editor.SuggestAnchor
 import dev.valcode.ide.ui.overlays.codeActionItems
@@ -32,6 +34,9 @@ class CodeHelpTest {
         var actions: List<CoreCodeAction> = emptyList()
         var signature: CoreSignatureHelp? = null
         var failure: String? = null
+        var outcome: CoreLensOutcome? = null
+        var isAnswering = true
+        var isStillUseful = true
         val log = mutableListOf<String>()
 
         override fun lspReferences(docId: Long) = failure?.let { error(it) } ?: references
@@ -47,6 +52,15 @@ class CodeHelpTest {
         }
         override fun signatureOpens(docId: Long, typed: String) = typed == "("
         override fun lspSignatureHelp(docId: Long) = signature
+        override fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome? {
+            log += "lens $docId $lens"
+            return outcome
+        }
+        override fun fetchCodeLenses(docId: Long, lines: IntRange): Boolean {
+            log += "fetch $lines"
+            return isAnswering
+        }
+        override fun showCodeLenses(docId: Long) = isStillUseful
     }
 
     private class FakeHost(override var state: WorkbenchUiState?) : CodeHelp.Host {
@@ -56,6 +70,7 @@ class CodeHelpTest {
         override fun jumpTo(path: String, line: Int, colUtf16: Int) { jumps += "$path:$line:$colUtf16" }
         override fun documentsChanged(ids: List<Long>) { changed += ids }
         override fun run(call: CoreExtensionCall) { calls += call.command }
+        override fun runInTerminal(command: String, folder: String) { calls += "$folder> $command" }
     }
 
     private val server = FakeServer()
@@ -91,6 +106,60 @@ class CodeHelpTest {
         items[1].onPick()
         assertEquals("/ws/b.rs:0:4", host.jumps.last())
         assertEquals(WorkbenchOverlay.None, state.overlay)
+    }
+
+    @Test
+    fun `a lens does what it offers, wherever the cursor is`() {
+        fun run(outcome: CoreLensOutcome?) {
+            server.outcome = outcome
+            help.runLens(docId = 77, lens = 3)
+            answer()
+        }
+        run(null)
+        run(CoreLensOutcome.References(listOf(place("a.rs", 2), place("b.rs", 0))))
+        assertEquals(2, (state.overlay as WorkbenchOverlay.References).places.size)
+        run(CoreLensOutcome.References(listOf(place("b.rs", 0))))
+        assertEquals(listOf("/ws/b.rs:0:4"), host.jumps)
+        run(CoreLensOutcome.Terminal("cargo test", "/ws"))
+        run(CoreLensOutcome.Extension(CoreExtensionCall("mia.orden")))
+        run(CoreLensOutcome.Changed(CoreWorkspaceChange(files = 1, changes = 1, documents = listOf(77))))
+        assertEquals(listOf("/ws> cargo test", "mia.orden"), host.calls)
+        assertEquals(listOf(77L), host.changed)
+        assertEquals(List(6) { "lens 77 3" }, server.log)
+    }
+
+    @Test
+    fun `lenses are asked for once the text rests, and again if it changed meanwhile`() {
+        val timers = ArrayDeque<() -> Unit>()
+        val shown = mutableListOf<Long>()
+        val lenses = CodeLenses(server, { waiting += it }, Runnable::run, { timers += it }, { shown += it })
+        fun rest() {
+            while (timers.isNotEmpty()) timers.removeFirst()()
+        }
+        lenses.need(1, version = 1, lines = 0..9)
+        lenses.need(1, version = 1, lines = 5..14)
+        lenses.need(1, version = 2, lines = 5..14)
+        assertEquals(2, timers.size)
+        rest()
+        // Mientras contestan se sigue escribiendo.
+        lenses.need(1, version = 3, lines = 6..15)
+        assertTrue(timers.isEmpty())
+        server.isStillUseful = false
+        answer()
+        assertEquals(listOf("fetch 5..14"), server.log)
+        assertTrue(shown.isEmpty())
+        server.isStillUseful = true
+        rest()
+        answer()
+        assertEquals(listOf("fetch 5..14", "fetch 6..15"), server.log)
+        assertEquals(listOf(1L), shown)
+        server.isAnswering = false
+        lenses.need(1, version = 3, lines = 6..15)
+        rest()
+        answer()
+        assertEquals(3, server.log.size)
+        assertEquals(1, shown.size)
+        assertTrue(timers.isEmpty())
     }
 
     @Test

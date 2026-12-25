@@ -33,6 +33,8 @@ pub struct LensRowDto {
     pub row: u32,
     /// La línea a la que se refiere, que es la de debajo.
     pub line: u32,
+    /// Dónde empieza lo escrito.
+    pub cell: u32,
     pub fg_argb: u32,
     pub items: Vec<LensItemDto>,
 }
@@ -49,6 +51,10 @@ pub struct LensItemDto {
 pub enum LensActionDto {
     ResolveConflict { side: ConflictSideDto },
     CompareConflicts,
+    /// Lo que ofrezca un CodeLens, con [`ValCodeEngine::run_code_lens`].
+    Run { lens: u64 },
+    /// Solo cuenta algo.
+    Nothing,
 }
 
 fn choices() -> Vec<LensItemDto> {
@@ -90,7 +96,7 @@ impl EngineState {
         let fg_argb = self.theme_color("editorCodeLens.foreground");
         shown
             .filter(|(_, row)| rows.contains(row))
-            .map(|(line, row)| LensRowDto { row, line: line as u32, fg_argb, items: choices() })
+            .map(|(line, row)| LensRowDto { row, line: line as u32, cell: 0, fg_argb, items: choices() })
             .collect()
     }
 
@@ -144,7 +150,7 @@ impl EngineState {
     }
 
     /// El color que el tema da a `name`, uno de los que siempre están resueltos.
-    fn theme_color(&self, name: &str) -> u32 {
+    pub(crate) fn theme_color(&self, name: &str) -> u32 {
         self.active_theme.by_name.get(name).copied().unwrap_or(0)
     }
 }

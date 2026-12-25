@@ -216,9 +216,12 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
   4. Parpadeo del cursor (`530 ms` on/off): **solo activo** cuando `hasWindowFocus && isFocused && !isPowerSaveMode && activeSelectionsAreEmpty`. En `onWindowFocusChanged(false)` o `onStop()`, el timer se cancela al instante.
 
 ### 4.4 Filas Añadidas (`lenses`)
-- Una fila de más encima de una línea, sin número ni texto del documento, con opciones que se tocan. Hoy las usan los conflictos de Git; son las mismas que hará falta para el CodeLens.
+- Una fila de más encima de una línea, sin número ni texto del documento, con opciones que se tocan. Las usan los conflictos de Git y el CodeLens; si coinciden en una línea, comparten fila.
 - `WrapMap::set_headed` dice qué líneas la llevan, así que **fila y línea pueden no coincidir aunque no haya ajuste de línea**: hay que pasar siempre por `row_of_line` y `line_at_row`. El cursor no se para en ellas; un toque fuera de una opción va a la línea de debajo.
 - Las comparaciones no las llevan (`keep_only_text_rows`): sus dos lados tienen que ir a la par.
+- **CodeLens** (`uniffi-bridge/src/code_lens.rs`): el frame solo dice que falta algo (`needs_code_lenses`). La vista espera a que el texto descanse 250 ms y lo pide fuera de su hilo con `fetch_code_lenses`: la lista entera si el texto cambió, y el contenido (`codeLens/resolve`) solo de lo que está a la vista y sus alrededores. `show_code_lenses`, en el hilo de la interfaz, descarta lo que llegó para un texto que ya no es el de ahora.
+- Las líneas con CodeLens son marcas del documento (`core-buffer/src/marks.rs`) que se mueven con cada edición: no hay que esperar al servidor para que sigan en su sitio, ni pierden lo que decían mientras contesta.
+- Si las filas entran con la vista desplazada, la línea de arriba se queda donde estaba.
 - Si las opciones no caben a lo ancho, se usan sus nombres cortos (`short_title`).
 
 ### 4.5 Soft Wrap Opcional (`editor.wordWrap`)

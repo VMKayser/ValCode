@@ -157,6 +157,9 @@ sealed interface CoreExtensionErrand {
     ) : CoreExtensionErrand
 
     data class Reveal(val docId: Long, val line: Int) : CoreExtensionErrand
+
+    /** Unos sitios del proyecto, para ir a uno. */
+    data class ShowPlaces(val places: List<CoreReference>) : CoreExtensionErrand
     data class ReadClipboard(val id: Long) : CoreExtensionErrand
     data class WriteClipboard(val id: Long, val text: String) : CoreExtensionErrand
     data class OpenLink(val id: Long, val uri: String) : CoreExtensionErrand
@@ -303,6 +306,7 @@ internal fun ExtensionErrand.toCore(): CoreExtensionErrand = when (this) {
     is ExtensionErrand.PickClosed -> CoreExtensionErrand.PickClosed(id.toLong())
     is ExtensionErrand.OpenDocument -> CoreExtensionErrand.OpenDocument(id.toLong(), path, text, languageId, line?.toInt(), colUtf16.toInt())
     is ExtensionErrand.Reveal -> CoreExtensionErrand.Reveal(docId.toLong(), line.toInt())
+    is ExtensionErrand.ShowPlaces -> CoreExtensionErrand.ShowPlaces(places.map { it.toCore() })
     is ExtensionErrand.ReadClipboard -> CoreExtensionErrand.ReadClipboard(id.toLong())
     is ExtensionErrand.WriteClipboard -> CoreExtensionErrand.WriteClipboard(id.toLong(), text)
     is ExtensionErrand.OpenLink -> CoreExtensionErrand.OpenLink(id.toLong(), uri)

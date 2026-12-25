@@ -2,7 +2,7 @@
 //! lo que de ellos les llega a los servidores de lenguaje.
 
 use crate::{EditorSettingsDto, EngineState, ValCodeEngine, ValCodeError};
-use core_l10n::tr;
+use core_l10n::{t_later, tr};
 use core_lsp::ServerSettings;
 use core_syntax::extension_settings::{nested, ExtensionSetting, ExtensionSettingKind};
 use core_syntax::settings::{EditorSettings, SettingKind, SettingsLayer, SETTINGS};
@@ -82,7 +82,7 @@ fn option(value: &str, description: &str) -> SettingOptionDto {
 
 /// Los de todas las extensiones. Si dos declaran el mismo, vale el primero, y los de ValCode mandan.
 pub(crate) fn settings_of<'a>(extensions: impl Iterator<Item = &'a ExtensionSetting>) -> Arc<[ExtensionSetting]> {
-    let mut seen: HashSet<&str> = SETTINGS.iter().map(|def| def.key).collect();
+    let mut seen: HashSet<&str> = SETTINGS.iter().map(|def| def.key).chain(LANGUAGE_TOGGLES.iter().map(|(_, key, _)| *key)).collect();
     extensions.filter(|setting| seen.insert(&setting.key)).cloned().collect()
 }
 
@@ -93,8 +93,19 @@ static SERVER_DEFAULTS: LazyLock<SettingsLayer> = LazyLock::new(|| {
         "css.validate": true, "scss.validate": true, "less.validate": true,
         "html.validate.scripts": true, "html.validate.styles": true,
     });
-    defaults.as_object().cloned().unwrap_or_default()
+    let mut defaults = defaults.as_object().cloned().unwrap_or_default();
+    defaults.extend(LANGUAGE_TOGGLES.iter().map(|(_, key, _)| ((*key).to_owned(), Value::Bool(false))));
+    defaults
 });
+
+/// Los que en VS Code pone la extensión de cada lenguaje: su grupo, su nombre y qué hacen. Vienen apagados.
+const LANGUAGE_TOGGLES: &[(&str, &str, &str)] = &[
+    ("TypeScript", "typescript.referencesCodeLens.enabled", t_later!("Habilita o deshabilita las referencias CodeLens en archivos de TypeScript.")),
+    ("TypeScript", "typescript.referencesCodeLens.showOnAllFunctions", t_later!("Habilita o deshabilita las referencias CodeLens en todas las funciones de los archivos de TypeScript.")),
+    ("TypeScript", "typescript.implementationsCodeLens.enabled", t_later!("Habilita o deshabilita las implementaciones CodeLens. Este CodeLens muestra los implementadores de una interfaz.")),
+    ("JavaScript", "javascript.referencesCodeLens.enabled", t_later!("Habilita o deshabilita las referencias CodeLens en archivos de JavaScript.")),
+    ("JavaScript", "javascript.referencesCodeLens.showOnAllFunctions", t_later!("Habilita o deshabilita las referencias CodeLens en todas las funciones de los archivos de JavaScript.")),
+];
 
 /// Lleva a los servidores de lenguaje y a las extensiones los ajustes que valen ahora.
 pub(crate) fn share_with_servers(state: &EngineState) {
@@ -106,7 +117,10 @@ pub(crate) fn share_with_servers(state: &EngineState) {
     let all = nested(SERVER_DEFAULTS.iter().chain(extensions).chain(&own).chain(written));
     if state.lsp_manager.set_settings(ServerSettings { all, is_custom }) {
         let manager = Arc::clone(&state.lsp_manager);
-        state.runtime.spawn(async move { manager.announce_settings().await });
+        state.runtime.spawn(async move {
+            manager.announce_settings().await;
+            manager.diagnostics().ask_lenses_again();
+        });
     }
 }
 
@@ -163,6 +177,18 @@ impl ValCodeEngine {
             user_value: written(files.user_value(def.key)),
             workspace_value: written(files.workspace_value(def.key)),
         });
+        let of_languages = LANGUAGE_TOGGLES.iter().map(|(group, key, description)| SettingDto {
+            key: (*key).to_owned(),
+            group: (*group).to_owned(),
+            section: String::new(),
+            extension_id: String::new(),
+            description: tr(description).to_owned(),
+            deprecation: String::new(),
+            kind: SettingKindDto::Toggle,
+            default_value: SettingValueDto::Toggle { on: false },
+            user_value: written(files.user_value(key)),
+            workspace_value: written(files.workspace_value(key)),
+        });
         let of_extensions = guard.extension_settings.iter().map(|setting| SettingDto {
             key: setting.key.clone(),
             group: setting.extension_name.clone(),
@@ -177,14 +203,14 @@ impl ValCodeEngine {
         });
         // Los que dejaron de tener sentido solo estorban, salvo que alguien los use.
         let is_useful = |setting: &SettingDto| setting.deprecation.is_empty() || setting.user_value.is_some() || setting.workspace_value.is_some();
-        own.chain(of_extensions.filter(is_useful)).collect()
+        own.chain(of_languages).chain(of_extensions.filter(is_useful)).collect()
     }
 
     /// Cambia un ajuste en el `settings.json` del usuario o del proyecto; sin valor, lo quita.
     pub fn change_setting(&self, key: String, value: Option<SettingValueDto>, in_workspace: bool) -> Result<EditorSettingsDto, ValCodeError> {
         let extensions = Arc::clone(&self.state.lock().unwrap_or_else(|p| p.into_inner()).extension_settings);
         let default = extensions.iter().find(|setting| setting.key == key).map(|setting| setting.default.clone());
-        let default = default.or_else(|| EditorSettings::default().to_layer().remove(&key));
+        let default = default.or_else(|| EditorSettings::default().to_layer().remove(&key)).or_else(|| SERVER_DEFAULTS.get(&key).cloned());
         self.change_settings_files(|files| files.set(&key, value.map(SettingValueDto::into_json), in_workspace, default))
     }
 

@@ -13,7 +13,7 @@ test('an extension starts with its language and offers its features', async (t) 
   assert.equal((await core.next('valcode/extension', ({ state }) => state !== 'activating')).state, 'active');
 
   const features = await core.next('valcode/features', ({ features }) => features.length > 0);
-  assert.deepEqual([features.uri, features.features.sort(), features.completionTriggers], [URI, ['completion', 'formatting', 'hover'], ['.']]);
+  assert.deepEqual([features.uri, features.features.sort(), features.completionTriggers], [URI, ['codeLens', 'completion', 'formatting', 'hover'], ['.']]);
 
   const { diagnostics } = await core.next('textDocument/publishDiagnostics');
   assert.deepEqual(diagnostics, [{ range: { start: { line: 0, character: 4 }, end: { line: 0, character: 8 } }, message: 'left to do', severity: 2 }]);
@@ -43,6 +43,24 @@ test('what was open before the extensions counts too, and nothing overtakes it',
   await done;
   const { edit } = await core.next('workspace/applyEdit');
   assert.equal(edit.documentChanges[0].edits[0].newText, 'TWO');
+});
+
+test('what goes above a line is detailed when it is seen, and can change', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  core.open(URI, 'one\nTODO a\nTODO b');
+  await core.next('valcode/features', ({ features }) => features.includes('codeLens'));
+  await core.next('workspace/codeLens/refresh');
+  const lenses = await core.ask('textDocument/codeLens', URI);
+  assert.deepEqual(lenses.map(({ range, command }) => [range.start.line, command?.title]), [[1, undefined], [1, '2 tasks'], [2, undefined]]);
+  await core.peer.request('workspace/executeCommand', lenses[1].command);
+  const { places } = await core.next('valcode/showPlaces');
+  assert.deepEqual(places.map(({ uri, range }) => [uri, range.start.line]), [[URI, 1], [URI, 2]]);
+  const { command } = await core.peer.request('codeLens/resolve', lenses[2]);
+  assert.equal(command.title, '$(check) Done');
+  assert.equal(await core.peer.request('workspace/executeCommand', command), 2);
+  await core.next('workspace/codeLens/refresh');
+  assert.equal((await core.peer.request('codeLens/resolve', (await core.ask('textDocument/codeLens', URI))[0])).command.title, 'Undo');
 });
 
 test('what is painted travels once, and compact', async (t) => {
