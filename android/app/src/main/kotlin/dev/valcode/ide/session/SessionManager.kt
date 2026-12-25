@@ -4,6 +4,7 @@ import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.ui.workbench.EditorPaneState
 import dev.valcode.ide.ui.workbench.OpenTab
 import dev.valcode.ide.ui.workbench.WorkbenchController
@@ -95,7 +96,7 @@ class SessionManager(
         )
         val tmp = File(dir, "session.json.tmp")
         tmp.writeText(session.toJson())
-        check(tmp.renameTo(sessionFile)) { "no se pudo escribir ${sessionFile.path}" }
+        check(tmp.renameTo(sessionFile)) { t("no se pudo escribir {0}", sessionFile.path) }
 
         val inUse = session.allTabs().mapNotNull { it.backupFile }.toSet()
         dir.listFiles { f -> f.name.endsWith(BACKUP_SUFFIX) && f.name !in inUse }?.forEach { it.delete() }
@@ -181,9 +182,9 @@ class SessionManager(
         }
         val message = when {
             recovered > 0 && pending != null ->
-                "Recuperado(s) $recovered archivo(s) sin guardar. Conecta Termux para reabrir el resto"
-            recovered > 0 -> "Recuperado(s) $recovered archivo(s) sin guardar"
-            pending != null -> "Conecta Termux para reabrir tu proyecto"
+                t("Recuperado(s) {0} archivo(s) sin guardar. Conecta Termux para reabrir el resto", recovered)
+            recovered > 0 -> t("Recuperado(s) {0} archivo(s) sin guardar", recovered)
+            pending != null -> t("Conecta Termux para reabrir tu proyecto")
             else -> state.statusMessage
         }
         return RestoredSession(state.copy(statusMessage = message), pending, topLines)

@@ -1,6 +1,7 @@
 //! Lo que un servidor sabe hacer con el código, además de sugerir: dónde se usa un nombre, cambiarlo en
 //! todas partes, corregir un error y explicar los parámetros de una llamada.
 
+use core_l10n::t;
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 
@@ -211,7 +212,7 @@ fn parse_workspace_edit(edit: &Value) -> Result<Vec<LspFileEdits>, LspError> {
         let raw = raw.as_array().map_or(&[][..], Vec::as_slice);
         let edits: Vec<LspTextEdit> = raw.iter().filter_map(parse_text_edit).collect();
         if edits.len() != raw.len() {
-            return Err(LspError::Protocol("un cambio que no se entiende".into()));
+            return Err(LspError::Protocol(t!("un cambio que no se entiende").into()));
         }
         let path = file_uri_to_path(uri);
         match files.iter_mut().find(|file| file.path == path) {
@@ -225,7 +226,7 @@ fn parse_workspace_edit(edit: &Value) -> Result<Vec<LspFileEdits>, LspError> {
     if let Some(changes) = edit.get("documentChanges").and_then(Value::as_array) {
         for change in changes {
             let uri = change.pointer("/textDocument/uri").and_then(Value::as_str);
-            let uri = uri.ok_or_else(|| LspError::Protocol("el cambio crea, mueve o borra archivos, y eso aún no se puede".into()))?;
+            let uri = uri.ok_or_else(|| LspError::Protocol(t!("el cambio crea, mueve o borra archivos, y eso aún no se puede").into()))?;
             add(uri, &change["edits"])?;
         }
     } else if let Some(changes) = edit.get("changes").and_then(Value::as_object) {

@@ -9,20 +9,22 @@ Editor de código nativo para Android, en tablets y teléfonos, con una interfaz
 
 ValCode es un proyecto independiente. No es un port de VS Code ni tiene relación con Microsoft.
 
-![El editor con sugerencias y la terminal, en una tablet](fastlane/metadata/android/en-US/images/tenInchScreenshots/1.png)
+![El editor con sugerencias y la terminal, en una tablet](fastlane/metadata/android/es-ES/images/tenInchScreenshots/1.png)
 
 <details>
 <summary>Más capturas: Markdown y teléfono</summary>
 
-![Vista previa de Markdown al lado del texto, con el tema claro](fastlane/metadata/android/en-US/images/tenInchScreenshots/2.png)
+![Vista previa de Markdown al lado del texto, con el tema claro](fastlane/metadata/android/es-ES/images/tenInchScreenshots/2.png)
 
-<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="320" alt="Un archivo de Python abierto en un teléfono">
+<img src="fastlane/metadata/android/es-ES/images/phoneScreenshots/1.png" width="320" alt="Un archivo de Python abierto en un teléfono">
 
 </details>
 
 ## Estado
 
 Versión 0.5.0, en desarrollo. Las fases 0 a 10 de la [hoja de ruta](docs/ROADMAP.md) están implementadas y la 11, que busca parecerse a VS Code en los detalles, está en curso. Se prueba en una Xiaomi Pad 7 Pro y en un emulador con tamaño de teléfono.
+
+La interfaz está en español y en inglés, y sigue el idioma del dispositivo. Para elegir otro, usa **Preferencias: Configurar el idioma para mostrar** en la paleta de comandos.
 
 ## Instalar
 
@@ -96,6 +98,14 @@ El APK queda en `android/app/build/outputs/apk/debug/`. Requiere Android 9 o pos
 - [Reglas de diseño](docs/DESIGN_RULES.md): memoria, codificación de texto, batería, seguridad y calidad.
 - [Hoja de ruta](docs/ROADMAP.md): qué incluye cada fase y cómo se verificó.
 - Especificaciones: [protocolo del agente](docs/specs/01_termux_agent_protocol.md), [superficie de edición](docs/specs/02_editor_surface_viewport.md) y [lenguajes, temas y `.vsix`](docs/specs/03_languages_themes_vsix.md).
+
+### Traducir ValCode
+
+El código lleva cada texto en español, y [`l10n/en.json`](l10n/en.json) dice cómo es en inglés. Para añadir un idioma:
+
+1. Copia `l10n/en.json` como `l10n/<código>.json` y traduce los valores. Deja como están las claves y los huecos `{0}`.
+2. Añádelo a `LANGUAGES` y `NAMES` en [`core-l10n`](rust/crates/core-l10n/src/lib.rs), a `valcode.displayLanguage` en [`settings.rs`](rust/crates/core-syntax/src/settings.rs) y a [`locales_config.xml`](android/app/src/main/res/xml/locales_config.xml).
+3. Ejecuta `cargo test -p core-l10n -p core-syntax`, que comprueba los huecos y la lista de idiomas.
 
 ## Licencia
 

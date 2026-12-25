@@ -1,5 +1,6 @@
 //! Lee JSON aunque tenga errores: dice cuáles y dónde, y rescata lo que se entiende.
 
+use core_l10n::t;
 use serde_json::{Map, Number, Value};
 use std::ops::Range;
 
@@ -51,7 +52,7 @@ pub fn check(text: &str, is_lenient: bool) -> CheckedJson {
         reader.value(0);
         reader.skip_blanks();
         if reader.at < text.len() {
-            reader.problem_here("Se esperaba el fin del archivo.");
+            reader.problem_here(t!("Se esperaba el fin del archivo."));
         }
     }
     reader.found
@@ -100,9 +101,9 @@ impl Reader<'_> {
             };
             let range = self.at..self.at + end;
             if !is_closed {
-                self.add(range.clone(), "Falta cerrar el comentario.", false);
+                self.add(range.clone(), t!("Falta cerrar el comentario."), false);
             } else if !self.is_lenient {
-                self.add(range.clone(), "JSON no permite comentarios.", false);
+                self.add(range.clone(), t!("JSON no permite comentarios."), false);
             }
             self.at = range.end;
         }
@@ -116,7 +117,7 @@ impl Reader<'_> {
             Some(b'"') => Some(Value::String(self.string())),
             Some(b'-' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z') => Some(self.word()),
             _ => {
-                self.problem_here("Se esperaba un valor.");
+                self.problem_here(t!("Se esperaba un valor."));
                 None
             }
         }
@@ -135,7 +136,7 @@ impl Reader<'_> {
         };
         if value.is_none() {
             let is_number = word.starts_with(|c: char| c == '-' || c.is_ascii_digit());
-            self.problem_here(if is_number { "El número no está bien escrito." } else { "Se esperaba un valor. Los textos van entre comillas dobles." });
+            self.problem_here(if is_number { t!("El número no está bien escrito.") } else { t!("Se esperaba un valor. Los textos van entre comillas dobles.") });
         }
         self.at += end;
         value.unwrap_or_default()
@@ -154,14 +155,14 @@ impl Reader<'_> {
         }
         if bytes.get(end) != Some(&b'"') {
             let shown = self.text[start..end].trim_end().len();
-            self.add(start..start + shown, "Faltan las comillas de cierre.", false);
+            self.add(start..start + shown, t!("Faltan las comillas de cierre."), false);
             self.at = end;
             return self.text[start + 1..end].trim_end().to_owned();
         }
         self.at = end + 1;
         let raw = &self.text[start..self.at];
         serde_json::from_str(raw).unwrap_or_else(|_| {
-            self.add(start..start + raw.len(), "El texto tiene un carácter o una secuencia de escape que no es válida.", false);
+            self.add(start..start + raw.len(), t!("El texto tiene un carácter o una secuencia de escape que no es válida."), false);
             raw[1..raw.len() - 1].to_owned()
         })
     }
@@ -176,7 +177,7 @@ impl Reader<'_> {
                 self.skip_blanks();
                 if self.peek() == Some(close) {
                     if !self.is_lenient {
-                        self.add(comma..comma + 1, "Sobra la coma final.", false);
+                        self.add(comma..comma + 1, t!("Sobra la coma final."), false);
                     }
                     self.at += 1;
                     return false;
@@ -194,7 +195,7 @@ impl Reader<'_> {
             }
             // Falta la coma y se sigue como si estuviera.
             Some(_) => {
-                self.problem_here("Se esperaba una coma.");
+                self.problem_here(t!("Se esperaba una coma."));
                 true
             }
         }
@@ -212,7 +213,7 @@ impl Reader<'_> {
             let before = self.at;
             items.extend(self.value(depth + 1));
             self.step_over_stray(before);
-            if !self.next(b']', "Falta cerrar la lista con «]».") {
+            if !self.next(b']', t!("Falta cerrar la lista con «]».")) {
                 return Value::Array(items);
             }
         }
@@ -230,7 +231,7 @@ impl Reader<'_> {
             let before = self.at;
             self.property(depth, &mut map);
             self.step_over_stray(before);
-            if !self.next(b'}', "Falta cerrar el objeto con «}».") {
+            if !self.next(b'}', t!("Falta cerrar el objeto con «}».")) {
                 return Value::Object(map);
             }
         }
@@ -241,25 +242,25 @@ impl Reader<'_> {
         let key = match self.peek() {
             Some(b'"') => self.string(),
             Some(byte) if byte.is_ascii_alphabetic() || matches!(byte, b'_' | b'$' | b'\'') => {
-                self.problem_here("Los nombres van entre comillas dobles.");
+                self.problem_here(t!("Los nombres van entre comillas dobles."));
                 let rest = &self.text[self.at..];
                 let end = rest.find([':', ',', '}', '\n']).unwrap_or(rest.len());
                 self.at += end;
                 rest[..end].trim().trim_matches('\'').to_owned()
             }
-            _ => return self.problem_here("Se esperaba el nombre de una propiedad, entre comillas dobles."),
+            _ => return self.problem_here(t!("Se esperaba el nombre de una propiedad, entre comillas dobles.")),
         };
         let key_range = start..self.at;
         self.skip_blanks();
         if self.peek() != Some(b':') {
-            return self.problem_here("Se esperaban dos puntos.");
+            return self.problem_here(t!("Se esperaban dos puntos."));
         }
         self.at += 1;
         self.skip_blanks();
         let value_start = self.at;
         let Some(value) = self.value(depth + 1) else { return };
         if map.contains_key(&key) {
-            self.add(key_range.clone(), "La propiedad está repetida: vale la última.", true);
+            self.add(key_range.clone(), t!("La propiedad está repetida: vale la última."), true);
         }
         if depth == 0 {
             let value_range = value_start..self.at;

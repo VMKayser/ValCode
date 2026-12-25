@@ -1,6 +1,6 @@
 # Reglas de Diseño e Ingeniería — ValCode
 
-Estas **12 reglas (`R-01` a `R-12`)** son contratos técnicos no negociables para todo el código de ValCode (Rust y Kotlin). Su cumplimiento garantiza bajo consumo de RAM, máxima duración de batería, latencia estable a 144Hz y seguridad al importar recursos de terceros.
+Estas **13 reglas (`R-01` a `R-13`)** son contratos técnicos no negociables para todo el código de ValCode (Rust y Kotlin). Su cumplimiento garantiza bajo consumo de RAM, máxima duración de batería, latencia estable a 144Hz y seguridad al importar recursos de terceros.
 
 ---
 
@@ -85,3 +85,10 @@ Estas **12 reglas (`R-01` a `R-12`)** son contratos técnicos no negociables par
 - **Regla:** Ninguna función expuesta por FFI puede usar `.unwrap()` o `.expect()` sobre entradas externas/de usuario (todo error se propaga tipado vía `Result<T, ValCodeError>`). Cada cambio en el núcleo debe superar `cargo test --workspace`, el benchmark de viewport `< 2 ms` y la compilación Android `./gradlew :app:testDebugUnitTest :app:assembleDebug`.
 - **Justificación:** Un `panic!` no capturado en Rust a través de JNI aborta inmediatamente todo el proceso Android con pérdida de trabajo no guardado.
 - **Cómo se verifica:** Ejecución en local y en CI de GitHub Actions en cada Pull Request.
+
+---
+
+### `R-13` — Todo texto para personas se puede traducir
+- **Regla:** Un texto que se enseña se escribe en español dentro de `t("…")` en Kotlin o `t!("…")` en Rust, con huecos `{0}` en vez de interpolarlo, y su inglés va en `l10n/en.json`. Los textos fijos se marcan con `tLater` o `t_later!` y se traducen al enseñarlos. Los registros (`Log`) y lo que lee otro programa no se traducen.
+- **Justificación:** Quien no habla español también usa ValCode, y un texto montado a trozos no se puede traducir a una lengua con otro orden.
+- **Cómo se verifica:** `cargo test -p core-l10n` compara el código con la tabla y falla si falta o sobra alguno.

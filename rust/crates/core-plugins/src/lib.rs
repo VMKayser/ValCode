@@ -3,6 +3,7 @@
 pub mod builtins;
 pub mod sandbox;
 
+use core_l10n::{t, t_later};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,19 +16,19 @@ use sandbox::{execute_wasm_bytes, validate_wasm_module, DEFAULT_PLUGIN_FUEL};
 
 #[derive(Debug, Error)]
 pub enum PluginError {
-    #[error("Error de I/O en plugin WASM: {0}")]
+    #[error("{}", t!("Error de I/O en plugin WASM: {0}", .0))]
     Io(String),
-    #[error("Manifiesto/módulo WASM inválido: {0}")]
+    #[error("{}", t!("Manifiesto/módulo WASM inválido: {0}", .0))]
     InvalidManifest(String),
-    #[error("Error compilando WASM: {0}")]
+    #[error("{}", t!("Error compilando WASM: {0}", .0))]
     Compile(String),
-    #[error("Plugin WASM excedió el límite de CPU (fuel agotado)")]
+    #[error("{}", t!("Plugin WASM excedió el límite de CPU (fuel agotado)"))]
     FuelExhausted,
-    #[error("Plugin WASM excedió el límite de 4 MiB de memoria")]
+    #[error("{}", t!("Plugin WASM excedió el límite de 4 MiB de memoria"))]
     MemoryLimitExceeded,
-    #[error("Error en ejecución WASM: {0}")]
+    #[error("{}", t!("Error en ejecución WASM: {0}", .0))]
     Runtime(String),
-    #[error("Plugin WASM no encontrado: {0}")]
+    #[error("{}", t!("Plugin WASM no encontrado: {0}", .0))]
     NotFound(String),
 }
 
@@ -98,11 +99,11 @@ impl PluginRegistry {
             id: "valcode.builtin.whitespace".to_owned(),
             name: "Trim Whitespace (WASM)".to_owned(),
             version: "1.0.0".to_owned(),
-            description: "Elimina espacios y tabs al final de cada línea dentro del sandbox WASM.".to_owned(),
+            description: t_later!("Elimina espacios y tabs al final de cada línea dentro del sandbox WASM.").to_owned(),
             is_builtin: true,
             commands: vec![WasmPluginCommand {
                 id: "trim-trailing-whitespace".to_owned(),
-                title: "WASM: Limpiar espacios finales".to_owned(),
+                title: t_later!("WASM: Limpiar espacios finales").to_owned(),
                 languages: Vec::new(),
             }],
         };
@@ -118,17 +119,17 @@ impl PluginRegistry {
             id: "valcode.builtin.case".to_owned(),
             name: "Text Case Tools (WASM)".to_owned(),
             version: "1.0.0".to_owned(),
-            description: "Convierte texto o selección a MAYÚSCULAS o minúsculas en sandbox WASM.".to_owned(),
+            description: t_later!("Convierte texto o selección a MAYÚSCULAS o minúsculas en sandbox WASM.").to_owned(),
             is_builtin: true,
             commands: vec![
                 WasmPluginCommand {
                     id: "uppercase-text".to_owned(),
-                    title: "WASM: Convertir a MAYÚSCULAS".to_owned(),
+                    title: t_later!("WASM: Convertir a MAYÚSCULAS").to_owned(),
                     languages: Vec::new(),
                 },
                 WasmPluginCommand {
                     id: "lowercase-text".to_owned(),
-                    title: "WASM: Convertir a minúsculas".to_owned(),
+                    title: t_later!("WASM: Convertir a minúsculas").to_owned(),
                     languages: Vec::new(),
                 },
             ],
@@ -214,7 +215,7 @@ impl PluginRegistry {
             .collect();
         let plugin_id = format!("local.{slug}");
         if !is_safe_plugin_id(&plugin_id) {
-            return Err(PluginError::InvalidManifest("Nombre de plugin inválido".into()));
+            return Err(PluginError::InvalidManifest(t!("Nombre de plugin inválido").into()));
         }
 
         let ext = wasm_path
@@ -238,7 +239,7 @@ impl PluginRegistry {
             id: plugin_id.clone(),
             name: name.clone(),
             version: "1.0.0".to_owned(),
-            description: "Plugin WASM local en sandbox (máx. 4 MiB RAM, sin acceso a disco/red).".to_owned(),
+            description: t_later!("Plugin WASM local en sandbox (máx. 4 MiB RAM, sin acceso a disco/red).").to_owned(),
             entry: entry_name,
             commands: vec![WasmPluginCommand {
                 id: "run".to_owned(),
@@ -277,12 +278,12 @@ impl PluginRegistry {
         if let Some(existing) = self.plugins.get(plugin_id) {
             if existing.info.is_builtin {
                 return Err(PluginError::InvalidManifest(
-                    "Los plugins integrados no se pueden desinstalar".into(),
+                    t!("Los plugins integrados no se pueden desinstalar").into(),
                 ));
             }
         }
         if !is_safe_plugin_id(plugin_id) {
-            return Err(PluginError::InvalidManifest("ID de plugin inválido".into()));
+            return Err(PluginError::InvalidManifest(t!("ID de plugin inválido").into()));
         }
         let target = storage_dir.join(plugin_id);
         if target.is_dir() {
@@ -304,9 +305,9 @@ impl PluginRegistry {
         let out = execute_wasm_bytes(&plugin.bytes, command_id, input_text, DEFAULT_PLUGIN_FUEL)?;
         let changed = out.output_text != input_text;
         let msg = if changed {
-            format!("{} ejecutado ({} fuel)", plugin.info.name, out.fuel_consumed)
+            t!("{0} ejecutado ({1} fuel)", plugin.info.name, out.fuel_consumed)
         } else {
-            format!("{} sin cambios ({} fuel)", plugin.info.name, out.fuel_consumed)
+            t!("{0} sin cambios ({1} fuel)", plugin.info.name, out.fuel_consumed)
         };
         Ok(WasmExecOutcome {
             output_text: out.output_text,

@@ -1,6 +1,7 @@
 //! Sandbox WebAssembly puro en Rust con `wasmi` (sin JIT, 100% compatible con W^X).
 //! Limita estrictamente memoria lineal (<= 4 MiB) y CPU por ejecución (`fuel`), sin acceso a WASI/red/FS.
 
+use core_l10n::t;
 use wasmi::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, TrapCode};
 
 use crate::PluginError;
@@ -21,7 +22,7 @@ pub struct SandboxOutput {
 pub fn validate_wasm_module(bytes: &[u8]) -> Result<(), PluginError> {
     if bytes.len() > MAX_PLUGIN_WASM_BYTES {
         return Err(PluginError::InvalidManifest(
-            "El módulo WASM excede el límite de 4 MiB".into(),
+            t!("El módulo WASM excede el límite de 4 MiB").into(),
         ));
     }
     let engine = build_sandbox_engine();
@@ -37,7 +38,7 @@ pub fn execute_wasm_bytes(
 ) -> Result<SandboxOutput, PluginError> {
     if module_bytes.len() > MAX_PLUGIN_WASM_BYTES {
         return Err(PluginError::InvalidManifest(
-            "El módulo WASM excede el límite de 4 MiB".into(),
+            t!("El módulo WASM excede el límite de 4 MiB").into(),
         ));
     }
 
@@ -63,13 +64,13 @@ pub fn execute_wasm_bytes(
 
     let memory = instance
         .get_memory(&store, "memory")
-        .ok_or_else(|| PluginError::Runtime("El plugin WASM no exporta `memory`".into()))?;
+        .ok_or_else(|| PluginError::Runtime(t!("El plugin WASM no exporta `memory`").into()))?;
     let alloc_fn = instance
         .get_typed_func::<i32, i32>(&store, "alloc")
-        .map_err(|e| PluginError::Runtime(format!("Falta función `alloc(i32)->i32`: {e}")))?;
+        .map_err(|e| PluginError::Runtime(t!("Falta función `alloc(i32)->i32`: {0}", e)))?;
     let run_fn = instance
         .get_typed_func::<(i32, i32, i32, i32), i64>(&store, "run")
-        .map_err(|e| PluginError::Runtime(format!("Falta función `run(i32,i32,i32,i32)->i64`: {e}")))?;
+        .map_err(|e| PluginError::Runtime(t!("Falta función `run(i32,i32,i32,i32)->i64`: {0}", e)))?;
 
     let cmd_bytes = command_id.as_bytes();
     let in_bytes = input_text.as_bytes();
@@ -100,11 +101,11 @@ pub fn execute_wasm_bytes(
         .checked_add(out_len)
         .filter(|&e| e <= mem_data.len() && out_len <= MAX_PLUGIN_MEMORY_BYTES)
         .ok_or_else(|| {
-            PluginError::Runtime("Puntero/longitud de salida WASM fuera de memoria lineal".into())
+            PluginError::Runtime(t!("Puntero/longitud de salida WASM fuera de memoria lineal").into())
         })?;
 
     let output_text = std::str::from_utf8(&mem_data[out_ptr..end])
-        .map_err(|_| PluginError::Runtime("La salida del plugin WASM no es UTF-8 válido".into()))?
+        .map_err(|_| PluginError::Runtime(t!("La salida del plugin WASM no es UTF-8 válido").into()))?
         .to_owned();
 
     let remaining_fuel = store.get_fuel().unwrap_or(0);
@@ -131,12 +132,12 @@ fn write_guest_slice(
     if bytes.is_empty() {
         return Ok(());
     }
-    let start = usize::try_from(ptr).map_err(|_| PluginError::Runtime("Puntero WASM negativo".into()))?;
+    let start = usize::try_from(ptr).map_err(|_| PluginError::Runtime(t!("Puntero WASM negativo").into()))?;
     let mem = memory.data_mut(store);
     let end = start
         .checked_add(bytes.len())
         .filter(|&e| e <= mem.len())
-        .ok_or_else(|| PluginError::Runtime("Escritura fuera de memoria lineal WASM".into()))?;
+        .ok_or_else(|| PluginError::Runtime(t!("Escritura fuera de memoria lineal WASM").into()))?;
     mem[start..end].copy_from_slice(bytes);
     Ok(())
 }

@@ -4,6 +4,7 @@
 //! El servidor tarda y mientras tanto se puede seguir escribiendo. Sus cambios van por posición, así que
 //! solo se aplican si el texto sigue siendo aquel por el que se le preguntó.
 
+use core_l10n::t;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -95,19 +96,19 @@ struct TermuxFiles {
 
 impl ClosedFiles for TermuxFiles {
     fn read(&self, path: &str) -> Result<(String, u64), ValCodeError> {
-        let found = self.runtime.block_on(self.agent.fs_read_all(path)).map_err(|e| agent_error(format!("No se pudo leer '{path}': {e}")))?;
-        let text = String::from_utf8(found.bytes).map_err(|_| agent_error(format!("'{path}' no es texto UTF-8")))?;
+        let found = self.runtime.block_on(self.agent.fs_read_all(path)).map_err(|e| agent_error(t!("No se pudo leer '{0}': {1}", path, e)))?;
+        let text = String::from_utf8(found.bytes).map_err(|_| agent_error(t!("'{0}' no es texto UTF-8", path)))?;
         Ok((text, found.mtime_ns))
     }
 
     fn write(&self, path: &str, mtime_ns: u64, text: String) -> Result<(), ValCodeError> {
         let done = self.runtime.block_on(self.agent.fs_write_atomic(path, Some(mtime_ns), text.into_bytes()));
-        done.map(|_| ()).map_err(|e| agent_error(format!("No se pudo guardar '{path}': {e}")))
+        done.map(|_| ()).map_err(|e| agent_error(t!("No se pudo guardar '{0}': {1}", path, e)))
     }
 }
 
 fn unsupported(what: &str) -> ValCodeError {
-    agent_error(format!("El servidor de este lenguaje no sabe {what}"))
+    agent_error(t!("El servidor de este lenguaje no sabe {0}", what))
 }
 
 fn failed(e: core_lsp::LspError) -> ValCodeError {
@@ -115,7 +116,7 @@ fn failed(e: core_lsp::LspError) -> ValCodeError {
 }
 
 fn text_moved_on() -> ValCodeError {
-    agent_error("El texto cambió mientras tanto; inténtalo de nuevo".into())
+    agent_error(t!("El texto cambió mientras tanto; inténtalo de nuevo").into())
 }
 
 fn utf16_len(text: &str) -> u32 {
@@ -193,7 +194,7 @@ impl ValCodeEngine {
     pub fn lsp_references(&self, doc_id: u64) -> Result<Vec<ReferenceDto>, ValCodeError> {
         let Asked { server, line, col_utf16, .. } = self.ask_at_cursor(doc_id, true)?;
         let found = server.runtime.block_on(server.client.references(&server.path, line, col_utf16)).map_err(failed)?;
-        let found = found.ok_or_else(|| unsupported("buscar dónde se usa un nombre"))?;
+        let found = found.ok_or_else(|| unsupported(t!("buscar dónde se usa un nombre")))?;
         Ok(self.with_previews(found, &self.closed_files()?))
     }
 
@@ -201,7 +202,7 @@ impl ValCodeEngine {
     pub fn lsp_rename_target(&self, doc_id: u64) -> Result<String, ValCodeError> {
         let Asked { server, line, col_utf16, text, col, .. } = self.ask_at_cursor(doc_id, false)?;
         let target = server.runtime.block_on(server.client.prepare_rename(&server.path, line, col_utf16)).map_err(failed)?;
-        let name = match target.ok_or_else(|| unsupported("cambiar nombres"))? {
+        let name = match target.ok_or_else(|| unsupported(t!("cambiar nombres")))? {
             RenameTarget::Range { placeholder: Some(name), .. } => Some(name),
             RenameTarget::Range { start_line, start_col_utf16, end_line, end_col_utf16, .. } if start_line == line && end_line == line => {
                 let units: Vec<u16> = text.encode_utf16().collect();
@@ -210,7 +211,7 @@ impl ValCodeEngine {
             RenameTarget::Nothing => None,
             RenameTarget::Range { .. } | RenameTarget::Unknown => word_at(&text, col).map(str::to_owned),
         };
-        name.filter(|name| !name.is_empty()).ok_or_else(|| agent_error("Aquí no hay ningún nombre que se pueda cambiar".into()))
+        name.filter(|name| !name.is_empty()).ok_or_else(|| agent_error(t!("Aquí no hay ningún nombre que se pueda cambiar").into()))
     }
 
     /// Cambia el nombre del cursor en todo el proyecto. Los archivos sin abrir se guardan ya cambiados, y
@@ -264,7 +265,7 @@ impl ValCodeEngine {
         }
         let Asked { server, revision, .. } = self.ask_at_cursor(doc_id, false)?;
         if by_hand && !server.client.has_code_actions() {
-            return Err(unsupported("corregir ni reorganizar código"));
+            return Err(unsupported(t!("corregir ni reorganizar código")));
         }
         let mut actions = server.runtime.block_on(server.client.code_actions(&range, &near)).map_err(failed)?;
         // Como en VS Code: primero las correcciones, y entre ellas la recomendada.
@@ -437,7 +438,7 @@ impl ValCodeEngine {
         let mut written = Vec::new();
         for (path, mtime_ns, text) in ready {
             if let Err(e) = closed.write(&path, mtime_ns, text.clone()) {
-                let detail = format!("{e}. Los demás archivos sí cambiaron: deshaz en los abiertos o repite el cambio.");
+                let detail = t!("{0}. Los demás archivos sí cambiaron: deshaz en los abiertos o repite el cambio.", e);
                 return Err(agent_error(detail));
             }
             written.push((path, text));

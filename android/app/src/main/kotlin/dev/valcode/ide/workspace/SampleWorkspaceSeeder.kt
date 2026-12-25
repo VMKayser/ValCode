@@ -1,6 +1,7 @@
 package dev.valcode.ide.workspace
 
 import android.content.Context
+import dev.valcode.ide.l10n.t
 import java.io.File
 
 /**
@@ -18,37 +19,42 @@ object SampleWorkspaceSeeder {
         if (workspaceDir.exists()) return workspaceDir.absolutePath
         File(workspaceDir, "src").mkdirs()
 
+        val about = t("Un proyecto de ejemplo: puedes cambiarlo o borrarlo.")
+        val language = t("Español##ejemplo")
+        val hello = t("Hola, ñandú 🦀, desde ValCode")
         File(workspaceDir, "src/main.rs").writeText(
             """
-            // ValCode — Motor nativo Rust + Android 144Hz
-            struct Saludo {
-                idioma: &'static str,
-                texto: &'static str,
+            // $about
+            struct Greeting {
+                language: &'static str,
+                text: &'static str,
             }
 
             fn main() {
-                let s = Saludo {
-                    idioma: "Español",
-                    texto: "Hola ñandú 🦀 desde ValCode",
+                let greeting = Greeting {
+                    language: "$language",
+                    text: "$hello",
                 };
-                println!("[{}] {}", s.idioma, s.texto);
+                println!("[{}] {}", greeting.language, greeting.text);
             }
             """.trimIndent() + "\n",
         )
 
+        val cursors = t("Varios cursores: pon uno en una palabra y pulsa Ctrl+D.")
+        val status = t("Listo para programar sin conexión")
         File(workspaceDir, "app.py").writeText(
             """
-            # Prueba multilenguaje Tree-sitter + multi-cursor (Ctrl+D)
-            def calcular_metricas(lineas: int) -> dict:
-                objetivo_ms = 2.0
+            # $cursors
+            def measure(lines: int) -> dict:
+                target_ms = 2.0
                 return {
-                    "lineas": lineas,
-                    "objetivo_ms": objetivo_ms,
-                    "estado": "Listo para programar offline",
+                    "lines": lines,
+                    "target_ms": target_ms,
+                    "status": "$status",
                 }
 
             if __name__ == "__main__":
-                print(calcular_metricas(100_000))
+                print(measure(100_000))
             """.trimIndent() + "\n",
         )
 
@@ -66,13 +72,14 @@ object SampleWorkspaceSeeder {
             """.trimIndent() + "\n",
         )
 
+        val welcome = t("Bienvenido a ")
         File(workspaceDir, "Main.kt").writeText(
             """
             package dev.valcode.demo
 
             class Main {
                 fun runDemo(name: String): String {
-                    return "Bienvenido a " + name
+                    return "$welcome" + name
                 }
             }
             """.trimIndent() + "\n",

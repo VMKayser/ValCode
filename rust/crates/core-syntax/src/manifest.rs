@@ -2,6 +2,7 @@
 
 use crate::textmate::{ContributedFile, GrammarSource};
 use crate::SnippetSource;
+use core_l10n::t;
 use core_languages::configuration::LanguageConfiguration;
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -131,8 +132,8 @@ fn items_of(point: &str, value: &Value, manifest: &Value) -> Vec<ContributionIte
     };
     match point {
         "themes" => named(&["label", "id"], &|entry| match text_of(entry, "uiTheme").as_deref() {
-            Some("vs" | "hc-light") => "Claro".to_owned(),
-            _ => "Oscuro".to_owned(),
+            Some("vs" | "hc-light") => t!("Claro").to_owned(),
+            _ => t!("Oscuro").to_owned(),
         }),
         "iconThemes" | "productIconThemes" => named(&["label", "id"], &|_| String::new()),
         "grammars" => named(&["language", "scopeName"], &|entry| text_of(entry, "scopeName").unwrap_or_default()),

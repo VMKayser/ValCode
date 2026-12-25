@@ -4,6 +4,7 @@ import dev.valcode.ide.bridge.CoreExtensionDetails
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreMarkdownBlock
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.l10n.L10n
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -20,7 +21,7 @@ data class ExtensionPageContent(
 
 /** Reúne la página de una extensión: lo instalado manda y la tienda completa lo que falte. */
 object ExtensionPages {
-    private val MANIFEST_STRINGS = listOf("package.nls.es.json", "package.nls.json")
+    private val manifestStrings get() = listOf("package.nls.${L10n.language}.json", "package.nls.json")
 
     suspend fun load(id: String, installed: CoreInstalledExtension?, core: ValCodeCoreClient): ExtensionPageContent =
         withContext(Dispatchers.IO) {
@@ -44,7 +45,7 @@ object ExtensionPages {
         }
         val manifest = read("package.json")
         // Casi todas traen sus textos en el propio manifiesto.
-        val strings = if ("\"%" in manifest) MANIFEST_STRINGS.mapNotNull { runCatching { read(it) }.getOrNull() } else emptyList()
+        val strings = if ("\"%" in manifest) manifestStrings.mapNotNull { runCatching { read(it) }.getOrNull() } else emptyList()
         return core.describeExtension(manifest, strings)
     }
 

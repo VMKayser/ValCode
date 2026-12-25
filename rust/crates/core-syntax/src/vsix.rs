@@ -7,6 +7,7 @@ use crate::textmate::{ContributedFile, GrammarSource};
 use crate::SnippetSource;
 use crate::theme::{ThemeRegistry, WorkbenchThemeColors};
 use crate::SyntaxError;
+use core_l10n::t;
 use serde_json::Value;
 use std::fs;
 use std::io::{Read, Seek};
@@ -60,7 +61,7 @@ pub fn import_vsix_file(vsix_path: &Path, dest_dir: &Path) -> Result<VsixImportR
     let io = |e: std::io::Error| SyntaxError::Io(e.to_string());
     let file = fs::File::open(vsix_path).map_err(io)?;
     if file.metadata().map_err(io)?.len() > MAX_PACKAGE_BYTES {
-        return Err(rejected("pesa más de 100 MB"));
+        return Err(rejected(t!("pesa más de 100 MB")));
     }
     import_vsix(file, dest_dir)
 }
@@ -70,22 +71,22 @@ fn rejected(why: impl Into<String>) -> SyntaxError {
 }
 
 pub fn import_vsix(package: impl Read + Seek, dest_dir: &Path) -> Result<VsixImportReport, SyntaxError> {
-    let mut archive = ZipArchive::new(package).map_err(|e| rejected(format!("el archivo está dañado ({e})")))?;
+    let mut archive = ZipArchive::new(package).map_err(|e| rejected(t!("el archivo está dañado ({0})", e)))?;
     if archive.len() > MAX_ZIP_ENTRIES {
-        return Err(rejected("trae más de 20.000 archivos"));
+        return Err(rejected(t!("trae más de 20.000 archivos")));
     }
 
     // Primero se mira todo lo que trae, sin descomprimir ni escribir nada.
     let mut ignored_scripts_count = 0u32;
     let mut wanted: Vec<(usize, PathBuf)> = Vec::new();
     for index in 0..archive.len() {
-        let entry = archive.by_index(index).map_err(|e| rejected(format!("el archivo está dañado ({e})")))?;
+        let entry = archive.by_index(index).map_err(|e| rejected(t!("el archivo está dañado ({0})", e)))?;
         let path = sanitize_relative_zip_path(entry.name())?;
         if entry.is_dir() {
             continue;
         }
         if entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
-            return Err(rejected("contiene enlaces simbólicos"));
+            return Err(rejected(t!("contiene enlaces simbólicos")));
         }
         if is_allowed_passive_asset(&path) {
             wanted.push((index, path));
@@ -96,10 +97,10 @@ pub fn import_vsix(package: impl Read + Seek, dest_dir: &Path) -> Result<VsixImp
 
     let mut left = MAX_EXTRACTED_BYTES;
     let mut extract = |index: usize| -> Result<Vec<u8>, SyntaxError> {
-        let entry = archive.by_index(index).map_err(|e| rejected(format!("el archivo está dañado ({e})")))?;
+        let entry = archive.by_index(index).map_err(|e| rejected(t!("el archivo está dañado ({0})", e)))?;
         let mut bytes = Vec::new();
         entry.take(left + 1).read_to_end(&mut bytes).map_err(|e| SyntaxError::Io(e.to_string()))?;
-        left = left.checked_sub(bytes.len() as u64).ok_or_else(|| rejected("ocupa más de 50 MB una vez instalada"))?;
+        left = left.checked_sub(bytes.len() as u64).ok_or_else(|| rejected(t!("ocupa más de 50 MB una vez instalada")))?;
         Ok(bytes)
     };
 
@@ -107,9 +108,9 @@ pub fn import_vsix(package: impl Read + Seek, dest_dir: &Path) -> Result<VsixImp
         .iter()
         .find_map(|name| wanted.iter().find(|(_, path)| path == Path::new(name)))
         .map(|(index, _)| *index)
-        .ok_or_else(|| rejected("no es una extensión de VS Code: falta package.json"))?;
+        .ok_or_else(|| rejected(t!("no es una extensión de VS Code: falta package.json")))?;
     let manifest: Value =
-        serde_json::from_slice(&extract(manifest_index)?).map_err(|e| rejected(format!("su package.json no se entiende ({e})")))?;
+        serde_json::from_slice(&extract(manifest_index)?).map_err(|e| rejected(t!("su package.json no se entiende ({0})", e)))?;
     let slug: String = extension_id(&manifest, "imported-vsix")
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') { c.to_ascii_lowercase() } else { '_' })
@@ -130,7 +131,7 @@ pub fn import_vsix(package: impl Read + Seek, dest_dir: &Path) -> Result<VsixImp
             }
             fs::write(&out_path, extract(*index)?).map_err(io)?;
         }
-        read_extension(&staging, &slug).ok_or_else(|| rejected("su package.json no se entiende"))
+        read_extension(&staging, &slug).ok_or_else(|| rejected(t!("su package.json no se entiende")))
     };
     let incoming = match prepare() {
         Ok(extension) => extension,
@@ -152,7 +153,7 @@ pub fn import_vsix(package: impl Read + Seek, dest_dir: &Path) -> Result<VsixImp
     fs::rename(&staging, &ext_dir).map_err(io)?;
 
     let extension = read_extension(&ext_dir, &slug)
-        .ok_or_else(|| SyntaxError::Io(format!("no se puede leer {}", ext_dir.display())))?;
+        .ok_or_else(|| SyntaxError::Io(t!("no se puede leer {0}", ext_dir.display())))?;
     Ok(VsixImportReport { extension, ignored_scripts_count })
 }
 
@@ -189,7 +190,8 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         .into_iter()
         .find(|dir| dir.join("package.json").is_file())?;
     let read = |name: &str| fs::read_to_string(files_dir.join(name)).ok();
-    let strings: Vec<String> = ["package.nls.es.json", "package.nls.json"].into_iter().filter_map(read).collect();
+    let own_language = format!("package.nls.{}.json", core_l10n::language());
+    let strings: Vec<String> = [own_language.as_str(), "package.nls.json"].into_iter().filter_map(read).collect();
     let manifest = localized_manifest(&read("package.json")?, &strings).ok()?;
     let contributes = manifest.get("contributes").unwrap_or(&Value::Null);
     let resource = |entry: &Value| {
@@ -250,9 +252,7 @@ pub fn uninstall_extension_dir(storage_dir: &Path, slug: &str) -> Result<(), Syn
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
     {
-        return Err(SyntaxError::VsixSecurity(format!(
-            "nombre de extensión no válido: {slug}"
-        )));
+        return Err(SyntaxError::VsixSecurity(t!("nombre de extensión no válido: {0}", slug)));
     }
     let target = storage_dir.join(slug);
     if target.is_dir() {
@@ -268,9 +268,7 @@ fn normalize_manifest_rel_path(raw: &str) -> Result<PathBuf, SyntaxError> {
 
 fn sanitize_relative_zip_path(name: &str) -> Result<PathBuf, SyntaxError> {
     if name.contains('\0') || name.contains('\\') || name.starts_with('/') {
-        return Err(SyntaxError::VsixSecurity(format!(
-            "contiene una ruta no válida: {name}"
-        )));
+        return Err(SyntaxError::VsixSecurity(t!("contiene una ruta no válida: {0}", name)));
     }
     let path = Path::new(name);
     let mut clean = PathBuf::new();
@@ -279,9 +277,7 @@ fn sanitize_relative_zip_path(name: &str) -> Result<PathBuf, SyntaxError> {
             Component::Normal(part) => clean.push(part),
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(SyntaxError::VsixSecurity(format!(
-                    "contiene una ruta que se sale de su carpeta: {name}"
-                )));
+                return Err(SyntaxError::VsixSecurity(t!("contiene una ruta que se sale de su carpeta: {0}", name)));
             }
         }
     }

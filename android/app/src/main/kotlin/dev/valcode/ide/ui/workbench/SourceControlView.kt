@@ -60,6 +60,7 @@ import dev.valcode.ide.bridge.CoreGitAvailability
 import dev.valcode.ide.bridge.CoreGitFileChange
 import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.git.SourceControl
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
@@ -89,32 +90,32 @@ internal fun SourceControlHeaderButtons(state: WorkbenchUiState, touch: Boolean,
     val git = actions.git
     var isOpen by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        IconAction(Codicons.REFRESH, "Actualizar", size, onClick = git::refresh)
+        IconAction(Codicons.REFRESH, t("Actualizar"), size, onClick = git::refresh)
         Box {
-            IconAction(Codicons.ELLIPSIS, "Más acciones de Git", size) { isOpen = true }
+            IconAction(Codicons.ELLIPSIS, t("Más acciones de Git"), size) { isOpen = true }
             if (isOpen) PointerMenu(Offset.Zero, moreActions(state.gitStatus, git), touch) { isOpen = false }
         }
     }
 }
 
 private fun moreActions(status: CoreGitStatus, git: SourceControl): List<TopMenuEntry> {
-    val clone = TopMenuEntry.Action("Clonar repositorio...") { git.ask(GitQuestion.CLONE_URL) }
+    val clone = TopMenuEntry.Action(t("Clonar repositorio...")) { git.ask(GitQuestion.CLONE_URL) }
     if (!status.isRepo) return listOf(clone)
     val hasServer = status.upstream.isNotEmpty()
     val changes = status.unstaged + status.untracked
     return listOf(
-        TopMenuEntry.Action("Bajar cambios", enabled = hasServer) { git.run(CoreGitAction.Pull) },
-        TopMenuEntry.Action("Subir cambios", enabled = hasServer) { git.run(CoreGitAction.Push) },
-        TopMenuEntry.Action("Sincronizar cambios", enabled = hasServer) { git.run(CoreGitAction.Sync) },
-        TopMenuEntry.Action("Mirar si hay cambios en el servidor", enabled = hasServer) { git.run(CoreGitAction.Fetch) },
-        TopMenuEntry.Action("Publicar rama", enabled = status.canPublish) { git.run(CoreGitAction.Publish) },
+        TopMenuEntry.Action(t("Bajar cambios"), enabled = hasServer) { git.run(CoreGitAction.Pull) },
+        TopMenuEntry.Action(t("Subir cambios"), enabled = hasServer) { git.run(CoreGitAction.Push) },
+        TopMenuEntry.Action(t("Sincronizar cambios"), enabled = hasServer) { git.run(CoreGitAction.Sync) },
+        TopMenuEntry.Action(t("Mirar si hay cambios en el servidor"), enabled = hasServer) { git.run(CoreGitAction.Fetch) },
+        TopMenuEntry.Action(t("Publicar rama"), enabled = status.canPublish) { git.run(CoreGitAction.Publish) },
         TopMenuEntry.Divider,
-        TopMenuEntry.Action("Cambiar de rama...", onClick = git::pickBranch),
-        TopMenuEntry.Action("Crear rama...") { git.ask(GitQuestion.NEW_BRANCH) },
+        TopMenuEntry.Action(t("Cambiar de rama..."), onClick = git::pickBranch),
+        TopMenuEntry.Action(t("Crear rama...")) { git.ask(GitQuestion.NEW_BRANCH) },
         TopMenuEntry.Divider,
-        TopMenuEntry.Action("Preparar todos los cambios", enabled = changes.isNotEmpty()) { git.run(CoreGitAction.StageAll) },
-        TopMenuEntry.Action("Quitar todo lo preparado", enabled = status.staged.isNotEmpty()) { git.run(CoreGitAction.UnstageAll) },
-        TopMenuEntry.Action("Descartar todos los cambios...", enabled = changes.isNotEmpty()) { git.askDiscard(changes) },
+        TopMenuEntry.Action(t("Preparar todos los cambios"), enabled = changes.isNotEmpty()) { git.run(CoreGitAction.StageAll) },
+        TopMenuEntry.Action(t("Quitar todo lo preparado"), enabled = status.staged.isNotEmpty()) { git.run(CoreGitAction.UnstageAll) },
+        TopMenuEntry.Action(t("Descartar todos los cambios..."), enabled = changes.isNotEmpty()) { git.askDiscard(changes) },
         TopMenuEntry.Divider,
         clone,
     )
@@ -142,17 +143,17 @@ internal fun SourceControlView(state: WorkbenchUiState, touch: Boolean, actions:
             }
         }
         if (conflicts.isNotEmpty()) {
-            group("Conflictos", conflicts, isStaged = false, isOpen = true, onToggle = {}, touch, actions)
+            group(t("Conflictos"), conflicts, isStaged = false, isOpen = true, onToggle = {}, touch, actions)
         }
         if (status.staged.isNotEmpty()) {
-            group("Cambios preparados", status.staged, isStaged = true, hasStaged, { hasStaged = !hasStaged }, touch, actions) { size ->
-                IconAction(Codicons.REMOVE, "Quitar todo lo preparado", size) { git.run(CoreGitAction.UnstageAll) }
+            group(t("Cambios preparados"), status.staged, isStaged = true, hasStaged, { hasStaged = !hasStaged }, touch, actions) { size ->
+                IconAction(Codicons.REMOVE, t("Quitar todo lo preparado"), size) { git.run(CoreGitAction.UnstageAll) }
             }
         }
-        group("Cambios", changes, isStaged = false, hasChanges, { hasChanges = !hasChanges }, touch, actions) { size ->
+        group(t("Cambios"), changes, isStaged = false, hasChanges, { hasChanges = !hasChanges }, touch, actions) { size ->
             if (changes.isNotEmpty()) {
-                IconAction(Codicons.DISCARD, "Descartar todos los cambios", size) { git.askDiscard(changes) }
-                IconAction(Codicons.ADD, "Preparar todos los cambios", size) { git.run(CoreGitAction.StageAll) }
+                IconAction(Codicons.DISCARD, t("Descartar todos los cambios"), size) { git.askDiscard(changes) }
+                IconAction(Codicons.ADD, t("Preparar todos los cambios"), size) { git.run(CoreGitAction.StageAll) }
             }
         }
     }
@@ -203,7 +204,7 @@ private fun CommitMessage(state: WorkbenchUiState, touch: Boolean, git: SourceCo
         cursorBrush = SolidColor(colors.editorCursorFg),
         modifier = Modifier
             .fillMaxWidth()
-            .semantics { contentDescription = "Mensaje del commit" }
+            .semantics { contentDescription = t("Mensaje del commit") }
             .onPreviewKeyEvent {
                 val isCommit = it.isCtrlPressed && (it.key == Key.Enter || it.key == Key.NumPadEnter)
                 if (isCommit && it.type == KeyEventType.KeyDown) git.commit(andSync = false)
@@ -218,9 +219,9 @@ private fun CommitMessage(state: WorkbenchUiState, touch: Boolean, git: SourceCo
                     .padding(horizontal = 8.dp, vertical = if (touch) 10.dp else 5.dp),
             ) {
                 if (state.gitCommitMessage.isEmpty()) {
-                    val how = if (touch) "" else " (Ctrl+Intro)"
+                    val how = if (touch) "" else t(" (Ctrl+Intro)")
                     Text(
-                        text = "Mensaje para «${state.gitStatus.branch}»$how",
+                        text = t("Mensaje para «{0}»{1}", state.gitStatus.branch, how),
                         color = colors.tabInactiveFg,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -242,12 +243,12 @@ private fun MainButton(state: WorkbenchUiState, touch: Boolean, git: SourceContr
     val counts = syncCounts(status)
     when {
         task != null -> PanelButton(Codicons.SYNC, task, touch, enabled = false) {}
-        !hasChanges && status.canPublish -> PanelButton(Codicons.CLOUD_UPLOAD, "Publicar rama", touch) { git.run(CoreGitAction.Publish) }
+        !hasChanges && status.canPublish -> PanelButton(Codicons.CLOUD_UPLOAD, t("Publicar rama"), touch) { git.run(CoreGitAction.Publish) }
         !hasChanges && counts.isNotEmpty() ->
-            PanelButton(Codicons.SYNC, "Sincronizar cambios $counts", touch) { git.run(CoreGitAction.Sync) }
+            PanelButton(Codicons.SYNC, t("Sincronizar cambios {0}", counts), touch) { git.run(CoreGitAction.Sync) }
         else -> {
-            val label = if (status.staged.isEmpty() && hasChanges) "Confirmar todo" else "Confirmar"
-            val andSync = if (status.upstream.isEmpty()) "Confirmar y publicar la rama" else "Confirmar y sincronizar"
+            val label = if (status.staged.isEmpty() && hasChanges) t("Confirmar todo") else t("Confirmar")
+            val andSync = if (status.upstream.isEmpty()) t("Confirmar y publicar la rama") else t("Confirmar y sincronizar")
             PanelButton(
                 glyph = Codicons.CHECK,
                 label = label,
@@ -298,7 +299,7 @@ private fun PanelButton(
                     .width(if (touch) 40.dp else 26.dp)
                     .fillMaxHeight()
                     .clickable(role = Role.Button) { isOpen = true }
-                    .semantics { contentDescription = "Más formas de confirmar" },
+                    .semantics { contentDescription = t("Más formas de confirmar") },
                 contentAlignment = Alignment.Center,
             ) {
                 CodiconGlyph(Codicons.CHEVRON_DOWN, colors.buttonFg, size = 14.sp)
@@ -322,7 +323,7 @@ private fun Notice(text: String, onClose: () -> Unit) {
     ) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(colors.errorFg))
         Text(text, color = colors.sideBarFg, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(8.dp))
-        IconAction(Codicons.CLOSE, "Cerrar el aviso", 28.dp, onClick = onClose)
+        IconAction(Codicons.CLOSE, t("Cerrar el aviso"), 28.dp, onClick = onClose)
     }
 }
 
@@ -339,7 +340,7 @@ private fun ChangeRow(change: CoreGitFileChange, isStaged: Boolean, touch: Boole
     val isDeleted = mark == GitMark.DELETED
     val name = change.relPath.substringAfterLast('/')
     val buttonSize = if (touch) 34.dp else 22.dp
-    val toggleLabel = if (isStaged) "Quitar $name de lo preparado" else "Preparar $name"
+    val toggleLabel = if (isStaged) t("Quitar {0} de lo preparado", name) else t("Preparar {0}", name)
     val toggle = {
         val paths = listOf(change.relPath)
         git.run(if (isStaged) CoreGitAction.Unstage(paths) else CoreGitAction.Stage(paths))
@@ -354,7 +355,7 @@ private fun ChangeRow(change: CoreGitFileChange, isStaged: Boolean, touch: Boole
             .combinedClickable(
                 interactionSource = interactions,
                 indication = null,
-                onLongClickLabel = "Más acciones",
+                onLongClickLabel = t("Más acciones"),
                 onLongClick = { menuAt = pressedAt },
                 onClick = { git.open(change, isStaged) },
             )
@@ -385,21 +386,21 @@ private fun ChangeRow(change: CoreGitFileChange, isStaged: Boolean, touch: Boole
         // Con el ratón salen al pasar por la fila; con el dedo no hay otra forma de verlos.
         if (isHovered || touch) {
             if (isHovered && !isDeleted) {
-                IconAction(Codicons.GO_TO_FILE, "Abrir $name", buttonSize) { actions.openFile(change.fullPath) }
+                IconAction(Codicons.GO_TO_FILE, t("Abrir {0}", name), buttonSize) { actions.openFile(change.fullPath) }
             }
             if (!isStaged && !change.isConflict) {
-                IconAction(Codicons.DISCARD, "Descartar los cambios de $name", buttonSize) { git.askDiscard(listOf(change)) }
+                IconAction(Codicons.DISCARD, t("Descartar los cambios de {0}", name), buttonSize) { git.askDiscard(listOf(change)) }
             }
             IconAction(if (isStaged) Codicons.REMOVE else Codicons.ADD, toggleLabel, buttonSize, onClick = toggle)
         }
         Text(mark.letter, color = mark.color(colors), fontSize = 12.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center, modifier = Modifier.padding(start = 4.dp).width(14.dp))
         menuAt?.let { at ->
             val entries = listOfNotNull(
-                TopMenuEntry.Action("Abrir cambios") { git.open(change, isStaged) }.takeUnless { change.isNew },
-                TopMenuEntry.Action("Abrir archivo") { actions.openFile(change.fullPath) }.takeUnless { isDeleted },
+                TopMenuEntry.Action(t("Abrir cambios")) { git.open(change, isStaged) }.takeUnless { change.isNew },
+                TopMenuEntry.Action(t("Abrir archivo")) { actions.openFile(change.fullPath) }.takeUnless { isDeleted },
                 TopMenuEntry.Divider,
-                TopMenuEntry.Action(if (isStaged) "Quitar de lo preparado" else "Preparar cambios", onClick = toggle),
-                TopMenuEntry.Action(if (change.isNew) "Borrar archivo..." else "Descartar cambios...") { git.askDiscard(listOf(change)) }
+                TopMenuEntry.Action(if (isStaged) t("Quitar de lo preparado") else t("Preparar cambios"), onClick = toggle),
+                TopMenuEntry.Action(if (change.isNew) t("Borrar archivo...") else t("Descartar cambios...")) { git.askDiscard(listOf(change)) }
                     .takeUnless { isStaged || change.isConflict },
             )
             PointerMenu(at, entries, touch) { menuAt = null }
@@ -424,38 +425,36 @@ private fun Welcome(state: WorkbenchUiState, actions: SourceControlActions) {
         when {
             busy != null -> PanelButton(Codicons.SYNC, busy, touch, enabled = false) {}
             !state.agentStatus.connected -> {
-                say("Git funciona dentro de Termux. Conéctalo para ver tus cambios, confirmarlos y subirlos.")
-                PanelButton(null, "Conectar Termux", touch, onClick = actions.connectTermux)
+                say(t("Git funciona dentro de Termux. Conéctalo para ver tus cambios, confirmarlos y subirlos."))
+                PanelButton(null, t("Conectar Termux"), touch, onClick = actions.connectTermux)
             }
             else -> when (state.gitStatus.availability) {
-                CoreGitAvailability.UNKNOWN, CoreGitAvailability.READY -> say("Mirando la carpeta…")
+                CoreGitAvailability.UNKNOWN, CoreGitAvailability.READY -> say(t("Mirando la carpeta…"))
                 CoreGitAvailability.NO_REPOSITORY -> {
-                    say("La carpeta abierta no tiene un repositorio de Git. Con uno puedes guardar versiones de tu trabajo y subirlas.")
-                    PanelButton(null, "Inicializar repositorio", touch) { git.run(CoreGitAction.Init) }
-                    say("O trae uno que ya exista en GitHub o en otro servidor.")
-                    PanelButton(null, "Clonar repositorio", touch) { git.ask(GitQuestion.CLONE_URL) }
+                    say(t("La carpeta abierta no tiene un repositorio de Git. Con uno puedes guardar versiones de tu trabajo y subirlas."))
+                    PanelButton(null, t("Inicializar repositorio"), touch) { git.run(CoreGitAction.Init) }
+                    say(t("O trae uno que ya exista en GitHub o en otro servidor."))
+                    PanelButton(null, t("Clonar repositorio"), touch) { git.ask(GitQuestion.CLONE_URL) }
                 }
                 CoreGitAvailability.UNTRUSTED -> {
                     say(
-                        "Git no se fía de esta carpeta porque su dueño es otro usuario del sistema. Es lo normal en el " +
-                            "almacenamiento compartido. Confía en ella solo si sabes de dónde salió lo que tiene dentro.",
+                        t("Git no se fía de esta carpeta porque su dueño es otro usuario del sistema. Es lo normal en el almacenamiento compartido. Confía en ella solo si sabes de dónde salió lo que tiene dentro."),
                     )
-                    PanelButton(null, "Confiar en esta carpeta", touch) { git.run(CoreGitAction.TrustFolder) }
+                    PanelButton(null, t("Confiar en esta carpeta"), touch) { git.run(CoreGitAction.TrustFolder) }
                 }
                 CoreGitAvailability.NOT_INSTALLED -> {
-                    say("Falta Git en Termux.")
-                    PanelButton(null, "Instalar Git", touch, onClick = actions.installGit)
+                    say(t("Falta Git en Termux."))
+                    PanelButton(null, t("Instalar Git"), touch, onClick = actions.installGit)
                 }
                 CoreGitAvailability.OUT_OF_REACH -> {
                     say(
-                        "Este proyecto está guardado dentro de ValCode, donde Termux no puede entrar. Para usar Git, trabaja en una " +
-                            "carpeta de Termux o del almacenamiento compartido.",
+                        t("Este proyecto está guardado dentro de ValCode, donde Termux no puede entrar. Para usar Git, trabaja en una carpeta de Termux o del almacenamiento compartido."),
                     )
-                    PanelButton(null, "Clonar repositorio", touch) { git.ask(GitQuestion.CLONE_URL) }
+                    PanelButton(null, t("Clonar repositorio"), touch) { git.ask(GitQuestion.CLONE_URL) }
                 }
                 CoreGitAvailability.UNREACHABLE -> {
-                    say("Termux no contesta.")
-                    PanelButton(null, "Reintentar", touch, onClick = git::refresh)
+                    say(t("Termux no contesta."))
+                    PanelButton(null, t("Reintentar"), touch, onClick = git::refresh)
                 }
             }
         }

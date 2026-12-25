@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import dev.valcode.ide.R
 import dev.valcode.ide.bridge.CoreFileIcon
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
@@ -44,7 +45,7 @@ class FileIcons(private val coreClient: ValCodeCoreClient) {
         coreClient.resolveFileIcon(name, isDir, isExpanded, languageId)
 }
 
-val LocalFileIcons = staticCompositionLocalOf<FileIcons> { error("Falta el tema de iconos") }
+val LocalFileIcons = staticCompositionLocalOf<FileIcons> { error(t("Falta el tema de iconos")) }
 
 @Composable
 fun ProvideFileIcons(
@@ -114,7 +115,7 @@ fun FileNameAndFolder(relPath: String, modifier: Modifier = Modifier) {
 /** Nombre de un tema de iconos; los de fábrica no traen el suyo. */
 fun iconThemeLabel(id: String): String = when (id) {
     "vs-seti" -> "Seti (Visual Studio Code)"
-    "none" -> "Ninguno"
+    "none" -> t("Ninguno")
     else -> id
 }
 

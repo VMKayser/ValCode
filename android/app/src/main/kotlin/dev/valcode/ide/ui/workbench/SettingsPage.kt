@@ -75,6 +75,7 @@ import dev.valcode.ide.bridge.CoreSetting
 import dev.valcode.ide.bridge.CoreSettingKind
 import dev.valcode.ide.bridge.CoreSettingOption
 import dev.valcode.ide.bridge.CoreSettingValue
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
@@ -124,10 +125,10 @@ internal fun SettingsPage(
             Spacer(Modifier.height(12.dp))
             SearchField(query, shown.size, touch, takeFocus, onFocusTaken, onChange = { query = it })
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                UnderlinedTab("Usuario", !inWorkspace, touch) { inWorkspace = false }
-                UnderlinedTab("Área de trabajo", inWorkspace, touch) { inWorkspace = true }
+                UnderlinedTab(t("Usuario"), !inWorkspace, touch) { inWorkspace = false }
+                UnderlinedTab(t("Área de trabajo"), inWorkspace, touch) { inWorkspace = true }
                 Spacer(Modifier.weight(1f))
-                IconAction(Codicons.GO_TO_FILE, "Abrir configuración (JSON)", if (touch) 40.dp else 24.dp) { onOpenJson(inWorkspace) }
+                IconAction(Codicons.GO_TO_FILE, t("Abrir configuración (JSON)"), if (touch) 40.dp else 24.dp) { onOpenJson(inWorkspace) }
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(colors.widgetBorder))
             Row(Modifier.fillMaxSize()) {
@@ -139,7 +140,7 @@ internal fun SettingsPage(
                         places.forEach { first ->
                             if (first === firstExtension) {
                                 Text(
-                                    "Extensiones",
+                                    t("Extensiones"),
                                     color = colors.tabInactiveFg,
                                     fontSize = 13.sp,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = if (touch) 9.dp else 3.dp),
@@ -174,7 +175,7 @@ internal fun SettingsPage(
                             )
                             if (setting.extensionId.isNotEmpty()) {
                                 Text(
-                                    "Estos valores llegan a los servidores de lenguaje. Los que solo usa el código de la extensión no cambian nada aquí.",
+                                    t("Estos valores llegan a los servidores de lenguaje. Los que solo usa el código de la extensión no cambian nada aquí."),
                                     color = colors.tabInactiveFg,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,
@@ -196,7 +197,7 @@ internal fun SettingsPage(
                     if (shown.isEmpty()) {
                         item {
                             Text(
-                                "No se encontraron configuraciones",
+                                t("No se encontraron configuraciones"),
                                 color = colors.tabInactiveFg,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(14.dp),
@@ -228,7 +229,7 @@ private fun SearchField(
     }
     FieldBox(Modifier.fillMaxWidth(), touch) {
         Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) Text("Buscar en la configuración", color = colors.tabInactiveFg, fontSize = 13.sp, maxLines = 1)
+            if (query.isEmpty()) Text(t("Buscar en la configuración"), color = colors.tabInactiveFg, fontSize = 13.sp, maxLines = 1)
             BasicTextField(
                 value = query,
                 onValueChange = onChange,
@@ -239,17 +240,17 @@ private fun SearchField(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focus)
-                    .semantics { contentDescription = "Buscar en la configuración" },
+                    .semantics { contentDescription = t("Buscar en la configuración") },
             )
         }
         if (query.isNotBlank()) {
             Text(
-                text = if (count == 1) "1 configuración encontrada" else "$count configuraciones encontradas",
+                text = if (count == 1) t("1 configuración encontrada") else t("{0} configuraciones encontradas", count),
                 color = colors.tabInactiveFg,
                 fontSize = 11.sp,
                 maxLines = 1,
             )
-            IconAction(Codicons.CLOSE, "Borrar búsqueda", if (touch) 32.dp else 20.dp) { onChange("") }
+            IconAction(Codicons.CLOSE, t("Borrar búsqueda"), if (touch) 32.dp else 20.dp) { onChange("") }
         }
     }
 }
@@ -328,7 +329,7 @@ private fun SettingRow(
                                 .size(18.dp)
                                 .background(colors.inputBg, RoundedCornerShape(3.dp))
                                 .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
-                                .semantics { contentDescription = if (isOn) "Activado" else "Desactivado" },
+                                .semantics { contentDescription = if (isOn) t("Activado") else t("Desactivado") },
                             contentAlignment = Alignment.Center,
                         ) {
                             if (isOn) CodiconGlyph(Codicons.CHECK, colors.inputFg, size = 14.sp)
@@ -351,7 +352,7 @@ private fun SettingRow(
                 CoreSettingKind.Json -> {
                     Description(setting.description)
                     Text(
-                        "Editar en settings.json",
+                        t("Editar en settings.json"),
                         color = colors.textLinkFg,
                         fontSize = 13.sp,
                         modifier = Modifier.clickable(role = Role.Button, onClick = onOpenJson).padding(vertical = if (touch) 8.dp else 1.dp),
@@ -378,9 +379,9 @@ private fun SettingTitle(setting: CoreSetting, inWorkspace: Boolean) {
             withStyle(SpanStyle(color = colors.sideBarFg)) { append("$category: ") }
             withStyle(SpanStyle(color = colors.editorFg, fontWeight = FontWeight.SemiBold)) { append(name) }
             if (setting.writtenIn(!inWorkspace) != null) {
-                val other = if (inWorkspace) "Usuario" else "Área de trabajo"
+                val other = if (inWorkspace) t("Usuario") else t("Área de trabajo")
                 withStyle(SpanStyle(color = colors.tabInactiveFg, fontStyle = FontStyle.Italic, fontSize = 12.sp)) {
-                    append(if (setting.writtenIn(inWorkspace) != null) "  (También modificado en: $other)" else "  (Modificado en: $other)")
+                    append(if (setting.writtenIn(inWorkspace) != null) t("  (También modificado en: {0})", other) else t("  (Modificado en: {0})", other))
                 }
             }
         },
@@ -426,11 +427,11 @@ private fun NumberField(
 /** Qué le pasa a lo escrito, si no sirve. */
 internal fun numberProblem(text: String, kind: CoreSettingKind.Number, canBeEmpty: Boolean): String? {
     if (text.isBlank() && canBeEmpty) return null
-    val number = text.trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: return "Se espera un número"
+    val number = text.trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: return t("Se espera un número")
     return when {
-        kind.isInteger && number % 1.0 != 0.0 -> "Se espera un número entero"
-        kind.min != null && number < kind.min -> "El valor debe ser mayor o igual que ${CoreSettingValue.Number(kind.min)}"
-        kind.max != null && number > kind.max -> "El valor debe ser menor o igual que ${CoreSettingValue.Number(kind.max)}"
+        kind.isInteger && number % 1.0 != 0.0 -> t("Se espera un número entero")
+        kind.min != null && number < kind.min -> t("El valor debe ser mayor o igual que {0}", CoreSettingValue.Number(kind.min))
+        kind.max != null && number > kind.max -> t("El valor debe ser menor o igual que {0}", CoreSettingValue.Number(kind.max))
         else -> null
     }
 }
@@ -489,19 +490,19 @@ private fun PatternsField(setting: CoreSetting, inWorkspace: Boolean, touch: Boo
                 Text(
                     text = buildAnnotatedString {
                         append(glob)
-                        if (condition != null) withStyle(SpanStyle(colors.tabInactiveFg, 12.sp)) { append("   si existe $condition") }
+                        if (condition != null) withStyle(SpanStyle(colors.tabInactiveFg, 12.sp)) { append(t("   si existe {0}", condition)) }
                     },
                     color = colors.editorFg,
                     fontSize = 13.sp,
                     modifier = Modifier.weight(1f),
                 )
-                IconAction(Codicons.CLOSE, "Quitar $glob", button) { onChange(setting.withPattern(glob, isOn = false, inWorkspace)) }
+                IconAction(Codicons.CLOSE, t("Quitar {0}", glob), button) { onChange(setting.withPattern(glob, isOn = false, inWorkspace)) }
             }
         }
         Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             FieldBox(Modifier.weight(1f), touch) {
                 Box(Modifier.weight(1f)) {
-                    if (text.isEmpty()) Text("Agregar patrón, como **/*.pyc", color = colors.tabInactiveFg, fontSize = 13.sp, maxLines = 1)
+                    if (text.isEmpty()) Text(t("Agregar patrón, como **/*.pyc"), color = colors.tabInactiveFg, fontSize = 13.sp, maxLines = 1)
                     BasicTextField(
                         value = text,
                         onValueChange = { text = it },
@@ -510,11 +511,11 @@ private fun PatternsField(setting: CoreSetting, inWorkspace: Boolean, touch: Boo
                         cursorBrush = SolidColor(colors.editorCursorFg),
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { add() }),
-                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Patrón nuevo" },
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = t("Patrón nuevo") },
                     )
                 }
             }
-            IconAction(Codicons.ADD, "Agregar patrón", button) { add() }
+            IconAction(Codicons.ADD, t("Agregar patrón"), button) { add() }
         }
     }
 }
@@ -589,13 +590,13 @@ private fun SettingMenuButton(
     var isOpen by remember { mutableStateOf(false) }
     val size = if (touch) 36.dp else 24.dp
     Box(Modifier.size(size)) {
-        if (isVisible || isOpen) IconAction(Codicons.SETTINGS_GEAR, "Más acciones de ${setting.key}", size) { isOpen = true }
+        if (isVisible || isOpen) IconAction(Codicons.SETTINGS_GEAR, t("Más acciones de {0}", setting.key), size) { isOpen = true }
         if (isOpen) {
             val entries = listOf(
-                TopMenuEntry.Action("Restablecer configuración", enabled = isModified, onClick = onReset),
+                TopMenuEntry.Action(t("Restablecer configuración"), enabled = isModified, onClick = onReset),
                 TopMenuEntry.Divider,
-                TopMenuEntry.Action("Copiar id. de configuración") { clipboard.setText(AnnotatedString(setting.key)) },
-                TopMenuEntry.Action("Copiar configuración como JSON") {
+                TopMenuEntry.Action(t("Copiar id. de configuración")) { clipboard.setText(AnnotatedString(setting.key)) },
+                TopMenuEntry.Action(t("Copiar configuración como JSON")) {
                     clipboard.setText(AnnotatedString("${JSONObject.quote(setting.key)}: ${value?.toJson() ?: "null"}"))
                 },
             )

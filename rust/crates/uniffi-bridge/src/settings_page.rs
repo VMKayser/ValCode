@@ -2,6 +2,7 @@
 //! lo que de ellos les llega a los servidores de lenguaje.
 
 use crate::{EditorSettingsDto, EngineState, ValCodeEngine, ValCodeError};
+use core_l10n::tr;
 use core_lsp::ServerSettings;
 use core_syntax::extension_settings::{nested, ExtensionSetting, ExtensionSettingKind};
 use core_syntax::settings::{EditorSettings, SettingKind, SettingsLayer, SETTINGS};
@@ -142,17 +143,17 @@ impl ValCodeEngine {
         let defaults = EditorSettings::default().to_layer();
         let own = SETTINGS.iter().map(|def| SettingDto {
             key: def.key.to_owned(),
-            group: def.group.to_owned(),
+            group: tr(def.group).to_owned(),
             section: String::new(),
             extension_id: String::new(),
-            description: def.description.to_owned(),
+            description: tr(def.description).to_owned(),
             deprecation: String::new(),
             kind: match def.kind {
                 SettingKind::Toggle => SettingKindDto::Toggle,
                 SettingKind::Number { min, max } => SettingKindDto::Number { min: Some(min.into()), max: Some(max.into()), is_integer: true },
                 SettingKind::Patterns => SettingKindDto::Patterns,
                 SettingKind::Choice(options) => {
-                    SettingKindDto::Choice { options: options.iter().map(|(value, about)| option(value, about)).collect() }
+                    SettingKindDto::Choice { options: options.iter().map(|(value, about)| option(value, tr(about))).collect() }
                 }
                 SettingKind::ColorTheme => SettingKindDto::Choice { options: guard.themes.list_names().iter().map(|name| option(name, "")).collect() },
                 SettingKind::IconTheme => SettingKindDto::Choice { options: guard.icon_themes.list_names().iter().map(|name| option(name, "")).collect() },

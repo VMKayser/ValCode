@@ -102,6 +102,7 @@ import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.code.CodeHelp
 import dev.valcode.ide.git.SourceControl
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
@@ -210,6 +211,7 @@ fun WorkbenchShell(
     onRunDebugConsoleEval: () -> Unit,
     onClearBreakpoints: () -> Unit,
     onSelectIconTheme: (String) -> Unit,
+    onSelectDisplayLanguage: (String) -> Unit,
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
     onCycleInputMode: () -> Unit,
     onTouchInsertText: (String) -> Unit,
@@ -570,6 +572,8 @@ fun WorkbenchShell(
             onPreviewTheme = onPreviewTheme,
             onSelectTheme = onSelectTheme,
             onSelectIconTheme = onSelectIconTheme,
+            displayLanguage = state.settings.displayLanguage,
+            onSelectDisplayLanguage = onSelectDisplayLanguage,
             languages = state.languages,
             wasmPlugins = state.wasmPlugins,
             engineInfo = state.engineInfo,
@@ -657,7 +661,7 @@ private fun StatusToast(message: String?, enabled: Boolean, modifier: Modifier) 
             .clip(RoundedCornerShape(6.dp))
             .background(colors.panelBg)
             .border(1.dp, colors.widgetBorder, RoundedCornerShape(6.dp))
-            .clickable(onClickLabel = "Cerrar aviso") { visible = false }
+            .clickable(onClickLabel = t("Cerrar aviso")) { visible = false }
             .semantics { liveRegion = LiveRegionMode.Polite }
             .padding(horizontal = 14.dp, vertical = 10.dp),
     )
@@ -667,7 +671,7 @@ private fun StatusToast(message: String?, enabled: Boolean, modifier: Modifier) 
 @Composable
 private fun SettingsNotice(problem: CoreSettingsProblem, touch: Boolean, onOpen: (CoreSettingsProblem) -> Unit, onClose: () -> Unit) {
     val colors = ValCodeTheme.colors
-    val file = if (problem.inWorkspace) "La configuración del proyecto" else "Tu configuración"
+    val file = if (problem.inWorkspace) t("La configuración del proyecto") else t("Tu configuración")
     Column(
         modifier = Modifier
             .padding(12.dp)
@@ -680,16 +684,16 @@ private fun SettingsNotice(problem: CoreSettingsProblem, touch: Boolean, onOpen:
         Row(Modifier.padding(start = 12.dp, top = if (touch) 2.dp else 6.dp, end = 2.dp)) {
             CodiconGlyph(Codicons.WARNING, colors.warningFg, size = 16.sp, modifier = Modifier.padding(top = if (touch) 10.dp else 3.dp))
             Text(
-                "$file (settings.json) tiene un error en la línea ${problem.line}: ${problem.message} Se aplica solo lo que se entiende.",
+                t("{0} (settings.json) tiene un error en la línea {1}: {2} Se aplica solo lo que se entiende.", file, problem.line, problem.message),
                 color = colors.editorFg,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 modifier = Modifier.weight(1f).padding(start = 10.dp, top = if (touch) 9.dp else 2.dp),
             )
-            IconAction(Codicons.CLOSE, "Cerrar aviso", if (touch) 38.dp else 24.dp, colors.editorFg, onClose)
+            IconAction(Codicons.CLOSE, t("Cerrar aviso"), if (touch) 38.dp else 24.dp, colors.editorFg, onClose)
         }
         Box(Modifier.align(Alignment.End).padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 10.dp)) {
-            SmallButton("Abrir settings.json", touch) { onOpen(problem) }
+            SmallButton(t("Abrir settings.json"), touch) { onOpen(problem) }
         }
     }
 }
@@ -765,7 +769,7 @@ private fun TitleBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!state.isZenMode) {
-                TitleActionIcon(Codicons.MENU, "Barra lateral", iconSize, onToggleSidebar)
+                TitleActionIcon(Codicons.MENU, t("Barra lateral"), iconSize, onToggleSidebar)
             }
             CommandCenterBox(
                 label = workspaceName,
@@ -775,8 +779,8 @@ private fun TitleBar(
             if (state.isZenMode) {
                 ExitZenButton(onExitZenMode)
             } else {
-                TitleActionIcon(Codicons.LAYOUT_PANEL, "Panel inferior", iconSize, onTogglePanel)
-                TitleActionIcon(Codicons.ELLIPSIS, "Menú", iconSize) { onSelectTopMenu(TopMenuCategory.FILE) }
+                TitleActionIcon(Codicons.LAYOUT_PANEL, t("Panel inferior"), iconSize, onTogglePanel)
+                TitleActionIcon(Codicons.ELLIPSIS, t("Menú"), iconSize) { onSelectTopMenu(TopMenuCategory.FILE) }
             }
         }
         return
@@ -790,7 +794,7 @@ private fun TitleBar(
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TitleActionIcon(Codicons.MENU, "Paleta de comandos", iconSize, onOpenCommandPalette)
+        TitleActionIcon(Codicons.MENU, t("Paleta de comandos"), iconSize, onOpenCommandPalette)
         Spacer(Modifier.width(4.dp))
         TopMenuBarStrip(
             activeCategory = state.activeTopMenu,
@@ -839,13 +843,13 @@ private fun TitleBar(
             Spacer(Modifier.width(6.dp))
         }
 
-        TitleActionIcon(Codicons.SPLIT_HORIZONTAL, "Dividir editor", iconSize, onToggleSplit)
+        TitleActionIcon(Codicons.SPLIT_HORIZONTAL, t("Dividir editor"), iconSize, onToggleSplit)
         Spacer(Modifier.width(4.dp))
-        TitleActionIcon(Codicons.LAYOUT_SIDEBAR_LEFT, "Barra lateral", iconSize, onToggleSidebar)
+        TitleActionIcon(Codicons.LAYOUT_SIDEBAR_LEFT, t("Barra lateral"), iconSize, onToggleSidebar)
         Spacer(Modifier.width(4.dp))
-        TitleActionIcon(Codicons.LAYOUT_PANEL, "Panel inferior", iconSize, onTogglePanel)
+        TitleActionIcon(Codicons.LAYOUT_PANEL, t("Panel inferior"), iconSize, onTogglePanel)
         Spacer(Modifier.width(4.dp))
-        TitleActionIcon(Codicons.COLOR_MODE, "Cambiar tema claro u oscuro", iconSize, onToggleTheme)
+        TitleActionIcon(Codicons.COLOR_MODE, t("Cambiar tema claro u oscuro"), iconSize, onToggleTheme)
     }
 }
 
@@ -857,7 +861,7 @@ private fun CommandCenterBox(label: String, onClick: () -> Unit, modifier: Modif
             .clip(RoundedCornerShape(5.dp))
             .background(colors.inputBg)
             .border(1.dp, colors.inputBorder, RoundedCornerShape(5.dp))
-            .clickable(onClickLabel = "Buscar archivo", onClick = onClick)
+            .clickable(onClickLabel = t("Buscar archivo"), onClick = onClick)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -884,7 +888,7 @@ private fun ExitZenButton(onExitZenMode: () -> Unit) {
             .clickable(onClick = onExitZenMode)
             .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
-        Text("Salir Zen", color = colors.buttonFg, fontSize = 10.5.sp)
+        Text(t("Salir Zen"), color = colors.buttonFg, fontSize = 10.5.sp)
     }
 }
 
@@ -960,7 +964,7 @@ private fun ActivityBar(
                 .fillMaxWidth()
                 .height(48.dp)
                 .clickable(role = Role.Button) { isMenuOpen = true }
-                .semantics { contentDescription = "Administrar" },
+                .semantics { contentDescription = t("Administrar") },
             contentAlignment = Alignment.Center,
         ) {
             CodiconGlyph(Codicons.SETTINGS_GEAR, colors.activityBarInactiveFg, size = 20.sp)
@@ -968,14 +972,14 @@ private fun ActivityBar(
                 fun entry(label: String, shortcut: String, command: KeyCommand) =
                     TopMenuEntry.Action(label, shortcut) { onKeyCommand(command) }
                 val entries = listOf(
-                    entry("Paleta de comandos...", "Ctrl+Shift+P", KeyCommand.COMMAND_PALETTE),
+                    entry(t("Paleta de comandos..."), "Ctrl+Shift+P", KeyCommand.COMMAND_PALETTE),
                     TopMenuEntry.Divider,
-                    entry("Configuración", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
-                    entry("Extensiones", "Ctrl+Shift+X", KeyCommand.SHOW_EXTENSIONS),
-                    entry("Métodos abreviados de teclado", "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
+                    entry(t("Configuración"), "Ctrl+,", KeyCommand.OPEN_SETTINGS),
+                    entry(t("Extensiones"), "Ctrl+Shift+X", KeyCommand.SHOW_EXTENSIONS),
+                    entry(t("Métodos abreviados de teclado"), "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
                     TopMenuEntry.Divider,
-                    entry("Tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
-                    entry("Tema de icono de archivo", "", KeyCommand.OPEN_ICON_THEME_PICKER),
+                    entry(t("Tema de color"), "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
+                    entry(t("Tema de icono de archivo"), "", KeyCommand.OPEN_ICON_THEME_PICKER),
                 )
                 val barWidth = with(LocalDensity.current) { 48.dp.toPx() }
                 PointerMenu(Offset(barWidth, 0f), entries, touch) { isMenuOpen = false }
@@ -1207,13 +1211,13 @@ private fun EditorPaneColumn(
             if (activeTab?.hasPreview == true) {
                 // En un teléfono los paneles van uno sobre otro y no queda sitio para leer.
                 val command = if (layout.stackSplitEditors) KeyCommand.MARKDOWN_PREVIEW else KeyCommand.MARKDOWN_PREVIEW_BESIDE
-                IconAction(Codicons.OPEN_PREVIEW, "Abrir vista previa", actionSize, colors.tabInactiveFg) {
+                IconAction(Codicons.OPEN_PREVIEW, t("Abrir vista previa"), actionSize, colors.tabInactiveFg) {
                     onFocusPane()
                     onKeyCommand(command)
                 }
             }
             if (page is EditorPage.MarkdownPreview) {
-                IconAction(Codicons.GO_TO_FILE, "Mostrar el texto", actionSize, colors.tabInactiveFg) {
+                IconAction(Codicons.GO_TO_FILE, t("Mostrar el texto"), actionSize, colors.tabInactiveFg) {
                     previews.showSource(page, previewLines[page.tabId] ?: 0)
                 }
             }
@@ -1386,7 +1390,7 @@ private fun TabCloseButton(
             .size(size)
             .clip(RoundedCornerShape(5.dp))
             .clickable(role = Role.Button, onClick = onClose)
-            .semantics { contentDescription = if (isDirty) "Cerrar $title, sin guardar" else "Cerrar $title" },
+            .semantics { contentDescription = if (isDirty) t("Cerrar {0}, sin guardar", title) else t("Cerrar {0}", title) },
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -1421,7 +1425,7 @@ private fun Breadcrumbs(path: String, languageId: String, symbol: String?, onOpe
         if (!symbol.isNullOrEmpty()) {
             CodiconGlyph(Codicons.CHEVRON_RIGHT, colors.breadcrumbFg, size = 14.sp)
             Row(
-                modifier = Modifier.clickable(onClickLabel = "Ir a símbolo", onClick = onOpenSymbols),
+                modifier = Modifier.clickable(onClickLabel = t("Ir a símbolo"), onClick = onOpenSymbols),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CodiconGlyph(Codicons.SYMBOL_STRUCTURE, colors.breadcrumbFg, size = 14.sp)
@@ -1443,17 +1447,17 @@ private fun EmptyEditorHints(touch: Boolean, onKeyCommand: (KeyCommand) -> Unit)
     ) {
         if (!touch) {
             Text(
-                text = "ValCode — Ctrl+P para abrir un archivo o Ctrl+Shift+P para comandos",
+                text = t("ValCode — Ctrl+P para abrir un archivo o Ctrl+Shift+P para comandos"),
                 color = colors.tabInactiveFg,
                 fontSize = 13.sp,
             )
             return@Column
         }
-        Text("Ningún archivo abierto", color = colors.tabInactiveFg, fontSize = 13.sp)
+        Text(t("Ningún archivo abierto"), color = colors.tabInactiveFg, fontSize = 13.sp)
         listOf(
-            "Explorador de archivos" to KeyCommand.SHOW_EXPLORER,
-            "Buscar un archivo" to KeyCommand.QUICK_OPEN,
-            "Archivo nuevo" to KeyCommand.NEW_UNTITLED_FILE,
+            t("Explorador de archivos") to KeyCommand.SHOW_EXPLORER,
+            t("Buscar un archivo") to KeyCommand.QUICK_OPEN,
+            t("Archivo nuevo") to KeyCommand.NEW_UNTITLED_FILE,
         ).forEach { (label, command) ->
             Box(
                 modifier = Modifier
@@ -1496,10 +1500,10 @@ private fun FindReplaceWidget(
     val counter: @Composable (Modifier) -> Unit = { counterModifier ->
         Text(
             text = when {
-                status.invalid -> "Expresión inválida"
+                status.invalid -> t("Expresión inválida")
                 find.text.isEmpty() -> ""
-                status.total == 0 -> "Sin resultados"
-                else -> "${if (status.current > 0) status.current.toString() else "?"} de ${status.total}"
+                status.total == 0 -> t("Sin resultados")
+                else -> t("{0} de {1}", if (status.current > 0) status.current.toString() else "?", status.total)
             },
             color = if (status.invalid || (status.total == 0 && find.text.isNotEmpty())) colors.errorFg else colors.panelTitleInactiveFg,
             fontSize = 12.sp,
@@ -1509,8 +1513,8 @@ private fun FindReplaceWidget(
         )
     }
     val steps: @Composable () -> Unit = {
-        FindButton(Codicons.ARROW_UP, "Coincidencia anterior", buttonSize, enabled = hasMatches) { onStep(CoreFindMove.PREVIOUS) }
-        FindButton(Codicons.ARROW_DOWN, "Coincidencia siguiente", buttonSize, enabled = hasMatches) { onStep(CoreFindMove.NEXT) }
+        FindButton(Codicons.ARROW_UP, t("Coincidencia anterior"), buttonSize, enabled = hasMatches) { onStep(CoreFindMove.PREVIOUS) }
+        FindButton(Codicons.ARROW_DOWN, t("Coincidencia siguiente"), buttonSize, enabled = hasMatches) { onStep(CoreFindMove.NEXT) }
     }
 
     val frame = if (docked) {
@@ -1530,20 +1534,20 @@ private fun FindReplaceWidget(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             SearchField(
                 value = find.text,
-                placeholder = "Buscar",
+                placeholder = t("Buscar"),
                 takeFocus = takeFocus,
                 onFocusTaken = onFocusTaken,
                 onValueChange = { onFindChange(find.copy(text = it)) },
                 onEnter = { shift -> onStep(if (shift) CoreFindMove.PREVIOUS else CoreFindMove.NEXT) },
                 modifier = Modifier.weight(1f),
             ) {
-                FindToggle(Codicons.CASE_SENSITIVE, "Distinguir mayúsculas", find.caseSensitive, buttonSize) {
+                FindToggle(Codicons.CASE_SENSITIVE, t("Distinguir mayúsculas"), find.caseSensitive, buttonSize) {
                     onFindChange(find.copy(caseSensitive = !find.caseSensitive))
                 }
-                FindToggle(Codicons.WHOLE_WORD, "Palabra completa", find.wholeWord, buttonSize) {
+                FindToggle(Codicons.WHOLE_WORD, t("Palabra completa"), find.wholeWord, buttonSize) {
                     onFindChange(find.copy(wholeWord = !find.wholeWord))
                 }
-                FindToggle(Codicons.REGEX, "Expresión regular", find.regex, buttonSize) {
+                FindToggle(Codicons.REGEX, t("Expresión regular"), find.regex, buttonSize) {
                     onFindChange(find.copy(regex = !find.regex))
                 }
             }
@@ -1551,19 +1555,19 @@ private fun FindReplaceWidget(
                 counter(Modifier.widthIn(min = 72.dp))
                 steps()
             }
-            FindButton(Codicons.CLOSE, "Cerrar búsqueda", buttonSize, onClick = onClose)
+            FindButton(Codicons.CLOSE, t("Cerrar búsqueda"), buttonSize, onClick = onClose)
         }
         if (pane.replaceVisible) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 SearchField(
                     value = pane.replaceQuery,
-                    placeholder = "Reemplazar",
+                    placeholder = t("Reemplazar"),
                     onValueChange = onReplaceChange,
                     onEnter = { onReplaceNext() },
                     modifier = Modifier.weight(1f),
                 )
-                FindButton(Codicons.REPLACE, "Reemplazar", buttonSize, enabled = hasMatches, onClick = onReplaceNext)
-                FindButton(Codicons.REPLACE_ALL, "Reemplazar todo", buttonSize, enabled = hasMatches, onClick = onReplaceAll)
+                FindButton(Codicons.REPLACE, t("Reemplazar"), buttonSize, enabled = hasMatches, onClick = onReplaceNext)
+                FindButton(Codicons.REPLACE_ALL, t("Reemplazar todo"), buttonSize, enabled = hasMatches, onClick = onReplaceAll)
             }
         }
         if (docked) {
@@ -1770,7 +1774,7 @@ private fun BottomPanel(
                     .clickable(role = Role.Button, onClick = onToggleMaximize)
                     .semantics {
                         contentDescription =
-                            if (state.isBottomPanelMaximized) "Restaurar panel" else "Maximizar panel"
+                            if (state.isBottomPanelMaximized) t("Restaurar panel") else t("Maximizar panel")
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1788,7 +1792,7 @@ private fun BottomPanel(
                 modifier = Modifier
                     .size(iconSize)
                     .clickable(role = Role.Button, onClick = onClose)
-                    .semantics { contentDescription = "Cerrar panel" },
+                    .semantics { contentDescription = t("Cerrar panel") },
                 contentAlignment = Alignment.Center,
             ) {
                 CodiconGlyph(Codicons.CLOSE, colors.panelTitleInactiveFg, size = 14.sp)
@@ -1832,7 +1836,7 @@ private fun BottomPanel(
                 if (state.diagnostics.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                         Text(
-                            text = "0 problemas detectados en archivos abiertos",
+                            text = t("0 problemas detectados en archivos abiertos"),
                             color = colors.sideBarFg,
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 12.sp,
@@ -1886,12 +1890,17 @@ private fun BottomPanel(
             else -> {
                 Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                     val lspNote = if (state.lspServers.isNotEmpty()) {
-                        " · LSP activos: " + state.lspServers.joinToString { it.command }
+                        t(" · LSP activos: ") + state.lspServers.joinToString { it.command }
                     } else ""
                     val outputLine = if (state.agentStatus.connected) {
                         "[ValCode Core v${state.engineInfo.coreVersion}] Termux ${state.agentStatus.arch} PID ${state.agentStatus.pid} (${state.agentStatus.lastRttMs} ms)$lspNote"
                     } else {
-                        "[ValCode Core v${state.engineInfo.coreVersion}] Tree-sitter (${state.engineInfo.treeSitterCount}) + TextMate (${state.engineInfo.textmateCount}) listos"
+                        t(
+                            "[ValCode Core v{0}] Tree-sitter ({1}) + TextMate ({2}) listos",
+                            state.engineInfo.coreVersion,
+                            state.engineInfo.treeSitterCount,
+                            state.engineInfo.textmateCount,
+                        )
                     }
                     Text(
                         text = outputLine,
@@ -1923,7 +1932,7 @@ private fun SearchSideBar(
         ) {
             SearchField(
                 value = state.searchQuery,
-                placeholder = "Buscar en el proyecto",
+                placeholder = t("Buscar en el proyecto"),
                 takeFocus = state.pendingFocus == FocusTarget.WORKSPACE_SEARCH,
                 onFocusTaken = onFocusTaken,
                 onValueChange = onQueryChange,
@@ -1946,13 +1955,13 @@ private fun SearchSideBar(
                     .clickable(onClick = onRunSearch)
                     .padding(horizontal = 8.dp, vertical = 5.dp),
             ) {
-                Text(if (state.isSearching) "..." else "Ir", color = colors.buttonFg, fontSize = 10.sp)
+                Text(if (state.isSearching) "..." else t("Ir"), color = colors.buttonFg, fontSize = 10.sp)
             }
         }
         Spacer(Modifier.height(6.dp))
         val totalHits = state.searchResults.sumOf { it.matches.size }
         Text(
-            text = "$totalHits resultado(s) en ${state.searchResults.size} archivo(s)",
+            text = t("{0} resultado(s) en {1} archivo(s)", totalHits, state.searchResults.size),
             color = colors.tabInactiveFg,
             fontSize = 10.sp,
         )
@@ -2035,9 +2044,9 @@ private fun RunAndDebugSideBar(
             ) {
                 Text(
                     text = when (snap.state) {
-                        "stopped" -> "▶ Continuar (F5)"
-                        "running" -> "▶ Ejecutando..."
-                        else -> "▶ Iniciar Debug (F5)"
+                        "stopped" -> t("▶ Continuar (F5)")
+                        "running" -> t("▶ Ejecutando...")
+                        else -> t("▶ Iniciar Debug (F5)")
                     },
                     color = colors.buttonFg,
                     fontSize = 11.sp,
@@ -2062,9 +2071,9 @@ private fun RunAndDebugSideBar(
         ) {
             Text(
                 text = when {
-                    activeLang == null -> "Abre un archivo para depurar"
-                    dapCmd == null -> "${activeLang.name}: sin DAP"
-                    dapOk -> "DAP listo: $dapCmd"
+                    activeLang == null -> t("Abre un archivo para depurar")
+                    dapCmd == null -> t("{0}: sin DAP", activeLang.name)
+                    dapOk -> t("DAP listo: {0}", dapCmd)
                     else -> "DAP: $dapCmd (${snap.state})"
                 },
                 color = colors.tabInactiveFg,
@@ -2079,7 +2088,7 @@ private fun RunAndDebugSideBar(
                         .clickable { onInstallTool(activeLang.dapInstall) }
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Text("Instalar", color = colors.tabActiveBorderTop, fontSize = 9.sp)
+                    Text(t("Instalar"), color = colors.tabActiveBorderTop, fontSize = 9.sp)
                 }
             }
         }
@@ -2093,7 +2102,7 @@ private fun RunAndDebugSideBar(
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
             if (state.dapArgsInput.isEmpty()) {
-                Text("Args CLI (ej. --port 8080)...", color = colors.tabInactiveFg, fontSize = 10.sp)
+                Text(t("Args CLI (ej. --port 8080)..."), color = colors.tabInactiveFg, fontSize = 10.sp)
             }
             BasicTextField(
                 value = state.dapArgsInput,
@@ -2120,7 +2129,7 @@ private fun RunAndDebugSideBar(
             }
             if (snap.variables.isEmpty()) {
                 item {
-                    Text("Sin pausa activa o sin variables locales", color = colors.tabInactiveFg, fontSize = 10.sp)
+                    Text(t("Sin pausa activa o sin variables locales"), color = colors.tabInactiveFg, fontSize = 10.sp)
                 }
             } else {
                 itemsIndexed(snap.variables, key = { index, it -> "v:$index:${it.name}" }) { _, v ->
@@ -2157,7 +2166,7 @@ private fun RunAndDebugSideBar(
                             .padding(horizontal = 6.dp, vertical = 3.dp),
                     ) {
                         if (watchDraft.isEmpty()) {
-                            Text("Expresión Watch...", color = colors.tabInactiveFg, fontSize = 10.sp)
+                            Text(t("Expresión Watch..."), color = colors.tabInactiveFg, fontSize = 10.sp)
                         }
                         BasicTextField(
                             value = watchDraft,
@@ -2275,7 +2284,7 @@ private fun RunAndDebugSideBar(
                     )
                     if (state.breakpoints.isNotEmpty()) {
                         Text(
-                            text = "Limpiar",
+                            text = t("Limpiar"),
                             color = colors.errorFg,
                             fontSize = 10.sp,
                             modifier = Modifier.clickable(onClick = onClearBreakpoints),
@@ -2334,7 +2343,7 @@ private fun DebugConsolePanel(
             if (lines.isEmpty()) {
                 item {
                     Text(
-                        text = "Debug Console (DAP) — Inicia depuración con F5 o evalúa expresiones estando pausado.",
+                        text = t("Debug Console (DAP) — Inicia depuración con F5 o evalúa expresiones estando pausado."),
                         color = colors.tabInactiveFg,
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 11.sp,
@@ -2372,7 +2381,7 @@ private fun DebugConsolePanel(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 if (state.debugConsoleInput.isEmpty()) {
-                    Text("Evaluar expresión en REPL DAP...", color = colors.tabInactiveFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
+                    Text(t("Evaluar expresión en REPL DAP..."), color = colors.tabInactiveFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
                 }
                 BasicTextField(
                     value = state.debugConsoleInput,
@@ -2415,7 +2424,7 @@ private fun StatusBar(
     val colors = ValCodeTheme.colors
     val tab = state.activeTab()
     val remoteLabel = when {
-        state.isConnectingAgent -> "Conectando..."
+        state.isConnectingAgent -> t("Conectando...")
         state.agentStatus.connected -> if (compact) "Termux" else "Termux: ${state.agentStatus.arch}"
         else -> null
     }
@@ -2433,7 +2442,7 @@ private fun StatusBar(
             modifier = Modifier
                 .fillMaxHeight()
                 .background(colors.statusBarRemoteBg)
-                .clickable(onClickLabel = "Abrir la terminal", onClick = onOpenTerminal)
+                .clickable(onClickLabel = t("Abrir la terminal"), onClick = onOpenTerminal)
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -2453,15 +2462,15 @@ private fun StatusBar(
             when {
                 state.gitTask != null -> StatusItem(if (compact) "…" else state.gitTask, Codicons.SYNC, onClick = onOpenSourceControl)
                 state.gitStatus.upstream.isNotEmpty() ->
-                    StatusItem(counts, Codicons.SYNC, description = "Sincronizar cambios") { git.run(CoreGitAction.Sync) }
+                    StatusItem(counts, Codicons.SYNC, description = t("Sincronizar cambios")) { git.run(CoreGitAction.Sync) }
                 state.gitStatus.canPublish ->
-                    StatusItem("", Codicons.CLOUD_UPLOAD, description = "Publicar rama") { git.run(CoreGitAction.Publish) }
+                    StatusItem("", Codicons.CLOUD_UPLOAD, description = t("Publicar rama")) { git.run(CoreGitAction.Publish) }
             }
         }
         Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .clickable(onClickLabel = "Ver problemas", onClick = onOpenProblems)
+                .clickable(onClickLabel = t("Ver problemas"), onClick = onOpenProblems)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -2488,21 +2497,21 @@ private fun StatusBar(
         }
         if (!compact && state.lspServers.isNotEmpty()) StatusItem("LSP: ${state.lspServers.size}")
         if (tab != null) {
-            StatusItem("Lín. ${state.cursorLine}, col. ${state.cursorCol}", onClick = onOpenGoToLine)
+            StatusItem(t("Lín. {0}, col. {1}", state.cursorLine, state.cursorCol), onClick = onOpenGoToLine)
             if (!compact) {
                 StatusItem(
-                    if (tab.insertSpaces) "Espacios: ${tab.tabSize}" else "Tamaño de tabulación: ${tab.tabSize}",
+                    if (tab.insertSpaces) t("Espacios: {0}", tab.tabSize) else t("Tamaño de tabulación: {0}", tab.tabSize),
                     onClick = onOpenIndentation,
                 )
                 StatusItem("UTF-8")
                 StatusItem(tab.lineEnding)
             }
-            val language = state.languages.find { it.id == tab.languageId }?.name ?: "Texto sin formato"
+            val language = state.languages.find { it.id == tab.languageId }?.name ?: t("Texto sin formato")
             StatusItem(language, onClick = onOpenLanguagePicker)
         }
         if (!compact) {
             StatusItem(
-                if (state.effectiveInputMode == InputMode.TOUCH) "Táctil" else "Escritorio",
+                if (state.effectiveInputMode == InputMode.TOUCH) t("Táctil") else t("Escritorio"),
                 onClick = onCycleInputMode,
             )
         }

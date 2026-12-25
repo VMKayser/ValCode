@@ -2,6 +2,7 @@
 
 use crate::settings_page::SettingsProblemDto;
 use crate::{write_file_safely, ValCodeError};
+use core_l10n::t;
 use core_protocol::{AgentClient, ExcludeRule, ProtocolError};
 use core_syntax::jsonc;
 use core_syntax::language_settings::by_language;
@@ -78,7 +79,7 @@ impl Disk {
                 Err(e) => Err(e.to_string()),
             },
             Self::Termux(_) => match self.ask(async |agent| agent.fs_read_all(&path.to_string_lossy()).await) {
-                Ok(found) => String::from_utf8(found.bytes).map(Some).map_err(|_| "no es texto UTF-8".to_owned()),
+                Ok(found) => String::from_utf8(found.bytes).map(Some).map_err(|_| t!("no es texto UTF-8").to_owned()),
                 Err(ProtocolError::RpcRemote { code: NOT_FOUND, .. }) => Ok(None),
                 Err(e) => Err(e.to_string()),
             },
@@ -152,7 +153,7 @@ impl SettingsFile {
             let before = self.disk.read(path).map_err(|e| cannot_write(path, &e))?.unwrap_or_default();
             if let Some(error) = check_settings(&before, &[]).first_error() {
                 let Problem { line, message, .. } = Problem::at(&before, error.range.start, &error.message);
-                return Err(cannot_write(path, &format!("corrige antes la línea {line}. {message}")));
+                return Err(cannot_write(path, &t!("corrige antes la línea {0}. {1}", line, message)));
             }
             let after = jsonc::set_property(&before, key, value.as_ref()).map_err(|e| cannot_write(path, &e))?;
             if after != before && !(value.is_none() && before.is_empty()) {
@@ -182,7 +183,7 @@ impl Problem {
 
 fn cannot_write(path: &Path, why: &str) -> ValCodeError {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    ValCodeError::IoError { detail: format!("no se pudo escribir en {name}: {why}") }
+    ValCodeError::IoError { detail: t!("no se pudo escribir en {0}: {1}", name, why) }
 }
 
 #[derive(Clone, Default)]
@@ -217,7 +218,7 @@ impl SettingsFiles {
     /// Crea el del proyecto si no existe, y dice cuál es.
     pub(crate) fn create_workspace(&self) -> Result<String, ValCodeError> {
         let SettingsFile { path: Some(path), disk, .. } = &self.workspace else {
-            return Err(ValCodeError::IoError { detail: "no hay ningún proyecto abierto".to_owned() });
+            return Err(ValCodeError::IoError { detail: t!("no hay ningún proyecto abierto").to_owned() });
         };
         if disk.read(path).map_err(|e| cannot_write(path, &e))?.is_none() {
             disk.write(path, "{\n}\n").map_err(|e| cannot_write(path, &e))?;

@@ -1,6 +1,7 @@
 //! La vista previa de un Markdown. El texto se interpreta y se colorea aquí; la pantalla pide solo
 //! los bloques que enseña.
 
+use core_l10n::t;
 use std::ops::Range;
 use std::time::Instant;
 
@@ -64,7 +65,7 @@ impl ValCodeEngine {
         let (source, text) = match (open, &path) {
             (Some((source, rope)), _) => (Some(source), rope.to_string()),
             (None, Some(path)) => (None, self.current_text(path)?),
-            (None, None) => return Err(ValCodeError::DocumentNotFound { detail: "el documento se cerró sin guardarlo".to_owned() }),
+            (None, None) => return Err(ValCodeError::DocumentNotFound { detail: t!("el documento se cerró sin guardarlo").to_owned() }),
         };
         let document = core_markdown::parse_document(&text);
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -105,10 +106,10 @@ impl ValCodeEngine {
                 let stat = runtime.block_on(agent.fs_stat(&path));
                 stat.map_err(|e| ValCodeError::AgentError { detail: e.to_string() })?.size
             }
-            (Err(error), Err(_)) => return Err(ValCodeError::IoError { detail: format!("No se pudo leer '{path}': {error}") }),
+            (Err(error), Err(_)) => return Err(ValCodeError::IoError { detail: t!("No se pudo leer '{0}': {1}", path, error) }),
         };
         if size > max_bytes {
-            return Err(ValCodeError::IoError { detail: format!("'{path}' es demasiado grande") });
+            return Err(ValCodeError::IoError { detail: t!("'{0}' es demasiado grande", path) });
         }
         self.read_bytes(&path)
     }

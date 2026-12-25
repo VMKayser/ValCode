@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.coerceAtMost
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
@@ -71,9 +72,9 @@ fun SignaturePopup(controller: CodeHelpController, suggest: SuggestController, f
             Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.Top) {
                 if (help.signatures.size > 1) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(end = 8.dp)) {
-                        StepButton(Codicons.CHEVRON_LEFT, "Forma anterior", touch) { controller.next(-1) }
+                        StepButton(Codicons.CHEVRON_LEFT, t("Forma anterior"), touch) { controller.next(-1) }
                         Text("${controller.shown + 1}/${help.signatures.size}", color = colors.tabInactiveFg, fontSize = 12.sp)
-                        StepButton(Codicons.CHEVRON_RIGHT, "Forma siguiente", touch) { controller.next(1) }
+                        StepButton(Codicons.CHEVRON_RIGHT, t("Forma siguiente"), touch) { controller.next(1) }
                     }
                 }
                 Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(4.dp)) {
@@ -120,8 +121,8 @@ fun FixLightBulb(controller: CodeHelpController, touch: Boolean, onOpen: () -> U
             .offset(y = top + (lineHeight - height) / 2)
             .width(if (touch) 36.dp else 20.dp)
             .height(height)
-            .clickable(onClickLabel = "Mostrar correcciones", onClick = onOpen)
-            .semantics { contentDescription = "Corrección rápida" },
+            .clickable(onClickLabel = t("Mostrar correcciones"), onClick = onOpen)
+            .semantics { contentDescription = t("Corrección rápida") },
     ) {
         Box(Modifier.background(ValCodeTheme.colors.editorBg, RoundedCornerShape(3.dp)).padding(1.dp)) {
             CodiconGlyph(Codicons.LIGHTBULB, ValCodeTheme.colors.warningFg, size = 15.sp)

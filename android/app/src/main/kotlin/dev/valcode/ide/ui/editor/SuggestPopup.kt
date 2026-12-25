@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreSuggestion
 import dev.valcode.ide.bridge.CoreSuggestionDetails
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
@@ -116,7 +117,7 @@ fun SuggestPopup(controller: SuggestController, fontSizeSp: Int, touch: Boolean)
                 PopupPanel(Modifier.width(width)) {
                     if (items.isEmpty()) {
                         Text(
-                            text = if (controller.isAsking) "Cargando…" else "No hay sugerencias.",
+                            text = if (controller.isAsking) t("Cargando…") else t("No hay sugerencias."),
                             color = ValCodeTheme.colors.sideBarFg,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -234,7 +235,7 @@ private fun SuggestRow(
         }
         if (isSelected && item.hasDetails) {
             val toggle by rememberUpdatedState(onToggleDetails)
-            val label = if (showsDetails) "Ocultar detalles" else "Mostrar detalles"
+            val label = if (showsDetails) t("Ocultar detalles") else t("Mostrar detalles")
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier

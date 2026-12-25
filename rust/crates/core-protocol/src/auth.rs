@@ -1,5 +1,6 @@
 //! Autenticación HMAC-SHA256 mutua con nonces de 16 bytes y comparación en tiempo constante.
 
+use core_l10n::t;
 use std::io::Read;
 use std::time::Duration;
 
@@ -81,7 +82,7 @@ pub fn encode_hex(bytes: &[u8]) -> String {
 pub fn decode_hex(hex: &str) -> Result<Vec<u8>, ProtocolError> {
     let trimmed = hex.trim();
     if trimmed.len() % 2 != 0 || trimmed.is_empty() {
-        return Err(ProtocolError::AuthFailed("Token hexadecimal con longitud inválida".into()));
+        return Err(ProtocolError::AuthFailed(t!("Token hexadecimal con longitud inválida").into()));
     }
     let raw = trimmed.as_bytes();
     let mut out = Vec::with_capacity(raw.len() / 2);
@@ -98,13 +99,13 @@ fn from_hex_digit(b: u8) -> Result<u8, ProtocolError> {
         b'0'..=b'9' => Ok(b - b'0'),
         b'a'..=b'f' => Ok(b - b'a' + 10),
         b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err(ProtocolError::AuthFailed("Carácter hexadecimal inválido en token".into())),
+        _ => Err(ProtocolError::AuthFailed(t!("Carácter hexadecimal inválido en token").into())),
     }
 }
 
 pub fn compute_auth_mac(key: &[u8], first_nonce: &[u8; 16], second_nonce: &[u8; 16]) -> Result<[u8; 32], ProtocolError> {
     let mut mac = HmacSha256::new_from_slice(key)
-        .map_err(|_| ProtocolError::AuthFailed("Clave HMAC inválida".into()))?;
+        .map_err(|_| ProtocolError::AuthFailed(t!("Clave HMAC inválida").into()))?;
     mac.update(first_nonce);
     mac.update(second_nonce);
     Ok(mac.finalize().into_bytes().into())
@@ -131,7 +132,7 @@ async fn read_control<R: AsyncRead + Unpin>(
         .map_err(|_| ProtocolError::Timeout)??;
     if frame.frame_type != FrameType::Control || frame.channel_id != 0 {
         return Err(ProtocolError::AuthFailed(
-            "Se esperaba frame Control en channel_id = 0".into(),
+            t!("Se esperaba frame Control en channel_id = 0").into(),
         ));
     }
     decode_msgpack(&frame.payload)
@@ -173,7 +174,7 @@ pub async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
             pid,
         } => (server_nonce, agent_version, pid),
         ControlMessage::AuthErr { detail } => return Err(ProtocolError::AuthFailed(detail)),
-        _ => return Err(ProtocolError::AuthFailed("Respuesta inesperada tras Hello".into())),
+        _ => return Err(ProtocolError::AuthFailed(t!("Respuesta inesperada tras Hello").into())),
     };
 
     let mac = compute_auth_mac(session_key, &client_nonce, &server_nonce)?;
@@ -186,7 +187,7 @@ pub async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
         } => {
             if !verify_auth_mac(session_key, &server_nonce, &client_nonce, &server_hmac) {
                 return Err(ProtocolError::AuthFailed(
-                    "HMAC mutuo del servidor inválido".into(),
+                    t!("HMAC mutuo del servidor inválido").into(),
                 ));
             }
             Ok(HandshakeInfo {
@@ -196,7 +197,7 @@ pub async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
             })
         }
         ControlMessage::AuthErr { detail } => Err(ProtocolError::AuthFailed(detail)),
-        _ => Err(ProtocolError::AuthFailed("Respuesta inesperada tras Auth".into())),
+        _ => Err(ProtocolError::AuthFailed(t!("Respuesta inesperada tras Auth").into())),
     }
 }
 
@@ -215,7 +216,7 @@ pub async fn server_handshake<S: AsyncRead + AsyncWrite + Unpin>(
                 let _ = write_control(
                     stream,
                     &ControlMessage::AuthErr {
-                        detail: format!("Versión no soportada: {protocol_version}"),
+                        detail: t!("Versión no soportada: {0}", protocol_version),
                     },
                     step_timeout,
                 )
@@ -228,12 +229,12 @@ pub async fn server_handshake<S: AsyncRead + AsyncWrite + Unpin>(
             let _ = write_control(
                 stream,
                 &ControlMessage::AuthErr {
-                    detail: "Se esperaba ControlMessage::Hello".into(),
+                    detail: t!("Se esperaba ControlMessage::Hello").into(),
                 },
                 step_timeout,
             )
             .await;
-            return Err(ProtocolError::AuthFailed("Handshake sin Hello".into()));
+            return Err(ProtocolError::AuthFailed(t!("Handshake sin Hello").into()));
         }
     };
 
@@ -255,12 +256,12 @@ pub async fn server_handshake<S: AsyncRead + AsyncWrite + Unpin>(
             let _ = write_control(
                 stream,
                 &ControlMessage::AuthErr {
-                    detail: "Se esperaba ControlMessage::Auth".into(),
+                    detail: t!("Se esperaba ControlMessage::Auth").into(),
                 },
                 step_timeout,
             )
             .await;
-            return Err(ProtocolError::AuthFailed("Falta mensaje Auth".into()));
+            return Err(ProtocolError::AuthFailed(t!("Falta mensaje Auth").into()));
         }
     };
 
@@ -268,12 +269,12 @@ pub async fn server_handshake<S: AsyncRead + AsyncWrite + Unpin>(
         let _ = write_control(
             stream,
             &ControlMessage::AuthErr {
-                detail: "HMAC inválido".into(),
+                detail: t!("HMAC inválido").into(),
             },
             step_timeout,
         )
         .await;
-        return Err(ProtocolError::AuthFailed("HMAC del cliente rechazado".into()));
+        return Err(ProtocolError::AuthFailed(t!("HMAC del cliente rechazado").into()));
     }
 
     let server_hmac = compute_auth_mac(session_key, &server_nonce, &client_nonce)?;

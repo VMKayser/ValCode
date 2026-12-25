@@ -1,5 +1,6 @@
 //! Parseo de `git status` y del diff unificado para marcas en el gutter.
 
+use core_l10n::t;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -233,43 +234,43 @@ pub fn explain_failure(stdout: &str, stderr: &str) -> GitFailure {
         return GitFailure::NeedsRemote;
     }
     if says("cannot run ssh") {
-        return other("Falta SSH en Termux. Instálalo con «pkg install openssh».");
+        return other(t!("Falta SSH en Termux. Instálalo con «pkg install openssh»."));
     }
     if says("cannot change to") {
-        return other("Termux no puede entrar en esta carpeta.");
+        return other(t!("Termux no puede entrar en esta carpeta."));
     }
     if says("Could not resolve host") || says("Could not resolve hostname") || says("Network is unreachable") {
-        return other("No hay conexión con el servidor.");
+        return other(t!("No hay conexión con el servidor."));
     }
     if says("[rejected]") || says("non-fast-forward") {
-        return other("En el servidor hay cambios que aquí no están. Bájalos antes de subir los tuyos.");
+        return other(t!("En el servidor hay cambios que aquí no están. Bájalos antes de subir los tuyos."));
     }
     if says("would be overwritten by merge") || says("cannot pull with rebase: You have unstaged changes") {
-        return other("Bajar cambiaría archivos que tienes sin confirmar. Confírmalos o descártalos antes.");
+        return other(t!("Bajar cambiaría archivos que tienes sin confirmar. Confírmalos o descártalos antes."));
     }
     if says("would be overwritten by checkout") {
-        return other("Cambiar de rama pisaría cambios que tienes sin confirmar. Confírmalos o descártalos antes.");
+        return other(t!("Cambiar de rama pisaría cambios que tienes sin confirmar. Confírmalos o descártalos antes."));
     }
     if says("nothing to commit") || says("nothing added to commit") {
-        return other("No hay cambios que confirmar.");
+        return other(t!("No hay cambios que confirmar."));
     }
     if says("Repository not found") {
-        return other("No existe ese repositorio, o tu cuenta no puede verlo.");
+        return other(t!("No existe ese repositorio, o tu cuenta no puede verlo."));
     }
     if says("already exists and is not an empty directory") {
-        return other("Ya hay una carpeta con ese nombre.");
+        return other(t!("Ya hay una carpeta con ese nombre."));
     }
     if says("is not a valid branch name") {
-        return other("Ese nombre no vale para una rama.");
+        return other(t!("Ese nombre no vale para una rama."));
     }
     if says("a branch named") && says("already exists") {
-        return other("Ya hay una rama con ese nombre.");
+        return other(t!("Ya hay una rama con ese nombre."));
     }
     // Lo que Git destaca; si no, su última línea.
     let text = if stderr.trim().is_empty() { stdout } else { stderr };
     let lines = || text.lines().map(str::trim).filter(|line| !line.is_empty());
     let told = lines().find_map(|line| line.strip_prefix("fatal: ").or_else(|| line.strip_prefix("error: ")));
-    GitFailure::Other(told.or_else(|| lines().next_back()).unwrap_or("Git no dijo qué falló.").to_owned())
+    GitFailure::Other(told.or_else(|| lines().next_back()).unwrap_or(t!("Git no dijo qué falló.")).to_owned())
 }
 
 /// La carpeta en la que Git no confía por ser de otro dueño, como las del almacenamiento compartido.

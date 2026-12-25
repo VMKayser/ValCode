@@ -1,6 +1,7 @@
 //! Markdown a bloques con estilo, para dibujarlo con componentes nativos. Entiende también el HTML
 //! que se usa en los README (`<img>`, `<p align="center">`, `<table>`…) y descarta el resto.
 
+use core_l10n::t;
 use std::collections::HashMap;
 
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -517,11 +518,11 @@ fn level_number(level: HeadingLevel) -> u8 {
 
 fn alert_title(kind: BlockQuoteKind) -> &'static str {
     match kind {
-        BlockQuoteKind::Note => "Nota",
-        BlockQuoteKind::Tip => "Consejo",
-        BlockQuoteKind::Important => "Importante",
-        BlockQuoteKind::Warning => "Advertencia",
-        BlockQuoteKind::Caution => "Precaución",
+        BlockQuoteKind::Note => t!("Nota"),
+        BlockQuoteKind::Tip => t!("Consejo"),
+        BlockQuoteKind::Important => t!("Importante"),
+        BlockQuoteKind::Warning => t!("Advertencia"),
+        BlockQuoteKind::Caution => t!("Precaución"),
     }
 }
 

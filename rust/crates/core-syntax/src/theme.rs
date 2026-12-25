@@ -1,6 +1,7 @@
 //! VS Code theme schema parser (`colors` + `tokenColors`) and scope style resolver.
 
 use crate::{bundled, SyntaxError};
+use core_l10n::t;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -352,7 +353,7 @@ impl ThemeRegistry {
         let io = |e: std::io::Error| SyntaxError::Io(e.to_string());
         let path = path.canonicalize().map_err(io)?;
         if depth == 0 || !path.starts_with(root.canonicalize().map_err(io)?) {
-            return Err(SyntaxError::VsixSecurity(format!("theme outside its extension: {}", path.display())));
+            return Err(SyntaxError::VsixSecurity(t!("el tema se sale de su extensión: {0}", path.display())));
         }
         let content = fs::read_to_string(&path).map_err(io)?;
         let raw: RawVsCodeTheme = serde_json::from_str(&strip_jsonc_comments(&content))?;

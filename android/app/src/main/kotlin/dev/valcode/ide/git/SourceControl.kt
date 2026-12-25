@@ -9,6 +9,7 @@ import dev.valcode.ide.bridge.CoreGitOutcomeKind
 import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.bridge.reason
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.ui.workbench.EditorPage
 import dev.valcode.ide.ui.workbench.GitDecision
 import dev.valcode.ide.ui.workbench.GitQuestion
@@ -112,9 +113,9 @@ class SourceControl(
                     failed(state, outcome.message)
                 } else {
                     val prompt = WorkbenchOverlay.GitPrompt(
-                        title = "Entra en tu cuenta",
+                        title = t("Entra en tu cuenta"),
                         text = outcome.message,
-                        confirmLabel = "Abrir la terminal",
+                        confirmLabel = t("Abrir la terminal"),
                         decision = GitDecision.Terminal(command),
                     )
                     controller.setOverlay(state, prompt)
@@ -129,7 +130,7 @@ class SourceControl(
                 controller.setOverlay(state, WorkbenchOverlay.GitInput(GitQuestion.REMOTE_URL))
             }
             CoreGitOutcomeKind.CONFLICTS -> {
-                val message = state.gitCommitMessage.ifBlank { "Combinar los cambios de ${state.gitStatus.upstream}" }
+                val message = state.gitCommitMessage.ifBlank { t("Combinar los cambios de {0}", state.gitStatus.upstream) }
                 failed(state, outcome.message).copy(gitCommitMessage = message)
             }
             CoreGitOutcomeKind.FAILED -> failed(state, outcome.message)
@@ -148,19 +149,19 @@ class SourceControl(
         val state = host.state ?: return
         val status = state.gitStatus
         val everything = status.staged.isEmpty()
-        if (everything && status.unstaged.isEmpty() && status.untracked.isEmpty()) return refuse("No hay cambios que confirmar.")
+        if (everything && status.unstaged.isEmpty() && status.untracked.isEmpty()) return refuse(t("No hay cambios que confirmar."))
         if (status.unstaged.any { it.isConflict }) {
-            return refuse("Quedan archivos en conflicto. Resuélvelos y prepáralos antes de confirmar.")
+            return refuse(t("Quedan archivos en conflicto. Resuélvelos y prepáralos antes de confirmar."))
         }
-        if (state.gitCommitMessage.isBlank()) return refuse("Escribe un mensaje que diga qué cambiaste.")
+        if (state.gitCommitMessage.isBlank()) return refuse(t("Escribe un mensaje que diga qué cambiaste."))
 
         val inCommit = (if (everything) status.unstaged + status.untracked else status.staged).mapTo(HashSet()) { it.fullPath }
         val unsaved = state.allTabs().filter { it.isDirty && it.path in inCommit }.map { it.title }
         if (unsaved.isNotEmpty() && !evenIfUnsaved) {
             val prompt = WorkbenchOverlay.GitPrompt(
-                title = "Hay cambios sin guardar",
-                text = "Lo que no guardaste en ${unsaved.joinToString()} no entrará en el commit.",
-                confirmLabel = "Confirmar igualmente",
+                title = t("Hay cambios sin guardar"),
+                text = t("Lo que no guardaste en {0} no entrará en el commit.", unsaved.joinToString()),
+                confirmLabel = t("Confirmar igualmente"),
                 decision = GitDecision.Commit(andSync),
             )
             host.state = controller.setOverlay(state, prompt)
@@ -185,16 +186,16 @@ class SourceControl(
         val name = changes.first().relPath.substringAfterLast('/')
         val prompt = WorkbenchOverlay.GitPrompt(
             title = when {
-                changes.size > 1 -> "¿Descartar los cambios de ${changes.size} archivos?"
-                new.isEmpty() -> "¿Descartar los cambios de «$name»?"
-                else -> "¿Borrar «$name»?"
+                changes.size > 1 -> t("¿Descartar los cambios de {0} archivos?", changes.size)
+                new.isEmpty() -> t("¿Descartar los cambios de «{0}»?", name)
+                else -> t("¿Borrar «{0}»?", name)
             },
             text = when {
-                new.isEmpty() -> "Se perderá lo que escribiste desde la última vez que lo preparaste o confirmaste."
-                edited.isEmpty() -> "Git no tiene ninguna copia: no se podrá recuperar."
-                else -> "Los nuevos (${new.size}) se borrarán y Git no tiene ninguna copia de ellos."
+                new.isEmpty() -> t("Se perderá lo que escribiste desde la última vez que lo preparaste o confirmaste.")
+                edited.isEmpty() -> t("Git no tiene ninguna copia: no se podrá recuperar.")
+                else -> t("Los nuevos ({0}) se borrarán y Git no tiene ninguna copia de ellos.", new.size)
             },
-            confirmLabel = if (edited.isEmpty()) "Borrar" else "Descartar",
+            confirmLabel = if (edited.isEmpty()) t("Borrar") else t("Descartar"),
             decision = GitDecision.Run(
                 listOfNotNull(
                     CoreGitAction.Discard(edited.map { it.relPath }).takeIf { edited.isNotEmpty() },
@@ -277,7 +278,7 @@ class SourceControl(
         val unstaged = status.unstaged.find { it.fullPath == path }
         val change = unstaged ?: status.staged.find { it.fullPath == path }
         if (change == null) {
-            host.state = host.state?.let { controller.setStatusMessage(it, "Este archivo no tiene cambios que comparar") }
+            host.state = host.state?.let { controller.setStatusMessage(it, t("Este archivo no tiene cambios que comparar")) }
         } else {
             open(change, isStaged = unstaged == null)
         }
@@ -291,15 +292,15 @@ class SourceControl(
 /** Lo que se lee mientras Git trabaja. */
 private val CoreGitAction.progress: String
     get() = when (this) {
-        is CoreGitAction.Clone -> "Clonando…"
-        is CoreGitAction.Commit -> "Confirmando…"
-        CoreGitAction.Fetch -> "Mirando el servidor…"
-        CoreGitAction.Pull -> "Bajando cambios…"
-        CoreGitAction.Push -> "Subiendo cambios…"
-        CoreGitAction.Sync -> "Sincronizando…"
-        CoreGitAction.Publish -> "Publicando la rama…"
-        is CoreGitAction.Switch, is CoreGitAction.CreateBranch -> "Cambiando de rama…"
-        else -> "Trabajando…"
+        is CoreGitAction.Clone -> t("Clonando…")
+        is CoreGitAction.Commit -> t("Confirmando…")
+        CoreGitAction.Fetch -> t("Mirando el servidor…")
+        CoreGitAction.Pull -> t("Bajando cambios…")
+        CoreGitAction.Push -> t("Subiendo cambios…")
+        CoreGitAction.Sync -> t("Sincronizando…")
+        CoreGitAction.Publish -> t("Publicando la rama…")
+        is CoreGitAction.Switch, is CoreGitAction.CreateBranch -> t("Cambiando de rama…")
+        else -> t("Trabajando…")
     }
 
 private val CoreGitAction.isSlow: Boolean

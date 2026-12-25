@@ -1,5 +1,6 @@
 //! Framing incremental `Content-Length: N\r\n\r\n<JSON>` para Debug Adapter Protocol (DAP).
 
+use core_l10n::t;
 use serde_json::Value;
 
 use crate::types::DapError;
@@ -22,14 +23,14 @@ impl DapFramingBuffer {
             if self.buf.len() > MAX_HEADER_BYTES {
                 self.buf.clear();
                 return Err(DapError::Protocol(
-                    "Encabezado DAP excede límite de 8 KiB".into(),
+                    t!("Encabezado DAP excede límite de 8 KiB").into(),
                 ));
             }
             return Ok(None);
         };
 
         let header_str = std::str::from_utf8(&self.buf[..header_end])
-            .map_err(|_| DapError::Protocol("Encabezado DAP no es UTF-8".into()))?;
+            .map_err(|_| DapError::Protocol(t!("Encabezado DAP no es UTF-8").into()))?;
         let mut content_length: Option<usize> = None;
         for line in header_str.split("\r\n") {
             if let Some((name, val)) = line.split_once(':') {
@@ -40,13 +41,11 @@ impl DapFramingBuffer {
         }
 
         let body_len = content_length.ok_or_else(|| {
-            DapError::Protocol("Falta encabezado Content-Length en mensaje DAP".into())
+            DapError::Protocol(t!("Falta encabezado Content-Length en mensaje DAP").into())
         })?;
         if body_len > MAX_DAP_BODY_BYTES {
             self.buf.clear();
-            return Err(DapError::Protocol(format!(
-                "Cuerpo DAP demasiado grande ({body_len} bytes)"
-            )));
+            return Err(DapError::Protocol(t!("Cuerpo DAP demasiado grande ({0} bytes)", body_len)));
         }
 
         let body_start = header_end + 4;
@@ -57,7 +56,7 @@ impl DapFramingBuffer {
 
         let body_slice = &self.buf[body_start..frame_end];
         let parsed: Value = serde_json::from_slice(body_slice)
-            .map_err(|e| DapError::Protocol(format!("JSON DAP inválido: {e}")))?;
+            .map_err(|e| DapError::Protocol(t!("JSON DAP inválido: {0}", e)))?;
         self.buf.drain(..frame_end);
         Ok(Some(parsed))
     }

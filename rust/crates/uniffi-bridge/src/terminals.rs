@@ -1,6 +1,7 @@
 //! Terminales abiertas en la app: el emulador de cada pestaña y, en la terminal integrada, el
 //! proceso de la shell. Las de Termux reciben su salida por `valcode-agent`.
 
+use core_l10n::t;
 use core_protocol::OutputSignal;
 use core_pty::{read_pty_chunk, resize_pty, signal_pty, spawn_pty, wait_pty_exit, write_pty_all, PtyMasterFd};
 use core_terminal::Terminal;
@@ -82,10 +83,10 @@ impl TerminalSession {
 
     /// Escribe en la shell integrada sin esperar a que lea.
     pub fn write(&self, data: Vec<u8>) -> Result<(), &'static str> {
-        let shell = self.shell.as_ref().ok_or("la terminal no es local")?;
+        let shell = self.shell.as_ref().ok_or(t!("la terminal no es local"))?;
         shell.input.try_send(data).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => "el programa no está leyendo su entrada",
-            mpsc::error::TrySendError::Closed(_) => "la shell ya terminó",
+            mpsc::error::TrySendError::Full(_) => t!("el programa no está leyendo su entrada"),
+            mpsc::error::TrySendError::Closed(_) => t!("la shell ya terminó"),
         })
     }
 
@@ -132,7 +133,7 @@ impl TerminalHub {
         let program = [ANDROID_SHELL, "/bin/sh"]
             .into_iter()
             .find(|p| Path::new(p).exists())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "este equipo no tiene /system/bin/sh"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, t!("este equipo no tiene /system/bin/sh")))?;
         let mut env = BTreeMap::from(
             [
                 ("HOME", spec.home),
