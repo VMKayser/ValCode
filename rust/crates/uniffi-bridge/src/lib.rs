@@ -64,6 +64,7 @@ static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 mod code_help;
 mod code_lens;
+mod color_samples;
 mod compare;
 mod conflicts;
 mod display_language;
@@ -644,6 +645,8 @@ pub struct ViewportFrame {
     /// Faltan pistas dentro de lo que se ve, que se piden con [`ValCodeEngine::fetch_inlay_hints`] cuando
     /// descanse.
     pub needs_inlay_hints: bool,
+    /// Hay que buscar los colores del texto, con [`ValCodeEngine::fetch_colors`], cuando descanse.
+    pub needs_colors: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1073,6 +1076,7 @@ struct OpenDocumentEntry {
     code_lenses: code_lens::CodeLenses,
     occurrences: occurrences::Occurrences,
     inlay_hints: inlay_hints::InlayHints,
+    colors: color_samples::ColorSamples,
 }
 
 struct EngineState {
@@ -2301,6 +2305,7 @@ impl ValCodeEngine {
         let needs_code_lenses = guard.needs_code_lenses(entry, first_line..end_line);
         let highlights = guard.highlights(entry, &visible, start_byte..end_byte, is_finding);
         let needs_occurrences = guard.needs_occurrences(entry);
+        let needs_colors = guard.needs_colors(entry);
         let needs_inlay_hints = guard.needs_inlay_hints(entry, first_line..end_line);
 
         // Los colores de `window`, unos bytes de la línea, contados desde donde empieza.
@@ -2552,6 +2557,7 @@ impl ValCodeEngine {
             highlights,
             needs_occurrences,
             needs_inlay_hints,
+            needs_colors,
             find_status,
             overview,
             is_highlight_pending,
@@ -2944,6 +2950,7 @@ impl ValCodeEngine {
             code_lenses: code_lens::CodeLenses::default(),
             occurrences: occurrences::Occurrences::default(),
             inlay_hints: inlay_hints::InlayHints::default(),
+            colors: color_samples::ColorSamples::default(),
             indentation: Indentation { tab_size: 4, insert_spaces: true },
             is_indentation_chosen: false,
             look: DocumentLook::default(),

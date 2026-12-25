@@ -108,6 +108,13 @@ exports.activate = (context) => {
         return lens;
       },
     }),
+    vscode.languages.registerColorProvider('plaintext', {
+      provideDocumentColors(document) {
+        const colorOf = { rojo: new vscode.Color(1, 0, 0, 1), cielo: new vscode.Color(0, 0.5, 1, 0.5) };
+        return [...document.getText().matchAll(/rojo|cielo/g)].map(({ 0: name, index }) => new vscode.ColorInformation(new vscode.Range(document.positionAt(index), document.positionAt(index + name.length)), colorOf[name]));
+      },
+      provideColorPresentations: () => [],
+    }),
     vscode.languages.registerInlayHintsProvider('plaintext', {
       onDidChangeInlayHints: tasksChanged.event,
       provideInlayHints(document, range) {

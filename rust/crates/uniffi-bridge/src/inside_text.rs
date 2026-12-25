@@ -9,8 +9,12 @@ use std::ops::Range;
 use core_buffer::encoding::advance_visual_col;
 use core_buffer::InjectedBy;
 use core_lsp::HintKind;
+use core_syntax::STYLE_SWATCH;
 
 use crate::{EngineState, OpenDocumentEntry, StyledSpan};
+
+/// Lo que ocupa una muestra de color, con su margen.
+pub(crate) const SWATCH: &str = "  ";
 
 #[derive(Debug, Clone)]
 pub(crate) struct InsideText {
@@ -26,6 +30,8 @@ pub(crate) enum Ink {
     /// La que diga el tema para esa clase de pista.
     Hint(HintKind),
     Painted { fg_argb: u32, bg_argb: u32, style_flags: u8 },
+    /// Una muestra de ese color, con el borde que se distinga en el tema.
+    Color(u32),
 }
 
 impl InsideText {
@@ -60,6 +66,7 @@ impl EngineState {
             let known = match injected.by {
                 InjectedBy::Hints => entry.inlay_hints.shown.get(injected.id),
                 InjectedBy::Decorations => entry.decoration_texts.get(injected.id),
+                InjectedBy::Colors => entry.colors.shown.get(injected.id),
             };
             let Some(it) = known else { continue };
             let at = injected.byte - row.start;
@@ -69,6 +76,7 @@ impl EngineState {
             let start = letters(&woven) + letters(&it.text[..it.label.start]);
             let (fg_argb, bg_argb, style_flags) = match it.ink {
                 Ink::Painted { fg_argb, bg_argb, style_flags } => (fg_argb, bg_argb, style_flags),
+                Ink::Color(argb) => (if self.active_theme.is_dark { 0xFFEE_EEEE } else { 0xFF00_0000 }, argb, STYLE_SWATCH),
                 Ink::Hint(kind) => {
                     let [foreground, background] = match kind {
                         HintKind::Type => ["editorInlayHint.typeForeground", "editorInlayHint.typeBackground"],

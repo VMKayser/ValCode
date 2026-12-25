@@ -448,6 +448,8 @@ class WorkbenchStateTest {
         override fun showOccurrences(docId: Long): Boolean = false
         override fun fetchInlayHints(docId: Long, lines: IntRange): Boolean = false
         override fun showInlayHints(docId: Long): Boolean = false
+        override fun fetchColors(docId: Long): Boolean = false
+        override fun showColors(docId: Long): Boolean = false
         override fun documentSeenAgain(docId: Long) = Unit
         override fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome? = null
         override fun lspActiveServers(): List<CoreLspServerStatus> = emptyList()

@@ -13,15 +13,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::desk::text_of;
-use crate::inside_text::{Ink, InsideText};
+use crate::inside_text::{Ink, InsideText, SWATCH};
 use crate::{CellRect, EngineState, OpenDocumentEntry, VisibleLine, VisibleRows};
 
 /// Una nota más larga no cabe en ninguna pantalla.
 const MAX_NOTE_CHARS: usize = 400;
 /// Más textos dentro de un documento no se leerían, y costaría colocarlos en cada tecla.
 const MAX_TEXTS_INSIDE: usize = 10_000;
-/// Lo que ocupa una muestra de color, con su margen.
-const SWATCH: &str = "  ";
 /// Lo que ocupan los tres puntos de un bloque plegado.
 const FOLD_MARK_CELLS: u32 = 3;
 /// Un icono de 16 píxeles, que es lo normal, en una línea de las de VS Code.

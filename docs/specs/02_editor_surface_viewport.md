@@ -173,6 +173,7 @@ pub struct ViewportFrame {
     pub highlights: Vec<DecorationDto>,       // Búsqueda y apariciones, con sus colores. Ver 4.7
     pub needs_occurrences: bool,              // Faltan las del nombre bajo el cursor
     pub needs_inlay_hints: bool,              // Faltan pistas en lo que se ve. Ver 4.8
+    pub needs_colors: bool,                   // Hay que buscar otra vez los colores del texto
     pub find_status: FindStatusDto,
     pub matching_brackets: Vec<CellRect>,
     pub diagnostics: Vec<DiagnosticSpanDto>,
@@ -257,6 +258,7 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
 - **A qué lado:** en un mismo byte, el cursor y el final de una selección quedan delante de la pista (`cell_at_byte`), y el principio de lo que se marca, detrás (`cell_of_text`).
 - `uniffi-bridge/src/inside_text.rs` los mete en `RenderedLine.text` con su color y su fondo (`StyledSpan.bg_argb`). La vista dibuja la fila sin saber qué es de quién; solo distingue las muestras de color (`STYLE_SWATCH`), que son un cuadro o un círculo.
 - **Las pistas** (`inlay_hints.rs`) se piden como el CodeLens (`needs_inlay_hints`, `fetch_inlay_hints`, `show_inlay_hints`), con 60 líneas de margen; al desplazar, solo si se sale de lo ya pedido. Como en VS Code, una línea lleva 43 letras de pistas como mucho. Las líneas de más de 4 KB no llevan ninguna.
+- **Las muestras de color** (`color_samples.rs`) siguen el mismo camino (`needs_colors`, `fetch_colors`, `show_colors`), con el documento entero. `editor.defaultColorDecorators` dice cuándo busca ValCode los colores por su cuenta: por defecto, solo si no los dan ni el servidor ni una extensión.
 
 ---
 

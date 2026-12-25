@@ -12,6 +12,8 @@ const to = {
   range: ({ start, end }) => ({ start: to.position(start), end: to.position(end) }),
   edit: ({ range, newText }) => ({ range: to.range(range), newText }),
 
+  colorIn: ({ range, color: { red, green, blue, alpha } }) => ({ range: to.range(range), color: { red, green, blue, alpha } }),
+
   inlayHint: ({ position, label, kind, paddingLeft, paddingRight }) => ({
     position: to.position(position),
     label: typeof label === 'string' ? label : label.map(({ value }) => ({ value })),
