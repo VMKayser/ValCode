@@ -1,6 +1,7 @@
 package dev.valcode.ide.ui.editor
 
 import android.text.InputType
+import android.view.KeyEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.InterceptPlatformTextInput
@@ -16,6 +17,31 @@ private const val EXACT_TEXT =
 /** Con [suggestions] el teclado puede corregir y componer, que hace falta en japonés o chino. */
 internal fun editorInputType(suggestions: Boolean): Int =
     InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or if (suggestions) 0 else EXACT_TEXT
+
+private val MOVING_KEYS = setOf(
+    KeyEvent.KEYCODE_DEL,
+    KeyEvent.KEYCODE_FORWARD_DEL,
+    KeyEvent.KEYCODE_ENTER,
+    KeyEvent.KEYCODE_NUMPAD_ENTER,
+    KeyEvent.KEYCODE_TAB,
+    KeyEvent.KEYCODE_DPAD_LEFT,
+    KeyEvent.KEYCODE_DPAD_RIGHT,
+    KeyEvent.KEYCODE_DPAD_UP,
+    KeyEvent.KEYCODE_DPAD_DOWN,
+    KeyEvent.KEYCODE_MOVE_HOME,
+    KeyEvent.KEYCODE_MOVE_END,
+    KeyEvent.KEYCODE_PAGE_UP,
+    KeyEvent.KEYCODE_PAGE_DOWN,
+)
+
+/**
+ * Las teclas que escriben, borran o mueven el cursor. Si unas pasan por el teclado en pantalla y otras no,
+ * se adelantan entre ellas: van todas por el mismo camino.
+ *
+ * @param unicode lo que escribe, o 0.
+ */
+internal fun isTypingKey(keyCode: Int, unicode: Int, ctrl: Boolean, meta: Boolean): Boolean =
+    !ctrl && !meta && (unicode != 0 || keyCode in MOVING_KEYS)
 
 /** Un campo de texto corriente que no pide corrección pasa a recibir lo tecleado tal cual. */
 internal fun exactInputType(inputType: Int): Int {

@@ -1,11 +1,13 @@
 package dev.valcode.ide
 
+import android.view.KeyEvent
 import android.view.View
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreTextAroundCursor
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.rust.ValCodeException
 import dev.valcode.ide.ui.editor.ValCodeInputConnection
+import dev.valcode.ide.ui.editor.isTypingKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -70,6 +72,20 @@ class InputConnectionTest {
 
         assertEquals(listOf(1L, 1L, 2L), core.applied.map { it.first })
         assertEquals(CoreEditorAction.FinishComposing, core.applied[1].second)
+    }
+
+    @Test
+    fun everythingThatChangesTheTextTakesTheSameWay() {
+        fun isTyping(keyCode: Int, unicode: Char? = null, ctrl: Boolean = false, meta: Boolean = false) =
+            isTypingKey(keyCode, unicode?.code ?: 0, ctrl, meta)
+        assertTrue(isTyping(KeyEvent.KEYCODE_A, 'a'))
+        // Con AltGr en un teclado español.
+        assertTrue(isTyping(KeyEvent.KEYCODE_2, '@'))
+        assertTrue(isTypingKey(KeyEvent.KEYCODE_LEFT_BRACKET, 0x80000000.toInt() or '´'.code, ctrl = false, meta = false))
+        for (key in listOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_TAB)) assertTrue(isTyping(key))
+        for (key in listOf(KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_F3)) assertFalse(isTyping(key))
+        assertFalse(isTyping(KeyEvent.KEYCODE_A, 'a', ctrl = true))
+        assertFalse(isTyping(KeyEvent.KEYCODE_A, 'a', meta = true))
     }
 
     @Test
