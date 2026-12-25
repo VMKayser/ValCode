@@ -106,6 +106,7 @@ import dev.valcode.ide.extensions.ExtensionRuntime
 import dev.valcode.ide.extensions.mergedMenu
 import dev.valcode.ide.extensions.titleButtons
 import dev.valcode.ide.git.SourceControl
+import dev.valcode.ide.l10n.L10n
 import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
@@ -218,6 +219,7 @@ fun WorkbenchShell(
     onClearBreakpoints: () -> Unit,
     onSelectIconTheme: (String) -> Unit,
     onSelectDisplayLanguage: (String) -> Unit,
+    onCommandUsed: (id: String) -> Unit,
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
     onCycleInputMode: () -> Unit,
     onTouchInsertText: (String) -> Unit,
@@ -585,6 +587,9 @@ fun WorkbenchShell(
             onSelectIconTheme = onSelectIconTheme,
             displayLanguage = state.settings.displayLanguage,
             onSelectDisplayLanguage = onSelectDisplayLanguage,
+            usedCommands = state.usedCommands,
+            onCommandUsed = onCommandUsed,
+            englishTexts = { if (L10n.language == "en") emptyMap() else coreClient.englishTexts() },
             languages = state.languages,
             wasmPlugins = state.wasmPlugins,
             engineInfo = state.engineInfo,

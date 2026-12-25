@@ -33,6 +33,7 @@
 
 - Los menús del editor y del explorador van por grupos, en el orden de VS Code.
 - Con el editor partido, los botones de las extensiones salen solo en el panel que tiene el foco, como en VS Code.
+- **La paleta de comandos recuerda lo que usas,** como en VS Code: primero lo último que elegiste y luego el resto por su nombre. Con ValCode en español, un comando también se encuentra por su nombre en inglés.
 - «Abrir carpeta...» está también en la paleta de comandos y en `Ctrl+K Ctrl+O`.
 - El botón azul de la barra de estado conecta Termux, y la paleta tiene «Termux: Conectar».
 - `Alt+Z` ajusta las líneas solo del archivo que se ve, como en VS Code. Para todos, el ajuste es `editor.wordWrap`.

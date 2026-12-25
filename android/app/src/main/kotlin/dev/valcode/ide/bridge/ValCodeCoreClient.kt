@@ -1502,6 +1502,9 @@ interface ValCodeCoreClient {
 
     /** Pone los textos del núcleo en ese idioma, o en inglés si no lo hay, y devuelve los de la interfaz. */
     fun setDisplayLanguage(tag: String): CoreDisplayTexts
+
+    /** Cómo se dice en inglés cada texto de la interfaz. */
+    fun englishTexts(): Map<String, String> = emptyMap()
     fun setIconTheme(name: String): String
     /** Con [languageId] vacío lo deduce del nombre. */
     fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): CoreFileIcon?
@@ -2041,6 +2044,8 @@ class NativeValCodeCoreClient(
     override fun listIconThemes(): List<String> = engine.listIconThemes()
 
     override fun displayLanguages(): List<CoreDisplayLanguage> = engine.displayLanguages().map { CoreDisplayLanguage(it.id, it.name) }
+
+    override fun englishTexts(): Map<String, String> = engine.englishTexts()
 
     override fun setDisplayLanguage(tag: String): CoreDisplayTexts = engine.setDisplayLanguage(tag).let { CoreDisplayTexts(it.id, it.texts) }
 

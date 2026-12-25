@@ -369,7 +369,7 @@ class MainActivity : ComponentActivity() {
         } else {
             withThemes
         }
-        uiState = initial
+        uiState = initial.copy(usedCommands = savedSession?.usedCommands.orEmpty())
         Log.i(TAG, "MainActivity onCreate complete arch=${initial.engineInfo.targetArch} langs=${initial.languages.size}")
         refreshGitStatusAsync()
         // Al recrearse la actividad llega el mismo intent: ese archivo ya vino con la sesión.
@@ -651,6 +651,7 @@ class MainActivity : ComponentActivity() {
                             uiState = controller.setIconThemeByName(st, name)
                         }
                     },
+                    onCommandUsed = { id -> uiState = uiState?.let { controller.commandUsed(it, id) } },
                     onSelectDisplayLanguage = { id -> uiState = uiState?.let { controller.setDisplayLanguage(it, id) } },
                     onRunWasmPlugin = { pid, cmdId -> runWasmPluginAsync(pid, cmdId) },
                     onCycleInputMode = {
@@ -2713,6 +2714,7 @@ class MainActivity : ComponentActivity() {
         state.cursorLine,
         state.cursorCol,
         state.isSidebarVisible,
+        state.usedCommands,
     )
 
     private fun persistSessionAsync() {

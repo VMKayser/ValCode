@@ -115,6 +115,11 @@ fun WorkbenchOverlayHost(
     onQuickInputChange: (String) -> Unit,
     onOpenFile: (String) -> Unit,
     onExecuteCommand: (KeyCommand) -> Unit,
+    /** Los que se eligieron en la paleta, el último primero. */
+    usedCommands: List<String>,
+    onCommandUsed: (id: String) -> Unit,
+    /** Vacío si la interfaz ya está en inglés. */
+    englishTexts: () -> Map<String, String>,
     onImportVsixRequested: () -> Unit,
     onToggleMinimap: () -> Unit,
     onToggleStickyScroll: () -> Unit = {},
@@ -225,16 +230,13 @@ fun WorkbenchOverlayHost(
                                 runtime = runtime,
                                 isConnected = isConnected,
                             )
-                            commands.mapNotNull { item ->
-                                QuickPickItem(
-                                    key = item.id,
-                                    label = item.label,
-                                    matches = wordMatches(item.label, overlay.query) ?: return@mapNotNull null,
-                                    shortcut = item.shortcut,
-                                    onPick = picking {
-                                        item.customAction?.invoke() ?: item.command?.let(onExecuteCommand)
-                                    },
-                                )
+                            val english = remember(L10n.language) { englishTexts() }
+                            commandItems(findCommands(commands, overlay.query, usedCommands, english)) { item ->
+                                picking {
+                                    item.customAction?.invoke() ?: item.command?.let(onExecuteCommand)
+                                    // Después: hay acciones que parten del estado que había al pintar la lista.
+                                    onCommandUsed(item.id)
+                                }
                             }
                         }
                         is WorkbenchOverlay.GoToSymbol -> remember(overlay) {

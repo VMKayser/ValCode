@@ -36,6 +36,8 @@ data class SavedSession(
     val focusedPaneId: Int = 1,
     val sidebarVisible: Boolean = true,
     val untitledSeq: Int = 1,
+    /** Los comandos elegidos en la paleta, el último primero. */
+    val usedCommands: List<String> = emptyList(),
 ) {
     fun allTabs(): List<SavedTab> = primary.tabs + secondary?.tabs.orEmpty()
 
@@ -49,6 +51,7 @@ data class SavedSession(
         put("focusedPaneId", focusedPaneId)
         put("sidebarVisible", sidebarVisible)
         put("untitledSeq", untitledSeq)
+        put("usedCommands", JSONArray(usedCommands))
     }.toString()
 
     companion object {
@@ -67,6 +70,7 @@ data class SavedSession(
                 focusedPaneId = o.optInt("focusedPaneId", 1),
                 sidebarVisible = o.optBoolean("sidebarVisible", true),
                 untitledSeq = o.optInt("untitledSeq", 1),
+                usedCommands = o.optJSONArray("usedCommands").orEmptyList { getString(it) },
             )
         }.getOrNull()
 
