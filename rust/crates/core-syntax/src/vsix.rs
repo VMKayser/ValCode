@@ -3,9 +3,10 @@
 //! anfitrión de extensiones en Termux, y solo si la persona confía en quien los hizo.
 
 use crate::extension_settings::{contributed_settings, ExtensionSetting};
+use crate::menus::{contributed_menus, ContributedMenus};
 use crate::manifest::{
-    contributed_commands, contributed_grammars, contributed_languages, contributed_snippets, has_program, list_of, localized_manifest, text_of,
-    ContributedCommand, ContributedLanguage,
+    contributed_grammars, contributed_languages, contributed_snippets, has_program, list_of, localized_manifest, text_of,
+    ContributedLanguage,
 };
 use crate::textmate::{ContributedFile, GrammarSource};
 use crate::SnippetSource;
@@ -62,7 +63,7 @@ pub struct InstalledExtensionInfo {
     pub program: Option<PathBuf>,
     /// La persona dijo que se puede ejecutar.
     pub is_trusted: bool,
-    pub commands: Vec<ContributedCommand>,
+    pub menus: ContributedMenus,
 }
 
 pub fn import_vsix_file(vsix_path: &Path, dest_dir: &Path) -> Result<InstalledExtensionInfo, SyntaxError> {
@@ -250,6 +251,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
 
     let settings = contributed_settings(contributes, &id, &name);
     let icon = text_of(&manifest, "icon").and_then(|path| own_file(&path));
+    let menus = contributed_menus(contributes, &own_file);
 
     Some(InstalledExtensionInfo {
         slug: slug.to_owned(),
@@ -268,7 +270,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         settings,
         program: Some(ext_dir.join(PACKAGE_FILE)).filter(|package| package.is_file()),
         is_trusted: ext_dir.join(TRUST_FILE).is_file(),
-        commands: contributed_commands(contributes),
+        menus,
     })
 }
 

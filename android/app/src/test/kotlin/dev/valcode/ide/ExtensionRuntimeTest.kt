@@ -5,16 +5,25 @@ import dev.valcode.ide.bridge.CoreExtensionBoard
 import dev.valcode.ide.bridge.CoreExtensionCall
 import dev.valcode.ide.bridge.CoreExtensionErrand
 import dev.valcode.ide.bridge.CoreExtensionHost
+import dev.valcode.ide.bridge.CoreExtensionFocus
 import dev.valcode.ide.bridge.CoreExtensionHostState
+import dev.valcode.ide.bridge.CoreExtensionIcon
+import dev.valcode.ide.bridge.CoreExtensionKeyAnswer
+import dev.valcode.ide.bridge.CoreExtensionMenuItem
 import dev.valcode.ide.bridge.CoreExtensionPick
 import dev.valcode.ide.bridge.CoreExtensionPickEvent
 import dev.valcode.ide.bridge.CoreExtensionPickItem
+import dev.valcode.ide.bridge.CoreExtensionPlace
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreRunningExtension
 import dev.valcode.ide.extensions.ExtensionRuntime
+import dev.valcode.ide.extensions.mergedMenu
+import dev.valcode.ide.extensions.titleButtons
 import dev.valcode.ide.theme.IconText
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.overlays.extensionItems
+import dev.valcode.ide.ui.workbench.OpenTab
+import dev.valcode.ide.ui.workbench.TopMenuEntry
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
@@ -44,6 +53,12 @@ class ExtensionRuntimeTest {
         override fun extensionPickEvent(id: Long, event: CoreExtensionPickEvent) { log += id to event }
         override fun extensionCancel(taskId: Long) { log += "cancel $taskId" }
         override fun extensionTerminalClosed(id: Long) { log += "closed $id" }
+
+        val menus = HashMap<String, List<CoreExtensionMenuItem>>()
+        var keys = emptyMap<String, CoreExtensionKeyAnswer>()
+        override fun extensionMenu(menu: String, place: CoreExtensionPlace) = menus[menu].orEmpty()
+        override fun extensionKeys() = keys.filterValues { it is CoreExtensionKeyAnswer.Runs }.keys.toList()
+        override fun extensionKey(keys: String, place: CoreExtensionPlace) = this.keys[keys].also { log += keys } ?: CoreExtensionKeyAnswer.Nothing
     }
 
     private class FakeHost(override var state: WorkbenchUiState?) : ExtensionRuntime.Host {
@@ -118,6 +133,53 @@ class ExtensionRuntimeTest {
         runtime.closeNotice(state.running.notices.single().key, 0)
         assertEquals(listOf<Any>("termux"), host.done)
         assertTrue(core.log.none { it is CoreExtensionCall })
+    }
+
+    private fun item(title: String, group: String = "", icon: String? = null) =
+        CoreExtensionMenuItem(CoreExtensionCall(title), title, icon?.let { CoreExtensionIcon.Named(it) }, group)
+
+    @Test
+    fun `what an extension adds to a menu goes to its place`() {
+        val own = mapOf("navigation" to listOf(TopMenuEntry.Action("Go") {}), "9_paste" to listOf(TopMenuEntry.Action("Paste") {}), "empty" to emptyList())
+        val ran = mutableListOf<String>()
+        val menu = mergedMenu(own, listOf(item("Run", "navigation"), item("Sort", "1_edit").copy(submenu = "More"), item("Last"))) { ran += it.command }
+        assertEquals(listOf("Go", "Run", "-", "More › Sort", "-", "Paste", "-", "Last"), menu.map { (it as? TopMenuEntry.Action)?.label ?: "-" })
+        (menu[1] as TopMenuEntry.Action).onClick()
+        assertEquals(listOf("Run"), ran)
+    }
+
+    @Test
+    fun `the buttons next to the tabs follow the document, and there is one to run it`() {
+        val doc = 7L
+        host.state = state.copy(primaryPane = state.primaryPane.copy(tabs = listOf(OpenTab(doc, "a.md", "/ws/a.md", "markdown", isDirty = false, lineEnding = "LF")), activeDocId = doc))
+        core.menus["editor/title/run"] = listOf(item("Run", "navigation", "play"), item("Run all", "navigation", "run-all"))
+        core.menus["editor/title"] = listOf(item("Preview", "navigation", "eye"), item("Split", "navigation", "x"), item("Export"))
+        runtime.attendOnce()
+        val titles = state.running.titles.getValue(doc)
+        fun names(limit: Int) = titleButtons(titles, limit).toList().map { part -> part.map { it.title } }
+        assertEquals(listOf(listOf("Run", "Preview", "Split"), listOf("Export", "Run all")), names(4))
+        assertEquals(listOf(listOf("Run"), listOf("Preview", "Split", "Export", "Run all")), names(1))
+
+        core.board = CoreExtensionBoard()
+        runtime.attendOnce()
+        assertTrue(state.running.titles.isEmpty())
+    }
+
+    @Test
+    fun `keys go to an extension only if it wants them and nothing is open on top`() {
+        val call = CoreExtensionCall("sample.run", "[1]")
+        core.keys = mapOf("alt+l" to CoreExtensionKeyAnswer.Waits, "alt+l o" to CoreExtensionKeyAnswer.Runs(call))
+        runtime.update()
+        core.log.clear()
+        fun press(keys: String) = runtime.press(keys, CoreExtensionFocus.EDITOR)
+        assertEquals(CoreExtensionKeyAnswer.Nothing, press("ctrl+s"))
+        assertEquals(CoreExtensionKeyAnswer.Waits, press("alt+l"))
+        assertEquals(CoreExtensionKeyAnswer.Runs(call), press("alt+l o"))
+        // Antes de la orden se le cuenta lo último que se escribió.
+        assertEquals(listOf("alt+l", "alt+l o", "watch", call), core.log)
+
+        host.state = state.copy(overlay = WorkbenchOverlay.AboutValCode)
+        assertEquals(CoreExtensionKeyAnswer.Nothing, press("alt+l"))
     }
 
     @Test

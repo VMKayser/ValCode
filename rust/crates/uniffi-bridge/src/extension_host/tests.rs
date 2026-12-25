@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::errands::{ExtensionAnswer, ExtensionErrand};
+use super::menus::{ExtensionFocus, ExtensionIconDto, ExtensionKeyAnswer, ExtensionPlaceDto};
 use super::*;
 use crate::code_help::tests::engine_with_agent;
 use crate::suggest::SuggestTrigger;
@@ -181,4 +182,45 @@ fn a_command_can_ask_and_change_the_text() {
         nothing.is_finished().then_some(())
     });
     assert!(nothing.join().unwrap().unwrap_err().to_string().contains("no existe"));
+}
+
+#[test]
+#[ignore = "necesita node en el PATH"]
+fn menus_and_keys_follow_what_is_on_screen() {
+    let play = Play::new();
+    let slug = play.installs("sample").slug;
+    let doc = play.opens("a b.txt", "uno dos\n");
+    let engine = &play.engine;
+    let editor = ExtensionPlaceDto { focus: ExtensionFocus::Editor, doc_id: Some(doc), path: None, is_folder: false };
+    let titles = |menu: &str, place: &ExtensionPlaceDto| {
+        engine.extension_menu(menu.into(), place.clone()).into_iter().map(|item| (item.title, item.is_enabled)).collect::<Vec<_>>()
+    };
+    let shown = |rows: &[(&str, bool)]| rows.iter().map(|(title, is_enabled)| ((*title).to_owned(), *is_enabled)).collect::<Vec<_>>();
+    assert!(titles("commandPalette", &editor).is_empty());
+    engine.trust_extension(play.path("storage"), slug, true).unwrap();
+
+    assert_eq!(titles("commandPalette", &editor), shown(&[("Greet", true), ("Name", true)]));
+    assert_eq!(titles("editor/context", &editor), shown(&[("Upper", false)]));
+    engine.apply_action(doc, EditorAction::SelectAll).unwrap();
+    assert_eq!(titles("commandPalette", &editor), shown(&[("Greet", true), ("Name", true), ("Upper", true)]));
+    // Sin su programa en marcha, las teclas siguen siendo del editor.
+    assert!(engine.extension_keys().is_empty());
+    assert_eq!(engine.extension_key("ctrl+alt+g".into(), editor.clone()), ExtensionKeyAnswer::Nothing);
+
+    play.starts();
+    assert_eq!(engine.extension_keys(), ["ctrl+k u", "ctrl+alt+g"]);
+    let runs = |command: &str, arguments: &str| ExtensionKeyAnswer::Runs { call: ExtensionCallDto { command: command.into(), arguments: arguments.into() } };
+    let press = |keys: &str, place: &ExtensionPlaceDto| engine.extension_key(keys.into(), place.clone());
+    assert_eq!(press("ctrl+k", &editor), ExtensionKeyAnswer::Waits);
+    assert_eq!(press("ctrl+k u", &editor), runs("sample.upper", "[]"));
+    assert_eq!(press("ctrl+k", &ExtensionPlaceDto { focus: ExtensionFocus::Elsewhere, ..editor.clone() }), ExtensionKeyAnswer::Nothing);
+    assert_eq!(press("ctrl+alt+g", &editor), runs("sample.greet", "[7]"));
+
+    // Una orden de un menú recibe su archivo, y puede cambiar lo que sale en otro.
+    let file = ExtensionPlaceDto { focus: ExtensionFocus::Explorer, doc_id: None, path: Some(play.path("a b.txt")), is_folder: false };
+    let mark = engine.extension_menu("explorer/context".into(), file.clone()).remove(0);
+    assert_eq!((mark.title.as_str(), mark.icon), ("Mark", Some(ExtensionIconDto::Named { name: "star".into() })));
+    assert!(titles("explorer/context", &ExtensionPlaceDto { path: Some(play.path("home")), is_folder: true, ..file }).is_empty());
+    engine.extension_run(mark.call).unwrap();
+    play.waits(|_| (titles("editor/context", &editor) == shown(&[("Upper", true), ("Name", true)])).then_some(()));
 }

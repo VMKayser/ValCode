@@ -8,6 +8,7 @@ pub mod icons;
 pub mod json_check;
 pub mod jsonc;
 pub mod manifest;
+pub mod menus;
 pub mod outline;
 pub mod language_settings;
 pub mod settings;
@@ -17,13 +18,14 @@ pub mod textmate;
 pub mod theme;
 pub mod treesitter;
 pub mod vsix;
+pub mod when;
 
 use core_l10n::t;
 use thiserror::Error;
 
 pub use bundled::{bundled_languages, bundled_snippets};
 pub use icons::{FileIcon, IconThemeRegistry};
-pub use manifest::{describe_extension, ContributedCommand, ContributedLanguage, Contribution, ContributionItem, ExtensionDetails};
+pub use manifest::{describe_extension, ContributedLanguage, Contribution, ContributionItem, ExtensionDetails};
 pub use settings::EditorSettings;
 pub use textmate::{ContributedFile, GrammarSource, HighlightRequest, Highlighted, TextMateDocCache, TextMateEngine};
 pub use theme::{
@@ -325,7 +327,8 @@ mod tests {
         let extension = import_vsix(std::io::Cursor::new(&first), dir.path()).unwrap();
         assert_eq!(std::fs::read(extension.program.unwrap()).unwrap(), first);
         assert!(!extension.is_trusted && !dir.path().join("acme.x/extension/main.js").exists());
-        assert_eq!(extension.commands, [ContributedCommand { id: "x.run".into(), title: "X: Run".into() }]);
+        let palette = crate::menus::menu(&[extension.menus], crate::menus::PALETTE, &|_| Some(true.into()));
+        assert_eq!(palette.iter().map(|item| (item.command.as_str(), item.title.as_str())).collect::<Vec<_>>(), [("x.run", "X: Run")]);
 
         // La confianza es en quien la hace: sigue al actualizarla y se va al quitarla.
         trust_extension_dir(dir.path(), "acme.x", true).unwrap();

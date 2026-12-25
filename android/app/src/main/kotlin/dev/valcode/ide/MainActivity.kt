@@ -36,6 +36,8 @@ import androidx.core.content.IntentCompat
 import dev.valcode.ide.bridge.CoreCompareSource
 import dev.valcode.ide.bridge.CoreExtensionCall
 import dev.valcode.ide.bridge.CoreExtensionErrand
+import dev.valcode.ide.bridge.CoreExtensionFocus
+import dev.valcode.ide.bridge.CoreExtensionPlace
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreAgentReconnect
 import dev.valcode.ide.bridge.CoreAgentStatus
@@ -68,8 +70,8 @@ import dev.valcode.ide.ui.editor.EditorSurfaceView
 import dev.valcode.ide.ui.editor.ExactTextInput
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.editor.KeyMatchResult
-import dev.valcode.ide.ui.editor.KeyStroke
 import dev.valcode.ide.ui.editor.KeybindingEngine
+import dev.valcode.ide.ui.editor.toStroke
 import dev.valcode.ide.ui.editor.buildMoveCursorAction
 import dev.valcode.ide.ui.icons.ProvideFileIcons
 import dev.valcode.ide.ui.icons.SvgIconCache
@@ -155,7 +157,7 @@ class MainActivity : ComponentActivity() {
 
     /** El idioma en que se leyeron los textos de los complementos WASM. */
     private var pluginsLanguage = ""
-    private val globalKeybindings = KeybindingEngine()
+    private val globalKeybindings = KeybindingEngine().apply { askExtensions = { extensionRuntime.press(it, CoreExtensionFocus.ELSEWHERE) } }
 
     /** Carpeta que se abrirá en cuanto el usuario conceda acceso a los archivos. */
     private var pendingStorageRoot: String? = null
@@ -445,6 +447,7 @@ class MainActivity : ComponentActivity() {
                     scrollMemory = scrollMemory,
                     onRegisterSurface = { paneId, view ->
                         activeSurfaces[paneId] = view
+                        view.askExtensions { extensionRuntime.press(it, CoreExtensionFocus.EDITOR) }
                         if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
                             editorWantsFocus = false
                             view.post { view.requestEditorFocus() }
@@ -871,14 +874,8 @@ class MainActivity : ComponentActivity() {
                     event.keyCode == KeyEvent.KEYCODE_F3 ||
                     event.keyCode in KeyEvent.KEYCODE_F5..KeyEvent.KEYCODE_F12
             if (currentFocus !is EditorSurfaceView && (event.isCtrlPressed || event.isAltPressed || isDebugOrNavFunctionKey)) {
-                val stroke = KeyStroke(
-                    keyCode = event.keyCode,
-                    ctrl = event.isCtrlPressed,
-                    shift = event.isShiftPressed,
-                    alt = event.isAltPressed,
-                    meta = event.isMetaPressed,
-                )
-                when (val res = globalKeybindings.match(stroke, SystemClock.uptimeMillis())) {
+                when (val res = globalKeybindings.match(event.toStroke(), SystemClock.uptimeMillis())) {
+                    KeyMatchResult.OfExtension -> return true
                     is KeyMatchResult.Matched -> {
                         val isTextFieldEditCmd = res.command in setOf(
                             KeyCommand.COPY,
@@ -1689,6 +1686,10 @@ class MainActivity : ComponentActivity() {
         openSdcard = ::handleOpenSdcard,
         openTermuxHome = ::openTermuxHomeAsync,
         openAsProject = ::openAsProject,
+        extensionMenu = { path, isFolder ->
+            extensionRuntime.menu("explorer/context", CoreExtensionPlace(CoreExtensionFocus.EXPLORER, path = path, isFolder = isFolder))
+        },
+        runExtension = { extensionRuntime.run(it) },
         jumpTo = { line, col, focusEditor ->
             jumpToLineInActive(line + 1, col + 1)
             if (focusEditor) {

@@ -5,7 +5,20 @@
   "main": "./main.js",
   "activationEvents": ["onLanguage:plaintext"],
   "contributes": {
-    "commands": [{ "command": "sample.greet", "title": "Greet" }, { "command": "sample.name", "title": "Name" }],
+    "commands": [{ "command": "sample.greet", "title": "Greet" }, { "command": "sample.name", "title": "Name" },
+      { "command": "sample.mark", "title": "Mark", "category": "Sample", "icon": "$(star)" },
+      { "command": "sample.upper", "title": "Upper", "enablement": "editorHasSelection" }
+    ],
+    "menus": {
+      "commandPalette": [{ "command": "sample.mark", "when": "false" }],
+      "explorer/context": [{ "command": "sample.mark", "when": "resourceExtname == .txt && config.sample.name == world" }],
+      "editor/context": [{ "command": "sample.upper", "group": "navigation" }, { "command": "sample.name", "when": "resource in sample.marked" }]
+    },
+    "keybindings": [
+      { "command": "sample.upper", "key": "ctrl+k u", "when": "editorTextFocus && editorLangId == plaintext" },
+      { "command": "sample.greet", "key": "ctrl+alt+g", "args": 7 },
+      { "command": "sample.greet", "key": "enter" }
+    ],
     "configuration": { "properties": { "sample.name": { "type": "string", "default": "world" } } }
   }
 }

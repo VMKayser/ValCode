@@ -31,6 +31,7 @@ use core_syntax::{
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors,
 };
 use core_syntax::extension_settings::ExtensionSetting;
+use core_syntax::menus::ContributedMenus;
 use core_syntax::jsonc::allows_comments;
 use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
@@ -736,14 +737,6 @@ pub struct InstalledExtensionDto {
     /// Trae un programa, que solo se ejecuta si se confía en ella.
     pub has_program: bool,
     pub is_trusted: bool,
-    pub commands: Vec<ExtensionCommandDto>,
-}
-
-/// Un comando de una extensión, para la paleta.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct ExtensionCommandDto {
-    pub id: String,
-    pub title: String,
 }
 
 impl From<&InstalledExtensionInfo> for InstalledExtensionDto {
@@ -763,7 +756,6 @@ impl From<&InstalledExtensionInfo> for InstalledExtensionDto {
             has_settings: !info.settings.is_empty(),
             has_program: info.program.is_some(),
             is_trusted: info.is_trusted,
-            commands: info.commands.iter().map(|command| ExtensionCommandDto { id: command.id.clone(), title: command.title.clone() }).collect(),
         }
     }
 }
@@ -1014,6 +1006,8 @@ struct EngineState {
     excluded: Excluded,
     /// Los que declaran las extensiones instaladas.
     extension_settings: Arc<[ExtensionSetting]>,
+    /// Los menús y atajos de las extensiones en las que se confía.
+    extension_menus: Vec<ContributedMenus>,
     /// Los fragmentos de código del usuario, junto a su `settings.json`.
     snippets_dir: Option<PathBuf>,
     workspace_root: Option<String>,
@@ -1059,6 +1053,7 @@ impl EngineState {
     /// Deja disponible todo lo que ValCode aprovecha de las extensiones instaladas.
     fn use_extensions(&mut self, extensions: &[InstalledExtensionInfo]) {
         extensions.iter().for_each(|extension| self.use_themes(extension));
+        self.use_menus(extensions);
 
         let grammars: Vec<GrammarSource> = extensions
             .iter()
@@ -1169,6 +1164,7 @@ impl ValCodeEngine {
                 settings_files: SettingsFiles::default(),
                 excluded: Excluded::default(),
                 extension_settings: Arc::default(),
+                extension_menus: Vec::new(),
                 snippets_dir: None,
                 workspace_root: None,
                 is_workspace_in_termux: false,

@@ -134,27 +134,6 @@ fn command_title(entry: &Value) -> String {
     }
 }
 
-/// Un comando que se puede elegir en la paleta.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ContributedCommand {
-    pub id: String,
-    pub title: String,
-}
-
-/// Los comandos de un `contributes`, menos los que pide no enseñar en la paleta.
-pub fn contributed_commands(contributes: &Value) -> Vec<ContributedCommand> {
-    let menus = contributes.get("menus").unwrap_or(&Value::Null);
-    let is_hidden = |id: &str| {
-        let mut places = list_of(menus, "commandPalette").iter();
-        places.any(|place| text_of(place, "command").as_deref() == Some(id) && text_of(place, "when").as_deref() == Some("false"))
-    };
-    let command = |entry: &Value| {
-        let (id, title) = (text_of(entry, "command")?, command_title(entry));
-        (!title.is_empty() && !is_hidden(&id)).then_some(ContributedCommand { id, title })
-    };
-    list_of(contributes, "commands").iter().filter_map(command).collect()
-}
-
 /// Lo que se muestra de cada clase; de las que no tienen nada que contar, nada.
 fn items_of(point: &str, value: &Value, manifest: &Value) -> Vec<ContributionItem> {
     let contributes = &manifest["contributes"];

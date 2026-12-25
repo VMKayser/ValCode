@@ -92,6 +92,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import dev.valcode.ide.bridge.CoreDapAction
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreExtensionCall
 import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
@@ -102,6 +103,8 @@ import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.code.CodeHelp
 import dev.valcode.ide.extensions.ExtensionRuntime
+import dev.valcode.ide.extensions.mergedMenu
+import dev.valcode.ide.extensions.titleButtons
 import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
@@ -1208,6 +1211,19 @@ private fun EditorPaneColumn(
             if (page is EditorPage.MarkdownPreview) {
                 IconAction(Codicons.GO_TO_FILE, t("Mostrar el texto"), actionSize, colors.tabInactiveFg) {
                     previews.showSource(page, previewLines[page.tabId] ?: 0)
+                }
+            }
+            val titleItems = activeTab?.takeIf { page == null }?.let { state.running.titles[it.docId] }.orEmpty()
+            if (titleItems.isNotEmpty()) {
+                val run = { call: CoreExtensionCall ->
+                    onFocusPane()
+                    extensions.run(call)
+                }
+                // En un teléfono los botones le quitarían el sitio a las pestañas.
+                val (buttons, more) = titleButtons(titleItems, limit = if (layout.stackSplitEditors) 1 else 4)
+                buttons.forEach { ExtensionTitleButton(it, actionSize, run) }
+                if (more.isNotEmpty()) {
+                    MenuButton(Codicons.ELLIPSIS, t("Más acciones..."), actionSize, touch) { mergedMenu(emptyMap(), more, run) }
                 }
             }
             Box(

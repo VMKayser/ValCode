@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.toArgb
 import dev.valcode.ide.R
 import dev.valcode.ide.bridge.CoreCellRect
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreExtensionKeyAnswer
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreRenderedLine
@@ -124,7 +125,8 @@ class EditorSurfaceView(
     var onFontZoomDelta: ((deltaSp: Int) -> Unit)? = null
     var onBreakpointToggleListener: ((line0Based: Int) -> Unit)? = null
 
-    private val desktopStrategy = DesktopInputStrategy(context, this)
+    private val keybindings = KeybindingEngine()
+    private val desktopStrategy = DesktopInputStrategy(context, this, keybindings)
     private val touchStrategy = TouchInputStrategy(context, this, desktopStrategy)
     private var currentInputMode: InputMode = InputMode.DESKTOP
     private var inputStrategy: EditorInputStrategy = desktopStrategy
@@ -138,6 +140,10 @@ class EditorSurfaceView(
             if (keyboardSuggestions) imm?.restartInput(this)
         }
         help.onChanged = ::invalidateFrameFromExternalMutation
+    }
+
+    fun askExtensions(ask: (keys: String) -> CoreExtensionKeyAnswer) {
+        keybindings.askExtensions = ask
     }
 
     private val restartKeyboard = Runnable { imm?.restartInput(this) }

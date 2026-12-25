@@ -458,7 +458,6 @@ data class CoreInstalledExtension(
     /** Trae un programa, que solo se ejecuta si se confía en ella. */
     val hasProgram: Boolean = false,
     val isTrusted: Boolean = false,
-    val commands: List<CoreExtensionCommand> = emptyList(),
     /** El archivo de su imagen, si trae una. */
     val icon: String? = null,
 )
@@ -1444,6 +1443,14 @@ class NativeValCodeCoreClient(
 
     override fun extensionTerminalClosed(id: Long) = engine.extensionTerminalClosed(id.toULong())
 
+    override fun extensionMenu(menu: String, place: CoreExtensionPlace): List<CoreExtensionMenuItem> =
+        engine.extensionMenu(menu, place.toDto()).map { it.toCore() }
+
+    override fun extensionKeys(): List<String> = engine.extensionKeys()
+
+    override fun extensionKey(keys: String, place: CoreExtensionPlace): CoreExtensionKeyAnswer =
+        engine.extensionKey(keys, place.toDto()).toCore()
+
     override fun engineInfo(): CoreEngineInfo = engine.engineInfo().toCore()
     override fun loadTheme(name: String): CoreTheme = engine.loadBuiltinTheme(name).toCore()
     override fun listThemes(): List<String> = engine.listThemes()
@@ -2427,7 +2434,6 @@ private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstall
     hasSettings = hasSettings,
     hasProgram = hasProgram,
     isTrusted = isTrusted,
-    commands = commands.map { CoreExtensionCommand(it.id, it.title) },
 )
 
 private fun MarkdownBlockDto.toCore(): CoreMarkdownBlock = CoreMarkdownBlock(

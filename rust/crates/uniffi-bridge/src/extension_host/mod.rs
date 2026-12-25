@@ -4,6 +4,7 @@
 
 mod desk;
 mod errands;
+mod menus;
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -236,7 +237,9 @@ impl ValCodeEngine {
     pub fn trust_extension(&self, storage_dir: String, slug: String, is_trusted: bool) -> Result<Vec<InstalledExtensionDto>, ValCodeError> {
         let storage = Path::new(&storage_dir);
         trust_extension_dir(storage, &slug, is_trusted).map_err(|e| ValCodeError::VsixError { detail: e.to_string() })?;
-        Ok(scan_installed_extensions(storage).iter().map(InstalledExtensionDto::from).collect())
+        let installed = scan_installed_extensions(storage);
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).use_menus(&installed);
+        Ok(installed.iter().map(InstalledExtensionDto::from).collect())
     }
 
     /// Deja en marcha las extensiones en las que se confía y ninguna más. Si ya lo están, no hace nada.
