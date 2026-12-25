@@ -20,6 +20,10 @@ use crate::types::{
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
+/// El error de quien deja a medias una respuesta porque algo cambió. rust-analyzer lo da mucho al arrancar.
+const CONTENT_MODIFIED: i64 = -32801;
+const ASK_AGAIN_AFTER_MS: [u64; 5] = [50, 100, 200, 400, 800];
+
 /// Un archivo que cambió en el disco sin estar abierto, con lo que dice ahora.
 #[derive(Debug, Clone)]
 pub struct ChangedFile {
@@ -612,9 +616,17 @@ impl LspClient {
             .map_err(|_| LspError::ChannelClosed)
     }
 
+    /// Si lo que el servidor sabe cambia mientras contesta, vuelve a preguntar.
     pub(crate) async fn send_request(&self, method: &str, params: Value) -> Result<Value, LspError> {
-        self.send_request_with_timeout(method, params, REQUEST_TIMEOUT)
-            .await
+        // Una orden podría haber hecho ya parte de lo suyo.
+        let can_repeat = method != "workspace/executeCommand";
+        for pause in ASK_AGAIN_AFTER_MS {
+            match self.send_request_with_timeout(method, params.clone(), REQUEST_TIMEOUT).await {
+                Err(LspError::Rpc { code: CONTENT_MODIFIED, .. }) if can_repeat => tokio::time::sleep(Duration::from_millis(pause)).await,
+                answer => return answer,
+            }
+        }
+        self.send_request_with_timeout(method, params, REQUEST_TIMEOUT).await
     }
 
     pub async fn send_request_with_timeout(

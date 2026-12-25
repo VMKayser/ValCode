@@ -132,6 +132,7 @@ mod tests {
             tokio::spawn(async move {
                 let mut framer = LspFramingBuffer::default();
                 let (mut pushed, mut asking) = (Value::Null, Value::Null);
+                let mut interruptions = 2;
                 while let Some(chunk) = in_rx.recv().await {
                     framer.push_bytes(&chunk);
                     while let Ok(Some(msg)) = framer.next_message() {
@@ -198,6 +199,11 @@ mod tests {
                             }
                             "textDocument/hover" => {
                                 let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"contents":{"kind":"markdown","value":"`fn main()` — punto de entrada"}}});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/definition" if interruptions > 0 => {
+                                interruptions -= 1;
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"error":{"code":-32801,"message":"content modified"}});
                                 let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
                             }
                             "textDocument/definition" => {
@@ -362,6 +368,7 @@ mod tests {
         assert_eq!(manager.diagnostics_for_path("/ws/main.rs").len(), 2);
         assert!(manager.diagnostics().set(Finder::ValCode, "/ws/main.rs", Vec::new()) && manager.all_diagnostics().len() == 1);
 
+        // Lo interrumpen dos veces, y se le vuelve a preguntar.
         let def = client
             .goto_definition("/ws/main.rs", 0, 3)
             .await
