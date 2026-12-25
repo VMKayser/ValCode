@@ -18,6 +18,8 @@ use crate::{CellRect, EngineState, OpenDocumentEntry, VisibleLine, VisibleRows};
 const MAX_NOTE_CHARS: usize = 400;
 /// Lo que ocupan los tres puntos de un bloque plegado.
 const FOLD_MARK_CELLS: u32 = 3;
+/// Un icono de 16 píxeles, que es lo normal, en una línea de las de VS Code.
+const NATURAL_ICON: f32 = 16.0 / 19.0;
 
 /// Un tramo pintado de una fila de la pantalla.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -29,6 +31,16 @@ pub struct DecorationDto {
     pub border_argb: u32,
     /// Qué lados lleva: 1 arriba, 2 derecha, 4 abajo, 8 izquierda.
     pub border_sides: u8,
+}
+
+/// Un dibujo junto al número de una línea.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct GutterIconDto {
+    pub row: u32,
+    /// Un archivo que solo está en Termux.
+    pub path: String,
+    /// Cuánto ocupa del alto de la línea, de 0 a 1.
+    pub scale: f32,
 }
 
 /// Un texto que se enseña detrás de una línea sin ser parte de ella.
@@ -59,6 +71,9 @@ struct Look {
     text: Option<String>,
     margin: Option<String>,
     after: Option<Box<Look>>,
+    /// El archivo del dibujo del margen, y su tamaño.
+    icon: Option<String>,
+    icon_size: Option<String>,
 }
 
 impl Look {
@@ -77,6 +92,8 @@ impl Look {
             opacity: pick(&over.opacity, &self.opacity),
             text: pick(&over.text, &self.text),
             margin: pick(&over.margin, &self.margin),
+            icon: pick(&over.icon, &self.icon),
+            icon_size: pick(&over.icon_size, &self.icon_size),
             after: match (&self.after, &over.after) {
                 (Some(own), Some(over)) => Some(Box::new(own.with(over))),
                 (own, over) => over.as_ref().or(own.as_ref()).cloned(),
@@ -144,6 +161,7 @@ impl Look {
             opacity: self.opacity.as_deref().and_then(|opacity| opacity.trim().parse().ok()).unwrap_or(1.0f32).clamp(0.0, 1.0),
             style_flags: self.style_flags(),
             note: self.after.as_deref().and_then(note),
+            icon: self.icon.clone().map(|path| (path, self.icon_size.as_deref().map_or(NATURAL_ICON, icon_scale))),
         }
     }
 }
@@ -157,6 +175,8 @@ struct Paint {
     opacity: f32,
     style_flags: u8,
     note: Option<Note>,
+    /// El archivo y cuánto ocupa.
+    icon: Option<(String, f32)>,
 }
 
 pub(crate) struct Note {
@@ -289,6 +309,9 @@ pub(crate) struct Tint {
 pub(crate) struct Painting {
     pub(crate) rects: Vec<DecorationDto>,
     pub(crate) notes: Vec<LineNoteDto>,
+    pub(crate) icons: Vec<GutterIconDto>,
+    /// Hay iconos en el documento, estén o no en estas líneas: el margen no cambia de ancho al desplazarse.
+    pub(crate) has_icons: bool,
     pub(crate) tints: HashMap<usize, Vec<Tint>>,
 }
 
@@ -329,6 +352,7 @@ impl EngineState {
             let Some(style) = self.decoration_styles.get(key) else { continue };
             let look = style.look(colors.theme.is_dark);
             let common = look.paint(&colors);
+            painting.has_icons |= common.icon.is_some() && !marks.is_empty();
             for mark in marks.iter().filter(|mark| mark.range.start <= bytes.end && mark.range.end >= bytes.start) {
                 let own = mark.own.as_ref().map(|own| look.with(&own.look(colors.theme.is_dark)).paint(&colors));
                 painting.add(entry, visible, mark.range.clone(), style.whole_line, own.as_ref().unwrap_or(&common));
@@ -357,6 +381,11 @@ impl Painting {
                 }
                 let (background_argb, border_argb, border_sides) = (paint.background_argb, paint.border_argb, paint.border_sides);
                 self.rects.extend(rects.into_iter().map(|rect| DecorationDto { rect, is_whole_line, background_argb, border_argb, border_sides }));
+            }
+            if let Some((path, scale)) = paint.icon.as_ref().filter(|_| vl.shown.contains(&0)) {
+                // Solo cabe uno: el último que se puso.
+                self.icons.retain(|icon| icon.row != vl.first_row);
+                self.icons.push(GutterIconDto { row: vl.first_row, path: path.clone(), scale: *scale });
             }
             if has_tint && start < end {
                 let tint = Tint { range: start..end, foreground: paint.foreground, opacity: paint.opacity, style_flags: paint.style_flags };
@@ -418,6 +447,16 @@ fn marks_of(placed: Placed, range_behavior: u8, rope: &ropey::Rope) -> Vec<Mark>
         }
     };
     ranges.into_iter().enumerate().map(mark).collect()
+}
+
+/// Lo que ocupa un icono con este `background-size` de CSS.
+fn icon_scale(size: &str) -> f32 {
+    let size = size.trim();
+    let part = |unit: &str, whole: f32| Some(size.strip_suffix(unit)?.parse::<f32>().ok()? / whole);
+    match size {
+        "contain" | "cover" => 1.0,
+        _ => part("%", 100.0).or_else(|| part("px", 19.0)).map_or(NATURAL_ICON, |scale| scale.clamp(0.1, 1.0)),
+    }
 }
 
 /// Las celdas que deja a la izquierda un `margin` de CSS.
@@ -573,6 +612,25 @@ mod tests {
         assert_eq!((frame.line_notes[2].fg_argb, frame.line_notes[3].background_argb), (0xFF12_3456, 0xFFFF_FFFF));
         // Se puede llegar hasta el final de la nota.
         assert_eq!(frame.max_line_cols, 24);
+    }
+
+    #[test]
+    fn a_line_has_room_for_one_icon() {
+        let play = Play::new("uno\ndos\ntres\n");
+        assert!(!play.shows().has_gutter_icons);
+        play.paints(1, json!({ "icon": "/x/a.svg", "rangeBehavior": 1, "light": { "icon": "/x/b.svg" } }), json!([0, 0, 1, 2]), json!({}));
+        play.paints(2, json!({ "icon": "/x/c.png", "iconSize": "50%" }), json!([1, 0, 1, 0]), json!({}));
+        let icons = || play.shows().gutter_icons.into_iter().map(|icon| (icon.row, icon.path, icon.scale)).collect::<Vec<_>>();
+        assert_eq!(icons(), [(0, "/x/a.svg".to_owned(), NATURAL_ICON), (1, "/x/c.png".to_owned(), 0.5)]);
+        play.engine.set_theme("Light Modern".into()).unwrap();
+        assert_eq!(icons()[0].1, "/x/b.svg");
+        play.types(0, 0, "\n");
+        assert_eq!(icons()[0].0, 1);
+        assert!(play.shows().has_gutter_icons);
+        play.paints(1, json!({ "icon": "/x/a.svg" }), json!([]), json!({}));
+        play.paints(2, json!({}), json!([1, 0, 1, 0]), json!({}));
+        assert!(!play.shows().has_gutter_icons && icons().is_empty());
+        assert_eq!(["contain", "auto", "8px", "900%"].map(icon_scale), [1.0, NATURAL_ICON, 8.0 / 19.0, 1.0]);
     }
 
     #[test]

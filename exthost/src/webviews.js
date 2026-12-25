@@ -1,5 +1,6 @@
 'use strict';
 const { Disposable, EventEmitter } = require('./events');
+const { shownIcon } = require('./icons');
 const { Uri } = require('./uri');
 
 /** Las direcciones que ven las páginas son las de VS Code: hay extensiones que las llevan escritas. */
@@ -10,13 +11,6 @@ const encodeAuthority = (authority) => authority.replace(/[^a-z0-9]/gi, (char) =
 
 /** Cómo pide una página un archivo; solo le llegan los de `localResourceRoots`. */
 const asWebviewUri = (uri) => (/^https?$/.test(uri.scheme) ? uri : uri.with({ scheme: 'https', authority: `${uri.scheme}+${encodeAuthority(uri.authority)}.${RESOURCES}` }));
-
-const shownIcon = (icon) => {
-  if (!icon) return undefined;
-  if (icon.id) return { name: icon.id };
-  const { light = icon, dark = icon } = icon;
-  return { light: light.fsPath, dark: dark.fsPath };
-};
 
 /** Las páginas web que dibujan las extensiones, en una pestaña o en una vista. */
 class Webviews {
@@ -159,4 +153,4 @@ class Webviews {
   }
 }
 
-module.exports = { Webviews, shownIcon };
+module.exports = { Webviews };

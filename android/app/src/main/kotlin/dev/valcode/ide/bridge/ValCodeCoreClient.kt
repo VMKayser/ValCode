@@ -255,6 +255,15 @@ data class CoreDecoration(
     val borderSides: Int,
 )
 
+/** Un dibujo junto al número de una línea. */
+data class CoreGutterIcon(
+    val row: Int,
+    /** Un archivo que solo está en Termux. */
+    val path: String,
+    /** Cuánto ocupa del alto de la línea, de 0 a 1. */
+    val scale: Float,
+)
+
 /** Un texto que se enseña detrás de una línea sin ser parte de ella. */
 data class CoreLineNote(
     val row: Int,
@@ -357,6 +366,9 @@ data class CoreViewportFrame(
     val stickyLines: List<CoreStickyLine> = emptyList(),
     val decorations: List<CoreDecoration> = emptyList(),
     val lineNotes: List<CoreLineNote> = emptyList(),
+    val gutterIcons: List<CoreGutterIcon> = emptyList(),
+    /** El documento tiene iconos en el margen, estén o no a la vista: hay que dejarles sitio. */
+    val hasGutterIcons: Boolean = false,
     /** Filas sin texto del archivo, con lo que se puede hacer en la línea de debajo. */
     val lenses: List<CoreLensRow> = emptyList(),
     /** Hay CodeLens por pedir, con [ValCodeCoreClient.fetchCodeLenses], cuando el texto descanse. */
@@ -2479,6 +2491,8 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     stickyLines = stickyLines.map { it.toCore() },
     decorations = decorations.map { CoreDecoration(it.rect.toCore(), it.isWholeLine, it.backgroundArgb.toInt(), it.borderArgb.toInt(), it.borderSides.toInt()) },
     lineNotes = lineNotes.map { CoreLineNote(it.row.toInt(), it.cell.toInt(), it.text, it.fgArgb.toInt(), it.backgroundArgb.toInt(), it.styleFlags.toInt()) },
+    gutterIcons = gutterIcons.map { CoreGutterIcon(it.row.toInt(), it.path, it.scale) },
+    hasGutterIcons = hasGutterIcons,
     lenses = lenses.map { it.toCore() },
     needsCodeLenses = needsCodeLenses,
 )

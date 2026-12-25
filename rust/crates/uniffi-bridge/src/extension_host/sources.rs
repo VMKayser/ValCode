@@ -18,6 +18,7 @@ pub(super) const SOURCES: &[(&str, &str)] = sources![
     "extensions.js",
     "files.js",
     "glob.js",
+    "icons.js",
     "languages.js",
     "loader.js",
     "rpc.js",

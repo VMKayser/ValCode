@@ -57,6 +57,10 @@ private const val FOLD_MARKER_CELLS = 4
 /** Sitio que se deja libre arriba al mostrar una coincidencia: ahí está el cuadro de búsqueda. */
 private const val FIND_WIDGET_CLEARANCE_DP = 96f
 
+/** Lo que se ensancha el margen si hay iconos en él. */
+private const val GUTTER_ICON_ROOM_DP = 10f
+private const val MAX_GUTTER_ICON_DP = 19f
+
 /** Lo que se puede desplazar tras la línea más ancha, como en VS Code. */
 private const val COLS_PAST_THE_END = 4
 
@@ -121,6 +125,7 @@ class EditorSurfaceView(
     private val scrollMemory: EditorScrollMemory,
     val suggest: SuggestController,
     val help: CodeHelpController,
+    private val gutterImages: GutterImages,
 ) : View(context), EditorSurfaceHost {
 
     var onKeyCommandListener: ((KeyCommand) -> Unit)? = null
@@ -151,6 +156,7 @@ class EditorSurfaceView(
             if (keyboardSuggestions) imm?.restartInput(this)
         }
         help.onChanged = ::invalidateFrameFromExternalMutation
+        gutterImages.onLoaded = ::invalidate
     }
 
     fun askExtensions(ask: (keys: String) -> CoreExtensionKeyAnswer) {
@@ -229,6 +235,7 @@ class EditorSurfaceView(
     private val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = boldTypeface }
     private val italicPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = italicTypeface }
     private val boldItalicPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = boldItalicTypeface }
+    private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val gutterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = baseTypeface
         textAlign = Paint.Align.RIGHT
@@ -806,14 +813,16 @@ class EditorSurfaceView(
         return max(1, floor(room / charAdvancePx).toInt())
     }
 
-    private fun gutterWidthFor(totalLines: Int): Float {
+    private fun gutterWidthFor(frame: CoreViewportFrame): Float {
+        val totalLines = frame.totalLines
         val digits = when {
             totalLines >= 100_000 -> 6
             totalLines >= 10_000 -> 5
             totalLines >= 1_000 -> 4
             else -> 3
         }
-        return max(48f * density, (digits + 2.6f) * charAdvancePx)
+        val room = if (frame.hasGutterIcons) GUTTER_ICON_ROOM_DP * density else 0f
+        return max(48f * density, (digits + 2.6f) * charAdvancePx) + room
     }
 
     /**
@@ -864,7 +873,7 @@ class EditorSurfaceView(
         frameDirty = frame.isHighlightPending
         if (frame.isHighlightPending) postInvalidateOnAnimation()
 
-        val gutterWidth = gutterWidthFor(frame.totalLines)
+        val gutterWidth = gutterWidthFor(frame)
         val gutterChanged = gutterWidth != gutterWidthPx
         gutterWidthPx = gutterWidth
         isSuggestAnchorStale = true
@@ -876,6 +885,7 @@ class EditorSurfaceView(
             scrollXpx = min(scrollXpx, maxScrollX())
         }
         if (pastEnd || (gutterChanged && wordWrap)) return refreshFrame(id)
+        gutterImages.fetch(frame.gutterIcons, sizePx = (2f * MAX_GUTTER_ICON_DP * density).toInt())
         placedLenses = if (frame.lenses.isEmpty()) emptyList() else frame.lenses.map(::place)
         if (frame.needsCodeLenses && frame.lines.isNotEmpty()) {
             onLensesNeeded?.invoke(id, frame.docVersion, frame.lines.first().lineNumber..frame.lines.last().lineNumber)
@@ -1153,6 +1163,18 @@ class EditorSurfaceView(
         val inactiveGutterFg = theme.editorLineNumberFg.toArgb()
         val activeGutterFg = theme.editorLineNumberActiveFg.toArgb()
         val foldReserve = 14f * density
+        // Los puntos de interrupción y los iconos van en la misma columna.
+        val glyphX = (if (frame.hasGutterIcons) 12f else 8f) * density
+        for (i in frame.gutterIcons.indices) {
+            val icon = frame.gutterIcons[i]
+            val top = rowTop(icon.row)
+            if (top + lineHeightPx < 0f || top > height) continue
+            val image = gutterImages.find(icon.path) ?: continue
+            val half = min(lineHeightPx, MAX_GUTTER_ICON_DP * density) * icon.scale / 2f
+            val middle = top + lineHeightPx / 2f
+            tmpRect.set(glyphX - half, middle - half, glyphX + half, middle + half)
+            canvas.drawBitmap(image, null, tmpRect, imagePaint)
+        }
         for (i in frame.lines.indices) {
             val rl = frame.lines[i]
             val top = rowTop(rl.row)
@@ -1166,11 +1188,11 @@ class EditorSurfaceView(
 
             if (rl.hasBreakpoint) {
                 fillPaint.color = 0xFFE51400.toInt()
-                canvas.drawCircle(8f * density, top + lineHeightPx * 0.5f, 4f * density, fillPaint)
+                canvas.drawCircle(glyphX, top + lineHeightPx * 0.5f, 4f * density, fillPaint)
             }
             if (rl.lineNumber == debugLine && !rl.isContinuation) {
                 fillPaint.color = theme.warningFg.toArgb()
-                canvas.drawCircle(8f * density, top + lineHeightPx * 0.5f, 2.5f * density, fillPaint)
+                canvas.drawCircle(glyphX, top + lineHeightPx * 0.5f, 2.5f * density, fillPaint)
             }
 
             if (rl.gitMarker != 0) {
