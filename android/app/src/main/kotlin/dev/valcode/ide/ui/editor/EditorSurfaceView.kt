@@ -132,6 +132,7 @@ class EditorSurfaceView(
     var onViewportStateListener: (
         (docId: Long, version: Long, line: Int, col: Int, symbol: String?, find: CoreFindStatus) -> Unit
     )? = null
+    /** Con el punto de la ventana donde se pidió. */
     var onContextMenuRequested: ((xPx: Float, yPx: Float) -> Unit)? = null
     var onFontZoomDelta: ((deltaSp: Int) -> Unit)? = null
     var onBreakpointToggleListener: ((line0Based: Int) -> Unit)? = null
@@ -142,9 +143,14 @@ class EditorSurfaceView(
 
     private val keybindings = KeybindingEngine()
     private val desktopStrategy = DesktopInputStrategy(context, this, keybindings)
-    private val touchStrategy = TouchInputStrategy(context, this, desktopStrategy)
+    private val touchStrategy = TouchInputStrategy(context, this)
+
+    /** La del gesto en curso: la decide con qué se empezó. */
+    private var touchedWith: EditorInputStrategy = desktopStrategy
     private var currentInputMode: InputMode = InputMode.DESKTOP
-    private var inputStrategy: EditorInputStrategy = desktopStrategy
+
+    /** Lo último que tocó el editor fue un dedo: hacen falta las gotas de la selección y las flechas de plegar. */
+    private var isFingerInUse = false
     private val scroller = OverScroller(context)
     private val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
 
@@ -333,8 +339,10 @@ class EditorSurfaceView(
             isComposing = false
             imm?.restartInput(this)
         }
-        currentInputMode = if (inputMode == InputMode.TOUCH) InputMode.TOUCH else InputMode.DESKTOP
-        inputStrategy = if (currentInputMode == InputMode.TOUCH) touchStrategy else desktopStrategy
+        if (currentInputMode != inputMode) {
+            currentInputMode = inputMode
+            isFingerInUse = inputMode == InputMode.TOUCH
+        }
 
         if (docChanged) {
             scroller.abortAnimation()
@@ -549,26 +557,19 @@ class EditorSurfaceView(
         val isShortcut = event.isCtrlPressed && !event.isAltPressed
         val isTyping = !keyboardSuggestions && !isComposing &&
             isTypingKey(keyCode, event.unicodeChar, event.isCtrlPressed, event.isMetaPressed)
-        val isTaken = (isShortcut || isTyping) && event.action == KeyEvent.ACTION_DOWN && inputStrategy.onKeyDown(event)
+        val isTaken = (isShortcut || isTyping) && event.action == KeyEvent.ACTION_DOWN && desktopStrategy.onKeyDown(event)
         return isTaken || super.onKeyPreIme(keyCode, event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (inputStrategy.onKeyDown(event)) {
+        if (desktopStrategy.onKeyDown(event)) {
             return true
         }
         return super.onKeyDown(keyCode, event)
     }
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        if (inputStrategy.onKeyUp(event)) {
-            return true
-        }
-        return super.onKeyUp(keyCode, event)
-    }
-
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
-        if (inputStrategy.onGenericMotionEvent(event)) {
+        if (desktopStrategy.onGenericMotionEvent(event)) {
             return true
         }
         return super.onGenericMotionEvent(event)
@@ -576,28 +577,19 @@ class EditorSurfaceView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (strip.onTouchEvent(event)) return true
-        if (event.actionMasked == MotionEvent.ACTION_DOWN &&
-            stickyScrollEnabled &&
-            scrollYpx > 0f &&
-            lastStickyLines.isNotEmpty()
-        ) {
-            val stickyHeight = lastStickyLines.size * lineHeightPx
-            val codeRight = width - strip.width
-            if (event.y >= 0f && event.y < stickyHeight && event.x < codeRight) {
-                val idx = floor((event.y / lineHeightPx).toDouble()).toInt()
-                    .coerceIn(0, lastStickyLines.size - 1)
-                scrollToLine(lastStickyLines[idx].lineNumber)
-                return true
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val pointer = Pointer.of(event)
+            touchedWith = if (pointer == Pointer.MOUSE) desktopStrategy else touchStrategy
+            if (isFingerInUse != (pointer == Pointer.FINGER)) {
+                isFingerInUse = !isFingerInUse
+                invalidate()
             }
         }
-        if (inputStrategy.onTouchEvent(event)) {
-            return true
-        }
-        return super.onTouchEvent(event)
+        return touchedWith.onTouchEvent(event) || super.onTouchEvent(event)
     }
 
     override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): PointerIcon? {
-        return inputStrategy.pointerIconFor(event) ?: super.onResolvePointerIcon(event, pointerIndex)
+        return desktopStrategy.pointerIconFor(event)
     }
 
     // --- EditorSurfaceHost implementation ---
@@ -641,6 +633,13 @@ class EditorSurfaceView(
         return true
     }
 
+    override fun openStickyLineAt(xPx: Float, yPx: Float): Boolean {
+        if (!stickyScrollEnabled || scrollYpx <= 0f || yPx < 0f || strip.isOver(xPx)) return false
+        val header = lastStickyLines.getOrNull((yPx / lineHeightPx).toInt()) ?: return false
+        scrollToLine(header.lineNumber)
+        return true
+    }
+
     private fun lensAt(xPx: Float, yPx: Float): Pair<Int, CoreLensAction>? {
         val row = floor((yPx + scrollYpx) / lineHeightPx).toInt()
         val lens = placedLenses.find { it.row == row } ?: return null
@@ -677,10 +676,10 @@ class EditorSurfaceView(
         postInvalidateOnAnimation()
     }
 
-    override fun cancelFling() {
-        if (!scroller.isFinished) {
-            scroller.abortAnimation()
-        }
+    override fun cancelFling(): Boolean {
+        val wasMoving = !scroller.isFinished
+        scroller.abortAnimation()
+        return wasMoving
     }
 
     override fun showSoftKeyboard() {
@@ -693,7 +692,7 @@ class EditorSurfaceView(
     override fun rowCenterY(row: Int): Float = (row + 0.5f) * lineHeightPx - scrollYpx
 
     override fun hitTestSelectionHandle(xPx: Float, yPx: Float): Int {
-        if (currentInputMode != InputMode.TOUCH) return 0
+        if (!isFingerInUse) return 0
         val ends = selectionEnds() ?: return 0
         val radius = 22f * density
         val dropY = lineHeightPx * 0.5f + 8f * density
@@ -810,7 +809,9 @@ class EditorSurfaceView(
     }
 
     override fun requestContextMenu(xPx: Float, yPx: Float) {
-        onContextMenuRequested?.invoke(xPx, yPx)
+        val origin = IntArray(2)
+        getLocationInWindow(origin)
+        onContextMenuRequested?.invoke(origin[0] + xPx, origin[1] + yPx)
     }
 
     override fun requestEditorFocus() {
@@ -1171,9 +1172,9 @@ class EditorSurfaceView(
 
         canvas.restore()
 
-        // Layer 7b: Touch teardrop selection handles (ONLY in InputMode.TOUCH with active selection)
+        // Layer 7b: Touch teardrop selection handles
         val selection = frame.primarySelection
-        if (currentInputMode == InputMode.TOUCH && selection != null) {
+        if (isFingerInUse && selection != null) {
             fillPaint.color = theme.focusBorder.toArgb()
             linePaint.color = theme.focusBorder.toArgb()
             drawSelectionHandle(canvas, selection.start, codeLeft, codeRight)
@@ -1237,7 +1238,7 @@ class EditorSurfaceView(
             }
 
             val showsFoldArrow = rl.foldState == 2 ||
-                (rl.foldState == 1 && (currentInputMode == InputMode.TOUCH || isGutterHovered))
+                (rl.foldState == 1 && (isFingerInUse || isGutterHovered))
             if (showsFoldArrow) {
                 val cx = codeLeft - foldReserve * 0.5f
                 val cy = top + lineHeightPx * 0.5f

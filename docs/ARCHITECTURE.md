@@ -174,7 +174,7 @@ La separación estricta de responsabilidades entre hilos evita micro-tirones a 1
 
 ## 6. Modos de Interacción (`InputMode`)
 
-ValCode separa el renderizado del procesamiento de entrada mediante la interfaz `EditorInputStrategy`:
+El modo decide lo que se ve: el tamaño de los botones y la barra de símbolos. Lo que hace un toque en el editor lo decide **con qué se toca**, porque en una tablet con teclado se usan el ratón y el dedo a la vez: `EditorSurfaceView` reparte cada gesto entre `DesktopInputStrategy` y `TouchInputStrategy`.
 
 - **`InputMode::Desktop` (Prioridad absoluta desde Fase 1):**
   - Diseñado para tablet acoplada a **teclado físico + ratón o trackpad** (Xiaomi Pad 7 Pro Keyboard).

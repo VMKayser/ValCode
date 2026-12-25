@@ -246,17 +246,21 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
 
 ## 5. Arquitectura de Entrada (`InputMode::Desktop` Primero + Hooks `Touch`)
 
-Todo evento físico pasa por la interfaz `EditorInputStrategy`:
+El teclado, la rueda y el puntero van siempre a `DesktopInputStrategy`. Los toques, a la estrategia que diga **con qué se toca** (`Pointer`), no el modo: en una tablet con teclado se usan el ratón y el dedo a la vez.
+
+| Con qué | Estrategia |
+|---|---|
+| Ratón o clic de un panel táctil | `DesktopInputStrategy`: pulsar pone el cursor y arrastrar selecciona |
+| Dedo o lápiz | `TouchInputStrategy`: arrastrar desplaza y mantener pulsado abre el menú |
+| Dos dedos en un panel táctil (Android 14 o más nuevo) | `TouchInputStrategy`: Android los manda como un dedo que se desliza o pellizca |
+
+`InputMode` decide solo lo que se ve: el tamaño de los botones y la barra de símbolos.
 
 ```kotlin
 enum class InputMode { DESKTOP, TOUCH, AUTO }
 
 interface EditorInputStrategy {
-    fun onKeyDown(event: KeyEvent): Boolean
-    fun onKeyUp(event: KeyEvent): Boolean
-    fun onGenericMotionEvent(event: MotionEvent): Boolean // Mouse/Trackpad hover & scroll
-    fun onTouchEvent(event: MotionEvent): Boolean         // Clicks/drag o gestos táctiles
-    fun updatePointerIcon(event: MotionEvent): PointerIcon?
+    fun onTouchEvent(event: MotionEvent): Boolean
 }
 ```
 
@@ -285,7 +289,8 @@ interface EditorInputStrategy {
   - `deleteSurroundingText(beforeLength, afterLength)` → traduce los `beforeLength`/`afterLength` en `Utf16Col` a borrado seguro por grafemas en Rust.
   - `getTextBeforeCursor(n, flags)` / `getTextAfterCursor(n, flags)` → consulta únicamente un slice acotado de máximo `n` caracteres (ej. `<= 256` code units UTF-16) directamente al `Document` en Rust.
 
-### 5.3 Hooks Preparados para `TouchInputStrategy` (Fase 4)
-La arquitectura deja listos los contratos sin acoplarlos a Fase 1:
-- `"valcode.inputMode"` en `settings.json` (`"desktop"` por defecto; `"auto"` cambiará según detección de teclado físico en `Configuration.keyboard == KEYBOARD_QWERTY`).
-- Puntos de extensión reservados en `EditorSurfaceView`: capa opcional de *Selection Handles* (gotas arrastrables), callback `onLongPress` para menú flotante, detector `ScaleGestureDetector` para *Pinch-to-Zoom* y visibilidad de `TouchAccessoryBar` (oculta al 100% en modo `DESKTOP`).
+### 5.3 `TouchInputStrategy`
+- Un toque pone el cursor al levantar el dedo; dos eligen la palabra y tres la línea. El teclado en pantalla espera a que no llegue un segundo toque: al salir puede mover el texto.
+- Tocar para frenar el texto no mueve el cursor.
+- Las gotas de la selección y las flechas de plegar salen si lo último que tocó el editor fue un dedo.
+- `"valcode.inputMode"` en `settings.json` elige `"desktop"`, `"touch"` o `"auto"`, que mira si hay un teclado físico.

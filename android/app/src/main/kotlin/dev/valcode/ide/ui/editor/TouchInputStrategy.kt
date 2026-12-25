@@ -4,24 +4,21 @@ import android.content.Context
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.PointerIcon
 import android.view.ScaleGestureDetector
+import android.view.ViewConfiguration
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreSelectionEnd
 
 /**
- * Estrategia táctil opcional (`InputMode.TOUCH`) para uso sin teclado/ratón físico:
- * - Tap simple: posiciona cursor y muestra teclado en pantalla.
- * - Doble tap: selecciona palabra.
- * - Pulsación larga: selecciona palabra y abre menú contextual.
- * - Arrastrar gotas de selección: extiende selección simétricamente vía `SetSelectionRange`.
- * - Deslizamiento con inercia (`OverScroller`) + Pinch-to-Zoom de tamaño de fuente.
- * - Si hay teclado/ratón conectado simultáneamente, delega teclas y rueda al camino Desktop.
+ * El dedo y el lápiz:
+ * - Un toque pone el cursor y muestra el teclado en pantalla; dos eligen la palabra.
+ * - Mantener pulsado elige la palabra y abre el menú contextual.
+ * - Arrastrar las gotas ajusta la selección; en cualquier otro sitio, desplaza el texto con inercia.
+ * - Pellizcar cambia el tamaño de la letra.
  */
 class TouchInputStrategy(
-    private val context: Context,
+    context: Context,
     private val host: EditorSurfaceHost,
-    private val fallbackDesktop: DesktopInputStrategy = DesktopInputStrategy(context, host),
 ) : EditorInputStrategy {
 
     private var activeHandle: Int = 0 // 0 = ninguno, 1 = ancla inicio, 2 = cabeza fin
@@ -30,6 +27,11 @@ class TouchInputStrategy(
     /** La gota cuelga bajo el texto: lo que hay del dedo a la fila que se está ajustando. */
     private var handleDropPx: Float = 0f
     private var zoomAccumScale: Float = 1f
+
+    /** El toque frenó el texto, que iba deslizándose. */
+    private var isStopping = false
+    private var isTextTapped = false
+    private var doubleTappedAt = 0L
 
     private val scaleDetector = ScaleGestureDetector(
         context,
@@ -57,53 +59,26 @@ class TouchInputStrategy(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean {
-                host.cancelFling()
+                isStopping = host.cancelFling()
                 return true
             }
 
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                // Tocar para frenar el texto no es elegir dónde escribir.
+                val isThird = e.downTime - doubleTappedAt < ViewConfiguration.getDoubleTapTimeout() + ViewConfiguration.getTapTimeout()
+                isTextTapped = !isStopping && tap(e, clickCount = if (isThird) 3 else 1)
+                return true
+            }
+
+            /** Al salir, el teclado puede mover el texto: espera a que ya no llegue un segundo toque. */
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                host.requestEditorFocus()
-                if (host.isOverGutter(e.x)) {
-                    val (line, _) = host.hitTest(e.x, e.y)
-                    if (host.isOverBreakpointGutter(e.x)) {
-                        host.toggleBreakpointAtLine(line)
-                    } else {
-                        host.dispatchCoreAction(CoreEditorAction.ToggleFold(line))
-                    }
-                    return true
-                }
-                host.foldMarkerAt(e.x, e.y)?.let { folded ->
-                    host.dispatchCoreAction(CoreEditorAction.ToggleFold(folded))
-                    return true
-                }
-                if (host.runLensAt(e.x, e.y)) return true
-                val (line, col) = host.hitTest(e.x, e.y)
-                host.dispatchCoreAction(
-                    CoreEditorAction.ClickAt(
-                        line = line,
-                        visualCol = col,
-                        extend = false,
-                        addCursor = false,
-                        clickCount = 1,
-                    ),
-                )
-                host.showSoftKeyboard()
+                if (isTextTapped) host.showSoftKeyboard()
                 return true
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                host.requestEditorFocus()
-                if (host.runLensAt(e.x, e.y)) return true
-                val (line, col) = host.hitTest(e.x, e.y)
-                host.dispatchCoreAction(
-                    CoreEditorAction.ClickAt(
-                        line = line,
-                        visualCol = col,
-                        extend = false,
-                        addCursor = false,
-                        clickCount = 2,
-                    ),
-                )
+                tap(e, clickCount = 2)
+                doubleTappedAt = e.eventTime
                 return true
             }
 
@@ -145,19 +120,35 @@ class TouchInputStrategy(
         },
     )
 
-    override fun onKeyDown(event: KeyEvent): Boolean = fallbackDesktop.onKeyDown(event)
-
-    override fun onKeyUp(event: KeyEvent): Boolean = fallbackDesktop.onKeyUp(event)
-
-    override fun onGenericMotionEvent(event: MotionEvent): Boolean =
-        fallbackDesktop.onGenericMotionEvent(event)
+    /** Lo que haya en ese punto. Devuelve si es texto. */
+    private fun tap(e: MotionEvent, clickCount: Int): Boolean {
+        host.requestEditorFocus()
+        if (host.openStickyLineAt(e.x, e.y)) return false
+        val (line, col) = host.hitTest(e.x, e.y)
+        if (host.isOverBreakpointGutter(e.x)) {
+            host.toggleBreakpointAtLine(line)
+            return false
+        }
+        val folded = if (host.isOverGutter(e.x)) line else host.foldMarkerAt(e.x, e.y)
+        if (folded != null) {
+            host.dispatchCoreAction(CoreEditorAction.ToggleFold(folded))
+            return false
+        }
+        // Del segundo toque ya se encargó el primero.
+        if (host.isOverLens(e.x, e.y)) return clickCount == 1 && !host.runLensAt(e.x, e.y)
+        host.dispatchCoreAction(
+            CoreEditorAction.ClickAt(
+                line = line,
+                visualCol = col,
+                extend = e.metaState and KeyEvent.META_SHIFT_ON != 0,
+                addCursor = e.metaState and KeyEvent.META_ALT_ON != 0,
+                clickCount = clickCount,
+            ),
+        )
+        return true
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        // Si viene de un ratón físico aunque estemos en modo táctil/auto, delegar a Desktop.
-        if (event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) {
-            return fallbackDesktop.onTouchEvent(event)
-        }
-
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val hitHandle = host.hitTestSelectionHandle(event.x, event.y)
             if (hitHandle != 0) {
@@ -202,7 +193,4 @@ class TouchInputStrategy(
         }
         return gestureDetector.onTouchEvent(event)
     }
-
-    override fun pointerIconFor(event: MotionEvent): PointerIcon? =
-        fallbackDesktop.pointerIconFor(event)
 }

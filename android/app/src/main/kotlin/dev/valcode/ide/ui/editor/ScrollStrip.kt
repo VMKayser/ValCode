@@ -3,7 +3,6 @@ package dev.valcode.ide.ui.editor
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.os.SystemClock
-import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import androidx.compose.ui.graphics.Color
@@ -198,8 +197,11 @@ internal class ScrollStrip(
     /** Un dedo solo agarra la barra por su control y si se ve: al borde también se desliza para leer. */
     private fun grabbedPart(event: MotionEvent): Part? {
         val part = partOf(event.x)
-        // Un panel táctil también es un ratón, aunque diga que lo que toca es un dedo.
-        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return part
+        when (Pointer.of(event)) {
+            Pointer.MOUSE -> return part
+            Pointer.TOUCHPAD_GESTURE -> return null
+            Pointer.FINGER -> Unit
+        }
         val margin = FINGER_MARGIN_DP * density
         val isOnSlider = event.x >= view.width - max(barWidth, FINGER_WIDTH_DP * density) && event.y in bar.top - margin..bar.bottom + margin
         return if (isOnSlider && visibility() > 0f) Part.BAR else part.takeIf { it == Part.MINIMAP }

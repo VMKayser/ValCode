@@ -1,8 +1,8 @@
 package dev.valcode.ide.ui.editor
 
-import android.view.KeyEvent
+import android.os.Build
+import android.view.InputDevice
 import android.view.MotionEvent
-import android.view.PointerIcon
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreSelectionEnds
 import dev.valcode.ide.bridge.CoreTextPosition
@@ -32,13 +32,18 @@ interface EditorSurfaceHost {
 
     /** Hace lo que dice la opción que hay en ese punto, si hay alguna. */
     fun runLensAt(xPx: Float, yPx: Float): Boolean
+
+    /** Va a la línea del encabezado fijo que hay en ese punto, si hay alguna. */
+    fun openStickyLineAt(xPx: Float, yPx: Float): Boolean
     fun dispatchCoreAction(action: CoreEditorAction)
     fun dispatchKeyCommand(command: KeyCommand)
     fun onChordHint(hint: String?)
     fun toggleBreakpointAtLine(line: Int)
     fun scrollByPixels(dx: Float, dy: Float)
     fun flingScroll(velocityX: Float, velocityY: Float)
-    fun cancelFling()
+
+    /** Devuelve si el texto iba deslizándose. */
+    fun cancelFling(): Boolean
     fun showSoftKeyboard()
     fun selectionEnds(): CoreSelectionEnds?
 
@@ -52,14 +57,35 @@ interface EditorSurfaceHost {
     fun requestEditorFocus()
 }
 
+/** Con qué se toca. */
+internal enum class Pointer {
+    MOUSE,
+
+    /** También un lápiz. */
+    FINGER,
+
+    /** Dos dedos sobre un panel táctil: Android los manda como un dedo que se desliza o que pellizca. */
+    TOUCHPAD_GESTURE;
+
+    companion object {
+        /** Un panel táctil dice que lo que toca es un dedo: por eso se mira de dónde viene y no con qué se toca. */
+        fun of(event: MotionEvent): Pointer = of(
+            isFromMouse = event.isFromSource(InputDevice.SOURCE_MOUSE),
+            classification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) event.classification else MotionEvent.CLASSIFICATION_NONE,
+        )
+
+        fun of(isFromMouse: Boolean, classification: Int): Pointer = when {
+            !isFromMouse -> FINGER
+            classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE || classification == MotionEvent.CLASSIFICATION_PINCH -> TOUCHPAD_GESTURE
+            else -> MOUSE
+        }
+    }
+}
+
 /**
- * Decouples physical keyboard + mouse/trackpad (`DesktopInputStrategy`, Phase 1 primary)
- * from future finger/stylus gestures (`TouchInputStrategy`, Phase 4).
+ * Lo que hace un toque en el editor. En una tablet con teclado se usan el ratón y el dedo a la vez, así
+ * que no depende de [InputMode]: cada gesto va a `DesktopInputStrategy` o a `TouchInputStrategy` según su [Pointer].
  */
 interface EditorInputStrategy {
-    fun onKeyDown(event: KeyEvent): Boolean
-    fun onKeyUp(event: KeyEvent): Boolean
-    fun onGenericMotionEvent(event: MotionEvent): Boolean
     fun onTouchEvent(event: MotionEvent): Boolean
-    fun pointerIconFor(event: MotionEvent): PointerIcon?
 }
