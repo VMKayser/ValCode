@@ -1,0 +1,18 @@
+ValCode es un editor de código para tablets y teléfonos que se ve y se maneja como Visual Studio Code. Es nativo: no lleva un navegador por dentro.
+
+Sin instalar nada más:
+
+* Varios cursores, vista dividida, plegado, y buscar y reemplazar.
+* Sugerencias, snippets y colores para 67 lenguajes, con los temas de VS Code.
+* Vista previa de Markdown al lado del texto.
+* Una terminal con la shell de Android.
+* Temas, iconos y gramáticas de extensiones de Open VSX. Su JavaScript nunca se ejecuta.
+
+Con Termux:
+
+* Servidores de lenguaje: errores, definiciones, referencias, cambio de nombres y formato.
+* Depuración.
+* Git: confirmar, subir, bajar, ramas y comparación lado a lado.
+* Compiladores y la shell completa de Termux.
+
+ValCode es un proyecto independiente, sin relación con Microsoft.
