@@ -47,7 +47,7 @@ Estas **13 reglas (`R-01` a `R-13`)** son contratos técnicos no negociables par
 ---
 
 ### `R-07` — Modo Ordenador (`Desktop`) primero, con abstracción limpia para `Touch` futuro
-- **Regla:** Toda interacción del editor se canaliza a través de `EditorInputStrategy`. La Fase 1 implementa `DesktopInputStrategy` (teclado físico + ratón/trackpad) como experiencia principal, dejando definidos sin acoplamiento los hooks para `TouchInputStrategy` en una fase posterior.
+- **Regla:** Todo toque en el editor se canaliza a través de `EditorInputStrategy`: `DesktopInputStrategy` para el ratón, con el teclado físico, y `TouchInputStrategy` para el dedo. Lo elige cada gesto, nunca el modo: con un teclado conectado, el dedo sigue desplazando el texto.
 - **Justificación:** Garantiza ergonomía de escritorio real desde el día 1 en la tablet sin interferencias táctiles ni reescrituras futuras al habilitar el modo táctil opcional.
 - **Cómo se verifica:** Verificación de que `EditorViewModel` y `core-buffer` desconocen el origen físico del evento (teclado/ratón vs táctil) y operan solo con acciones semánticas (`EditorAction`).
 

@@ -42,9 +42,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -158,7 +160,7 @@ fun WorkbenchOverlayHost(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (overlay is WorkbenchOverlay.QuickInput) Color.Transparent else Color.Black.copy(alpha = 0.28f))
+            .background(if (overlay is WorkbenchOverlay.QuickInput || overlay is WorkbenchOverlay.ContextMenu) Color.Transparent else Color.Black.copy(alpha = 0.28f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -666,11 +668,13 @@ private fun EditorContextMenuPopup(
                 .layout { measurable, constraints ->
                     val menu = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
                     val margin = 8.dp.roundToPx()
-                    val x = xPx.roundToInt()
-                        .coerceIn(margin, (constraints.maxWidth - menu.width - margin).coerceAtLeast(margin))
-                    val y = yPx.roundToInt()
-                        .coerceIn(margin, (constraints.maxHeight - menu.height - margin).coerceAtLeast(margin))
-                    layout(constraints.maxWidth, constraints.maxHeight) { menu.place(x, y) }
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        val at = Offset(xPx, yPx) - (coordinates?.positionInWindow() ?: Offset.Zero)
+                        menu.place(
+                            at.x.roundToInt().coerceIn(margin, (constraints.maxWidth - menu.width - margin).coerceAtLeast(margin)),
+                            at.y.roundToInt().coerceIn(margin, (constraints.maxHeight - menu.height - margin).coerceAtLeast(margin)),
+                        )
+                    }
                 }
                 .widthIn(min = 240.dp, max = 340.dp)
                 .width(IntrinsicSize.Max)

@@ -50,6 +50,9 @@
 - **ValCode se cerraba** al escribir «coment» en la paleta de comandos, desde la 0.4.0.
 - El texto que un tema tacha ahora sale tachado.
 - El botón «Enviar» de la terminal casi no se leía con un tema claro.
+- **Con un teclado conectado, deslizar el dedo por el código lo seleccionaba** en vez de desplazarlo. Ahora el dedo y el ratón hacen cada uno lo suyo, aunque se usen a la vez, y dos dedos en el panel táctil desplazan.
+- El cursor llega al momento al tocar con el dedo, y frenar el texto con un toque ya no lo mueve.
+- El menú del editor salía lejos de donde se pedía, corrido el ancho de la barra lateral.
 - Un clic en el minimapa movía el cursor.
 - Al cambiar de tema con una comparación abierta, el código seguía con los colores del anterior.
 - **Con un teclado físico, algunas letras salían cambiadas de orden** al escribir rápido justo después de volver al editor.

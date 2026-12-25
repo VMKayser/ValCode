@@ -10,10 +10,7 @@ import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreMoveDir
 import kotlin.math.abs
 
-/**
- * Desktop-mode input handler (`InputMode.DESKTOP`) tailored for physical keyboards
- * (Spanish dead-key accents + VS Code multi-key chords) and physical mice/trackpads.
- */
+/** Lo físico: el teclado, con sus acentos y los atajos de varias teclas de VS Code, y el ratón o el panel táctil. */
 class DesktopInputStrategy(
     private val context: Context,
     private val host: EditorSurfaceHost,
@@ -27,7 +24,7 @@ class DesktopInputStrategy(
     private var lastClickY: Float = -100f
     private var isDraggingSelection: Boolean = false
 
-    override fun onKeyDown(event: KeyEvent): Boolean {
+    fun onKeyDown(event: KeyEvent): Boolean {
         val now = SystemClock.uptimeMillis()
         when (val matched = keybindings.match(event.toStroke(), now)) {
             is KeyMatchResult.PendingChord -> {
@@ -133,9 +130,7 @@ class DesktopInputStrategy(
         return false
     }
 
-    override fun onKeyUp(event: KeyEvent): Boolean = false
-
-    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+    fun onGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
             val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
             val hScroll = event.getAxisValue(MotionEvent.AXIS_HSCROLL)
@@ -176,6 +171,7 @@ class DesktopInputStrategy(
                     host.requestContextMenu(x, y)
                     return true
                 }
+                if (host.openStickyLineAt(x, y)) return true
 
                 if (host.isOverGutter(x)) {
                     val (line, _) = host.hitTest(x, y)
@@ -241,7 +237,7 @@ class DesktopInputStrategy(
         return false
     }
 
-    override fun pointerIconFor(event: MotionEvent): PointerIcon? {
+    fun pointerIconFor(event: MotionEvent): PointerIcon {
         val type = when {
             host.isOverGutter(event.x) || host.isOverScrollStrip(event.x) -> PointerIcon.TYPE_ARROW
             host.isOverLens(event.x, event.y) -> PointerIcon.TYPE_HAND

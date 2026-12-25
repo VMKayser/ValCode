@@ -303,6 +303,8 @@ sealed interface WorkbenchOverlay {
     data class TrustExtension(val extension: CoreInstalledExtension) : WorkbenchOverlay
 
     data class HoverCard(val markdown: String) : WorkbenchOverlay
+
+    /** El del editor, en ese punto de la ventana. */
     data class ContextMenu(val xPx: Float, val yPx: Float) : WorkbenchOverlay
     data class KeyboardShortcuts(val query: String = "") : WorkbenchOverlay
     data object AboutValCode : WorkbenchOverlay
