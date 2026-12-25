@@ -181,7 +181,11 @@ fun WorkbenchOverlayHost(
                         is WorkbenchOverlay.LanguagePicker -> t("Seleccionar modo de lenguaje")
                         is WorkbenchOverlay.IndentationPicker ->
                             if (overlay.insertSpaces == null) t("Seleccionar acción") else t("Seleccionar tamaño de tabulación para el archivo actual")
-                        is WorkbenchOverlay.ThemePicker -> t("Seleccionar tema de color (flechas arriba/abajo para ver la vista previa)")
+                        is WorkbenchOverlay.ThemePicker -> when (overlay.forSystemDark) {
+                            null -> t("Seleccionar tema de color (flechas arriba/abajo para ver la vista previa)")
+                            true -> t("Seleccionar tema de color para el modo oscuro del sistema")
+                            false -> t("Seleccionar tema de color para el modo claro del sistema")
+                        }
                         is WorkbenchOverlay.IconThemePicker -> t("Seleccionar tema de icono de archivo")
                         is WorkbenchOverlay.DisplayLanguagePicker -> t("Seleccionar el idioma para mostrar")
                         is WorkbenchOverlay.SnippetFilePicker -> t("Seleccionar archivo de fragmentos de código o crear fragmentos")

@@ -279,6 +279,11 @@ class WorkbenchStateTest {
 
         override fun loadSettings(globalPath: String?, workspaceRoot: String?, inTermux: Boolean): CoreEditorSettings = settings
         override fun refreshSettings(): CoreEditorSettings? = null
+        override fun setSystemDark(isDark: Boolean): CoreEditorSettings? {
+            if (settings.systemIsDark == null) return null
+            settings = settings.copy(systemIsDark = isDark, colorTheme = if (isDark) settings.darkTheme else settings.lightTheme)
+            return settings
+        }
         override fun createWorkspaceSettings(): String = "/ws/.vscode/settings.json"
         override fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings {
             check(settingsWritable) { "settings.json: corrige antes el archivo" }
@@ -496,6 +501,23 @@ class WorkbenchStateTest {
         override fun uninstallWasmPlugin(storageDir: String, pluginId: String): List<CoreWasmPlugin> = wasmPlugins.toList()
         override fun runWasmPluginOnDocument(docId: Long, pluginId: String, commandId: String) =
             CoreWasmExecResult(changed = true, fuelConsumed = 128L, message = "Trim Whitespace (WASM) ejecutado")
+    }
+
+    @Test
+    fun `a theme that follows the system changes with it and not by hand`() {
+        val controller = WorkbenchController(FakeCoreClient())
+        val start = controller.initialState("/w", null)
+        assertEquals("Dark Modern", controller.followSystem(start, isDark = false).theme.name)
+        assertEquals("Light Modern", controller.toggleTheme(start).theme.name)
+
+        val following = controller.applySettings(start, start.settings.copy(systemIsDark = true))
+        val byHand = controller.toggleTheme(following)
+        assertTrue(byHand.theme.isDark && byHand.statusMessage != following.statusMessage)
+        val fake = FakeCoreClient().apply { updateSettings(following.settings) }
+        val light = WorkbenchController(fake).followSystem(following, isDark = false)
+        assertEquals("Light Modern", light.theme.name)
+        val picker = controller.pickTheme(following).overlay as WorkbenchOverlay.ThemePicker
+        assertTrue(picker.forSystemDark == true && picker.themes.first().isDark && !picker.themes.last().isDark)
     }
 
     @Test

@@ -1026,7 +1026,12 @@ data class CoreTermuxToolCheck(
 )
 
 data class CoreEditorSettings(
+    /** El que está en uso: si se sigue al sistema, el del modo en que esté. */
     val colorTheme: String = "Dark Modern",
+    /** Si el sistema está en modo oscuro, o `null` si el tema no depende de él. */
+    val systemIsDark: Boolean? = null,
+    val darkTheme: String = "Dark Modern",
+    val lightTheme: String = "Light Modern",
     val iconTheme: String = "vs-seti",
     val fontSize: Int = 14,
     val tabSize: Int = 4,
@@ -1323,6 +1328,9 @@ interface ValCodeCoreClient {
 
     /** Vuelve a leer los `settings.json`, que pudo cambiar otro programa. Null si siguen igual. */
     fun refreshSettings(): CoreEditorSettings?
+
+    /** El sistema pasó al modo oscuro o al claro. Devuelve los ajustes si con eso cambian. */
+    fun setSystemDark(isDark: Boolean): CoreEditorSettings?
 
     /** La ruta del `settings.json` del proyecto, que se crea vacío si no existe. */
     fun createWorkspaceSettings(): String
@@ -1767,6 +1775,8 @@ class NativeValCodeCoreClient(
         engine.loadSettings(globalPath, workspaceRoot, inTermux).toCore()
 
     override fun refreshSettings(): CoreEditorSettings? = engine.refreshSettings()?.toCore()
+
+    override fun setSystemDark(isDark: Boolean): CoreEditorSettings? = engine.setSystemDark(isDark)?.toCore()
 
     override fun createWorkspaceSettings(): String = engine.createWorkspaceSettings()
 
@@ -2728,6 +2738,9 @@ private fun WasmExecResultDto.toCore(): CoreWasmExecResult = CoreWasmExecResult(
 
 internal fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
     colorTheme = colorTheme,
+    systemIsDark = systemIsDark,
+    darkTheme = darkTheme,
+    lightTheme = lightTheme,
     iconTheme = iconTheme,
     fontSize = fontSize.toInt(),
     tabSize = tabSize.toInt(),
@@ -2744,6 +2757,9 @@ internal fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings
 
 private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
     colorTheme = colorTheme,
+    systemIsDark = systemIsDark,
+    darkTheme = darkTheme,
+    lightTheme = lightTheme,
     iconTheme = iconTheme,
     fontSize = fontSize.toUInt(),
     tabSize = tabSize.toUInt(),

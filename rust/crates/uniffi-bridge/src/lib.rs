@@ -27,7 +27,7 @@ use core_search::Excluded;
 use core_syntax::{
     bundled_languages, bundled_snippets, Bracket, HighlightRequest, SnippetLibrary,
     ContributedColor, describe_extension, import_vsix_file, scan_installed_extensions, ContributedLanguage, GrammarSource, uninstall_extension_dir, ByteStyleSpan,
-    EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
+    default_theme, EditorSettings, FileIcon, IconThemeRegistry, InstalledExtensionInfo, TextMateDocCache, TextMateEngine,
     ThemeRegistry, TreeSitterDoc, TreeSitterRegistry, WorkbenchThemeColors,
 };
 use core_syntax::extension_settings::ExtensionSetting;
@@ -924,7 +924,12 @@ pub struct TermuxToolCheckDto {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct EditorSettingsDto {
+    /// El que está en uso: si se sigue al sistema, el del modo en que esté.
     pub color_theme: String,
+    /// Si el sistema está en modo oscuro, o nada si el tema no depende de él.
+    pub system_is_dark: Option<bool>,
+    pub dark_theme: String,
+    pub light_theme: String,
     pub icon_theme: String,
     pub font_size: u32,
     pub tab_size: u32,
@@ -940,10 +945,13 @@ pub struct EditorSettingsDto {
     pub display_language: String,
 }
 
-impl From<&EditorSettings> for EditorSettingsDto {
-    fn from(s: &EditorSettings) -> Self {
+impl EditorSettingsDto {
+    fn new(s: &EditorSettings, color_theme: String, is_system_dark: bool) -> Self {
         Self {
-            color_theme: s.color_theme.clone(),
+            color_theme,
+            system_is_dark: s.follows_system.then_some(is_system_dark),
+            dark_theme: s.dark_theme.clone(),
+            light_theme: s.light_theme.clone(),
             icon_theme: s.icon_theme.clone(),
             font_size: s.font_size,
             tab_size: s.tab_size,
@@ -1022,6 +1030,7 @@ struct EngineState {
     themes: ThemeRegistry,
     icon_themes: IconThemeRegistry,
     active_theme: WorkbenchThemeColors,
+    is_system_dark: bool,
     settings: ActiveSettings,
     settings_files: SettingsFiles,
     /// Lo que no se enseña en el explorador.
@@ -1184,6 +1193,7 @@ impl ValCodeEngine {
             state: Mutex::new(EngineState {
                 next_doc_id: 1,
                 next_lens_id: 0,
+                is_system_dark: true,
                 comparisons: HashMap::new(),
                 previews: HashMap::new(),
                 languages,
@@ -2786,25 +2796,42 @@ impl ValCodeEngine {
         is_changed.then(|| apply_settings(&mut guard))
     }
 
+    /// El sistema pasó al modo oscuro o al claro. Devuelve los ajustes si con eso cambian.
+    pub fn set_system_dark(&self, is_dark: bool) -> Option<EditorSettingsDto> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let is_change = std::mem::replace(&mut guard.is_system_dark, is_dark) != is_dark;
+        (is_change && guard.settings.general.follows_system).then(|| apply_settings(&mut guard))
+    }
+
     /// Guarda lo que cambie respecto a los `settings.json`, sin tocar lo demás que haya en ellos.
     pub fn update_settings(&self, dto: EditorSettingsDto) -> Result<EditorSettingsDto, ValCodeError> {
-        self.change_settings_files(|files| files.update_to(&EditorSettings {
-            color_theme: dto.color_theme,
-            icon_theme: dto.icon_theme,
-            font_size: dto.font_size,
-            tab_size: dto.tab_size,
-            insert_spaces: dto.insert_spaces,
-            word_wrap: dto.word_wrap,
-            minimap_enabled: dto.minimap_enabled,
-            sticky_scroll_enabled: dto.sticky_scroll_enabled,
-            bracket_pair_colorization: dto.bracket_pair_colorization,
-            auto_save: dto.auto_save,
-            input_mode: dto.input_mode,
-            keyboard_suggestions: dto.keyboard_suggestions,
-            display_language: dto.display_language,
-            // Los que solo se cambian desde la configuración.
-            ..files.merged()
-        }))
+        let (shown_theme, is_system_dark) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            (theme_in_use(&guard, &guard.settings.general), guard.is_system_dark)
+        };
+        self.change_settings_files(|files| {
+            let mut wanted = EditorSettings {
+                icon_theme: dto.icon_theme,
+                font_size: dto.font_size,
+                tab_size: dto.tab_size,
+                insert_spaces: dto.insert_spaces,
+                word_wrap: dto.word_wrap,
+                minimap_enabled: dto.minimap_enabled,
+                sticky_scroll_enabled: dto.sticky_scroll_enabled,
+                bracket_pair_colorization: dto.bracket_pair_colorization,
+                auto_save: dto.auto_save,
+                input_mode: dto.input_mode,
+                keyboard_suggestions: dto.keyboard_suggestions,
+                display_language: dto.display_language,
+                // Los que solo se cambian desde la configuración.
+                ..files.merged()
+            };
+            // Siguiendo al sistema, el que se enseña puede no ser el escrito. Si nadie lo ha elegido, se queda como está.
+            if !wanted.follows_system || dto.color_theme != shown_theme {
+                wanted.choose_theme(dto.color_theme, is_system_dark);
+            }
+            files.update_to(&wanted)
+        })
     }
 
     fn open_internal(
@@ -4165,10 +4192,17 @@ fn indentation_of(doc: &Document, settings: &EditorSettings) -> Indentation {
     if settings.detect_indentation { Indentation::detect(doc.rope(), wanted) } else { wanted }
 }
 
+/// El nombre del tema que piden esos ajustes. Si era para seguir al sistema y no está instalado, el de fábrica.
+fn theme_in_use(state: &EngineState, settings: &EditorSettings) -> String {
+    let name = settings.theme(state.is_system_dark);
+    if settings.follows_system && state.themes.get(name).is_err() { default_theme(state.is_system_dark) } else { name }.to_owned()
+}
+
 /// Pone en uso lo que digan los `settings.json`.
 fn apply_settings(state: &mut EngineState) -> EditorSettingsDto {
     let active = state.settings_files.active();
-    if let Ok(theme) = state.themes.get(&active.general.color_theme) {
+    let theme_name = theme_in_use(state, &active.general);
+    if let Ok(theme) = state.themes.get(&theme_name) {
         state.use_theme(theme);
     }
     let _ = state.icon_themes.set_active(&active.general.icon_theme);
@@ -4179,7 +4213,7 @@ fn apply_settings(state: &mut EngineState) -> EditorSettingsDto {
         entry.follow(&state.settings);
     }
     settings_page::share_with_servers(state);
-    EditorSettingsDto::from(&state.settings.general)
+    EditorSettingsDto::new(&state.settings.general, theme_name, state.is_system_dark)
 }
 
 impl OpenDocumentEntry {
@@ -5356,6 +5390,37 @@ pub(crate) mod tests {
             });
         });
         engine.termux_connect_agent(port_rx.recv().unwrap(), key_hex).unwrap();
+    }
+
+    #[test]
+    fn the_theme_can_follow_the_system() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let written = || fs::read_to_string(&file).unwrap_or_default();
+        let engine = ValCodeEngine::new().unwrap();
+        let shown = |settings: &EditorSettingsDto| (settings.color_theme.clone(), engine.state.lock().unwrap().active_theme.name.clone());
+        let both = |name: &str| (name.to_owned(), name.to_owned());
+        engine.load_settings(Some(file.to_string_lossy().into_owned()), None, false);
+        assert!(engine.set_system_dark(false).is_none(), "si no se pide, el sistema no pinta nada");
+
+        let turn = |key: &str, value| engine.change_setting(key.to_owned(), Some(value), false).unwrap();
+        let settings = turn("window.autoDetectColorScheme", SettingValueDto::Toggle { on: true });
+        assert_eq!((shown(&settings), settings.system_is_dark), (both("Light Modern"), Some(false)));
+        // El que se elige es el de ese modo.
+        let settings = engine.update_settings(EditorSettingsDto { color_theme: "Quiet Light".into(), ..settings }).unwrap();
+        assert_eq!(shown(&settings), both("Quiet Light"));
+        assert!(written().contains("\"workbench.preferredLightColorTheme\": \"Quiet Light\"") && !written().contains("workbench.colorTheme"));
+        let settings = engine.set_system_dark(true).unwrap();
+        assert_eq!((shown(&settings), settings.system_is_dark), (both("Dark Modern"), Some(true)));
+        assert!(engine.set_system_dark(true).is_none());
+
+        // Con uno que ya no está instalado, el de fábrica, y lo escrito no se toca.
+        let settings = turn("workbench.preferredDarkColorTheme", SettingValueDto::Text { value: "Otro".into() });
+        assert_eq!(shown(&settings), both("Dark Modern"));
+        engine.update_settings(EditorSettingsDto { font_size: 20, ..settings }).unwrap();
+        assert!(written().contains("\"Otro\"") && written().contains("20"));
+        let settings = turn("window.autoDetectColorScheme", SettingValueDto::Toggle { on: false });
+        assert_eq!((shown(&settings), settings.system_is_dark), (both("Dark Modern"), None));
     }
 
     #[test]
