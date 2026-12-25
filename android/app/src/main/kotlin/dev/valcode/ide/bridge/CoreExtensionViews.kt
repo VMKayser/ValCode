@@ -30,6 +30,8 @@ data class CoreExtensionView(
     val collapses: Boolean = false,
     /** Ya se sabe si tiene algo dentro. */
     val isLoaded: Boolean = false,
+    /** La que la dibuja, si es una página web y ya se ha visto. */
+    val page: Long? = null,
 )
 
 data class CoreViewTree(val revision: Long, val rows: List<CoreViewRow>)
@@ -83,7 +85,7 @@ sealed interface CoreViewEvent {
 }
 
 private fun ExtensionViewDto.toCore() =
-    CoreExtensionView(id, name, description, message, badge.toInt(), badgeTooltip, startsClosed, collapses, isLoaded)
+    CoreExtensionView(id, name, description, message, badge.toInt(), badgeTooltip, startsClosed, collapses, isLoaded, page?.toLong())
 
 internal fun ExtensionContainerDto.toCore() = CoreViewContainer(id, title, icon?.toCore(), views.map { it.toCore() })
 

@@ -40,6 +40,15 @@ exports.activate = (context) => {
   view.onDidChangeCheckboxState(({ items }) => said(`checked ${items.map(([{ name }, state]) => `${name}=${state}`)}`));
   context.subscriptions.push(
     view,
+    vscode.window.registerWebviewViewProvider('garden.page', {
+      resolveWebviewView(page) {
+        page.webview.options = { enableScripts: true };
+        page.webview.html = '<p>almanac</p>';
+        page.description = 'today';
+        page.onDidChangeVisibility(() => said(`page ${page.visible}`));
+        page.webview.onDidReceiveMessage(async (message) => said(`${page.viewType} ${message} ${await page.webview.postMessage(message)}`));
+      },
+    }),
     vscode.window.registerTreeDataProvider('garden.weeds', { getChildren: () => [], getTreeItem: () => undefined }),
     vscode.commands.registerCommand('garden.water', (flower) => said(`water ${flower.name}`)),
     vscode.commands.registerCommand('garden.dig', (what) => said(`dig ${what?.name ?? what}`)),

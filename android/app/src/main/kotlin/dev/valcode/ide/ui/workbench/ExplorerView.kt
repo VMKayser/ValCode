@@ -106,7 +106,14 @@ private data class TreeMenu(val node: FileTreeNode?, val at: Offset)
 
 /** El explorador entero: los archivos, el esquema del que está a la vista y lo que añadan las extensiones. */
 @Composable
-internal fun ExplorerPanes(core: ValCodeCoreClient, state: WorkbenchUiState, touch: Boolean, actions: ExplorerActions, runtime: ExtensionRuntime) {
+internal fun ExplorerPanes(
+    core: ValCodeCoreClient,
+    state: WorkbenchUiState,
+    touch: Boolean,
+    actions: ExplorerActions,
+    runtime: ExtensionRuntime,
+    webviews: WebviewViews,
+) {
     var hasFiles by rememberSaveable { mutableStateOf(true) }
     var hasOutline by rememberSaveable { mutableStateOf(false) }
     val files = SidePane("files", hasFiles, share = 0.6f) { modifier ->
@@ -115,7 +122,7 @@ internal fun ExplorerPanes(core: ValCodeCoreClient, state: WorkbenchUiState, tou
     val outline = SidePane("outline", hasOutline) { modifier ->
         OutlineView(core, state, touch, isOpen = hasOutline, onToggle = { hasOutline = !hasOutline }, onJump = actions.jumpTo, modifier)
     }
-    SidePanes(listOf(files, outline) + extensionPanes("explorer", state, touch, runtime))
+    SidePanes(listOf(files, outline) + extensionPanes("explorer", state, touch, runtime, webviews))
 }
 
 @Composable

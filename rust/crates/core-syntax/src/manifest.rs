@@ -40,7 +40,7 @@ pub struct ContributionItem {
 /// Lo declarativo que ValCode aplica de verdad.
 const WORKING_POINTS: [&str; 5] = ["themes", "iconThemes", "languages", "grammars", "snippets"];
 /// Lo que solo sirve si detrás hay un programa que lo atienda.
-const POINTS_OF_PROGRAMS: [&str; 2] = ["commands", "configuration"];
+const POINTS_OF_PROGRAMS: [&str; 3] = ["commands", "configuration", "views"];
 const MAX_ITEMS: usize = 400;
 
 /// Cambia cada `%clave%` por su texto; `strings` va del idioma preferido al de reserva.
@@ -104,8 +104,7 @@ pub fn describe_extension(manifest: &str, strings: &[String]) -> Result<Extensio
         .filter_map(|(point, value)| {
             let mut items = items_of(point, value, &manifest);
             items.truncate(MAX_ITEMS);
-            let works = WORKING_POINTS.contains(&point.as_str())
-                || has_code && (POINTS_OF_PROGRAMS.contains(&point.as_str()) || point == "views" && !crate::views::has_pages(value));
+            let works = WORKING_POINTS.contains(&point.as_str()) || (has_code && POINTS_OF_PROGRAMS.contains(&point.as_str()));
             (!items.is_empty()).then(|| Contribution { point: point.clone(), works, items })
         })
         .collect();

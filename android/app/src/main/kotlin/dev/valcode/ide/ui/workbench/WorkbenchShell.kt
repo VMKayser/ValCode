@@ -315,6 +315,7 @@ fun WorkbenchShell(
                 onRemoveWatchExpr = onRemoveWatchExpr,
                 onClearBreakpoints = onClearBreakpoints,
                 runtime = runtime,
+                webviews = webviews,
             )
         }
 
@@ -1034,6 +1035,7 @@ private fun SideBar(
     onRemoveWatchExpr: (String) -> Unit,
     onClearBreakpoints: () -> Unit,
     runtime: ExtensionRuntime,
+    webviews: WebviewViews,
 ) {
     val colors = ValCodeTheme.colors
     val sectionStates = rememberSaveableStateHolder()
@@ -1068,9 +1070,9 @@ private fun SideBar(
         val section = if (state.activeActivity == ActivitySection.CONTRIBUTED) state.activeContainer.orEmpty() else state.activeActivity.name
         sectionStates.SaveableStateProvider(section) {
             when (state.activeActivity) {
-                ActivitySection.EXPLORER -> ExplorerPanes(coreClient, state, touch, explorer, runtime)
+                ActivitySection.EXPLORER -> ExplorerPanes(coreClient, state, touch, explorer, runtime, webviews)
 
-                ActivitySection.CONTRIBUTED -> ContributedSideBar(state, touch, runtime)
+                ActivitySection.CONTRIBUTED -> ContributedSideBar(state, touch, runtime, webviews)
 
                 ActivitySection.LANGUAGES -> ExtensionsView(state, touch, extensions, onFocusTaken)
 
@@ -1086,7 +1088,7 @@ private fun SideBar(
                 }
                 ActivitySection.SOURCE_CONTROL -> {
                     val own = SidePane("scm", isOpen = true, share = 0.6f) { modifier -> Box(modifier) { SourceControlView(state, touch, sourceControl) } }
-                    SidePanes(listOf(own) + extensionPanes("scm", state, touch, runtime))
+                    SidePanes(listOf(own) + extensionPanes("scm", state, touch, runtime, webviews))
                 }
                 ActivitySection.RUN_DEBUG -> {
                     val own = SidePane("debug", isOpen = true, share = 0.6f) { modifier ->
@@ -1105,7 +1107,7 @@ private fun SideBar(
                             )
                         }
                     }
-                    SidePanes(listOf(own) + extensionPanes("debug", state, touch, runtime))
+                    SidePanes(listOf(own) + extensionPanes("debug", state, touch, runtime, webviews))
                 }
             }
         }
@@ -1360,7 +1362,7 @@ private fun EditorPaneColumn(
                                         actions = previews,
                                     )
                                 }
-                                is EditorPage.Webview -> WebviewPage(page, state, webviews, isFocused, touch, onFocusPane)
+                                is EditorPage.Webview -> WebviewPage(page.id, state, webviews, touch, colors.editorBg, isFocused, onTouch = { if (!isFocused) onFocusPane() })
                             }
                         }
                     } else if (activeTab == null) {
