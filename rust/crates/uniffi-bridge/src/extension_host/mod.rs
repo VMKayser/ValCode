@@ -9,6 +9,7 @@ mod menus;
 mod sources;
 #[cfg(test)]
 mod tests;
+mod views;
 mod webviews;
 
 use std::collections::{HashMap, HashSet};

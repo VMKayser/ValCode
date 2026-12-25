@@ -65,6 +65,8 @@ pub enum ExtensionErrand {
     Reveal { doc_id: u64, line: u32 },
     /// Unos sitios del proyecto, para ir a uno.
     ShowPlaces { places: Vec<ReferenceDto> },
+    /// Una fila de una vista, o la vista entera, que hay que traer a la pantalla.
+    RevealRow { view: String, handle: Option<String>, selects: bool, takes_focus: bool },
     /// Una pestaña que la extensión dibuja con una página web.
     Webview { id: u64, change: WebviewChange },
     ReadClipboard { id: u64 },
@@ -306,6 +308,12 @@ impl ValCodeEngine {
                 language_id: canonical_id(&text("languageId")).to_owned(),
                 line: number(params, "/selection/start/line"),
                 col_utf16: number(params, "/selection/start/character").unwrap_or_default(),
+            }),
+            "valcode/view" => Ask(ExtensionErrand::RevealRow {
+                view: text_of(params, "id"),
+                handle: params["reveal"]["handle"].as_str().map(str::to_owned),
+                selects: is_on(&params["reveal"], "select"),
+                takes_focus: is_on(&params["reveal"], "focus"),
             }),
             "valcode/webview" => self.webview_change(params).map_or(Nothing, |change| Ask(ExtensionErrand::Webview { id, change })),
             "valcode/clipboard" => Ask(match params.get("text").and_then(Value::as_str) {

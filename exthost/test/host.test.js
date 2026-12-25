@@ -22,7 +22,7 @@ test('an extension starts with its language and offers its features', async (t) 
 
   const status = await core.next('valcode/statusBar');
   assert.deepEqual([status.text, status.alignment, status.command], ['$(check) sample', 2, { title: '', command: 'sample.greet' }]);
-  assert.deepEqual(await core.next('valcode/unsupported'), { id: 'test.sample', what: 'window.createTreeView' });
+  assert.deepEqual(await core.next('valcode/unsupported'), { id: 'test.sample', what: 'window.registerCustomEditorProvider' });
   assert.equal((await core.next('valcode/output', ({ channel }) => channel === 'Extension Host')).text, 'ready\n');
 });
 

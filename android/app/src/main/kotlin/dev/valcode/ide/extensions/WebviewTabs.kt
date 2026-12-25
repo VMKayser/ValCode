@@ -27,8 +27,10 @@ class WebviewTabs(
     fun change(id: Long, change: CoreWebviewChange) {
         val state = host.state ?: return
         when (change) {
-            is CoreWebviewChange.Opened ->
-                host.state = controller.showWebview(state, EditorPage.Webview(id, change.title), change.column, change.takesFocus, host.isNarrow)
+            is CoreWebviewChange.Opened -> {
+                val shown = controller.showWebview(state, EditorPage.Webview(id, change.title), change.column, change.takesFocus, host.isNarrow)
+                host.state = controller.closeDrawer(shown)
+            }
             is CoreWebviewChange.Revealed -> state.webview(id)?.let { page ->
                 host.state = controller.showWebview(state, page, change.column, change.takesFocus, host.isNarrow)
             }

@@ -18,6 +18,7 @@ pub mod textmate;
 pub mod css_color;
 pub mod theme;
 pub mod treesitter;
+pub mod views;
 pub mod vsix;
 pub mod when;
 

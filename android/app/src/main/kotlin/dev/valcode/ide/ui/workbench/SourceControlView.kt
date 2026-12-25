@@ -181,7 +181,7 @@ private fun LazyListScope.group(
 }
 
 @Composable
-private fun Badge(count: Int) {
+internal fun Badge(count: Int) {
     val colors = ValCodeTheme.colors
     Box(
         Modifier
@@ -268,7 +268,7 @@ private fun MainButton(state: WorkbenchUiState, touch: Boolean, git: SourceContr
 }
 
 @Composable
-private fun PanelButton(
+internal fun PanelButton(
     glyph: String?,
     label: String,
     touch: Boolean,

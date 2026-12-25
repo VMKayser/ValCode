@@ -7,9 +7,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
@@ -32,8 +29,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,23 +49,26 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreExtensionCall
 import dev.valcode.ide.bridge.CoreExtensionMenuItem
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.extensions.ExtensionRuntime
 import dev.valcode.ide.extensions.NAVIGATION
 import dev.valcode.ide.extensions.mergedMenu
 import dev.valcode.ide.l10n.t
@@ -106,44 +104,18 @@ class ExplorerActions(
 /** Menú contextual abierto sobre una fila, o sobre el hueco de abajo si [node] es null. */
 private data class TreeMenu(val node: FileTreeNode?, val at: Offset)
 
-/** El explorador entero: los archivos y, debajo, el esquema del que está a la vista. */
+/** El explorador entero: los archivos, el esquema del que está a la vista y lo que añadan las extensiones. */
 @Composable
-internal fun ExplorerPanes(core: ValCodeCoreClient, state: WorkbenchUiState, touch: Boolean, actions: ExplorerActions) {
-    val colors = ValCodeTheme.colors
+internal fun ExplorerPanes(core: ValCodeCoreClient, state: WorkbenchUiState, touch: Boolean, actions: ExplorerActions, runtime: ExtensionRuntime) {
     var hasFiles by rememberSaveable { mutableStateOf(true) }
     var hasOutline by rememberSaveable { mutableStateOf(false) }
-    var outlineShare by rememberSaveable { mutableFloatStateOf(0.4f) }
-    var height by remember { mutableIntStateOf(1) }
-
-    Column(Modifier.fillMaxSize().onSizeChanged { height = it.height.coerceAtLeast(1) }) {
-        ExplorerView(
-            state = state,
-            touch = touch,
-            actions = actions,
-            isOpen = hasFiles,
-            onOpen = { hasFiles = it },
-            modifier = if (hasFiles) Modifier.weight(if (hasOutline) 1f - outlineShare else 1f) else Modifier,
-        )
-        val resize = rememberDraggableState { outlineShare = (outlineShare - it / height).coerceIn(0.15f, 0.85f) }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(if (hasFiles && hasOutline) 7.dp else 1.dp)
-                .draggable(resize, Orientation.Vertical, enabled = hasFiles && hasOutline),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.sideBarBorder))
-        }
-        OutlineView(
-            core = core,
-            state = state,
-            touch = touch,
-            isOpen = hasOutline,
-            onToggle = { hasOutline = !hasOutline },
-            onJump = actions.jumpTo,
-            modifier = if (hasOutline) Modifier.weight(if (hasFiles) outlineShare else 1f) else Modifier,
-        )
+    val files = SidePane("files", hasFiles, share = 0.6f) { modifier ->
+        ExplorerView(state, touch, actions, isOpen = hasFiles, onOpen = { hasFiles = it }, modifier)
     }
+    val outline = SidePane("outline", hasOutline) { modifier ->
+        OutlineView(core, state, touch, isOpen = hasOutline, onToggle = { hasOutline = !hasOutline }, onJump = actions.jumpTo, modifier)
+    }
+    SidePanes(listOf(files, outline) + extensionPanes("explorer", state, touch, runtime))
 }
 
 @Composable
@@ -353,6 +325,8 @@ internal fun SideBarSectionHeader(
     isOpen: Boolean,
     touch: Boolean,
     onToggle: () -> Unit,
+    /** Detrás del nombre, más apagado. */
+    description: String = "",
     /** Se ve también con la sección plegada. */
     badge: @Composable () -> Unit = {},
     buttons: @Composable () -> Unit,
@@ -370,7 +344,10 @@ internal fun SideBarSectionHeader(
             CodiconGlyph(if (isOpen) Codicons.CHEVRON_DOWN else Codicons.CHEVRON_RIGHT, colors.sideBarFg, size = 16.sp)
         }
         Text(
-            text = title.uppercase(),
+            text = buildAnnotatedString {
+                append(title.uppercase())
+                if (description.isNotEmpty()) withStyle(SpanStyle(colors.tabInactiveFg, fontWeight = FontWeight.Normal)) { append("  $description") }
+            },
             color = colors.sideBarTitleFg,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,

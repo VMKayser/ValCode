@@ -43,7 +43,7 @@ flowchart LR
 | :--- | :--- |
 | `languages.*` | Sugerencias, información, definición, referencias, símbolos, correcciones, parámetros, cambio de nombre, formato, CodeLens y diagnósticos |
 | `commands` | En la paleta, en los menús y con sus teclas (abajo), y los de VS Code que tienen equivalente (`EditorCommands.kt`) |
-| `window` | Avisos con botones, diálogos, listas, textos con comprobación, progreso, barra de estado, canales de salida, terminales y páginas web en una pestaña (abajo) |
+| `window` | Avisos con botones, diálogos, listas, textos con comprobación, progreso, barra de estado, canales de salida, terminales, páginas web en una pestaña y árboles en la barra lateral (abajo) |
 | `workspace` | Abrir, editar y guardar documentos, `applyEdit`, participantes al guardar y vigilancia de archivos |
 | `env` | Portapapeles y enlaces |
 
@@ -51,7 +51,7 @@ flowchart LR
 
 Salen de `package.json`, así que se ven antes de que la extensión arranque. Solo cuentan las de confianza.
 
-- **Menús:** `commandPalette`, `editor/context`, `explorer/context`, `editor/title` y `editor/title/run`, con sus submenús, en los grupos y el orden de VS Code. Los demás no se enseñan.
+- **Menús:** `commandPalette`, `editor/context`, `explorer/context`, `editor/title`, `editor/title/run`, `view/title` y `view/item/context`, con sus submenús, en los grupos y el orden de VS Code. Los demás no se enseñan.
 - **Condiciones (`when` y `enablement`):** la gramática completa (`core-syntax/src/when.rs`), sobre el archivo, el lenguaje, la selección, el foco, los ajustes (`config.…`) y lo que la extensión diga con `setContext`. Una clave que ValCode no conoce vale como si no estuviera.
 - **El comando recibe** la `Uri` del archivo sobre el que se abrió el menú, y en el explorador también la lista de lo elegido.
 - **Teclas:** simples o de dos partes, y ganan a las de ValCode si su condición se cumple. Se atienden mientras la extensión está en marcha y ni la terminal ni un cuadro tienen el foco. Quedan fuera las que son de escribir, como `enter` o `tab` sin `ctrl`, `alt` ni `meta`: el editor no espera a una extensión para escribir.
@@ -77,6 +77,18 @@ Lo que `createTextEditorDecorationType` y `setDecorations` pintan sobre el texto
 - **La columna** `Beside` parte el editor; en una pantalla angosta se abre en el mismo panel.
 - **Aún no:** buscar dentro (`enableFindWidget`), ni volver a abrirlas en la sesión siguiente (`registerWebviewPanelSerializer`).
 
+### Vistas en árbol
+
+`createTreeView` y `registerTreeDataProvider` (`exthost/src/views.js`, `extension_host/views.rs`, `SideViews.kt`). El sitio, el nombre y la bienvenida salen de `package.json`, así que se ven antes de que la extensión arranque; mostrar una vista la activa (`onView:`).
+
+- **Dónde:** en un sitio propio de la barra de actividades, o en el explorador, el control de código fuente, la depuración y las pruebas. Las que en VS Code van al panel de abajo o a la segunda barra están también en la barra lateral.
+- **Node lleva el árbol** y manda solo las filas que se ven, con lo desplegado aplicado. Pregunta a la extensión cuando la vista está a la vista, y junta los avisos de cambio que llegan seguidos. Las filas llevan un identificador; el elemento de la extensión nunca sale de Node.
+- **Cada fila:** nombre con partes resaltadas, descripción, icono (de VS Code con su color, un archivo, o el del tema para un archivo o carpeta), casilla, color de Git si habla de un archivo, y su orden al pulsarla. El icono de las que no se despliegan se alinea con las flechas por la misma regla que en VS Code.
+- **La vista:** título, descripción, mensaje, insignia, «Contraer todo», `reveal`, selección y los eventos de desplegar, plegar, marcar y mostrar.
+- **Menús:** `view/title` y `view/item/context`, con el grupo `inline` como botones de la fila. En una pantalla táctil salen al elegirla.
+- **Órdenes:** `workbench.view.extension.<sitio>`, `<vista>.focus` y `workbench.actions.treeView.<vista>.collapseAll`.
+- **Aún no:** el texto de ayuda de las filas, elegir varias a la vez y arrastrar.
+
 ### CodeLens
 
 `registerCodeLensProvider` funciona entero: la lista, `resolveCodeLens` al verse cada uno y `onDidChangeCodeLenses`. Con iconos (`$(check)`) en el título. Las órdenes `editor.action.showReferences`, `goToLocations` y `peekLocations` abren la lista de sitios de ValCode, las llame quien las llame.
@@ -87,9 +99,9 @@ Lo que `createTextEditorDecorationType` y `setDecorations` pintan sobre el texto
 
 ## 5. Lo que aún no
 
-- Vistas propias en la barra lateral, con árboles o páginas web, editores personalizados y cuadernos.
+- Vistas de la barra lateral que son una página web, editores personalizados y cuadernos.
 - Indicaciones incrustadas.
-- Menús de vistas, del control de código fuente y de los comentarios, y atajos con teclas de escribir.
+- Menús del control de código fuente y de los comentarios, y atajos con teclas de escribir.
 - Depuradores, tareas y proveedores de control de código fuente.
 - Las opciones `env`, `shellPath` y `shellArgs` de las terminales.
 - Módulos nativos (`.node`) compilados para otro sistema.
@@ -101,5 +113,6 @@ Una extensión que usa algo de esto no se detiene: recibe un objeto que no hace 
 - `node --test exthost/test/*.test.js`: la API, sin la app.
 - `cargo test -p uniffi-bridge --lib -- --include-ignored extension_host`: el núcleo, el agente y Node juntos.
 - `ExtensionRuntimeTest`: lo que se enseña y se responde en pantalla.
+- `views.test.js` y `views.rs`: el árbol, los sitios y las condiciones.
 - `webviews.rs`: qué se le pone a una página y qué archivos puede pedir.
-- Comprobado en un emulador, con Termux y Node.js 24, con Prettier, ESLint, Code Runner, Markdown All in One, Path Intellisense y REST Client de Open VSX.
+- Comprobado en un emulador, con Termux y Node.js 24, con Prettier, ESLint, Code Runner, Markdown All in One, Path Intellisense, REST Client y Bookmarks de Open VSX.

@@ -14,6 +14,7 @@ import dev.valcode.ide.bridge.CoreExtensionPickEvent
 import dev.valcode.ide.bridge.CoreExtensionPlace
 import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreInstalledExtension
+import dev.valcode.ide.bridge.CoreViewContainer
 import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.l10n.t
 import dev.valcode.ide.ui.editor.KeyCommand
@@ -44,6 +45,14 @@ data class RunningExtensions(
     val output: String = "",
     /** Los botones que ponen junto a las pestañas, por pestaña a la vista. */
     val titles: Map<Long, List<CoreExtensionMenuItem>> = emptyMap(),
+    /** Dónde tienen vistas en la barra lateral. */
+    val containers: List<CoreViewContainer> = emptyList(),
+    /** Lo que hay en cada una de las que se han visto. */
+    val views: Map<String, ViewContents> = emptyMap(),
+    /** La fila elegida de cada vista. */
+    val selectedRows: Map<String, String> = emptyMap(),
+    /** Lo último que pidieron enseñar en una vista. */
+    val revealed: RevealedRow? = null,
 )
 
 /**
@@ -99,6 +108,7 @@ class ExtensionRuntime(
     }
 
     val webviews = WebviewTabs(core, controller, host)
+    val sideViews = SideViews(core, controller, threads, host)
 
     private class Terminal {
         var channelId: Int? = null
@@ -153,8 +163,12 @@ class ExtensionRuntime(
         show { it.copy(isStarting = false) }
         closeNotice(START_NOTICE)
         when (result) {
-            CoreExtensionHostState.Unneeded -> show { it.copy(board = CoreExtensionBoard()) }
+            CoreExtensionHostState.Unneeded -> {
+                show { it.copy(board = CoreExtensionBoard()) }
+                sideViews.refresh()
+            }
             CoreExtensionHostState.Running -> {
+                sideViews.restarted()
                 learnKeys()
                 watchSoon()
                 attend()
@@ -181,7 +195,9 @@ class ExtensionRuntime(
         keys = emptySet()
         closeAsked()
         webviews.closeAll()
-        show { RunningExtensions() }
+        // Sus sitios en la barra lateral siguen ahí, para volver a ellos al conectar.
+        show { RunningExtensions(containers = it.containers) }
+        sideViews.refresh()
     }
 
     fun trust(extension: CoreInstalledExtension, isTrusted: Boolean) {
@@ -272,6 +288,7 @@ class ExtensionRuntime(
     /** Las atiende mientras se ve la app: un hilo duerme hasta que pidan o enseñen algo. */
     fun attend() {
         isAttending = true
+        sideViews.resume()
         if (watcher?.isAlive == true) return
         watcher = Thread({ keepAttending() }, "ValCodeExtensions").apply {
             isDaemon = true
@@ -281,6 +298,7 @@ class ExtensionRuntime(
 
     fun pause() {
         isAttending = false
+        sideViews.pause()
     }
 
     private fun keepAttending() {
@@ -303,10 +321,12 @@ class ExtensionRuntime(
         val channel = host.state?.running?.outputChannel
         val output = channel?.let { runCatching { core.extensionOutput(it) }.getOrNull() }.orEmpty()
         val titles = host.state?.takeIf { board.isRunning }?.let { titlesOf(shownPlaces(it)) }.orEmpty()
+        val views = host.state?.let(sideViews::look)
         val orphans = webviews.orphans()
         threads.main.execute {
             tellNewFailures(board)
             show { it.copy(board = board, output = if (it.outputChannel == channel) output else it.output, titles = titles) }
+            if (views != null) show(views)
             errands.forEach(::attendTo)
             if (orphans.isNotEmpty()) webviews.close(orphans)
         }
@@ -370,6 +390,7 @@ class ExtensionRuntime(
                 terminal.isClosed = true
                 terminal.channelId?.let(host::closeTerminal)
             }
+            is CoreExtensionErrand.RevealRow -> sideViews.reveal(errand.view, errand.handle, errand.selects, errand.takesFocus)
             is CoreExtensionErrand.Webview -> webviews.change(errand.id, errand.change)
         }
     }
@@ -392,6 +413,10 @@ class ExtensionRuntime(
         show { running -> running.copy(notices = running.notices.filter { it.key != key }) }
         noticeAnswers.remove(key)?.invoke(option)
     }
+
+    fun openLink(uri: String) = host.openLink(uri)
+
+    fun connectTermux() = host.connectTermux()
 
     fun cancel(taskId: Long) = threads.worker.execute { runCatching { core.extensionCancel(taskId) } }
 
@@ -534,7 +559,7 @@ class ExtensionRuntime(
             call.command in EditorCommands.RESTART -> restart()
             call.command in EditorCommands.SHOW_OUTPUT -> showOutput(host.state?.running?.outputChannel)
             command != null -> host.execute(command)
-            else -> return false
+            else -> return sideViews.run(call.command)
         }
         return true
     }

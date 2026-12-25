@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use core_lsp::path_to_file_uri;
-use core_syntax::menus::{self, CommandIcon, KeyAnswer};
+use core_syntax::menus::{self, KeyAnswer};
 use core_syntax::InstalledExtensionInfo;
 use serde_json::{json, Value};
 
@@ -27,6 +27,9 @@ pub struct ExtensionPlaceDto {
     pub is_folder: bool,
     /// La página de una extensión que se ve, si no es un documento.
     pub webview: Option<u64>,
+    /// Una vista de una extensión, y su fila si es sobre una.
+    pub view: Option<String>,
+    pub item: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -59,7 +62,7 @@ pub enum ExtensionKeyAnswer {
 }
 
 /// Lo que se sabe del sitio.
-struct Surroundings<'a> {
+pub(super) struct Surroundings<'a> {
     state: &'a EngineState,
     place: &'a ExtensionPlaceDto,
     path: Option<String>,
@@ -67,7 +70,7 @@ struct Surroundings<'a> {
 }
 
 impl<'a> Surroundings<'a> {
-    fn new(state: &'a EngineState, place: &'a ExtensionPlaceDto) -> Self {
+    pub(super) fn new(state: &'a EngineState, place: &'a ExtensionPlaceDto) -> Self {
         let entry = place.doc_id.and_then(|id| state.docs.get(&id));
         let path = entry.and_then(|entry| entry.doc.file_path()).map(str::to_owned).or_else(|| place.path.clone());
         let language = match (entry, &path) {
@@ -83,11 +86,11 @@ impl<'a> Surroundings<'a> {
         self.path.as_ref().map(|path| json!({ "$uri": path_to_file_uri(path) }))
     }
 
-    fn lookup(&self, key: &str) -> Option<Value> {
+    pub(super) fn lookup(&self, key: &str) -> Option<Value> {
         if let Some(setting) = key.strip_prefix("config.") {
             return self.state.setting(setting);
         }
-        let ExtensionPlaceDto { focus, doc_id, is_folder, webview, .. } = self.place;
+        let ExtensionPlaceDto { focus, doc_id, is_folder, webview, view, item, .. } = self.place;
         let path = self.path.as_deref().map(Path::new);
         let name = |part: Option<&std::ffi::OsStr>| part.map(|part| part.to_string_lossy().into_owned());
         let entry = doc_id.and_then(|id| self.state.docs.get(&id));
@@ -109,6 +112,8 @@ impl<'a> Surroundings<'a> {
 
             "editorLangId" if entry.is_some() => json!(self.language.as_ref()?),
             "activeWebviewPanelId" => json!(self.state.live_host()?.desk.on_webviews(|views| views.view_type((*webview)?).map(str::to_owned))?),
+            "view" | "focusedView" => json!(view.as_ref()?),
+            "viewItem" => json!(self.state.live_host()?.desk.on_views(|views| views.context_of(view.as_deref()?, item.as_deref()?))?),
             "editorIsOpen" => json!(entry.is_some() || webview.is_some()),
             "activeEditor" if entry.is_some() => json!("workbench.editors.files.textFileEditor"),
             "editorFocus" | "editorTextFocus" | "textInputFocus" => json!(*focus == ExtensionFocus::Editor && entry.is_some()),
@@ -135,10 +140,11 @@ impl EngineState {
         written.or_else(of_extension).or_else(|| self.settings.general.to_layer().get(key).cloned())
     }
 
-    /// Solo cuentan las que se pueden ejecutar: las órdenes son de su programa.
+    /// Solo cuentan las que se pueden ejecutar: las órdenes y las vistas son de su programa.
     pub(crate) fn use_menus(&mut self, extensions: &[InstalledExtensionInfo]) {
-        let running = extensions.iter().filter(|extension| extension.is_trusted && extension.program.is_some());
-        self.extension_menus = running.map(|extension| extension.menus.clone()).collect();
+        let running = || extensions.iter().filter(|extension| extension.is_trusted && extension.program.is_some());
+        self.extension_menus = running().map(|extension| extension.menus.clone()).collect();
+        self.extension_views = running().map(|extension| extension.views.clone()).collect();
     }
 }
 
@@ -158,6 +164,7 @@ impl ValCodeEngine {
         let around = Surroundings::new(&guard, &place);
         let resource = around.resource().filter(|_| menu != menus::PALETTE);
         let arguments: Vec<Value> = match resource {
+            _ if place.view.is_some() => place.item.iter().map(|item| json!({ "$item": [place.view, item] })).collect(),
             // El explorador da además la lista de lo seleccionado.
             Some(resource) if menu == "explorer/context" => vec![resource.clone(), json!([resource])],
             Some(resource) => vec![resource],
@@ -167,12 +174,7 @@ impl ValCodeEngine {
         let item = |item: menus::MenuItem| ExtensionMenuItemDto {
             call: call(item.command, arguments.clone()),
             title: item.title,
-            icon: item.icon.map(|icon| match icon {
-                CommandIcon::Named(name) => ExtensionIconDto::Named { name },
-                CommandIcon::Files { light, dark } => {
-                    ExtensionIconDto::Files { light: light.to_string_lossy().into_owned(), dark: dark.to_string_lossy().into_owned() }
-                }
-            }),
+            icon: item.icon.map(ExtensionIconDto::from),
             group: item.group,
             submenu: item.submenu,
             shortcut: item.shortcut,

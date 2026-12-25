@@ -27,6 +27,9 @@ data class CoreExtensionPlace(
     val isFolder: Boolean = false,
     /** La página de una extensión que se ve, si no es un documento. */
     val webview: Long? = null,
+    /** Una vista de una extensión, y su fila si es sobre una. */
+    val view: String? = null,
+    val item: String? = null,
 )
 
 sealed interface CoreExtensionIcon {
@@ -176,6 +179,8 @@ sealed interface CoreExtensionErrand {
     data class TerminalText(val id: Long, val text: String) : CoreExtensionErrand
     data class TerminalShown(val id: Long) : CoreExtensionErrand
     data class TerminalClosed(val id: Long) : CoreExtensionErrand
+    /** Hay que traer a la pantalla una vista, o una fila suya. */
+    data class RevealRow(val view: String, val handle: String?, val selects: Boolean, val takesFocus: Boolean) : CoreExtensionErrand
     data class Webview(val id: Long, val change: CoreWebviewChange) : CoreExtensionErrand
 }
 
@@ -234,6 +239,19 @@ interface CoreExtensionHost {
     fun extensionKeys(): List<String>
     fun extensionKey(keys: String, place: CoreExtensionPlace): CoreExtensionKeyAnswer
 
+    /** Los sitios de la barra lateral donde tienen vistas, estén o no en marcha. */
+    fun extensionViews(): List<CoreViewContainer>
+
+    /** Las filas de una vista, o null si siguen siendo las de la revisión [known]. */
+    fun extensionTree(view: String, known: Long?): CoreViewTree?
+
+    /** Lo que enseña una vista sin nada dentro. */
+    fun extensionWelcome(view: String): List<CoreWelcomeLine>
+    fun extensionViewEvent(view: String, event: CoreViewEvent)
+
+    /** Lo que hay en el archivo de un icono, que solo está en Termux. */
+    fun extensionImage(path: String): ByteArray?
+
     /** Cómo se abre la página web de una pestaña; null si su extensión ya no está. */
     fun webviewFrame(id: Long): CoreWebviewFrame?
 
@@ -261,16 +279,19 @@ internal fun CoreExtensionPlace.toDto() = ExtensionPlaceDto(
     path = path,
     isFolder = isFolder,
     webview = webview?.toULong(),
+    view = view,
+    item = item,
 )
+
+internal fun ExtensionIconDto.toCore(): CoreExtensionIcon = when (this) {
+    is ExtensionIconDto.Named -> CoreExtensionIcon.Named(name)
+    is ExtensionIconDto.Files -> CoreExtensionIcon.Files(light, dark)
+}
 
 internal fun ExtensionMenuItemDto.toCore() = CoreExtensionMenuItem(
     call = call.toCore(),
     title = title,
-    icon = when (val icon = icon) {
-        is ExtensionIconDto.Named -> CoreExtensionIcon.Named(icon.name)
-        is ExtensionIconDto.Files -> CoreExtensionIcon.Files(icon.light, icon.dark)
-        null -> null
-    },
+    icon = icon?.toCore(),
     group = group,
     submenu = submenu,
     shortcut = shortcut,
@@ -339,6 +360,7 @@ internal fun ExtensionErrand.toCore(): CoreExtensionErrand = when (this) {
     is ExtensionErrand.TerminalText -> CoreExtensionErrand.TerminalText(id.toLong(), text)
     is ExtensionErrand.TerminalShown -> CoreExtensionErrand.TerminalShown(id.toLong())
     is ExtensionErrand.TerminalClosed -> CoreExtensionErrand.TerminalClosed(id.toLong())
+    is ExtensionErrand.RevealRow -> CoreExtensionErrand.RevealRow(view, handle, selects, takesFocus)
     is ExtensionErrand.Webview -> CoreExtensionErrand.Webview(id.toLong(), change.toCore())
 }
 

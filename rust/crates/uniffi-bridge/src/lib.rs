@@ -32,6 +32,7 @@ use core_syntax::{
 };
 use core_syntax::extension_settings::ExtensionSetting;
 use core_syntax::menus::ContributedMenus;
+use core_syntax::views::ContributedViews;
 use core_syntax::jsonc::allows_comments;
 use conflicts::{ConflictSideDto, LensRowDto};
 use extension_host::decorations::{tinted, DecorationDto, DecorationStyle, Decorations, LineNoteDto};
@@ -1026,6 +1027,8 @@ struct EngineState {
     extension_settings: Arc<[ExtensionSetting]>,
     /// Los menús y atajos de las extensiones en las que se confía.
     extension_menus: Vec<ContributedMenus>,
+    /// Lo que añaden a la barra lateral.
+    extension_views: Vec<ContributedViews>,
     /// Los colores que añaden a los del tema.
     extension_colors: HashMap<String, ContributedColor>,
     /// Los tipos de decoración que han creado, por orden.
@@ -1189,6 +1192,7 @@ impl ValCodeEngine {
                 excluded: Excluded::default(),
                 extension_settings: Arc::default(),
                 extension_menus: Vec::new(),
+                extension_views: Vec::new(),
                 extension_colors: HashMap::new(),
                 decoration_styles: HashMap::new(),
                 snippets_dir: None,

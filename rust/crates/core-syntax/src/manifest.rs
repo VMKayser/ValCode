@@ -104,7 +104,8 @@ pub fn describe_extension(manifest: &str, strings: &[String]) -> Result<Extensio
         .filter_map(|(point, value)| {
             let mut items = items_of(point, value, &manifest);
             items.truncate(MAX_ITEMS);
-            let works = WORKING_POINTS.contains(&point.as_str()) || (has_code && POINTS_OF_PROGRAMS.contains(&point.as_str()));
+            let works = WORKING_POINTS.contains(&point.as_str())
+                || has_code && (POINTS_OF_PROGRAMS.contains(&point.as_str()) || point == "views" && !crate::views::has_pages(value));
             (!items.is_empty()).then(|| Contribution { point: point.clone(), works, items })
         })
         .collect();

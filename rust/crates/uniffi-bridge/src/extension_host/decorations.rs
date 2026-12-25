@@ -255,14 +255,14 @@ fn key_of(params: &Value) -> u64 {
 }
 
 /// Los colores del tema y los que añaden las extensiones.
-struct Colors<'a> {
-    theme: &'a WorkbenchThemeColors,
-    contributed: &'a HashMap<String, ContributedColor>,
+pub(super) struct Colors<'a> {
+    pub(super) theme: &'a WorkbenchThemeColors,
+    pub(super) contributed: &'a HashMap<String, ContributedColor>,
 }
 
 impl Colors<'_> {
     /// Un color escrito a mano o el nombre de uno.
-    fn find(&self, name: &str) -> Option<u32> {
+    pub(super) fn find(&self, name: &str) -> Option<u32> {
         let mut name = name;
         // El de fábrica de una extensión puede ser a su vez otro nombre.
         for _ in 0..4 {

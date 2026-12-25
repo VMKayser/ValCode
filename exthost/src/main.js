@@ -12,6 +12,7 @@ const { Extensions } = require('./extensions');
 const { Languages } = require('./languages');
 const { provideApi } = require('./loader');
 const { Peer } = require('./rpc');
+const { Views } = require('./views');
 const { Webviews } = require('./webviews');
 const { Window } = require('./window');
 const { Workspace } = require('./workspace');
@@ -48,7 +49,8 @@ function start(input, output, quit) {
   const workspace = new Workspace(peer, documents, configuration);
   const window = new Window(peer, documents, commands, workspace);
   const webviews = new Webviews(peer, workspace);
-  const host = { peer, commands, languages, workspace, window, webviews, language: 'en', root: path.dirname(__dirname) };
+  const views = new Views(peer, commands, workspace, log);
+  const host = { peer, commands, languages, workspace, window, webviews, views, language: 'en', root: path.dirname(__dirname) };
 
   peer.onRequest('initialize', ({ initializationOptions: options }) => {
     host.language = options.language;
@@ -60,6 +62,7 @@ function start(input, output, quit) {
     workspace.open(options.root);
     window.theme = { kind: options.themeKind ?? 2 };
     commands.beforeRun = (id) => host.extensions.activateBy(`onCommand:${id}`);
+    views.beforeShow = (id) => host.extensions.activateBy(`onView:${id}`);
     return { capabilities: CAPABILITIES };
   });
 

@@ -139,4 +139,4 @@ class Webviews {
   }
 }
 
-module.exports = { Webviews };
+module.exports = { Webviews, shownIcon };

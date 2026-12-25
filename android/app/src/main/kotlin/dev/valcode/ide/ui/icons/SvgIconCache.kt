@@ -20,13 +20,14 @@ object SvgIconCache {
     private val cache = LruCache<String, ImageBitmap>(128)
     private const val ICON_SIZE_PX = 36
 
-    fun loadOrNull(iconFilePath: String?): ImageBitmap? {
+    fun loadOrNull(iconFilePath: String?, sizePx: Int = ICON_SIZE_PX): ImageBitmap? {
         if (iconFilePath.isNullOrBlank()) return null
-        cache.get(iconFilePath)?.let { return it }
+        val key = if (sizePx == ICON_SIZE_PX) iconFilePath else "$iconFilePath@$sizePx"
+        cache.get(key)?.let { return it }
 
-        val bmp = runCatching { rasterizeFile(File(iconFilePath)) }.getOrNull() ?: return null
+        val bmp = runCatching { rasterizeFile(File(iconFilePath), sizePx) }.getOrNull() ?: return null
         val imageBmp = bmp.asImageBitmap()
-        cache.put(iconFilePath, imageBmp)
+        cache.put(key, imageBmp)
         return imageBmp
     }
 
@@ -34,11 +35,11 @@ object SvgIconCache {
         cache.evictAll()
     }
 
-    private fun rasterizeFile(file: File): Bitmap? {
+    private fun rasterizeFile(file: File, sizePx: Int): Bitmap? {
         if (!file.isFile || file.length() > 512 * 1024) return null
         val lower = file.name.lowercase()
-        if (lower.endsWith(".svg")) return FileInputStream(file).use { rasterizeSvg(it) }
-        if (lower.endsWith(".png")) return BitmapFactory.decodeFile(file.absolutePath)?.let(::scaled)
+        if (lower.endsWith(".svg")) return FileInputStream(file).use { rasterizeSvg(it, sizePx) }
+        if (lower.endsWith(".png")) return BitmapFactory.decodeFile(file.absolutePath)?.let { scaled(it, sizePx) }
         return null
     }
 
@@ -48,19 +49,19 @@ object SvgIconCache {
         if (raw != null) scaled(raw) else rasterizeSvg(ByteArrayInputStream(bytes))
     }.getOrNull()?.asImageBitmap()
 
-    private fun rasterizeSvg(source: InputStream): Bitmap {
+    private fun rasterizeSvg(source: InputStream, sizePx: Int = ICON_SIZE_PX): Bitmap {
         val svg = SVG.getFromInputStream(source)
-        val out = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
+        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        svg.setDocumentWidth(ICON_SIZE_PX.toFloat())
-        svg.setDocumentHeight(ICON_SIZE_PX.toFloat())
+        svg.setDocumentWidth(sizePx.toFloat())
+        svg.setDocumentHeight(sizePx.toFloat())
         svg.renderToCanvas(canvas)
         return out
     }
 
-    private fun scaled(raw: Bitmap): Bitmap {
-        if (raw.width == ICON_SIZE_PX && raw.height == ICON_SIZE_PX) return raw
-        val scaled = Bitmap.createScaledBitmap(raw, ICON_SIZE_PX, ICON_SIZE_PX, true)
+    private fun scaled(raw: Bitmap, sizePx: Int = ICON_SIZE_PX): Bitmap {
+        if (raw.width == sizePx && raw.height == sizePx) return raw
+        val scaled = Bitmap.createScaledBitmap(raw, sizePx, sizePx, true)
         if (scaled !== raw) raw.recycle()
         return scaled
     }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -43,6 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -77,6 +79,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -100,6 +103,7 @@ import dev.valcode.ide.bridge.CoreGitAction
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.bridge.CoreSettingsProblem
+import dev.valcode.ide.bridge.CoreViewContainer
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.code.CodeHelp
 import dev.valcode.ide.extensions.ExtensionRuntime
@@ -281,6 +285,9 @@ fun WorkbenchShell(
             ActivityBar(
                 active = state.activeActivity,
                 onSelect = onSelectActivity,
+                contributed = state.running.containers.filter { it.title.isNotEmpty() },
+                activeContainer = state.activeContainer,
+                onSelectContainer = runtime.sideViews::selectContainer,
                 touch = touch,
                 onKeyCommand = onKeyCommand,
             )
@@ -307,6 +314,7 @@ fun WorkbenchShell(
                 onAddWatchExpr = onAddWatchExpr,
                 onRemoveWatchExpr = onRemoveWatchExpr,
                 onClearBreakpoints = onClearBreakpoints,
+                runtime = runtime,
             )
         }
 
@@ -597,6 +605,7 @@ fun WorkbenchShell(
             installedExtensions = state.extensions.installed,
             isConnected = state.agentStatus.connected,
             runtime = runtime,
+            containers = state.running.containers,
             onDismiss = onDismissOverlay,
             onQuickInputChange = onQuickInputChange,
             onOpenFile = { explorer.openFile(it, true) },
@@ -911,6 +920,10 @@ private fun TitleActionIcon(glyph: String, description: String, size: Dp = 26.dp
 private fun ActivityBar(
     active: ActivitySection,
     onSelect: (ActivitySection) -> Unit,
+    /** Los sitios que añaden las extensiones. */
+    contributed: List<CoreViewContainer>,
+    activeContainer: String?,
+    onSelectContainer: (String) -> Unit,
     touch: Boolean,
     onKeyCommand: (KeyCommand) -> Unit,
 ) {
@@ -930,33 +943,22 @@ private fun ActivityBar(
             .background(colors.activityBarBg),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        items.forEach { (section, glyph) ->
-            val selected = section == active
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .clickable { onSelect(section) },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (selected) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .width(2.dp)
-                            .fillMaxHeight()
-                            .background(colors.activityBarActiveBorder),
-                    )
+        // Con muchas extensiones no caben todos.
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            items.forEach { (section, glyph) ->
+                ActivityItem(section.title, isSelected = section == active, onClick = { onSelect(section) }) { tint ->
+                    CodiconGlyph(glyph, tint, size = 21.sp)
                 }
-                CodiconGlyph(
-                    glyph = glyph,
-                    tint = if (selected) colors.activityBarFg else colors.activityBarInactiveFg,
-                    size = 21.sp,
-                )
+            }
+            contributed.forEach { place ->
+                val isSelected = active == ActivitySection.CONTRIBUTED && place.id == activeContainer
+                ActivityItem(place.title, isSelected, onClick = { onSelectContainer(place.id) }) { tint ->
+                    ContainerIcon(place.icon, tint)
+                    val badge = place.views.sumOf { it.badge }
+                    if (badge > 0) Box(Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 6.dp)) { Badge(badge) }
+                }
             }
         }
-
-        Spacer(Modifier.weight(1f))
 
         var isMenuOpen by remember { mutableStateOf(false) }
         Box(
@@ -989,6 +991,27 @@ private fun ActivityBar(
 }
 
 @Composable
+private fun ActivityItem(title: String, isSelected: Boolean, onClick: () -> Unit, icon: @Composable BoxScope.(tint: Color) -> Unit) {
+    val colors = ValCodeTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .semantics {
+                contentDescription = title
+                selected = isSelected
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (isSelected) {
+            Box(Modifier.align(Alignment.CenterStart).width(2.dp).fillMaxHeight().background(colors.activityBarActiveBorder))
+        }
+        icon(if (isSelected) colors.activityBarFg else colors.activityBarInactiveFg)
+    }
+}
+
+@Composable
 private fun SideBar(
     modifier: Modifier,
     state: WorkbenchUiState,
@@ -1010,8 +1033,10 @@ private fun SideBar(
     onAddWatchExpr: (String) -> Unit,
     onRemoveWatchExpr: (String) -> Unit,
     onClearBreakpoints: () -> Unit,
+    runtime: ExtensionRuntime,
 ) {
     val colors = ValCodeTheme.colors
+    val sectionStates = rememberSaveableStateHolder()
     Column(
         modifier = modifier
             .fillMaxHeight()
@@ -1026,46 +1051,62 @@ private fun SideBar(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = state.activeActivity.title,
+                text = if (state.activeActivity == ActivitySection.CONTRIBUTED) state.contributedTitle() else state.activeActivity.title,
                 color = colors.sideBarTitleFg,
                 fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            if (state.activeActivity == ActivitySection.CONTRIBUTED) ContributedHeaderButtons(state, touch, runtime)
             if (state.activeActivity == ActivitySection.EXPLORER) ExplorerMoreButton(touch, explorer)
             if (state.activeActivity == ActivitySection.LANGUAGES) ExtensionsMoreButton(touch, extensions)
             if (state.activeActivity == ActivitySection.SOURCE_CONTROL) SourceControlHeaderButtons(state, touch, sourceControl)
         }
 
-        when (state.activeActivity) {
-            ActivitySection.EXPLORER -> ExplorerPanes(coreClient, state, touch, explorer)
+        // Al volver a una sección, está como se dejó.
+        val section = if (state.activeActivity == ActivitySection.CONTRIBUTED) state.activeContainer.orEmpty() else state.activeActivity.name
+        sectionStates.SaveableStateProvider(section) {
+            when (state.activeActivity) {
+                ActivitySection.EXPLORER -> ExplorerPanes(coreClient, state, touch, explorer, runtime)
 
-            ActivitySection.LANGUAGES -> ExtensionsView(state, touch, extensions, onFocusTaken)
+                ActivitySection.CONTRIBUTED -> ContributedSideBar(state, touch, runtime)
 
-            ActivitySection.SEARCH -> {
-                SearchSideBar(
-                    state = state,
-                    onFocusTaken = onFocusTaken,
-                    onQueryChange = onSearchQueryChange,
-                    onToggleCase = onToggleSearchCaseSensitive,
-                    onRunSearch = onRunGlobalSearch,
-                    onJumpToLocation = onJumpToLocation,
-                )
-            }
-            ActivitySection.SOURCE_CONTROL -> {
-                SourceControlView(state, touch, sourceControl)
-            }
-            ActivitySection.RUN_DEBUG -> {
-                RunAndDebugSideBar(
-                    state = state,
-                    onStartDebug = onStartDebug,
-                    onDapAction = onDapAction,
-                    onSelectFrame = onSelectDapFrame,
-                    onDapArgsChange = onDapArgsChange,
-                    onAddWatchExpr = onAddWatchExpr,
-                    onRemoveWatchExpr = onRemoveWatchExpr,
-                    onClearBreakpoints = onClearBreakpoints,
-                    onInstallTool = onInstallLanguageTool,
-                    onJumpToLocation = onJumpToLocation,
-                )
+                ActivitySection.LANGUAGES -> ExtensionsView(state, touch, extensions, onFocusTaken)
+
+                ActivitySection.SEARCH -> {
+                    SearchSideBar(
+                        state = state,
+                        onFocusTaken = onFocusTaken,
+                        onQueryChange = onSearchQueryChange,
+                        onToggleCase = onToggleSearchCaseSensitive,
+                        onRunSearch = onRunGlobalSearch,
+                        onJumpToLocation = onJumpToLocation,
+                    )
+                }
+                ActivitySection.SOURCE_CONTROL -> {
+                    val own = SidePane("scm", isOpen = true, share = 0.6f) { modifier -> Box(modifier) { SourceControlView(state, touch, sourceControl) } }
+                    SidePanes(listOf(own) + extensionPanes("scm", state, touch, runtime))
+                }
+                ActivitySection.RUN_DEBUG -> {
+                    val own = SidePane("debug", isOpen = true, share = 0.6f) { modifier ->
+                        Box(modifier) {
+                            RunAndDebugSideBar(
+                                state = state,
+                                onStartDebug = onStartDebug,
+                                onDapAction = onDapAction,
+                                onSelectFrame = onSelectDapFrame,
+                                onDapArgsChange = onDapArgsChange,
+                                onAddWatchExpr = onAddWatchExpr,
+                                onRemoveWatchExpr = onRemoveWatchExpr,
+                                onClearBreakpoints = onClearBreakpoints,
+                                onInstallTool = onInstallLanguageTool,
+                                onJumpToLocation = onJumpToLocation,
+                            )
+                        }
+                    }
+                    SidePanes(listOf(own) + extensionPanes("debug", state, touch, runtime))
+                }
             }
         }
     }

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::errands::{ExtensionAnswer, ExtensionErrand};
 use super::menus::{ExtensionFocus, ExtensionIconDto, ExtensionKeyAnswer, ExtensionPlaceDto};
+use super::views::{ExtensionRowIcon, ExtensionViewEvent};
 use super::*;
 use crate::code_help::tests::engine_with_agent;
 use crate::suggest::SuggestTrigger;
@@ -112,7 +113,7 @@ fn an_extension_helps_with_a_document() {
     assert_eq!((found.message.as_str(), found.start_col_utf16, found.end_col_utf16, found.severity), ("left to do", 4, 8, 2));
     let board = play.waits(|_| Some(engine.extensions_board()).filter(|board| !board.status.is_empty()));
     assert_eq!((board.status[0].text.as_str(), board.status[0].is_right), ("$(check) sample", true));
-    assert_eq!(board.extensions[0].missing, ["window.createTreeView"]);
+    assert_eq!(board.extensions[0].missing, ["window.registerCustomEditorProvider"]);
     play.waits(|_| engine.state.lock().unwrap().live_host().unwrap().offers(&play.path("a.txt"), "hover").then_some(()));
 
     assert_eq!(engine.lsp_hover(doc, 0, 1).unwrap().unwrap().markdown, "one");
@@ -225,7 +226,7 @@ fn menus_and_keys_follow_what_is_on_screen() {
     let slug = play.installs("sample").slug;
     let doc = play.opens("a b.txt", "uno dos\n");
     let engine = &play.engine;
-    let editor = ExtensionPlaceDto { focus: ExtensionFocus::Editor, doc_id: Some(doc), path: None, is_folder: false, webview: None };
+    let editor = ExtensionPlaceDto { focus: ExtensionFocus::Editor, doc_id: Some(doc), path: None, is_folder: false, webview: None, view: None, item: None };
     let titles = |menu: &str, place: &ExtensionPlaceDto| {
         engine.extension_menu(menu.into(), place.clone()).into_iter().map(|item| (item.title, item.is_enabled)).collect::<Vec<_>>()
     };
@@ -251,7 +252,7 @@ fn menus_and_keys_follow_what_is_on_screen() {
     assert_eq!(press("ctrl+alt+g", &editor), runs("sample.greet", "[7]"));
 
     // Una orden de un menú recibe su archivo, y puede cambiar lo que sale en otro.
-    let file = ExtensionPlaceDto { focus: ExtensionFocus::Explorer, doc_id: None, path: Some(play.path("a b.txt")), is_folder: false, webview: None };
+    let file = ExtensionPlaceDto { focus: ExtensionFocus::Explorer, doc_id: None, path: Some(play.path("a b.txt")), is_folder: false, webview: None, view: None, item: None };
     let mark = engine.extension_menu("explorer/context".into(), file.clone()).remove(0);
     assert_eq!((mark.title.as_str(), mark.icon), ("Mark", Some(ExtensionIconDto::Named { name: "star".into() })));
     assert!(titles("explorer/context", &ExtensionPlaceDto { path: Some(play.path("home")), is_folder: true, ..file }).is_empty());
@@ -336,7 +337,7 @@ fn an_extension_draws_its_own_page() {
     assert!(answer.mime == "application/json" && answer.bytes.starts_with(b"{"));
     assert_eq!(engine.webview_answer(id, resource.replace("/package.json", "/../../secret"), String::new()), None);
 
-    let place = ExtensionPlaceDto { focus: ExtensionFocus::Elsewhere, doc_id: None, path: None, is_folder: false, webview: Some(id) };
+    let place = ExtensionPlaceDto { focus: ExtensionFocus::Elsewhere, doc_id: None, path: None, is_folder: false, webview: Some(id), view: None, item: None };
     assert_eq!(engine.extension_menu("editor/title".into(), place).into_iter().map(|item| item.title).collect::<Vec<_>>(), ["Name"]);
     assert_eq!(engine.webview_command(id, "command:sample.greet?%5B1%5D".into()), Some(ExtensionCallDto { command: "sample.greet".into(), arguments: "[1]".into() }));
     assert_eq!(engine.webview_command(id, "command:sample.name".into()), None);
@@ -349,4 +350,57 @@ fn an_extension_draws_its_own_page() {
     engine.webview_event(id, WebviewEvent::Closed);
     play.waits(|_| engine.extension_output("Sample".into()).contains("panel: gone").then_some(()));
     assert_eq!(engine.webview_frame(id), None);
+}
+
+#[test]
+#[ignore = "necesita node en el PATH"]
+fn an_extension_adds_a_view_to_the_side_bar() {
+    let play = Play::new();
+    let slug = play.installs("garden").slug;
+    let engine = &play.engine;
+    assert!(engine.extension_views().is_empty());
+    engine.trust_extension(play.path("storage"), slug, true).unwrap();
+    let places = || engine.extension_views().into_iter().map(|place| (place.id, place.views.into_iter().map(|view| view.name).collect())).collect::<Vec<(String, Vec<String>)>>();
+    let expected = [("explorer".to_owned(), vec!["Weeds".to_owned()]), ("garden".to_owned(), vec!["Beds".to_owned()])];
+    // Están desde que se confía en ella, aunque todavía no se ejecute nada.
+    assert_eq!(places(), expected);
+    assert_eq!(play.starts(), ExtensionHostState::Running);
+    assert!(!engine.extensions_board().extensions.iter().any(|extension| extension.is_active));
+
+    let beds = || "garden.beds".to_owned();
+    engine.extension_view_event(beds(), ExtensionViewEvent::Shown { is_visible: true });
+    let tree = play.waits(|_| engine.extension_tree(beds(), None).filter(|tree| tree.rows.len() == 5));
+    assert_eq!(engine.extension_tree(beds(), Some(tree.revision)), None);
+    let view = engine.extension_views().remove(1).views.remove(0);
+    assert_eq!((view.badge, view.message.as_str(), view.collapses, view.is_loaded), (2, "see Beds", true, true));
+    let ExtensionRowIcon::Named { color: Some(color), .. } = tree.rows[1].icon.clone().unwrap() else { panic!("{:?}", tree.rows[1]) };
+    assert_ne!(color, 0);
+    let ExtensionRowIcon::Files { dark, .. } = tree.rows[0].icon.clone().unwrap() else { panic!("{:?}", tree.rows[0]) };
+    assert!(String::from_utf8(engine.extension_image(dark).unwrap()).unwrap().contains("<svg"));
+
+    // Cada fila tiene sus órdenes, y quien las hace recibe lo que hay en ella.
+    let place = |item: Option<&str>| ExtensionPlaceDto { focus: ExtensionFocus::Elsewhere, doc_id: None, path: None, is_folder: false, webview: None, view: Some(beds()), item: item.map(str::to_owned) };
+    let menu = |name: &str, item: Option<&str>| engine.extension_menu(name.into(), place(item));
+    let titles = |items: &[super::menus::ExtensionMenuItemDto]| items.iter().map(|item| (item.title.clone(), item.group.clone())).collect::<Vec<_>>();
+    let pair = |title: &str, group: &str| (title.to_owned(), group.to_owned());
+    assert_eq!(titles(&menu("view/title", None)), [pair("Sow", "navigation")]);
+    assert_eq!(titles(&menu("view/item/context", Some("0/roses"))), [pair("Dig", "")]);
+    let of_flower = menu("view/item/context", Some("0/roses/red"));
+    assert_eq!(titles(&of_flower), [pair("Water", "inline"), pair("Dig", "")]);
+    engine.extension_run(of_flower[0].call.clone()).unwrap();
+    play.waits(|_| engine.extension_output("Garden".into()).contains("water red").then_some(()));
+
+    let (view, handle) = {
+        let (engine, call) = (Arc::clone(engine), ExtensionCallDto { command: "garden.show".into(), arguments: "[]".into() });
+        std::thread::spawn(move || engine.extension_run(call));
+        play.waits(|errands| errands.iter().find_map(|errand| if let ExtensionErrand::RevealRow { view, handle, .. } = errand { Some((view.clone(), handle.clone())) } else { None }))
+    };
+    assert_eq!((view, handle.as_deref()), (beds(), Some("0/herbs/mint")));
+    let welcome = engine.extension_welcome("garden.weeds".into());
+    assert_eq!(welcome.iter().map(|line| line.is_button).collect::<Vec<_>>(), [false, true, false]);
+    assert_eq!(welcome[1].parts[0].call, Some(ExtensionCallDto { command: "garden.dig".into(), arguments: "[1]".into() }));
+    assert_eq!((welcome[2].parts[1].link.as_deref(), welcome[2].parts[1].call.as_ref()), (Some("https://example.com"), None));
+    engine.extensions_stop();
+    assert_eq!(engine.extension_tree(beds(), None), None);
+    assert_eq!(places(), expected);
 }

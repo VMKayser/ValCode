@@ -26,6 +26,7 @@ import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.CoreExtensionErrand
 import dev.valcode.ide.bridge.CoreExtensionIcon
 import dev.valcode.ide.bridge.CoreExtensionPick
+import dev.valcode.ide.bridge.CoreExtensionView
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
 import dev.valcode.ide.bridge.CoreLspDiagnostic
@@ -35,6 +36,7 @@ import dev.valcode.ide.bridge.CoreRefreshOutcome
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.CoreOutlineItem
+import dev.valcode.ide.bridge.CoreViewContainer
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.bridge.isFileChanged
 import dev.valcode.ide.bridge.reason
@@ -56,6 +58,9 @@ enum class ActivitySection(private val text: String) {
     SOURCE_CONTROL(tLater("CONTROL DE CÓDIGO FUENTE")),
     RUN_DEBUG(tLater("EJECUTAR Y DEPURAR")),
     LANGUAGES(tLater("EXTENSIONES")),
+
+    /** Un sitio que añade una extensión: dice cuál [WorkbenchUiState.activeContainer]. */
+    CONTRIBUTED(""),
     ;
 
     val title get() = t(text)
@@ -337,6 +342,9 @@ data class WorkbenchUiState(
     val fileTree: List<FileTreeNode>,
     val expandedDirs: Set<String>,
     val activeActivity: ActivitySection = ActivitySection.EXPLORER,
+    val activeContainer: String? = null,
+    /** Las vistas de extensiones que la persona desplegó o plegó. */
+    val viewFolding: Map<String, Boolean> = emptyMap(),
     val isSidebarVisible: Boolean = true,
     /** En ventanas angostas la barra lateral es un cajón sobre el editor; ver [WorkbenchLayout]. */
     val sidebarIsDrawer: Boolean = false,
@@ -1546,6 +1554,28 @@ class WorkbenchController(
         }
     }
 
+    /** Pulsar el icono de un sitio que ya se ve esconde la barra, como en los demás. */
+    fun selectContainer(state: WorkbenchUiState, id: String): WorkbenchUiState =
+        if (state.activeActivity == ActivitySection.CONTRIBUTED && state.activeContainer == id) {
+            state.copy(isSidebarVisible = !state.isSidebarVisible)
+        } else {
+            showContainer(state, id)
+        }
+
+    fun showContainer(state: WorkbenchUiState, id: String): WorkbenchUiState {
+        val section = when (id) {
+            "explorer" -> ActivitySection.EXPLORER
+            "scm" -> ActivitySection.SOURCE_CONTROL
+            "debug" -> ActivitySection.RUN_DEBUG
+            else -> ActivitySection.CONTRIBUTED
+        }
+        val container = if (section == ActivitySection.CONTRIBUTED) id else state.activeContainer
+        return state.copy(activeActivity = section, activeContainer = container, isSidebarVisible = true, isZenMode = false)
+    }
+
+    fun foldView(state: WorkbenchUiState, view: String, isOpen: Boolean): WorkbenchUiState =
+        state.copy(viewFolding = state.viewFolding + (view to isOpen))
+
     fun toggleSidebar(state: WorkbenchUiState): WorkbenchUiState =
         state.copy(isSidebarVisible = !state.isSidebarVisible)
 
@@ -2102,3 +2132,7 @@ class WorkbenchController(
         return out
     }
 }
+
+/** Una vista sola en su sitio no se puede plegar: no quedaría nada. */
+fun WorkbenchUiState.isViewOpen(container: CoreViewContainer, view: CoreExtensionView): Boolean =
+    container.title.isNotEmpty() && container.views.size == 1 || (viewFolding[view.id] ?: !view.startsClosed)
