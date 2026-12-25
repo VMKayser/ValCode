@@ -1,6 +1,19 @@
 'use strict';
 const vscode = require('vscode');
 
+const LEGEND = new vscode.SemanticTokensLegend(['amount', 'ingredient'], ['raw', 'expensive']);
+
+function ingredients(document) {
+  const builder = new vscode.SemanticTokensBuilder(LEGEND);
+  const at = (index, length) => new vscode.Range(document.positionAt(index), document.positionAt(index + length));
+  for (const { index } of document.getText().matchAll(/sal/g)) builder.push(at(index, 3), 'ingredient', ['expensive']);
+  for (const { index } of document.getText().matchAll(/\d/g)) {
+    const { line, character } = document.positionAt(index);
+    builder.push(line, character, 1, 0);
+  }
+  return builder.build();
+}
+
 exports.activate = (context) => {
   const problems = vscode.languages.createDiagnosticCollection('sample');
   const output = vscode.window.createOutputChannel('Sample');
@@ -118,6 +131,7 @@ exports.activate = (context) => {
         { label: 'por su nombre', textEdit: vscode.TextEdit.replace(range, red > blue ? 'rojo' : 'cielo') },
       ],
     }),
+    vscode.languages.registerDocumentSemanticTokensProvider('plaintext', { provideDocumentSemanticTokens: ingredients }, LEGEND),
     vscode.languages.registerInlayHintsProvider('plaintext', {
       onDidChangeInlayHints: tasksChanged.event,
       provideInlayHints(document, range) {

@@ -170,8 +170,8 @@ impl ValCodeEngine {
                 SettingKind::IconTheme => SettingKindDto::Choice { options: guard.icon_themes.list_names().iter().map(|name| option(name, "")).collect() },
             },
             default_value: SettingValueDto::from_json(&defaults[def.key]),
-            user_value: written(files.user_value(def.key)),
-            workspace_value: written(files.workspace_value(def.key)),
+            user_value: files.user_value(def.key).map(|value| SettingValueDto::from_json(&def.kind.as_chosen(value))),
+            workspace_value: files.workspace_value(def.key).map(|value| SettingValueDto::from_json(&def.kind.as_chosen(value))),
         });
         let of_languages = LANGUAGE_SETTINGS.iter().map(|setting| SettingDto {
             key: setting.key.to_owned(),
@@ -207,7 +207,9 @@ impl ValCodeEngine {
         let extensions = Arc::clone(&self.state.lock().unwrap_or_else(|p| p.into_inner()).extension_settings);
         let default = extensions.iter().find(|setting| setting.key == key).map(|setting| setting.default.clone());
         let default = default.or_else(|| EditorSettings::default().to_layer().remove(&key)).or_else(|| SERVER_DEFAULTS.get(&key).cloned());
-        self.change_settings_files(|files| files.set(&key, value.map(SettingValueDto::into_json), in_workspace, default))
+        let own = SETTINGS.iter().find(|def| def.key == key);
+        let value = value.map(SettingValueDto::into_json).map(|value| own.map_or(value.clone(), |def| def.kind.as_written(value)));
+        self.change_settings_files(|files| files.set(&key, value, in_workspace, default))
     }
 
     /// La ruta del `settings.json` del proyecto, que se crea vacío si no existe.
@@ -263,6 +265,23 @@ mod tests {
         // Volver al valor de fábrica no deja rastro.
         engine.change_setting("mia.nivel".into(), Some(SettingValueDto::Text { value: "a".into() }), false).unwrap();
         engine.change_setting("mia.max".into(), None, false).unwrap();
+        assert_eq!(fs::read_to_string(&settings).unwrap(), "{\n}\n");
+    }
+
+    #[test]
+    fn a_choice_that_is_also_a_yes_or_no_is_written_like_vscode_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.json");
+        let engine = ValCodeEngine::new().unwrap();
+        engine.load_settings(Some(settings.to_string_lossy().into_owned()), None, false);
+        let key = "editor.semanticHighlighting.enabled";
+        for (chosen, written) in [("false", "false"), ("true", "true")] {
+            engine.change_setting(key.into(), Some(SettingValueDto::Text { value: chosen.into() }), false).unwrap();
+            assert!(fs::read_to_string(&settings).unwrap().contains(&format!("\"{key}\": {written}")));
+            let shown = engine.list_settings().into_iter().find(|setting| setting.key == key).unwrap();
+            assert_eq!(shown.user_value, Some(SettingValueDto::Text { value: chosen.into() }));
+        }
+        engine.change_setting(key.into(), Some(SettingValueDto::Text { value: "configuredByTheme".into() }), false).unwrap();
         assert_eq!(fs::read_to_string(&settings).unwrap(), "{\n}\n");
     }
 }

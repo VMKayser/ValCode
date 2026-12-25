@@ -41,8 +41,9 @@ pub(crate) struct MinimapColors {
 }
 
 struct KnownRow {
-    /// La revisión del texto con la que se calculó: un comentario que se abre arriba puede cambiarlo.
-    revision: u64,
+    /// Con qué texto y con qué colores de los nombres se calculó: un comentario que se abre arriba puede
+    /// cambiarlo.
+    revision: (u64, u64),
     runs: Box<[Run]>,
 }
 
@@ -138,7 +139,7 @@ impl EngineState {
         if known.theme != theme.name || known.rows.len() > MAX_KNOWN_ROWS {
             *known = MinimapColors { theme: theme.name.clone(), rows: HashMap::new() };
         }
-        let revision = entry.doc.text_revision();
+        let revision = (entry.doc.text_revision(), entry.semantic.stamp);
         let is_new = |piece: &&Piece| !known.rows.contains_key(&piece.key);
         let mut wanted: Vec<&Piece> = pieces.iter().flatten().filter(is_new).collect();
         let has_new = !wanted.is_empty();
@@ -182,8 +183,8 @@ impl EngineState {
         let brackets = self.colored_brackets(doc_id);
         let EngineState { tm_engine, ts_registry, docs, .. } = self;
         let Some(entry) = docs.get_mut(&doc_id) else { return false };
-        let OpenDocumentEntry { doc, ts_doc, tm_cache, language_id, minimap_colors, .. } = entry;
-        let (rope, revision) = (doc.rope(), doc.text_revision());
+        let OpenDocumentEntry { doc, ts_doc, tm_cache, language_id, minimap_colors, semantic, .. } = entry;
+        let (rope, revision) = (doc.rope(), (doc.text_revision(), semantic.stamp));
         let deadline = Some(Instant::now() + BUDGET);
         let mut is_cut = false;
         for near in wanted.chunk_by(|a, b| b.line <= a.line + 1) {
@@ -209,6 +210,10 @@ impl EngineState {
                     break;
                 }
                 by_line = found.spans;
+            }
+            for (at, spans) in by_line.iter_mut().enumerate() {
+                let line = lines.start + at;
+                *spans = semantic.paint(rope.line_to_byte(line), std::mem::take(spans), theme.editor_fg, rope.line(line).len_bytes());
             }
             for piece in near {
                 let runs = piece.paint(rope.line(piece.line), tab_size, &by_line[piece.line - lines.start], theme.editor_fg);

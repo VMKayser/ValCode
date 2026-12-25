@@ -34,7 +34,8 @@ impl Expected<'_> {
                 }
             }
             Self::OneOf(options) => {
-                let is_known = value.as_str().is_some_and(|text| options.contains(&text));
+                let text = value.as_str().map(str::to_owned).or_else(|| Some(value.as_bool()?.to_string()));
+                let is_known = text.is_some_and(|text| options.contains(&text.as_str()));
                 (!is_known).then(|| t!("ValCode no admite este valor. Valores válidos: «{0}».", options.join(t!("», «"))))
             }
             _ => None,
@@ -148,6 +149,9 @@ mod tests {
         assert!(found.problems.iter().all(|problem| problem.is_warning));
         assert!(found.problems[2].message.ends_with("Valores válidos: «off», «on»."), "{}", found.problems[2].message);
         assert_eq!(check_settings("{ \"x.count\": 0.5 }", &extensions).problems.len(), 1);
+        for good in ["true", "false", "\"configuredByTheme\""] {
+            assert_eq!(check_settings(&format!("{{ \"editor.semanticHighlighting.enabled\": {good} }}"), &[]).problems, [], "{good}");
+        }
     }
 
     #[test]

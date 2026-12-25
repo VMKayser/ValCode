@@ -35,6 +35,7 @@ const CAPABILITIES = {
   codeLensProvider: { resolveProvider: true },
   inlayHintProvider: true,
   colorProvider: true,
+  semanticTokensProvider: { full: true },
 };
 
 function start(input, output, quit) {

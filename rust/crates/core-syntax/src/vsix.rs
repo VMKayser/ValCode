@@ -69,6 +69,8 @@ pub struct InstalledExtensionInfo {
     pub views: ContributedViews,
     /// Los colores que añade, por su nombre.
     pub colors: HashMap<String, ContributedColor>,
+    /// Las clases de nombres que añade a las de VS Code, como vienen en su `package.json`.
+    pub semantic_kinds: Vec<Value>,
 }
 
 /// Un color que una extensión añade a los del tema: escrito a mano o el nombre de otro.
@@ -276,6 +278,8 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         Some((text_of(entry, "id")?, ContributedColor { dark, light, contrast_dark, contrast_light }))
     };
     let colors = list_of(contributes, "colors").iter().filter_map(color).collect();
+    let has_kinds = ["semanticTokenTypes", "semanticTokenScopes"].iter().any(|point| contributes.get(point).is_some());
+    let semantic_kinds = if has_kinds { vec![contributes.clone()] } else { Vec::new() };
 
     Some(InstalledExtensionInfo {
         slug: slug.to_owned(),
@@ -297,6 +301,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         menus,
         views,
         colors,
+        semantic_kinds,
     })
 }
 
