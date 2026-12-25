@@ -466,6 +466,8 @@ data class CoreViewportFrame(
     val needsInlayHints: Boolean = false,
     /** Hay que buscar otra vez los colores escritos en el código. */
     val needsColors: Boolean = false,
+    /** Lo mismo, con los colores de los nombres. */
+    val needsSemanticTokens: Boolean = false,
 )
 
 data class CoreLspDiagnostic(
@@ -1621,6 +1623,12 @@ interface ValCodeCoreClient {
     /** `false` si lo que llegó ya no sirve. */
     fun showColors(docId: Long): Boolean
 
+    /** Pide de qué clase es cada nombre del documento, y espera. Lo enseña [showSemanticTokens]. */
+    fun fetchSemanticTokens(docId: Long): Boolean
+
+    /** `false` si el texto ya es otro. */
+    fun showSemanticTokens(docId: Long): Boolean
+
     /** El color cuya muestra se ve en esa celda. */
     fun colorAt(docId: Long, row: Int, cell: Int, wrapCols: Int): CoreColorSample?
 
@@ -2147,6 +2155,10 @@ class NativeValCodeCoreClient(
 
     override fun showColors(docId: Long): Boolean = engine.showColors(docId.toULong())
 
+    override fun fetchSemanticTokens(docId: Long): Boolean = engine.fetchSemanticTokens(docId.toULong())
+
+    override fun showSemanticTokens(docId: Long): Boolean = engine.showSemanticTokens(docId.toULong())
+
     override fun colorAt(docId: Long, row: Int, cell: Int, wrapCols: Int): CoreColorSample? =
         engine.colorAt(docId.toULong(), row.toUInt(), cell.toUInt(), wrapCols.toUInt())
             ?.let { CoreColorSample(it.color.toCore(), it.row.toInt(), it.cell.toInt()) }
@@ -2668,6 +2680,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     needsOccurrences = needsOccurrences,
     needsInlayHints = needsInlayHints,
     needsColors = needsColors,
+    needsSemanticTokens = needsSemanticTokens,
 )
 
 private fun DecorationDto.toCore() = CoreDecoration(rect.toCore(), isWholeLine, backgroundArgb.toInt(), borderArgb.toInt(), borderSides.toInt())

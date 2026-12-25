@@ -184,6 +184,7 @@ class MainActivity : ComponentActivity() {
 
     /** Lo que va dentro del código: pistas y colores. */
     private val hintsExecutor = Executors.newSingleThreadExecutor()
+    private val semanticExecutor = Executors.newSingleThreadExecutor()
 
     /** Arrancar las extensiones, y contestarles. */
     private val extensionStarter = Executors.newSingleThreadExecutor()
@@ -473,6 +474,7 @@ class MainActivity : ComponentActivity() {
                         view.onOccurrencesNeeded = occurrences::need
                         view.onInlayHintsNeeded = inlayHints::need
                         view.onColorsNeeded = colors::need
+                        view.onSemanticTokensNeeded = semanticTokens::need
                         view.onLensPicked = codeHelp::runLens
                         view.colorPick.onWritten = { showChangedDocuments(listOf(it)) }
                         if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
@@ -845,6 +847,7 @@ class MainActivity : ComponentActivity() {
         lensExecutor.shutdownNow()
         occurrencesExecutor.shutdownNow()
         hintsExecutor.shutdownNow()
+        semanticExecutor.shutdownNow()
         extensionStarter.shutdownNow()
         extensionWorker.shutdownNow()
         extensionCommands.shutdownNow()
@@ -1571,7 +1574,7 @@ class MainActivity : ComponentActivity() {
             worker = occurrencesExecutor,
             mainThread = ::runOnUiThread,
             soon = ::onceAtRest,
-            onShown = { id -> activeSurfaces.values.forEach { it.occurrencesShown(id) } },
+            onShown = { id -> activeSurfaces.values.forEach { it.paintChanged(id) } },
         )
     }
 
@@ -1594,6 +1597,17 @@ class MainActivity : ComponentActivity() {
             mainThread = ::runOnUiThread,
             soon = ::onceAtRest,
             onShown = { id -> activeSurfaces.values.forEach { it.rowsChanged(id) } },
+        )
+    }
+
+    private val semanticTokens by lazy {
+        LateAnswers(
+            fetch = { id, _ -> coreClient.fetchSemanticTokens(id) },
+            show = coreClient::showSemanticTokens,
+            worker = semanticExecutor,
+            mainThread = ::runOnUiThread,
+            soon = ::onceAtRest,
+            onShown = { id -> activeSurfaces.values.forEach { it.paintChanged(id) } },
         )
     }
 

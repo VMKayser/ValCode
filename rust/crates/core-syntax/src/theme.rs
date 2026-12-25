@@ -1,5 +1,6 @@
 //! VS Code theme schema parser (`colors` + `tokenColors`) and scope style resolver.
 
+use crate::semantic::SemanticColors;
 use crate::{bundled, contrast, SyntaxError};
 use core_l10n::t;
 use serde::Deserialize;
@@ -47,6 +48,10 @@ struct RawVsCodeTheme {
     colors: HashMap<String, Option<String>>,
     #[serde(rename = "tokenColors", default, deserialize_with = "token_colors")]
     token_colors: Vec<RawTokenColor>,
+    #[serde(rename = "semanticHighlighting")]
+    semantic_highlighting: Option<bool>,
+    #[serde(rename = "semanticTokenColors", default)]
+    semantic_token_colors: serde_json::Map<String, serde_json::Value>,
 }
 
 /// `tokenColors` también puede ser la ruta de un `.tmTheme`: sin él, el tema vale igual para el resto.
@@ -202,6 +207,8 @@ pub struct WorkbenchThemeColors {
     pub scrollbar_slider: [u32; 3],
     pub minimap_slider: [u32; 3],
     pub token_rules: Vec<TokenRule>,
+    /// Los que da a lo que un servidor de lenguaje sabe de cada nombre.
+    pub semantic: SemanticColors,
     /// Todos por su nombre de VS Code, que es como los piden las extensiones.
     pub by_name: Arc<HashMap<String, u32>>,
 }
@@ -448,7 +455,7 @@ pub fn faded(argb: u32, factor: f32) -> u32 {
     (alpha << 24) | (argb & 0x00FF_FFFF)
 }
 
-fn parse_font_style(style: &str) -> u8 {
+pub(crate) fn parse_font_style(style: &str) -> u8 {
     let mut flags = 0u8;
     for part in style.split_whitespace() {
         match part.to_ascii_lowercase().as_str() {
@@ -529,6 +536,8 @@ impl ThemeRegistry {
         let mut base = Self::read_with_includes(&base_path, root, depth - 1)?;
         base.colors.extend(raw.colors);
         base.token_colors.extend(raw.token_colors);
+        base.semantic_token_colors.extend(raw.semantic_token_colors);
+        base.semantic_highlighting = raw.semantic_highlighting.or(base.semantic_highlighting);
         Ok(RawVsCodeTheme { name: raw.name.or(base.name), theme_type: raw.theme_type.or(base.theme_type), include: None, ..base })
     }
 
@@ -745,6 +754,7 @@ impl ThemeRegistry {
             scrollbar_slider: [0; 3],
             minimap_slider: [0; 3],
             token_rules,
+            semantic: SemanticColors::new(raw.semantic_highlighting.unwrap_or(false), &raw.semantic_token_colors),
             by_name: Arc::default(),
         };
         let mut by_name = by_name.take();

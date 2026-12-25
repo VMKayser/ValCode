@@ -13,6 +13,7 @@ use tokio::time::timeout;
 
 use crate::lens::RUN_CARGO;
 use crate::reading::ProjectReading;
+use crate::semantic::{SEMANTIC_MODIFIERS, SEMANTIC_TYPES};
 use crate::transport::{encode_lsp_message, LspFramingBuffer};
 use crate::types::{
     file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,
@@ -57,6 +58,7 @@ pub struct Diagnostics {
     found: StdMutex<[ByPath; 3]>,
     lens_round: AtomicU64,
     hint_round: AtomicU64,
+    token_round: AtomicU64,
     /// Avisa de cada cambio a quien duerma esperándolo.
     pub changed: OutputSignal,
 }
@@ -79,6 +81,16 @@ impl Diagnostics {
 
     pub fn ask_hints_again(&self) {
         self.hint_round.fetch_add(1, Ordering::AcqRel);
+        self.wake();
+    }
+
+    /// Y con los colores de los nombres.
+    pub fn token_round(&self) -> u64 {
+        self.token_round.load(Ordering::Acquire)
+    }
+
+    pub fn ask_tokens_again(&self) {
+        self.token_round.fetch_add(1, Ordering::AcqRel);
         self.wake();
     }
 
@@ -314,6 +326,7 @@ impl LspClient {
         }
         self.diagnostics.ask_lenses_again();
         self.diagnostics.ask_hints_again();
+        self.diagnostics.ask_tokens_again();
     }
 
     fn open_docs(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
@@ -689,6 +702,7 @@ fn server_introduction(root_path: &str) -> Value {
                 "executeCommand": {},
                 "codeLens": { "refreshSupport": true },
                 "inlayHint": { "refreshSupport": true },
+                "semanticTokens": { "refreshSupport": true },
                 "didChangeConfiguration": { "dynamicRegistration": false }
             },
             "window": { "workDoneProgress": true },
@@ -741,6 +755,13 @@ fn server_introduction(root_path: &str) -> Value {
                 "codeLens": {},
                 "inlayHint": {},
                 "colorProvider": {},
+                "semanticTokens": {
+                    "requests": { "full": true, "range": true },
+                    "tokenTypes": SEMANTIC_TYPES,
+                    "tokenModifiers": SEMANTIC_MODIFIERS,
+                    "formats": ["relative"],
+                    "augmentsSyntaxTokens": true
+                },
                 "signatureHelp": {
                     "contextSupport": false,
                     "signatureInformation": {
@@ -767,6 +788,10 @@ impl Inbound {
             }
             Some("workspace/inlayHint/refresh") => {
                 self.diagnostics.ask_hints_again();
+                true
+            }
+            Some("workspace/semanticTokens/refresh") => {
+                self.diagnostics.ask_tokens_again();
                 true
             }
             _ => false,

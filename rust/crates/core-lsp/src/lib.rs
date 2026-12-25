@@ -7,6 +7,7 @@ mod hints;
 mod lens;
 pub mod manager;
 mod reading;
+mod semantic;
 pub mod transport;
 pub mod types;
 
@@ -15,6 +16,7 @@ pub use client::{ChangedFile, Diagnostics, Finder, Guest, LspClient, ServerSetti
 pub use colors::{opacity_of, LspColor, LspColorForm};
 pub use hints::{HintKind, LspInlayHint};
 pub use lens::{LensOrder, LspCodeLens};
+pub use semantic::{LspSemanticToken, LspSemanticTokens, SemanticLegend};
 pub use manager::{resolve_project_root, LspManager};
 pub use types::{
     file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,

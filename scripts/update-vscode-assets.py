@@ -53,6 +53,8 @@ def read_theme(path: str) -> dict:
     theme = json.loads(without_comments(fetch(path).decode()))
     base = read_theme(posixpath.normpath(posixpath.join(posixpath.dirname(path), theme["include"]))) if "include" in theme else {}
     return {
+        "semanticHighlighting": theme.get("semanticHighlighting", base.get("semanticHighlighting", False)),
+        "semanticTokenColors": base.get("semanticTokenColors", {}) | theme.get("semanticTokenColors", {}),
         "colors": base.get("colors", {}) | theme.get("colors", {}),
         "tokenColors": base.get("tokenColors", []) + theme.get("tokenColors", []),
     }

@@ -218,6 +218,13 @@ class Languages {
       const found = await this.askFirst('documentColor', document, (provider) => provider.provideColorPresentations(color, { document, range: from.range(range) }, token));
       return found?.map(to.colorForm);
     });
+    // Cada extensión tiene sus propios nombres para las clases, así que van con lo que contesta.
+    on('textDocument/semanticTokens/full', (document, { token }) =>
+      this.askFirst('semanticTokens', document, async ({ legend, provide }) => {
+        const tokens = await provide(document, token);
+        return tokens?.data && { legend, data: Array.from(tokens.data) };
+      }),
+    );
     on('textDocument/inlayHint', (document, { range, token }) => this.inlayHints(document, document.validateRange(from.range(range)), token));
     peer.onRequest('codeLens/resolve', (lens, token) => this.resolveCodeLens(lens, token));
   }
@@ -447,6 +454,13 @@ class Languages {
       registerColorProvider: simple('documentColor'),
       registerCodeLensProvider: (selector, provider) => this.registerShown('codeLens', selector, provider, provider.onDidChangeCodeLenses),
       registerInlayHintsProvider: (selector, provider) => this.registerShown('inlayHint', selector, provider, provider.onDidChangeInlayHints),
+      registerDocumentSemanticTokensProvider: (selector, provider, legend) =>
+        this.registerShown('semanticTokens', selector, { legend, provide: provider.provideDocumentSemanticTokens.bind(provider) }, provider.onDidChangeSemanticTokens?.bind(provider)),
+      registerDocumentRangeSemanticTokensProvider: (selector, provider, legend) => {
+        const whole = (document) => document.validateRange(new types.Range(0, 0, document.lineCount, 0));
+        const provide = (document, token) => provider.provideDocumentRangeSemanticTokens(document, whole(document), token);
+        return this.registerShown('semanticTokens', selector, { legend, provide }, provider.onDidChangeSemanticTokens?.bind(provider));
+      },
       // Lo que la interfaz aún no enseña se acepta, para que la extensión arranque.
       ...Object.fromEntries(
         [
@@ -455,8 +469,6 @@ class Languages {
           'registerSelectionRangeProvider',
           'registerWorkspaceSymbolProvider',
           'registerOnTypeFormattingEditProvider',
-          'registerDocumentSemanticTokensProvider',
-          'registerDocumentRangeSemanticTokensProvider',
           'registerCallHierarchyProvider',
           'registerTypeHierarchyProvider',
           'registerLinkedEditingRangeProvider',

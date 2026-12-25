@@ -58,6 +58,9 @@ pub struct EditorSettings {
     pub code_lens: bool,
     #[serde(rename = "editor.inlayHints.enabled")]
     pub inlay_hints: String,
+    /// `true`, `false` o `configuredByTheme`.
+    #[serde(rename = "editor.semanticHighlighting.enabled")]
+    pub semantic_highlighting: String,
     #[serde(rename = "editor.colorDecorators")]
     pub color_decorators: bool,
     #[serde(rename = "editor.defaultColorDecorators")]
@@ -120,6 +123,7 @@ impl Default for EditorSettings {
             parameter_hints: true,
             code_lens: true,
             inlay_hints: "on".to_owned(),
+            semantic_highlighting: "configuredByTheme".to_owned(),
             color_decorators: true,
             default_color_decorators: "auto".to_owned(),
             quick_suggestions: true,
@@ -199,6 +203,10 @@ impl EditorSettings {
             toggle("editor.formatOnSave", &mut merged.format_on_save);
             toggle("editor.parameterHints.enabled", &mut merged.parameter_hints);
             toggle("editor.codeLens", &mut merged.code_lens);
+            text("editor.semanticHighlighting.enabled", &mut merged.semantic_highlighting);
+            if let Some(is_on) = layer.get("editor.semanticHighlighting.enabled").and_then(Value::as_bool) {
+                merged.semantic_highlighting = is_on.to_string();
+            }
             toggle("editor.colorDecorators", &mut merged.color_decorators);
             text("editor.defaultColorDecorators", &mut merged.default_color_decorators);
             text("editor.inlayHints.enabled", &mut merged.inlay_hints);
@@ -282,6 +290,25 @@ pub enum SettingKind {
     IconTheme,
 }
 
+impl SettingKind {
+    /// Entre varias opciones, `true` y `false` se escriben sin comillas.
+    pub fn as_written(&self, value: Value) -> Value {
+        match (self, value.as_str()) {
+            (Self::Choice(_), Some("true")) => true.into(),
+            (Self::Choice(_), Some("false")) => false.into(),
+            _ => value,
+        }
+    }
+
+    /// Lo contrario de [`Self::as_written`].
+    pub fn as_chosen(&self, value: &Value) -> Value {
+        match (self, value) {
+            (Self::Choice(_), Value::Bool(is_on)) => is_on.to_string().into(),
+            _ => value.clone(),
+        }
+    }
+}
+
 /// Un ajuste tal como se presenta en la pestaña de configuración.
 pub struct SettingDef {
     pub key: &'static str,
@@ -351,6 +378,11 @@ pub const SETTINGS: &[SettingDef] = &[
     def(TEXT_EDITOR, "editor.parameterHints.enabled", SettingKind::Toggle,
         t_later!("Habilita un elemento emergente que muestra documentación de los parámetros e información de los tipos mientras escribe.")),
     def(TEXT_EDITOR, "editor.codeLens", SettingKind::Toggle, t_later!("Controla si el editor muestra CodeLens.")),
+    def(TEXT_EDITOR, "editor.semanticHighlighting.enabled", SettingKind::Choice(&[
+        ("true", t_later!("El resaltado semántico está habilitado para todos los temas de color.")),
+        ("false", t_later!("El resaltado semántico está deshabilitado para todos los temas de color.")),
+        ("configuredByTheme", t_later!("Lo decide el tema de color.")),
+    ]), t_later!("Controla si los nombres toman el color de lo que son, según el servidor de lenguaje.")),
     def(TEXT_EDITOR, "editor.colorDecorators", SettingKind::Toggle,
         t_later!("Controla si se ve una muestra delante de cada color escrito en el código.")),
     def(TEXT_EDITOR, "editor.defaultColorDecorators", SettingKind::Choice(&[

@@ -11,6 +11,7 @@ pub mod jsonc;
 pub mod manifest;
 pub mod menus;
 pub mod outline;
+pub mod semantic;
 pub mod language_settings;
 pub mod settings;
 pub mod settings_check;
@@ -307,8 +308,8 @@ mod tests {
             vsix_of(&[
                 ("package.json", manifest),
                 ("package.nls.json", r#"{"title":"Cat Themes","light":{"message":"Cat Light"}}"#),
-                ("themes/base.json", r##"{"colors":{"editor.background":"#FAFAFA","sideBar.background":"#EEEEEE"},"tokenColors":[{"scope":"comment","settings":{"foreground":"#010203"}}]}"##),
-                ("themes/light.json", r##"{"name":"otro","include":"./base.json","colors":{"sideBar.background":"#DDDDDD"}}"##),
+                ("themes/base.json", r##"{"colors":{"editor.background":"#FAFAFA","sideBar.background":"#EEEEEE"},"tokenColors":[{"scope":"comment","settings":{"foreground":"#010203"}}],"semanticHighlighting":true,"semanticTokenColors":{"type":"#000001","enum":"#000002"}}"##),
+                ("themes/light.json", r##"{"name":"otro","include":"./base.json","colors":{"sideBar.background":"#DDDDDD"},"semanticTokenColors":{"type":"#000003"}}"##),
                 ("themes/roto.json", "{"),
                 ("themes/escapa.json", r#"{"include":"../../../../fuera.json"}"#),
                 ("README.md", "# Cat"),
@@ -325,6 +326,8 @@ mod tests {
         let theme = &extension.themes[0];
         assert_eq!((theme.editor_bg, theme.side_bar_bg), (0xFFFA_FAFA, 0xFFDD_DDDD));
         assert_eq!(theme.token_rules.len(), 1);
+        let color = |kind: &str| semantic::SemanticKinds::default().style_of(theme, kind, &[], "").fg_argb;
+        assert_eq!((theme.semantic.is_on, color("type"), color("enum")), (true, Some(0xFF00_0003), Some(0xFF00_0002)));
 
         let installed = scan_installed_extensions(dir.path());
         assert_eq!(installed.len(), 1);

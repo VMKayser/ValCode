@@ -451,6 +451,8 @@ class WorkbenchStateTest {
         override fun fetchInlayHints(docId: Long, lines: IntRange): Boolean = false
         override fun showInlayHints(docId: Long): Boolean = false
         override fun fetchColors(docId: Long): Boolean = false
+        override fun fetchSemanticTokens(docId: Long): Boolean = false
+        override fun showSemanticTokens(docId: Long): Boolean = false
         override fun showColors(docId: Long): Boolean = false
         override fun colorAt(docId: Long, row: Int, cell: Int, wrapCols: Int) = null
         override fun colorForms(docId: Long, color: CoreColor, argb: Int): CoreColorForms? = null

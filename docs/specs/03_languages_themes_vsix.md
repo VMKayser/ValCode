@@ -16,7 +16,7 @@ flowchart TB
     Tier2 --> BaseSpans
     LangDetect --> LspCheck{"¿LSP configurado e instalado en Termux?"}
     LspCheck -- "Sí" --> Tier3["Nivel 3: LSP (Completado, Diagnósticos, F12) + Semantic Tokens"]
-    Tier3 --> Merge["SemanticTokensMerger (Superposición sobre Spans Base)"]
+    Tier3 --> Merge["SemanticTokens::paint (Superposición sobre Spans Base)"]
     BaseSpans --> Merge
     LspCheck -- "No" --> FinalSpans["StyledSpans listos para ViewportFrame"]
     Merge --> FinalSpans
@@ -184,12 +184,15 @@ ValCode ejecuta `proc.which_check` al conectar con Termux para mostrar en el pan
 | Dart | `dart language-server` | SDK Dart en Termux |
 | SQL | `sqls` | `go install github.com/sqls-server/sqls@latest` |
 
-### 4.3 Algoritmo de Superposición de `LSP Semantic Tokens`
-Cuando un servidor LSP responde a `textDocument/semanticTokens/full` (o `range`/`delta`):
-1. `core-lsp` decodifica el arreglo plano de enteros `[deltaLine, deltaStart, length, tokenTypeIdx, tokenModifiersBitmask]` respecto a la `legend` negociada en `initialize`.
-2. Convierte `(line, deltaStart, length)` directamente a coordenadas `Utf16Col` (respetando la regla `R-06` según `positionEncoding` negociado: UTF-16 por defecto o UTF-8 si el servidor soporta UTF-8).
-3. Resuelve el color/estilo consultando `semanticTokenColors` del tema VS Code activo (ej. `variable.readonly` → color de constante; `parameter` → itálica) y mapea el fallback a un scope TextMate equivalente si el tema no define `semanticTokenColors`.
-4. Al construir el `ViewportFrame`, `SemanticTokensMerger` divide o reemplaza únicamente el rango `[start_col..end_col]` sobre los `StyledSpan` base de Tree-sitter/TextMate sin perder el subrayado/fondo de errores o selecciones.
+### 4.3 Resaltado Semántico (`LSP Semantic Tokens`)
+Lo que un servidor o una extensión saben de cada nombre va por encima de los colores de la gramática, y solo cambia lo que dice.
+1. **Se pide** cuando el texto descansa (`needs_semantic_tokens`, `fetch_semantic_tokens`, `show_semantic_tokens`), con `textDocument/semanticTokens/full`, o con `range` sobre todo el documento si el servidor no da otra cosa. `workspace/semanticTokens/refresh` hace preguntar otra vez.
+2. `core-lsp/src/semantic.rs` lee los números de cinco en cinco, cada sitio contado desde el anterior. Los nombres de las clases salen de la leyenda del servidor; las extensiones mandan la suya con cada respuesta, porque cada una tiene otra.
+3. `uniffi-bridge/src/semantic_tokens.rs` los guarda en bytes del documento, en orden y sin pisarse. **Siguen al texto:** una letra junto a una palabra la alarga y un signo la corta, hasta la próxima respuesta. Con más de 100 cambios de una vez se olvidan.
+4. **El color de cada clase** (`core-syntax/src/semantic.rs`) se calcula una vez por tema, con la puntuación de VS Code: `clase.modificador:lenguaje` gana cuanto más concreto. Primero mira `semanticTokenColors`; lo que el tema no dice, color y cada estilo por separado, sale del ámbito de TextMate que más se parece a la clase. A las clases de VS Code se suman las de rust-analyzer, cuyo servidor funciona aquí sin su extensión, y las que aportan las instaladas (`semanticTokenTypes`, `semanticTokenScopes`).
+5. **Se pintan** sobre los tramos de cada línea antes que los paréntesis de colores y las decoraciones, tanto en el `ViewportFrame` como en el minimapa.
+
+`editor.semanticHighlighting.enabled` vale `true`, `false` o `configuredByTheme`: por defecto lo decide el `semanticHighlighting` del tema.
 
 ### 4.4 Gobernador de RAM y Batería para Servidores LSP (`LspGovernor`)
 1. **Arranque perezoso:** Ningún LSP se inicia al abrir ValCode; solo arranca cuando se abre el primer documento de su `LanguageId` y un `root_marker` válido.
@@ -228,7 +231,7 @@ ValCode respeta la precedencia estándar de VS Code:
   "editor.autoSurround": "languageDefined",
   "editor.autoIndent": "full",
   "editor.bracketPairColorization.enabled": true,
-  "editor.semanticHighlighting.enabled": true,
+  "editor.semanticHighlighting.enabled": "configuredByTheme",
   "editor.cursorBlinking": "smooth",
 
   "valcode.keyboardSuggestions": false,

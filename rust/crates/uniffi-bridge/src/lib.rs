@@ -32,6 +32,7 @@ use core_syntax::{
 };
 use core_syntax::extension_settings::ExtensionSetting;
 use core_syntax::menus::ContributedMenus;
+use core_syntax::semantic::SemanticKinds;
 use core_syntax::views::ContributedViews;
 use core_syntax::jsonc::allows_comments;
 use conflicts::{ConflictSideDto, LensRowDto};
@@ -72,6 +73,7 @@ mod extension_host;
 mod extension_page;
 mod git;
 mod inlay_hints;
+mod semantic_tokens;
 mod inside_text;
 mod json_documents;
 mod language_settings;
@@ -647,6 +649,9 @@ pub struct ViewportFrame {
     pub needs_inlay_hints: bool,
     /// Hay que buscar los colores del texto, con [`ValCodeEngine::fetch_colors`], cuando descanse.
     pub needs_colors: bool,
+    /// Faltan los colores de los nombres, que se piden con [`ValCodeEngine::fetch_semantic_tokens`] cuando
+    /// descanse.
+    pub needs_semantic_tokens: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1077,6 +1082,7 @@ struct OpenDocumentEntry {
     occurrences: occurrences::Occurrences,
     inlay_hints: inlay_hints::InlayHints,
     colors: color_samples::ColorSamples,
+    semantic: semantic_tokens::SemanticTokens,
 }
 
 struct EngineState {
@@ -1101,6 +1107,8 @@ struct EngineState {
     extension_views: Vec<ContributedViews>,
     /// Los colores que añaden a los del tema.
     extension_colors: HashMap<String, ContributedColor>,
+    /// Las clases de nombres que se saben pintar, con las que añaden ellas.
+    semantic_kinds: SemanticKinds,
     /// Los tipos de decoración que han creado, por orden.
     decoration_styles: HashMap<u64, DecorationStyle>,
     /// Los fragmentos de código del usuario, junto a su `settings.json`.
@@ -1150,6 +1158,8 @@ impl EngineState {
         extensions.iter().for_each(|extension| self.use_themes(extension));
         self.use_menus(extensions);
         self.extension_colors = extensions.iter().flat_map(|extension| extension.colors.clone()).collect();
+        self.semantic_kinds = SemanticKinds::default();
+        extensions.iter().flat_map(|extension| &extension.semantic_kinds).for_each(|contributes| self.semantic_kinds.add(contributes));
 
         let grammars: Vec<GrammarSource> = extensions
             .iter()
@@ -1267,6 +1277,7 @@ impl ValCodeEngine {
                 extension_menus: Vec::new(),
                 extension_views: Vec::new(),
                 extension_colors: HashMap::new(),
+                semantic_kinds: SemanticKinds::default(),
                 decoration_styles: HashMap::new(),
                 snippets_dir: None,
                 workspace_root: None,
@@ -2187,7 +2198,9 @@ impl ValCodeEngine {
         let is_finding = query.find.is_some();
         let mut find_status = FindStatusDto::default();
         guard.settle_decoration_texts(query.doc_id);
-        if let Some(entry) = guard.docs.get_mut(&query.doc_id) {
+        let EngineState { ref mut docs, ref semantic_kinds, theme_stamp, .. } = *guard;
+        if let Some(entry) = docs.get_mut(&query.doc_id) {
+            entry.semantic.settle_styles(&theme, theme_stamp, semantic_kinds, &entry.language_id);
             entry.doc.prepare_rows(metrics);
             if let Some(query) = query.find.clone() {
                 find_status = entry.doc.find(&query.into()).into();
@@ -2306,6 +2319,7 @@ impl ValCodeEngine {
         let highlights = guard.highlights(entry, &visible, start_byte..end_byte, is_finding);
         let needs_occurrences = guard.needs_occurrences(entry);
         let needs_colors = guard.needs_colors(entry);
+        let needs_semantic_tokens = guard.needs_semantic_tokens(entry);
         let needs_inlay_hints = guard.needs_inlay_hints(entry, first_line..end_line);
 
         // Los colores de `window`, unos bytes de la línea, contados desde donde empieza.
@@ -2319,6 +2333,7 @@ impl ValCodeEngine {
                     .map(|s| ByteStyleSpan { start_byte: s.start_byte.saturating_sub(start), end_byte: s.end_byte - start, ..*s })
                     .collect(),
             };
+            let spans = entry.semantic.paint(start, spans, theme.editor_fg, rope.line(line).len_bytes());
             let brackets = brackets_by_line.get(&line).map_or(&[][..], Vec::as_slice);
             let bracket_color = |bracket: &Bracket| match bracket.level {
                 Some(level) => theme.bracket_colors.get(level as usize % theme.bracket_colors.len().max(1)).copied(),
@@ -2558,6 +2573,7 @@ impl ValCodeEngine {
             needs_occurrences,
             needs_inlay_hints,
             needs_colors,
+            needs_semantic_tokens,
             find_status,
             overview,
             is_highlight_pending,
@@ -2951,6 +2967,7 @@ impl ValCodeEngine {
             occurrences: occurrences::Occurrences::default(),
             inlay_hints: inlay_hints::InlayHints::default(),
             colors: color_samples::ColorSamples::default(),
+            semantic: semantic_tokens::SemanticTokens::default(),
             indentation: Indentation { tab_size: 4, insert_spaces: true },
             is_indentation_chosen: false,
             look: DocumentLook::default(),
@@ -3388,6 +3405,7 @@ impl ValCodeEngine {
         entry.ts_doc = ts_doc;
         entry.tm_cache = TextMateDocCache::default();
         entry.lsp_opened = false;
+        entry.semantic = Default::default();
         entry.follow(settings);
         Ok(meta_from_entry(entry))
     }
@@ -4154,6 +4172,7 @@ impl ValCodeEngine {
             entry.code_lenses.ask_again();
             entry.occurrences = Default::default();
             entry.inlay_hints.ask_again();
+            entry.semantic.ask_again();
         }
         entry.lsp_triggers = client.completion_triggers();
         entry.signature_triggers = client.signature_triggers();
@@ -4363,6 +4382,7 @@ fn sync_syntax_incremental(ts_registry: &TreeSitterRegistry, entry: &mut OpenDoc
     if edits.is_empty() {
         return;
     }
+    entry.semantic.follow(&edits, entry.doc.rope());
     for edit in &edits {
         let row = edit.start_point.row;
         entry.tm_cache.edit(row, edit.old_end_point.row - row, edit.new_end_point.row - row);

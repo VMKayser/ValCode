@@ -14,7 +14,7 @@ test('an extension starts with its language and offers its features', async (t) 
   assert.equal((await core.next('valcode/extension', ({ state }) => state !== 'activating')).state, 'active');
 
   const features = await core.next('valcode/features', ({ features }) => features.length > 0);
-  assert.deepEqual([features.uri, features.features.sort(), features.completionTriggers], [URI, ['codeLens', 'completion', 'documentColor', 'documentHighlight', 'formatting', 'hover', 'inlayHint'], ['.']]);
+  assert.deepEqual([features.uri, features.features.sort(), features.completionTriggers], [URI, ['codeLens', 'completion', 'documentColor', 'documentHighlight', 'formatting', 'hover', 'inlayHint', 'semanticTokens'], ['.']]);
 
   const { diagnostics } = await core.next('textDocument/publishDiagnostics');
   assert.deepEqual(diagnostics, [{ range: { start: { line: 0, character: 4 }, end: { line: 0, character: 8 } }, message: 'left to do', severity: 2 }]);
@@ -87,6 +87,16 @@ test('what goes inside a line is asked for the part that is seen, and can change
   await core.peer.request('workspace/executeCommand', { command: 'sample.done', arguments: [1] });
   await core.next('workspace/inlayHint/refresh');
   assert.deepEqual(await ask(2, 2), [hint(2, 4, ' done')]);
+});
+
+test('an extension says what each name is, with its own words', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  core.open(URI, 'sal y\n2 sal');
+  await core.next('valcode/features', ({ features }) => features.includes('semanticTokens'));
+  await core.next('workspace/semanticTokens/refresh');
+  const legend = { tokenTypes: ['amount', 'ingredient'], tokenModifiers: ['raw', 'expensive'] };
+  assert.deepEqual(await core.ask('textDocument/semanticTokens/full', URI), { legend, data: [0, 0, 3, 1, 2, 1, 0, 1, 0, 0, 0, 2, 3, 1, 2] });
 });
 
 test('an extension finds the colors of a text', async (t) => {

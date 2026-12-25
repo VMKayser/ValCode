@@ -152,6 +152,7 @@ class EditorSurfaceView(
     var onOccurrencesNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
     var onInlayHintsNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
     var onColorsNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
+    var onSemanticTokensNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
     var onLensPicked: ((docId: Long, lens: Long) -> Unit)? = null
 
     private val keybindings = KeybindingEngine()
@@ -418,7 +419,8 @@ class EditorSurfaceView(
         invalidate()
     }
 
-    fun occurrencesShown(id: Long) {
+    /** Lo de ese documento sigue en su sitio, con otros colores. */
+    fun paintChanged(id: Long) {
         if (id == docId) invalidateFrameFromExternalMutation()
     }
 
@@ -970,6 +972,7 @@ class EditorSurfaceView(
             if (frame.needsCodeLenses) onLensesNeeded?.invoke(id, frame.docVersion, lines)
             if (frame.needsInlayHints) onInlayHintsNeeded?.invoke(id, frame.docVersion, lines)
             if (frame.needsColors) onColorsNeeded?.invoke(id, frame.docVersion, lines)
+            if (frame.needsSemanticTokens) onSemanticTokensNeeded?.invoke(id, frame.docVersion, lines)
             if (frame.needsOccurrences) onOccurrencesNeeded?.invoke(id, frame.docVersion, lines)
         }
         return frame
