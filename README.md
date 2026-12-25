@@ -41,7 +41,7 @@ Every release is signed with the same certificate. Its SHA-256 fingerprint is `F
 | Languages | Tree-sitter for 14 languages. For the rest, VS Code's TextMate grammars (67 languages) or those of an extension, with an engine of its own in Rust |
 | Keyboard and mouse | VS Code's shortcuts, two-step ones included, and dead keys. There is also a touch mode |
 | Terminal | Several tabs, with Termux's shell or Android's own, which needs nothing installed |
-| Code intelligence | Completion, hover, definitions, references, project-wide rename, quick fixes, parameter hints, CodeLens, diagnostics and formatting (also on save) through LSP |
+| Code intelligence | Completion, hover, definitions, references, project-wide rename, quick fixes, parameter hints, inlay hints, CodeLens, diagnostics and formatting (also on save) through LSP |
 | Debugging | Breakpoints, variables, call stack and console through DAP |
 | Git | Stage, commit, push, pull and clone, with branches, merge conflicts, gutter marks and side-by-side comparison |
 | Themes | 17 of the themes that ship with VS Code, and those of any extension |

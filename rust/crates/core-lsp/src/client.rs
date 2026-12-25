@@ -52,6 +52,7 @@ type ByPath = HashMap<String, Vec<LspDiagnostic>>;
 pub struct Diagnostics {
     found: StdMutex<[ByPath; 3]>,
     lens_round: AtomicU64,
+    hint_round: AtomicU64,
     /// Avisa de cada cambio a quien duerma esperándolo.
     pub changed: OutputSignal,
 }
@@ -64,6 +65,16 @@ impl Diagnostics {
 
     pub fn ask_lenses_again(&self) {
         self.lens_round.fetch_add(1, Ordering::AcqRel);
+        self.wake();
+    }
+
+    /// Lo mismo, con las pistas dentro del código.
+    pub fn hint_round(&self) -> u64 {
+        self.hint_round.load(Ordering::Acquire)
+    }
+
+    pub fn ask_hints_again(&self) {
+        self.hint_round.fetch_add(1, Ordering::AcqRel);
         self.wake();
     }
 
@@ -298,6 +309,7 @@ impl LspClient {
             self.diagnostics.set(self.finder, path, Vec::new());
         }
         self.diagnostics.ask_lenses_again();
+        self.diagnostics.ask_hints_again();
     }
 
     fn open_docs(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
@@ -664,6 +676,7 @@ fn server_introduction(root_path: &str) -> Value {
                 "workspaceEdit": { "documentChanges": true, "resourceOperations": [] },
                 "executeCommand": {},
                 "codeLens": { "refreshSupport": true },
+                "inlayHint": { "refreshSupport": true },
                 "didChangeConfiguration": { "dynamicRegistration": false }
             },
             "window": { "workDoneProgress": true },
@@ -714,6 +727,7 @@ fn server_introduction(root_path: &str) -> Value {
                     }
                 },
                 "codeLens": {},
+                "inlayHint": {},
                 "signatureHelp": {
                     "contextSupport": false,
                     "signatureInformation": {
@@ -733,14 +747,22 @@ impl Inbound {
         let id = msg.get_mut("id").map(Value::take).filter(|id| !id.is_null());
         let method = msg.get("method").and_then(Value::as_str).map(str::to_owned);
         let params = msg.get_mut("params").map(Value::take).unwrap_or_default();
-        if method.as_deref() == Some("workspace/codeLens/refresh") {
-            self.diagnostics.ask_lenses_again();
-            if id.is_none() {
-                return;
+        let is_refresh = match method.as_deref() {
+            Some("workspace/codeLens/refresh") => {
+                self.diagnostics.ask_lenses_again();
+                true
             }
+            Some("workspace/inlayHint/refresh") => {
+                self.diagnostics.ask_hints_again();
+                true
+            }
+            _ => false,
+        };
+        if is_refresh && id.is_none() {
+            return;
         }
         match (id, method, &self.guest) {
-            (Some(id), Some(method), Some(guest)) if method != "workspace/codeLens/refresh" => guest.asked(id, &method, params),
+            (Some(id), Some(method), Some(guest)) if !is_refresh => guest.asked(id, &method, params),
             (Some(id), Some(method), _) => {
                 let reply = json!({ "jsonrpc": "2.0", "id": id, "result": self.answer(&method, &params) });
                 if let Ok(bytes) = encode_lsp_message(&reply) {

@@ -172,6 +172,7 @@ pub struct ViewportFrame {
     pub primary_selection: Option<SelectionEnds>, // Extremos, para las gotas táctiles
     pub highlights: Vec<DecorationDto>,       // Búsqueda y apariciones, con sus colores. Ver 4.7
     pub needs_occurrences: bool,              // Faltan las del nombre bajo el cursor
+    pub needs_inlay_hints: bool,              // Faltan pistas en lo que se ve. Ver 4.8
     pub find_status: FindStatusDto,
     pub matching_brackets: Vec<CellRect>,
     pub diagnostics: Vec<DiagnosticSpanDto>,
@@ -249,6 +250,13 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
 - **Texto elegido** (`editor.selectionHighlight`): es inmediato. Se busca en todo el documento sin distinguir mayúsculas, si cabe en una línea y no son solo espacios. No se repite si «Buscar» ya enseña lo mismo.
 - **Nombre bajo el cursor** (`editor.occurrencesHighlight`): sigue el camino del CodeLens. El frame dice que falta (`needs_occurrences`), la vista espera 250 ms de reposo y lo pide fuera de su hilo con `fetch_occurrences` (`textDocument/documentHighlight`), y `show_occurrences` lo enseña si el texto no cambió. Un servidor que contesta una lista vacía manda: solo si no sabe contestar vale la misma palabra.
 - Ir de una aparición a otra no vuelve a preguntar. Mientras se escribe no se pregunta ni se resalta nada: hay que mover el cursor.
+
+### 4.8 Texto que no es del Documento (`Injected`)
+- Las pistas de tipos y parámetros van dentro de la línea. El documento solo sabe delante de qué byte va cada una y cuántas celdas ocupa (`core-buffer/src/injected.rs`), y las mueve con cada edición: la que habla de una palabra se corre si a la palabra le crecen letras.
+- **El reparto en filas las cuenta** (`wrap.rs`): empujan a lo de detrás, un tabulador se para después de ellas y cada una va en la fila de lo que tiene detrás. Todo pasa por `cell_at_byte`, `cell_of_text`, `position_of` y `line_col_at`; esta última devuelve columnas del documento, así que tocar una pista lleva al sitio donde está.
+- **A qué lado:** en un mismo byte, el cursor y el final de una selección quedan delante de la pista (`cell_at_byte`), y el principio de lo que se marca, detrás (`cell_of_text`).
+- `uniffi-bridge/src/inlay_hints.rs` guarda qué pone cada una y la mete en `RenderedLine.text` con su color y su fondo (`StyledSpan.bg_argb`). La vista dibuja la fila sin saber qué es una pista.
+- Se piden como el CodeLens (`needs_inlay_hints`, `fetch_inlay_hints`, `show_inlay_hints`), con 60 líneas de margen; al desplazar, solo si se sale de lo ya pedido. Como en VS Code, una línea lleva 43 letras de pistas como mucho. Las líneas de más de 4 KB no llevan ninguna.
 
 ---
 

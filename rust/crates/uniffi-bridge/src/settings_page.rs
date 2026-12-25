@@ -1,8 +1,9 @@
 //! Los ajustes como se ven en la pestaña de configuración, los de ValCode y los de cada extensión, y
 //! lo que de ellos les llega a los servidores de lenguaje.
 
+use crate::language_settings::{add_server_names, LANGUAGE_SETTINGS};
 use crate::{EditorSettingsDto, EngineState, ValCodeEngine, ValCodeError};
-use core_l10n::{t_later, tr};
+use core_l10n::tr;
 use core_lsp::ServerSettings;
 use core_syntax::extension_settings::{nested, ExtensionSetting, ExtensionSettingKind};
 use core_syntax::settings::{EditorSettings, SettingKind, SettingsLayer, SETTINGS};
@@ -80,9 +81,13 @@ fn option(value: &str, description: &str) -> SettingOptionDto {
     SettingOptionDto { value: value.to_owned(), description: description.to_owned() }
 }
 
+fn choices(options: &[(&str, &str)]) -> SettingKindDto {
+    SettingKindDto::Choice { options: options.iter().map(|(value, about)| option(value, tr(about))).collect() }
+}
+
 /// Los de todas las extensiones. Si dos declaran el mismo, vale el primero, y los de ValCode mandan.
 pub(crate) fn settings_of<'a>(extensions: impl Iterator<Item = &'a ExtensionSetting>) -> Arc<[ExtensionSetting]> {
-    let mut seen: HashSet<&str> = SETTINGS.iter().map(|def| def.key).chain(LANGUAGE_TOGGLES.iter().map(|(_, key, _)| *key)).collect();
+    let mut seen: HashSet<&str> = SETTINGS.iter().map(|def| def.key).chain(LANGUAGE_SETTINGS.iter().map(|setting| setting.key)).collect();
     extensions.filter(|setting| seen.insert(&setting.key)).cloned().collect()
 }
 
@@ -94,18 +99,9 @@ static SERVER_DEFAULTS: LazyLock<SettingsLayer> = LazyLock::new(|| {
         "html.validate.scripts": true, "html.validate.styles": true,
     });
     let mut defaults = defaults.as_object().cloned().unwrap_or_default();
-    defaults.extend(LANGUAGE_TOGGLES.iter().map(|(_, key, _)| ((*key).to_owned(), Value::Bool(false))));
+    defaults.extend(LANGUAGE_SETTINGS.iter().map(|setting| (setting.key.to_owned(), setting.default())));
     defaults
 });
-
-/// Los que en VS Code pone la extensión de cada lenguaje: su grupo, su nombre y qué hacen. Vienen apagados.
-const LANGUAGE_TOGGLES: &[(&str, &str, &str)] = &[
-    ("TypeScript", "typescript.referencesCodeLens.enabled", t_later!("Habilita o deshabilita las referencias CodeLens en archivos de TypeScript.")),
-    ("TypeScript", "typescript.referencesCodeLens.showOnAllFunctions", t_later!("Habilita o deshabilita las referencias CodeLens en todas las funciones de los archivos de TypeScript.")),
-    ("TypeScript", "typescript.implementationsCodeLens.enabled", t_later!("Habilita o deshabilita las implementaciones CodeLens. Este CodeLens muestra los implementadores de una interfaz.")),
-    ("JavaScript", "javascript.referencesCodeLens.enabled", t_later!("Habilita o deshabilita las referencias CodeLens en archivos de JavaScript.")),
-    ("JavaScript", "javascript.referencesCodeLens.showOnAllFunctions", t_later!("Habilita o deshabilita las referencias CodeLens en todas las funciones de los archivos de JavaScript.")),
-];
 
 /// Lleva a los servidores de lenguaje y a las extensiones los ajustes que valen ahora.
 pub(crate) fn share_with_servers(state: &EngineState) {
@@ -114,12 +110,14 @@ pub(crate) fn share_with_servers(state: &EngineState) {
     let written: Vec<(&String, &Value)> = state.settings_files.layers().into_iter().flatten().filter(|(key, _)| !own.contains_key(*key)).collect();
     let is_custom = !written.is_empty() || !state.extension_settings.is_empty();
     let extensions = state.extension_settings.iter().map(|setting| (&setting.key, &setting.default));
-    let all = nested(SERVER_DEFAULTS.iter().chain(extensions).chain(&own).chain(written));
+    let mut all = nested(SERVER_DEFAULTS.iter().chain(extensions).chain(&own).chain(written));
+    add_server_names(&mut all);
     if state.lsp_manager.set_settings(ServerSettings { all, is_custom }) {
         let manager = Arc::clone(&state.lsp_manager);
         state.runtime.spawn(async move {
             manager.announce_settings().await;
             manager.diagnostics().ask_lenses_again();
+            manager.diagnostics().ask_hints_again();
         });
     }
 }
@@ -167,9 +165,7 @@ impl ValCodeEngine {
                 SettingKind::Toggle => SettingKindDto::Toggle,
                 SettingKind::Number { min, max } => SettingKindDto::Number { min: Some(min.into()), max: Some(max.into()), is_integer: true },
                 SettingKind::Patterns => SettingKindDto::Patterns,
-                SettingKind::Choice(options) => {
-                    SettingKindDto::Choice { options: options.iter().map(|(value, about)| option(value, tr(about))).collect() }
-                }
+                SettingKind::Choice(options) => choices(options),
                 SettingKind::ColorTheme => SettingKindDto::Choice { options: guard.themes.list_names().iter().map(|name| option(name, "")).collect() },
                 SettingKind::IconTheme => SettingKindDto::Choice { options: guard.icon_themes.list_names().iter().map(|name| option(name, "")).collect() },
             },
@@ -177,17 +173,17 @@ impl ValCodeEngine {
             user_value: written(files.user_value(def.key)),
             workspace_value: written(files.workspace_value(def.key)),
         });
-        let of_languages = LANGUAGE_TOGGLES.iter().map(|(group, key, description)| SettingDto {
-            key: (*key).to_owned(),
-            group: (*group).to_owned(),
+        let of_languages = LANGUAGE_SETTINGS.iter().map(|setting| SettingDto {
+            key: setting.key.to_owned(),
+            group: setting.group.to_owned(),
             section: String::new(),
             extension_id: String::new(),
-            description: tr(description).to_owned(),
+            description: tr(setting.description).to_owned(),
             deprecation: String::new(),
-            kind: SettingKindDto::Toggle,
-            default_value: SettingValueDto::Toggle { on: false },
-            user_value: written(files.user_value(key)),
-            workspace_value: written(files.workspace_value(key)),
+            kind: if setting.options.is_empty() { SettingKindDto::Toggle } else { choices(setting.options) },
+            default_value: SettingValueDto::from_json(&setting.default()),
+            user_value: written(files.user_value(setting.key)),
+            workspace_value: written(files.workspace_value(setting.key)),
         });
         let of_extensions = guard.extension_settings.iter().map(|setting| SettingDto {
             key: setting.key.clone(),

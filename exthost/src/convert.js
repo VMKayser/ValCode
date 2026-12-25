@@ -12,6 +12,14 @@ const to = {
   range: ({ start, end }) => ({ start: to.position(start), end: to.position(end) }),
   edit: ({ range, newText }) => ({ range: to.range(range), newText }),
 
+  inlayHint: ({ position, label, kind, paddingLeft, paddingRight }) => ({
+    position: to.position(position),
+    label: typeof label === 'string' ? label : label.map(({ value }) => ({ value })),
+    ...(kind && { kind }),
+    paddingLeft: Boolean(paddingLeft),
+    paddingRight: Boolean(paddingRight),
+  }),
+
   /** También `Uri` sueltas y los `LocationLink`. */
   location(value) {
     if (value.targetUri) {

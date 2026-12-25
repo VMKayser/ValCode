@@ -70,7 +70,9 @@ mod display_language;
 mod extension_host;
 mod extension_page;
 mod git;
+mod inlay_hints;
 mod json_documents;
+mod language_settings;
 mod markdown_preview;
 mod minimap;
 mod occurrences;
@@ -638,6 +640,9 @@ pub struct ViewportFrame {
     /// Faltan las apariciones del nombre bajo el cursor, que se piden con [`ValCodeEngine::fetch_occurrences`]
     /// cuando descanse.
     pub needs_occurrences: bool,
+    /// Faltan pistas dentro de lo que se ve, que se piden con [`ValCodeEngine::fetch_inlay_hints`] cuando
+    /// descanse.
+    pub needs_inlay_hints: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1063,6 +1068,7 @@ struct OpenDocumentEntry {
     minimap_colors: minimap::MinimapColors,
     code_lenses: code_lens::CodeLenses,
     occurrences: occurrences::Occurrences,
+    inlay_hints: inlay_hints::InlayHints,
 }
 
 struct EngineState {
@@ -2286,6 +2292,7 @@ impl ValCodeEngine {
         let needs_code_lenses = guard.needs_code_lenses(entry, first_line..end_line);
         let highlights = guard.highlights(entry, &visible, start_byte..end_byte, is_finding);
         let needs_occurrences = guard.needs_occurrences(entry);
+        let needs_inlay_hints = guard.needs_inlay_hints(entry, first_line..end_line);
 
         // Los colores de `window`, unos bytes de la línea, contados desde donde empieza.
         let spans_of_line = |line: usize, window: Range<usize>| -> Vec<StyledSpan> {
@@ -2337,9 +2344,11 @@ impl ValCodeEngine {
             let full_line_text = line_slice.slice(..content_chars).to_string();
 
             let complex = line_has_complex_scripts(&full_line_text);
+            let line_start = rope.line_to_byte(l_idx);
+            let has_hints = !entry.doc.injected_in_line(l_idx).is_empty();
             // Medir una línea enorme en cada fotograma costaría demasiado: ahí valen los caracteres.
-            max_line_cols = max_line_cols.max(if complex && full_line_text.len() <= 4096 {
-                layout.cell_at_byte(l_idx, &vl.rows, vl.rows.starts.len() - 1, full_line_text.len())
+            max_line_cols = max_line_cols.max(if (complex || has_hints) && full_line_text.len() <= 4096 {
+                layout.cell_of_text(l_idx, &vl.rows, vl.rows.starts.len() - 1, full_line_text.len())
             } else {
                 content_chars as u32
             });
@@ -2378,33 +2387,37 @@ impl ValCodeEngine {
                 let end_u16 = to_utf16(bytes.end) - window_u16;
                 let is_first = row == 0;
                 let is_last = row + 1 == vl.rows.starts.len();
+                let text_cell = if complex || !is_first {
+                    layout.cell_at_byte(l_idx, &vl.rows, row, bytes.start)
+                } else {
+                    bytes.start as u32
+                };
+                let spans = styled_spans
+                    .iter()
+                    .filter(|s| s.end_col_utf16 > start_u16 && s.start_col_utf16 < end_u16)
+                    .map(|s| StyledSpan {
+                        start_col_utf16: s.start_col_utf16.max(start_u16) - start_u16,
+                        end_col_utf16: s.end_col_utf16.min(end_u16) - start_u16,
+                        ..s.clone()
+                    })
+                    .collect();
+                let text = full_line_text[bytes.clone()].to_owned();
+                let (text, spans) = guard.with_hints(entry, line_start + bytes.start..line_start + bytes.end, is_last, text, spans);
                 rendered_lines.push(RenderedLine {
                     row: vl.first_row + row as u32,
                     line_number: line_num,
                     is_continuation: !is_first,
                     start_col_utf16: window_u16 + start_u16,
-                    text_cell: if complex || !is_first {
-                        layout.cell_at_byte(l_idx, &vl.rows, row, bytes.start)
-                    } else {
-                        bytes.start as u32
-                    },
+                    text_cell,
                     origin_cell: vl.rows.origin_cell(row),
-                    text: full_line_text[bytes].to_owned(),
-                    has_complex_scripts: complex,
-                    spans: styled_spans
-                        .iter()
-                        .filter(|s| s.end_col_utf16 > start_u16 && s.start_col_utf16 < end_u16)
-                        .map(|s| StyledSpan {
-                            start_col_utf16: s.start_col_utf16.max(start_u16) - start_u16,
-                            end_col_utf16: s.end_col_utf16.min(end_u16) - start_u16,
-                            ..s.clone()
-                        })
-                        .collect(),
+                    has_complex_scripts: complex || (has_hints && line_has_complex_scripts(&text)),
+                    text,
+                    spans,
                     // La marca de «aquí se borró» va al pie de la línea; las otras, en toda ella.
                     git_marker: if git_marker == 3 && !is_last { 0 } else { git_marker },
                     fold_state: if is_first { fold_state } else { 0 },
                     fold_marker_cell: (is_last && fold_state == 2)
-                        .then(|| layout.cell_at_byte(l_idx, &vl.rows, row, row_bytes.end)),
+                        .then(|| layout.cell_of_text(l_idx, &vl.rows, row, row_bytes.end)),
                     has_breakpoint: has_breakpoint && is_first,
                     indent_guides_cols: indent_guides_cols
                         .iter()
@@ -2439,21 +2452,22 @@ impl ValCodeEngine {
             }
         }
         let primary_sel = sels.primary();
-        let selection_end = |byte: usize, back: usize| {
+        let selection_end = |byte: usize, is_end: bool| {
             let (line, byte_in_line) = entry.doc.byte_to_line_col(byte);
             let rows = layout.line_rows(line);
-            let row = rows.row_at_byte(byte_in_line.saturating_sub(back));
+            // Si acaba justo donde se parte la línea, se ve al final de esa fila y no en la otra.
+            let row = rows.row_at_byte(byte_in_line.saturating_sub(usize::from(is_end)));
+            let cell = if is_end { layout.cell_at_byte(line, &rows, row, byte_in_line) } else { layout.cell_of_text(line, &rows, row, byte_in_line) };
             SelectionEnd {
                 line: line as u32,
                 col_utf16: line_byte_to_utf16(rope.line(line), byte_in_line).map_or(0, |u| u.0),
                 row: layout.row_of_line(line) + row as u32,
-                cell: layout.cell_at_byte(line, &rows, row, byte_in_line),
+                cell,
             }
         };
         let primary_selection = (!primary_sel.is_empty()).then(|| SelectionEnds {
-            start: selection_end(primary_sel.start(), 0),
-            // Si acaba justo donde se parte la línea, se ve al final de esa fila y no en la otra.
-            end: selection_end(primary_sel.end(), 1),
+            start: selection_end(primary_sel.start(), false),
+            end: selection_end(primary_sel.end(), true),
         });
 
         let mut viewport_diags = Vec::new();
@@ -2528,6 +2542,7 @@ impl ValCodeEngine {
             primary_selection,
             highlights,
             needs_occurrences,
+            needs_inlay_hints,
             find_status,
             overview,
             is_highlight_pending,
@@ -2917,6 +2932,7 @@ impl ValCodeEngine {
             after_accept: None,
             code_lenses: code_lens::CodeLenses::default(),
             occurrences: occurrences::Occurrences::default(),
+            inlay_hints: inlay_hints::InlayHints::default(),
             indentation: Indentation { tab_size: 4, insert_spaces: true },
             is_indentation_chosen: false,
             look: DocumentLook::default(),
@@ -4119,6 +4135,7 @@ impl ValCodeEngine {
         if is_opening {
             entry.code_lenses.ask_again();
             entry.occurrences = Default::default();
+            entry.inlay_hints.ask_again();
         }
         entry.lsp_triggers = client.completion_triggers();
         entry.signature_triggers = client.signature_triggers();
@@ -4638,12 +4655,14 @@ impl<'a> VisibleRows<'a> {
             if bytes.start >= row_bytes.end || bytes.end <= row_bytes.start {
                 continue;
             }
-            let cell = |byte| self.layout.cell_at_byte(vl.line, &vl.rows, row, byte);
-            out.push(CellRect {
-                row: vl.first_row + row as u32,
-                start_cell: cell(bytes.start.max(row_bytes.start)),
-                end_cell: cell(bytes.end.min(row_bytes.end)),
-            });
+            // Lo que pone la vista delante del primer carácter queda fuera, salvo que venga de la fila de antes.
+            let start_cell = if bytes.start < row_bytes.start {
+                self.layout.cell_at_byte(vl.line, &vl.rows, row, row_bytes.start)
+            } else {
+                self.layout.cell_of_text(vl.line, &vl.rows, row, bytes.start)
+            };
+            let end_cell = self.layout.cell_at_byte(vl.line, &vl.rows, row, bytes.end.min(row_bytes.end));
+            out.push(CellRect { row: vl.first_row + row as u32, start_cell, end_cell: end_cell.max(start_cell) });
         }
     }
 
@@ -4665,7 +4684,7 @@ impl<'a> VisibleRows<'a> {
 
     fn one_cell_at(&self, vl: &VisibleLine, byte: usize) -> Option<CellRect> {
         let row = vl.rows.row_at_byte(byte);
-        let cell = self.layout.cell_at_byte(vl.line, &vl.rows, row, byte);
+        let cell = self.layout.cell_of_text(vl.line, &vl.rows, row, byte);
         vl.shown.contains(&row).then(|| CellRect {
             row: vl.first_row + row as u32,
             start_cell: cell,

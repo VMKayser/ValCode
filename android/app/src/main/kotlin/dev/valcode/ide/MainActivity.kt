@@ -181,6 +181,7 @@ class MainActivity : ComponentActivity() {
     /** Contar referencias por todo el proyecto no puede hacer esperar a las sugerencias. */
     private val lensExecutor = Executors.newSingleThreadExecutor()
     private val occurrencesExecutor = Executors.newSingleThreadExecutor()
+    private val hintsExecutor = Executors.newSingleThreadExecutor()
 
     /** Arrancar las extensiones, y contestarles. */
     private val extensionStarter = Executors.newSingleThreadExecutor()
@@ -468,6 +469,7 @@ class MainActivity : ComponentActivity() {
                         view.askExtensions { extensionRuntime.press(it, CoreExtensionFocus.EDITOR) }
                         view.onLensesNeeded = codeLenses::need
                         view.onOccurrencesNeeded = occurrences::need
+                        view.onInlayHintsNeeded = inlayHints::need
                         view.onLensPicked = codeHelp::runLens
                         if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
                             editorWantsFocus = false
@@ -838,6 +840,7 @@ class MainActivity : ComponentActivity() {
         gitExecutor.shutdownNow()
         lensExecutor.shutdownNow()
         occurrencesExecutor.shutdownNow()
+        hintsExecutor.shutdownNow()
         extensionStarter.shutdownNow()
         extensionWorker.shutdownNow()
         extensionCommands.shutdownNow()
@@ -1553,7 +1556,7 @@ class MainActivity : ComponentActivity() {
             worker = lensExecutor,
             mainThread = ::runOnUiThread,
             soon = ::onceAtRest,
-            onShown = { id -> activeSurfaces.values.forEach { it.lensesShown(id) } },
+            onShown = { id -> activeSurfaces.values.forEach { it.rowsChanged(id) } },
         )
     }
 
@@ -1565,6 +1568,17 @@ class MainActivity : ComponentActivity() {
             mainThread = ::runOnUiThread,
             soon = ::onceAtRest,
             onShown = { id -> activeSurfaces.values.forEach { it.occurrencesShown(id) } },
+        )
+    }
+
+    private val inlayHints by lazy {
+        LateAnswers(
+            fetch = coreClient::fetchInlayHints,
+            show = coreClient::showInlayHints,
+            worker = hintsExecutor,
+            mainThread = ::runOnUiThread,
+            soon = ::onceAtRest,
+            onShown = { id -> activeSurfaces.values.forEach { it.rowsChanged(id) } },
         )
     }
 

@@ -216,10 +216,11 @@ impl ValCodeEngine {
     }
 
     /// El documento vuelve a estar a la vista: lo que se contó en otros pudo cambiar mientras tanto.
-    pub fn code_lenses_seen_again(&self, doc_id: u64) {
+    pub fn document_seen_again(&self, doc_id: u64) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entry) = guard.docs.get_mut(&doc_id) {
             entry.code_lenses.ask_again();
+            entry.inlay_hints.ask_again();
         }
     }
 
@@ -329,7 +330,7 @@ pub(crate) mod tests {
         panic!("no deja de pedir más");
     }
 
-    fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    pub(crate) fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(40) {
             if let Some(found) = look() {
@@ -399,7 +400,7 @@ pub(crate) mod tests {
         engine.apply_action(other, EditorAction::InsertText { text: "suma(3, 4);\n".into(), timestamp_ms: 3 }).unwrap();
         engine.lsp_sync_document(other, root.to_string_lossy().into_owned());
         assert!(!frame_with_wrap(&engine, doc, 0, 0).needs_code_lenses);
-        engine.code_lenses_seen_again(doc);
+        engine.document_seen_again(doc);
         let frame = frame_with_wrap(&engine, doc, 0, 0);
         assert!(frame.needs_code_lenses);
         assert_eq!(titles(&frame.lenses)[0].2, ["2 references"]);

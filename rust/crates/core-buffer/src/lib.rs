@@ -13,6 +13,7 @@ pub mod typing;
 pub mod undo;
 mod conflict;
 mod fold;
+mod injected;
 mod marks;
 pub mod wrap;
 
@@ -28,6 +29,8 @@ use undo::{TextEdit, Transaction, UndoHistory};
 use typing::AutoClosed;
 use conflict::ConflictMarkers;
 pub use conflict::{Conflict, ConflictSide};
+pub use injected::Injected;
+use injected::InjectedTexts;
 use marks::LineMarks;
 use fold::{all_blocks, block_at, innermost_open_block, is_foldable, FoldSet};
 use wrap::{RowLayout, RowMetrics, WrapMap};
@@ -158,6 +161,7 @@ pub struct Document {
     folds: FoldSet,
     conflicts: ConflictMarkers,
     marks: LineMarks,
+    injected: InjectedTexts,
     /// Es una de las versiones de una comparación: ahí cada fila es una línea.
     has_only_text_rows: bool,
     file_path: Option<String>,
@@ -174,6 +178,7 @@ impl Document {
             id,
             conflicts: ConflictMarkers::find(&rope),
             marks: LineMarks::default(),
+            injected: InjectedTexts::default(),
             rope,
             version: 1,
             text_revision: 1,
@@ -366,6 +371,25 @@ impl Document {
     /// Dónde está ahora cada una de las líneas señaladas, en el mismo orden.
     pub fn line_marks(&self) -> &[usize] {
         self.marks.lines()
+    }
+
+    /// Lo que pone la vista dentro de las líneas, en lugar de lo que hubiera. Sigue a su texto.
+    pub fn set_injected(&mut self, items: Vec<Injected>) {
+        let line_of = |item: &Injected| self.rope.byte_to_line(item.byte.min(self.rope.len_bytes()));
+        let touched: BTreeSet<usize> = self.injected.items().iter().chain(&items).map(line_of).collect();
+        self.injected.set(items);
+        for map in &mut self.wrap_maps {
+            map.recount(&touched, &self.rope, &self.injected);
+        }
+    }
+
+    /// Por orden.
+    pub fn injected(&self) -> &[Injected] {
+        self.injected.items()
+    }
+
+    pub fn injected_in_line(&self, line: usize) -> &[Injected] {
+        self.injected.in_line(&self.rope, line)
     }
 
     pub fn keep_only_text_rows(&mut self) {
@@ -1277,7 +1301,7 @@ impl Document {
         let mut map = match self.wrap_maps.iter().position(|w| w.metrics() == metrics) {
             Some(idx) => self.wrap_maps.remove(idx),
             None => {
-                let mut map = WrapMap::new(&self.rope, metrics);
+                let mut map = WrapMap::new(&self.rope, metrics, &self.injected);
                 map.set_hidden(self.folds.hidden());
                 map
             }
@@ -1292,7 +1316,7 @@ impl Document {
     /// El documento repartido en filas; sin `prepare_rows` antes, una fila por línea.
     pub fn rows(&self, metrics: RowMetrics) -> RowLayout<'_> {
         let map = self.wrap_maps.iter().find(|w| w.metrics() == metrics);
-        RowLayout::new(&self.rope, metrics.tab_size, map)
+        RowLayout::new(&self.rope, metrics.tab_size, map, &self.injected)
     }
 
     /// Drains pending rope edit deltas emitted since the last call (for incremental Tree-sitter).
@@ -1964,8 +1988,9 @@ impl Document {
             old_end_point,
             new_end_point,
         };
+        self.injected.apply_edit(&edit, &self.rope);
         for map in &mut self.wrap_maps {
-            map.apply_edit(&edit, &self.rope);
+            map.apply_edit(&edit, &self.rope, &self.injected);
         }
         if self.folds.apply_edit(&edit) {
             self.sync_hidden_rows();

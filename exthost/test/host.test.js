@@ -14,7 +14,7 @@ test('an extension starts with its language and offers its features', async (t) 
   assert.equal((await core.next('valcode/extension', ({ state }) => state !== 'activating')).state, 'active');
 
   const features = await core.next('valcode/features', ({ features }) => features.length > 0);
-  assert.deepEqual([features.uri, features.features.sort(), features.completionTriggers], [URI, ['codeLens', 'completion', 'documentHighlight', 'formatting', 'hover'], ['.']]);
+  assert.deepEqual([features.uri, features.features.sort(), features.completionTriggers], [URI, ['codeLens', 'completion', 'documentHighlight', 'formatting', 'hover', 'inlayHint'], ['.']]);
 
   const { diagnostics } = await core.next('textDocument/publishDiagnostics');
   assert.deepEqual(diagnostics, [{ range: { start: { line: 0, character: 4 }, end: { line: 0, character: 8 } }, message: 'left to do', severity: 2 }]);
@@ -73,6 +73,20 @@ test('what goes above a line is detailed when it is seen, and can change', async
   assert.equal(await core.peer.request('workspace/executeCommand', command), 2);
   await core.next('workspace/codeLens/refresh');
   assert.equal((await core.peer.request('codeLens/resolve', (await core.ask('textDocument/codeLens', URI))[0])).command.title, 'Undo');
+});
+
+test('what goes inside a line is asked for the part that is seen, and can change', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  core.open(URI, 'one TODO\nTODO a\nTODO b');
+  await core.next('valcode/features', ({ features }) => features.includes('inlayHint'));
+  await core.next('workspace/inlayHint/refresh');
+  const ask = (start, end) => core.peer.request('textDocument/inlayHint', { textDocument: { uri: URI }, range: { start: { line: start, character: 0 }, end: { line: end, character: 99 } } });
+  const hint = (line, character, text) => ({ position: { line, character }, label: [{ value: ':' }, { value: text }], kind: 1, paddingLeft: true, paddingRight: false });
+  assert.deepEqual(await ask(0, 1), [hint(0, 8, ' left'), hint(1, 4, ' left')]);
+  await core.peer.request('workspace/executeCommand', { command: 'sample.done', arguments: [1] });
+  await core.next('workspace/inlayHint/refresh');
+  assert.deepEqual(await ask(2, 2), [hint(2, 4, ' done')]);
 });
 
 test('a panel shows its page, talks with it, and knows when it is seen', async (t) => {

@@ -449,6 +449,8 @@ data class CoreViewportFrame(
     val needsCodeLenses: Boolean = false,
     /** Faltan las apariciones del nombre bajo el cursor. */
     val needsOccurrences: Boolean = false,
+    /** Faltan pistas dentro de lo que se ve, como los tipos o los nombres de los parámetros. */
+    val needsInlayHints: Boolean = false,
 )
 
 data class CoreLspDiagnostic(
@@ -1592,8 +1594,14 @@ interface ValCodeCoreClient {
     /** `false` si lo que llegó ya no sirve. */
     fun showOccurrences(docId: Long): Boolean
 
-    /** El documento vuelve a estar a la vista: habrá que contar otra vez. */
-    fun codeLensesSeenAgain(docId: Long)
+    /** Pide las pistas de alrededor de esas líneas y espera a que contesten. Las enseña [showInlayHints]. */
+    fun fetchInlayHints(docId: Long, lines: IntRange): Boolean
+
+    /** `false` si lo que llegó ya no sirve. */
+    fun showInlayHints(docId: Long): Boolean
+
+    /** El documento vuelve a estar a la vista: lo que se contó en otros pudo cambiar. */
+    fun documentSeenAgain(docId: Long)
     fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome?
 
     /** Si lo que se acaba de teclear pide enseñar los parámetros de la llamada. */
@@ -2100,7 +2108,12 @@ class NativeValCodeCoreClient(
 
     override fun showOccurrences(docId: Long): Boolean = engine.showOccurrences(docId.toULong())
 
-    override fun codeLensesSeenAgain(docId: Long) = engine.codeLensesSeenAgain(docId.toULong())
+    override fun fetchInlayHints(docId: Long, lines: IntRange): Boolean =
+        engine.fetchInlayHints(docId.toULong(), lines.first.toUInt(), lines.last.toUInt())
+
+    override fun showInlayHints(docId: Long): Boolean = engine.showInlayHints(docId.toULong())
+
+    override fun documentSeenAgain(docId: Long) = engine.documentSeenAgain(docId.toULong())
 
     override fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome? =
         when (val outcome = engine.runCodeLens(docId.toULong(), lens.toULong())) {
@@ -2608,6 +2621,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     lenses = lenses.map { it.toCore() },
     needsCodeLenses = needsCodeLenses,
     needsOccurrences = needsOccurrences,
+    needsInlayHints = needsInlayHints,
 )
 
 private fun DecorationDto.toCore() = CoreDecoration(rect.toCore(), isWholeLine, backgroundArgb.toInt(), borderArgb.toInt(), borderSides.toInt())
