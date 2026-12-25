@@ -36,6 +36,10 @@ pub struct EditorSettings {
     pub minimap_enabled: bool,
     #[serde(rename = "editor.stickyScroll.enabled")]
     pub sticky_scroll_enabled: bool,
+    #[serde(rename = "editor.selectionHighlight")]
+    pub selection_highlight: bool,
+    #[serde(rename = "editor.occurrencesHighlight")]
+    pub occurrences_highlight: String,
     #[serde(rename = "editor.bracketPairColorization.enabled")]
     pub bracket_pair_colorization: bool,
     #[serde(rename = "editor.autoClosingBrackets")]
@@ -99,6 +103,8 @@ impl Default for EditorSettings {
             word_wrap: "off".to_owned(),
             minimap_enabled: true,
             sticky_scroll_enabled: true,
+            selection_highlight: true,
+            occurrences_highlight: "singleFile".to_owned(),
             bracket_pair_colorization: true,
             auto_closing_brackets: "languageDefined".to_owned(),
             auto_closing_quotes: "languageDefined".to_owned(),
@@ -170,6 +176,12 @@ impl EditorSettings {
             text("editor.wordWrap", &mut merged.word_wrap);
             toggle("editor.minimap.enabled", &mut merged.minimap_enabled);
             toggle("editor.stickyScroll.enabled", &mut merged.sticky_scroll_enabled);
+            toggle("editor.selectionHighlight", &mut merged.selection_highlight);
+            text("editor.occurrencesHighlight", &mut merged.occurrences_highlight);
+            // Antes era un sí o no.
+            if let Some(is_on) = layer.get("editor.occurrencesHighlight").and_then(Value::as_bool) {
+                merged.occurrences_highlight = if is_on { "singleFile" } else { "off" }.to_owned();
+            }
             toggle("editor.bracketPairColorization.enabled", &mut merged.bracket_pair_colorization);
             text("editor.autoClosingBrackets", &mut merged.auto_closing_brackets);
             text("editor.autoClosingQuotes", &mut merged.auto_closing_quotes);
@@ -298,6 +310,12 @@ pub const SETTINGS: &[SettingDef] = &[
     def(TEXT_EDITOR, "editor.minimap.enabled", SettingKind::Toggle, t_later!("Controla si se muestra el minimapa.")),
     def(TEXT_EDITOR, "editor.stickyScroll.enabled", SettingKind::Toggle,
         t_later!("Muestra los ámbitos actuales anidados durante el desplazamiento en la parte superior del editor.")),
+    def(TEXT_EDITOR, "editor.selectionHighlight", SettingKind::Toggle,
+        t_later!("Controla si el editor debe destacar las coincidencias similares a la selección.")),
+    def(TEXT_EDITOR, "editor.occurrencesHighlight", SettingKind::Choice(&[
+        ("off", t_later!("No resalta las repeticiones.")),
+        ("singleFile", t_later!("Resalta las repeticiones solo en el archivo actual.")),
+    ]), t_later!("Controla si las repeticiones del nombre bajo el cursor deben resaltarse.")),
     def(TEXT_EDITOR, "editor.autoClosingBrackets", SettingKind::Choice(AUTO_CLOSING),
         t_later!("Controla si el editor debe cerrar automáticamente los corchetes después de que el usuario agregue un corchete de apertura.")),
     def(TEXT_EDITOR, "editor.autoClosingQuotes", SettingKind::Choice(AUTO_CLOSING),

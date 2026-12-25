@@ -137,6 +137,33 @@ fn an_extension_helps_with_a_document() {
 
 #[test]
 #[ignore = "necesita node en el PATH"]
+fn an_extension_tells_where_a_name_is() {
+    let play = Play::new();
+    let slug = play.installs("sample").slug;
+    play.engine.trust_extension(play.path("storage"), slug, true).unwrap();
+    let doc = play.opens("a.txt", "TODO a\nb TODO xTODO a\n");
+    assert_eq!(play.starts(), ExtensionHostState::Running);
+    let engine = &play.engine;
+    let is_offered = || {
+        let guard = engine.state.lock().unwrap();
+        guard.extensions_offer(&guard.docs[&doc], "documentHighlight")
+    };
+    play.waits(|_| is_offered().then_some(()));
+    let rows_at = |line: u32, visual_col: u32| {
+        engine.apply_action(doc, EditorAction::ClickAt { line, visual_col, extend: false, add_cursor: false, click_count: 1 }).unwrap();
+        assert!(engine.fetch_occurrences(doc) && engine.show_occurrences(doc));
+        let frame = crate::tests::frame_with_wrap(engine, doc, 0, 0);
+        frame.highlights.iter().map(|it| (it.rect.row, it.rect.start_cell, it.background_argb)).collect::<Vec<_>>()
+    };
+    let (text, write) = (0xB857_5757, 0xB800_4972);
+    // Lo que cuenta la extensión no es la palabra entera: también vale «xTODO».
+    assert_eq!(rows_at(0, 1), [(1, 2, text), (1, 8, text), (0, 0, write)]);
+    // Donde no sabe nada, la misma palabra.
+    assert_eq!(rows_at(0, 5), [(0, 5, text), (1, 13, text)]);
+}
+
+#[test]
+#[ignore = "necesita node en el PATH"]
 fn an_extension_writes_above_a_line() {
     let play = Play::new();
     let slug = play.installs("sample").slug;

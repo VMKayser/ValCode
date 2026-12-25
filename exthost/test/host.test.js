@@ -14,7 +14,7 @@ test('an extension starts with its language and offers its features', async (t) 
   assert.equal((await core.next('valcode/extension', ({ state }) => state !== 'activating')).state, 'active');
 
   const features = await core.next('valcode/features', ({ features }) => features.length > 0);
-  assert.deepEqual([features.uri, features.features.sort(), features.completionTriggers], [URI, ['codeLens', 'completion', 'formatting', 'hover'], ['.']]);
+  assert.deepEqual([features.uri, features.features.sort(), features.completionTriggers], [URI, ['codeLens', 'completion', 'documentHighlight', 'formatting', 'hover'], ['.']]);
 
   const { diagnostics } = await core.next('textDocument/publishDiagnostics');
   assert.deepEqual(diagnostics, [{ range: { start: { line: 0, character: 4 }, end: { line: 0, character: 8 } }, message: 'left to do', severity: 2 }]);
@@ -44,6 +44,17 @@ test('what was open before the extensions counts too, and nothing overtakes it',
   await done;
   const { edit } = await core.next('workspace/applyEdit');
   assert.equal(edit.documentChanges[0].edits[0].newText, 'TWO');
+});
+
+test('an extension tells where a name is, or that it does not know', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  core.open(URI, 'one TODO\nTODO');
+  await core.next('valcode/features', ({ features }) => features.includes('documentHighlight'));
+  const ask = (line, character) => core.peer.request('textDocument/documentHighlight', { textDocument: { uri: URI }, position: { line, character } });
+  const place = (line, start, kind) => ({ range: { start: { line, character: start }, end: { line, character: start + 4 } }, kind });
+  assert.deepEqual(await ask(1, 2), [place(0, 4, 3), place(1, 0, 1)]);
+  assert.equal(await ask(0, 0), null);
 });
 
 test('what goes above a line is detailed when it is seen, and can change', async (t) => {

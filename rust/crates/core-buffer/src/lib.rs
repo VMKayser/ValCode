@@ -127,6 +127,11 @@ struct Composing {
     before: SelectionSet,
 }
 
+/// De un texto elegido más largo que esto no se busca dónde más está.
+const MAX_TWIN_BYTES: usize = 200;
+/// En un archivo mayor, buscar mientras se arrastra la selección se notaría.
+const MAX_TWINS_TEXT: usize = 8 << 20;
+
 /// An in-memory text document with multi-cursor selections, composing state, and undo history.
 #[derive(Debug, Clone)]
 pub struct Document {
@@ -148,6 +153,8 @@ pub struct Document {
     auto_indented: Option<u64>,
     history: UndoHistory,
     find: FindState,
+    /// Dónde más está el texto elegido.
+    twins: FindState,
     folds: FoldSet,
     conflicts: ConflictMarkers,
     marks: LineMarks,
@@ -179,6 +186,7 @@ impl Document {
             auto_indented: None,
             history: UndoHistory::default(),
             find: FindState::default(),
+            twins: FindState::default(),
             folds: FoldSet::default(),
             has_only_text_rows: false,
             file_path: None,
@@ -1672,6 +1680,37 @@ impl Document {
         let rope = &self.rope;
         self.find.refresh(query, self.text_revision, || rope.to_string());
         self.find.status(self.primary_range())
+    }
+
+    /// Busca dónde más está el texto elegido, sin distinguir mayúsculas; con `is_wanted` a `false` lo olvida.
+    /// Quedan en [`Self::twins`], con el elegido entre ellos. No repite el trabajo si nada cambió.
+    pub fn find_twins(&mut self, is_wanted: bool) {
+        let query = self.chosen_text().filter(|_| is_wanted).map_or_else(FindQuery::default, |text| FindQuery { text, ..FindQuery::default() });
+        let rope = &self.rope;
+        self.twins.refresh(&query, self.text_revision, || rope.to_string());
+    }
+
+    pub fn twins(&self) -> &[(usize, usize)] {
+        self.twins.matches()
+    }
+
+    /// «Buscar» enseña lo mismo que [`Self::twins`].
+    pub fn is_finding_twins(&self) -> bool {
+        self.find.is_like(&self.twins)
+    }
+
+    /// El texto elegido, si puede interesar dónde más está: cabe en una línea, no es solo espacios y, con
+    /// varias selecciones, es el mismo en todas.
+    fn chosen_text(&self) -> Option<String> {
+        let (start, end) = self.primary_range();
+        let is_short = start < end && end - start <= MAX_TWIN_BYTES && self.rope.len_bytes() <= MAX_TWINS_TEXT;
+        if !is_short || self.rope.byte_to_line(start) != self.rope.byte_to_line(end) {
+            return None;
+        }
+        let text = self.slice_bytes_to_string(start, end);
+        let is_same = |sel: &Selection| sel.end() - sel.start() <= MAX_TWIN_BYTES && self.slice_bytes_to_string(sel.start(), sel.end()).to_lowercase() == text.to_lowercase();
+        let is_useful = !text.chars().all(|c| c == ' ' || c == '\t') && self.selections.ranges.iter().all(is_same);
+        is_useful.then_some(text)
     }
 
     /// Selecciona la coincidencia a la que lleva `step`, si hay alguna.

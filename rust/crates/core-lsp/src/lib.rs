@@ -8,7 +8,7 @@ mod reading;
 pub mod transport;
 pub mod types;
 
-pub use assist::{parse_location, parse_workspace_edit, LspCodeAction, LspFileEdits, LspRange, LspSignature, LspSignatureHelp, RenameTarget};
+pub use assist::{parse_location, parse_workspace_edit, LspCodeAction, LspFileEdits, LspHighlight, LspRange, LspSignature, LspSignatureHelp, RenameTarget};
 pub use client::{ChangedFile, Diagnostics, Finder, Guest, LspClient, ServerSettings};
 pub use lens::{LensOrder, LspCodeLens};
 pub use manager::{resolve_project_root, LspManager};
@@ -135,7 +135,7 @@ mod tests {
                         let id_val = msg.get("id").cloned();
                         match method {
                             "initialize" => {
-                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"capabilities":{"documentSymbolProvider":{},"completionProvider":{"resolveProvider":true,"triggerCharacters":["."]},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true,"referencesProvider":true,"renameProvider":{"prepareProvider":true},"codeActionProvider":{"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","]}}}});
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"capabilities":{"documentSymbolProvider":{},"completionProvider":{"resolveProvider":true,"triggerCharacters":["."]},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"renameProvider":{"prepareProvider":true},"codeActionProvider":{"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","]}}}});
                                 let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
                             }
                             "textDocument/didOpen" => {
@@ -203,6 +203,13 @@ mod tests {
                             "textDocument/references" => {
                                 let at = |path: &str, line: u32| json!({"uri": path_to_file_uri(path), "range":{"start":{"line":line,"character":0},"end":{"line":line,"character":2}}});
                                 let res = json!({"jsonrpc":"2.0","id":id_val,"result":[at("/ws/z.rs", 1), at("/ws/a.rs", 9), at("/ws/a.rs", 2), at("/ws/a.rs", 9)]});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/documentHighlight" => {
+                                let at = |line: u32, kind: Value| json!({"kind": kind, "range":{"start":{"line":line,"character":0},"end":{"line":line,"character":2}}});
+                                let is_known = msg.pointer("/params/position/line") == Some(&json!(1));
+                                let found = if is_known { json!([at(1, json!(3)), at(4, Value::Null)]) } else { Value::Null };
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":found});
                                 let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
                             }
                             "textDocument/prepareRename" => {
@@ -362,6 +369,9 @@ mod tests {
         let edits = client.format_document("/ws/main.rs", 4, true).await.unwrap();
         assert_eq!(edits[0].new_text, "FN");
 
+        let place = |line, kind| crate::LspHighlight { start_line: line, start_col_utf16: 0, end_line: line, end_col_utf16: 2, kind };
+        assert_eq!(client.document_highlights("/ws/main.rs", 1, 0).await.unwrap(), Some(vec![place(1, 3), place(4, 1)]));
+        assert_eq!(client.document_highlights("/ws/main.rs", 0, 0).await.unwrap(), None);
         let used = client.references("/ws/main.rs", 0, 3).await.unwrap().unwrap();
         assert_eq!(used.iter().map(|at| (at.path.as_str(), at.start_line)).collect::<Vec<_>>(), [("/ws/a.rs", 2), ("/ws/a.rs", 9), ("/ws/z.rs", 1)]);
         assert_eq!(client.prepare_rename("/ws/main.rs", 0, 0).await.unwrap(), Some(RenameTarget::Nothing));

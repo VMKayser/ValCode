@@ -11,7 +11,7 @@ enum Shade {
 }
 
 /// El nombre, y su valor en un tema oscuro y en uno claro. Por orden.
-const COLORS: [(&str, Shade, Shade); 197] = [
+const COLORS: [(&str, Shade, Shade); 203] = [
     ("activityBar.activeBorder", Like("contrastBorder"), Like("contrastBorder")),
     ("activityBar.background", Is(0xFF00_0000), Is(0xFFFF_FFFF)),
     ("activityBar.border", Like("contrastBorder"), Like("contrastBorder")),
@@ -62,7 +62,13 @@ const COLORS: [(&str, Shade, Shade); 197] = [
     ("editor.lineHighlightBorder", Is(0xFFF3_8518), Like("contrastBorder")),
     ("editor.selectionBackground", Is(0xFFF3_F518), Is(0xFF0F_4A85)),
     ("editor.selectionForeground", Is(0xFF00_0000), Is(0xFFFF_FFFF)),
+    ("editor.selectionHighlightBackground", Is(0), Is(0)),
+    ("editor.selectionHighlightBorder", Like("contrastActiveBorder"), Like("contrastActiveBorder")),
     ("editor.snippetTabstopHighlightBackground", Is(0x4D7C_7C7C), Is(0x330A_3264)),
+    ("editor.wordHighlightBackground", Is(0), Is(0)),
+    ("editor.wordHighlightBorder", Like("contrastActiveBorder"), Like("contrastActiveBorder")),
+    ("editor.wordHighlightStrongBackground", Is(0), Is(0)),
+    ("editor.wordHighlightStrongBorder", Like("contrastActiveBorder"), Like("contrastActiveBorder")),
     ("editorBracketHighlight.unexpectedBracket.foreground", Is(0xFFFF_3232), Is(0xFFB5_200D)),
     ("editorCodeLens.foreground", Is(0xFF99_9999), Is(0xFF29_2929)),
     ("editorCursor.foreground", Is(0xFFFF_FFFF), Is(0xFF0F_4A85)),

@@ -782,6 +782,7 @@ pub(crate) mod tests {
         file("tsconfig.json", r#"{ "compilerOptions": { "strict": true, "target": "es2022", "module": "es2022", "moduleResolution": "bundler" } }"#);
         let sums = file("suma.ts", "export function suma(a: number, b: number): number {\n    return a + b;\n}\n");
         let closed = file("uso.ts", "import { suma } from \"./suma\";\nconsole.log(suma(1, 2));\n");
+        let named = file("nombre.ts", "const nota = 1; // nota\nconsole.log(nota);\n");
         let broken = file("roto.ts", "const   x=suma(1, 2);\n");
 
         let engine = engine_with_agent();
@@ -794,6 +795,13 @@ pub(crate) mod tests {
             let click = crate::EditorAction::ClickAt { line, visual_col, extend: false, add_cursor: false, click_count: 1 };
             engine.apply_action(id, click).unwrap();
         };
+
+        // La palabra del comentario no es ese nombre.
+        let id = open(&named);
+        click(id, 1, 13);
+        assert!(engine.fetch_occurrences(id) && engine.show_occurrences(id));
+        let frame = crate::tests::frame_with_wrap(&engine, id, 0, 0);
+        assert_eq!(frame.highlights.iter().map(|it| (it.rect.row, it.rect.start_cell)).collect::<Vec<_>>(), [(0, 6), (1, 12)]);
 
         let id = open(&sums);
         click(id, 0, 18);

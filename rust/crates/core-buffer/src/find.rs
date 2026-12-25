@@ -44,6 +44,13 @@ impl FindState {
         &self.matches
     }
 
+    /// Buscan lo mismo.
+    pub fn is_like(&self, other: &Self) -> bool {
+        let text = |state: &Self| if state.query.case_sensitive { state.query.text.clone() } else { state.query.text.to_lowercase() };
+        let options = |state: &Self| (state.query.case_sensitive, state.query.whole_word, state.query.regex);
+        options(self) == options(other) && text(self) == text(other)
+    }
+
     /// Vuelve a buscar solo si cambió la consulta o el texto.
     pub fn refresh(&mut self, query: &FindQuery, text_revision: u64, text: impl FnOnce() -> String) {
         if *query != self.query {

@@ -170,7 +170,8 @@ pub struct ViewportFrame {
     pub cursors: Vec<CursorVisual>,
     pub selections: Vec<CellRect>,
     pub primary_selection: Option<SelectionEnds>, // Extremos, para las gotas táctiles
-    pub find_matches: Vec<CellRect>,
+    pub highlights: Vec<DecorationDto>,       // Búsqueda y apariciones, con sus colores. Ver 4.7
+    pub needs_occurrences: bool,              // Faltan las del nombre bajo el cursor
     pub find_status: FindStatusDto,
     pub matching_brackets: Vec<CellRect>,
     pub diagnostics: Vec<DiagnosticSpanDto>,
@@ -194,8 +195,8 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
 
 ### 4.1 Orden Exacto de Capas (`Z-Order` en `onDraw`)
 1. **Capa 1 — Fondo y línea activa:** Fondo `editor.background` + rectángulo de resaltado de la línea de cada cursor (`editor.lineHighlightBackground`).
-2. **Capa 2 — Selecciones y coincidencias de búsqueda:** Rectángulos `CellRect` (`editor.selectionBackground`) y matches de `Ctrl+F` (`editor.findMatchHighlightBackground`).
-3. **Capa 3 — Guías de indentación (`Indent Guides`):** Líneas verticales de `1px` en `indent_guides_cols` (`editorIndentGuide.background` / `activeBackground`).
+2. **Capa 2 — Selecciones:** Rectángulos `CellRect` (`editor.selectionBackground`).
+3. **Capa 3 — Guías de indentación (`Indent Guides`) y recuadros:** Líneas verticales de `1px` en `indent_guides_cols` (`editorIndentGuide.background` / `activeBackground`). Encima, los `highlights` del editor (ver 4.7) y después las `decorations` de las extensiones: los dos son `DecorationDto`, un fondo y un borde ya resueltos en Rust.
 4. **Capa 4 — Texto estilizado:** Dibujo por runs usando `Canvas.drawTextRun()` (o `drawText(text, start, end, x, y, textPaint)`) iterando `StyledSpan` pre-resueltos en ARGB, sin crear objetos `String` temporales por span.
 5. **Capa 5 — Paréntesis emparejados y subrayados LSP (`DiagnosticSpanDto`):** Ondas senoidales pre-calculadas en un `Path` reutilizable de 1 periodo repetido con traslación (cero asignaciones por frame).
 6. **Capa 6 — Cursores:** Barras verticales de `2dp` (`editorCursor.foreground`) en fase con el estado de parpadeo.
@@ -234,13 +235,19 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
 - Coste medido (x86_64, release): repartir 100,000 líneas (10 MB) lleva 0.1–0.3 s la primera vez; después el frame cuesta lo mismo que sin ajuste (~0.1 ms) y cada tecla añade ~0.07 ms. En una única línea de 1 MB, cada tecla cuesta ~15 ms.
 
 ### 4.6 Barra de Desplazamiento y Minimapa
-- **Marcas** (`uniffi-bridge/src/overview.rs`): tres carriles, como en VS Code. A la izquierda, Git; en el centro, los conflictos, lo que se busca y los paréntesis; a la derecha, errores y avisos; los cursores ocupan el ancho entero. Las extensiones eligen el suyo. Rust las coloca en píxeles, junta las que se tocan y les da un alto mínimo.
+- **Marcas** (`uniffi-bridge/src/overview.rs`): tres carriles, como en VS Code. A la izquierda, Git; en el centro, los conflictos, lo que se busca, las apariciones y los paréntesis; a la derecha, errores y avisos; los cursores ocupan el ancho entero. Las extensiones eligen el suyo. Rust las coloca en píxeles, junta las que se tocan y les da un alto mínimo.
 - Resumen el documento entero, así que **solo se cuentan y se mandan cuando cambian**: la vista dice qué `marks_id` tiene.
 - **Minimapa** (`uniffi-bridge/src/minimap.rs`): por cada fila, tramos de columnas seguidas del mismo color. Van en un bloque de bytes, no en registros de UniFFI: son cientos de filas por fotograma. El formato está en `Minimap::rows`, y lo lee `CoreMinimap`.
 - Sus colores se guardan por el contenido de la fila, así que solo se analiza lo nuevo, con un tope por fotograma. Un cambio puede alterar el color de otras filas (abrir un comentario): esas se ponen al día cuando se deja de escribir (`is_minimap_stale`), no con cada tecla.
 - Si el documento no cabe, el minimapa se desplaza a la vez que el texto y llega al final con él.
 - Coste medido (x86_64, optimizado, 200 filas): 0.17 ms por fotograma, y 0.8 ms mientras hay filas nuevas.
 - **Los controles aparecen al desplazar** o con el ratón encima, y se desvanecen. Con el ratón se puede pulsar en cualquier sitio; con el dedo, solo se agarra la barra por su control y mientras se ve, porque al borde también se desliza para leer. Nada de esto mueve el cursor ni abre el teclado.
+
+### 4.7 Lo que se Resalta en el Texto
+- Lo calcula `uniffi-bridge/src/occurrences.rs` y llega en `highlights`, en el orden en que se pinta: las apariciones del nombre bajo el cursor, las del texto elegido y lo que busca «Buscar».
+- **Texto elegido** (`editor.selectionHighlight`): es inmediato. Se busca en todo el documento sin distinguir mayúsculas, si cabe en una línea y no son solo espacios. No se repite si «Buscar» ya enseña lo mismo.
+- **Nombre bajo el cursor** (`editor.occurrencesHighlight`): sigue el camino del CodeLens. El frame dice que falta (`needs_occurrences`), la vista espera 250 ms de reposo y lo pide fuera de su hilo con `fetch_occurrences` (`textDocument/documentHighlight`), y `show_occurrences` lo enseña si el texto no cambió. Un servidor que contesta una lista vacía manda: solo si no sabe contestar vale la misma palabra.
+- Ir de una aparición a otra no vuelve a preguntar. Mientras se escribe no se pregunta ni se resalta nada: hay que mover el cursor.
 
 ---
 

@@ -26,6 +26,7 @@ const CAPABILITIES = {
   hoverProvider: true,
   definitionProvider: true,
   referencesProvider: true,
+  documentHighlightProvider: true,
   documentSymbolProvider: true,
   documentFormattingProvider: true,
   renameProvider: { prepareProvider: true },
