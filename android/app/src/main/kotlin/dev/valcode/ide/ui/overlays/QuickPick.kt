@@ -68,6 +68,8 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.IconText
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.theme.buttonSurface
+import dev.valcode.ide.theme.selectionOutline
 import dev.valcode.ide.ui.uniqueKeys
 import dev.valcode.ide.ui.workbench.SmallButton
 import java.text.Normalizer
@@ -236,7 +238,7 @@ internal fun QuickPick(
                         .onPreviewKeyEvent { it.type == KeyEventType.KeyDown && move(it.key) },
                 )
             }
-            if (extras.isBusy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = colors.buttonBg, trackColor = Color.Transparent)
+            if (extras.isBusy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = colors.progressBarBg, trackColor = Color.Transparent)
             if (extras.message.isNotEmpty()) {
                 Text(
                     extras.message,
@@ -284,6 +286,7 @@ private fun QuickPickRow(item: QuickPickItem, isSelected: Boolean, group: String
                     else -> Color.Transparent
                 },
             )
+            .selectionOutline(isSelected, colors, RoundedCornerShape(3.dp))
             .hoverable(hover)
             .clickable(onClick = item.onPick)
             .semantics {
@@ -329,8 +332,10 @@ internal fun CheckMark(isOn: Boolean) {
     Box(
         Modifier
             .size(16.dp)
-            .background(if (isOn) colors.buttonBg else colors.inputBg, RoundedCornerShape(3.dp))
-            .border(1.dp, if (isOn) colors.buttonBg else colors.inputBorder, RoundedCornerShape(3.dp)),
+            .then(
+                if (isOn) Modifier.buttonSurface(colors, RoundedCornerShape(3.dp))
+                else Modifier.background(colors.inputBg, RoundedCornerShape(3.dp)).border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp)),
+            ),
         contentAlignment = Alignment.Center,
     ) {
         if (isOn) CodiconGlyph(Codicons.CHECK, colors.buttonFg, size = 12.sp)

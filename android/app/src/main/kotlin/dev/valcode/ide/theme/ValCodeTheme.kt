@@ -107,6 +107,17 @@ data class ValCodeThemeTokens(
     val symbolTypeFg: Color,
     val buttonBg: Color,
     val buttonFg: Color,
+    /** Transparente si el botón no lleva borde. */
+    val buttonBorder: Color,
+    val progressBarBg: Color,
+    val isHighContrast: Boolean,
+    /** Los bordes de un tema de alto contraste: el de cada parte y el de lo elegido. */
+    val contrastBorder: Color,
+    val contrastActiveBorder: Color,
+    /** Transparente si basta con el fondo. */
+    val editorLineHighlightBorder: Color,
+    /** Transparente si lo seleccionado conserva sus colores. */
+    val editorSelectionFg: Color,
 ) {
     companion object {
         fun fromCoreTheme(t: CoreTheme): ValCodeThemeTokens = ValCodeThemeTokens(
@@ -191,6 +202,13 @@ data class ValCodeThemeTokens(
             symbolTypeFg = Color(t.symbolTypeFg.toInt()),
             buttonBg = Color(t.buttonBg.toInt()),
             buttonFg = Color(t.buttonFg.toInt()),
+            isHighContrast = t.isHighContrast,
+            buttonBorder = Color(t.buttonBorder.toInt()),
+            progressBarBg = Color(t.progressBarBg.toInt()),
+            contrastBorder = Color(t.contrastBorder.toInt()),
+            contrastActiveBorder = Color(t.contrastActiveBorder.toInt()),
+            editorLineHighlightBorder = Color(t.editorLineHighlightBorder.toInt()),
+            editorSelectionFg = Color(t.editorSelectionFg.toInt()),
         )
     }
 }

@@ -99,9 +99,6 @@ def read_extension(name: str):
         files[path] = json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode()
     themes = []
     for entry in contributes.get("themes", []):
-        # Los de alto contraste separan todo con bordes que la app aún no dibuja.
-        if entry["uiTheme"].startswith("hc-"):
-            continue
         path = posixpath.normpath(f"{name}/{entry['path']}")
         files[path] = json.dumps(read_theme(path), ensure_ascii=False, separators=(",", ":")).encode()
         # Con ese nombre se guarda en `settings.json`.

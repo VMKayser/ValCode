@@ -43,22 +43,22 @@ class ComparisonRowsTest {
     @Test
     fun `only the rows around the screen are kept`() {
         rows.load("/ws", source)
-        rows.show(0..40, inline = true)
+        rows.show(0..40, inline = true, theme = "Dark Modern")
         assertEquals(listOf(0, 1), core.asked)
         assertEquals(3, rows.row(3, inline = true)!!.rightLine)
         assertNull(rows.row(3, inline = false))
-        rows.show(1_300..1_340, inline = true)
+        rows.show(1_300..1_340, inline = true, theme = "Dark Modern")
         assertNotNull(rows.row(1_310, inline = true))
         assertNull(rows.row(3, inline = true))
         // Al volver se piden de nuevo.
-        rows.show(0..40, inline = true)
+        rows.show(0..40, inline = true, theme = "Dark Modern")
         assertNotNull(rows.row(3, inline = true))
     }
 
     @Test
     fun `comparing again replaces the old one and closing frees it`() {
         rows.load("/ws", source)
-        rows.show(0..10, inline = true)
+        rows.show(0..10, inline = true, theme = "Dark Modern")
         rows.load("/ws", source)
         assertEquals(listOf(1L), core.closed)
         assertNull(rows.row(0, inline = true))
@@ -71,8 +71,20 @@ class ComparisonRowsTest {
     fun `rows are asked again until they have all their colours`() {
         core.pending = 2
         rows.load("/ws", source)
-        rows.show(0..10, inline = false)
+        rows.show(0..10, inline = false, theme = "Dark Modern")
         assertEquals(3, core.asked.count { it == 0 })
+    }
+
+    @Test
+    fun `another theme brings the rows again with its colours`() {
+        rows.load("/ws", source)
+        rows.show(0..10, inline = true, theme = "Dark Modern")
+        rows.show(0..12, inline = true, theme = "Dark Modern")
+        assertEquals(listOf(0, 1), core.asked)
+        rows.show(0..12, inline = true, theme = "Light Modern")
+        assertEquals(listOf(0, 1, 0, 1), core.asked)
+        // Mientras llegan, siguen las de antes.
+        assertNotNull(rows.row(3, inline = true))
     }
 
     @Test

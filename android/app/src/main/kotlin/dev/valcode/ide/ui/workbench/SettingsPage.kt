@@ -79,6 +79,7 @@ import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.theme.selectionOutline
 import dev.valcode.ide.ui.icons.iconThemeLabel
 import dev.valcode.ide.ui.uniqueKeys
 import dev.valcode.ide.ui.overlays.wordMatches
@@ -560,6 +561,7 @@ private fun ChoiceField(key: String, value: String, options: List<CoreSettingOpt
                             Modifier
                                 .fillMaxWidth()
                                 .background(if (isCurrent) colors.listActiveSelectionBg else Color.Transparent)
+                                .selectionOutline(isCurrent, colors)
                                 .clickable {
                                     isOpen = false
                                     if (!isCurrent) onPick(option.value)

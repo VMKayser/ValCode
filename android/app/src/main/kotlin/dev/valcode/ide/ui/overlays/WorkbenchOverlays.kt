@@ -72,6 +72,7 @@ import dev.valcode.ide.l10n.L10n
 import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.theme.buttonSurface
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.editor.KeybindingCatalog
 import dev.valcode.ide.ui.icons.FileIcon
@@ -278,12 +279,16 @@ fun WorkbenchOverlayHost(
                                 }
                         }
                         is WorkbenchOverlay.ThemePicker -> remember(overlay) {
-                            overlay.themes.mapNotNull { (name, isDark) ->
+                            overlay.themes.mapNotNull { (name, isDark, isHighContrast) ->
                                 QuickPickItem(
                                     key = name,
                                     label = name,
                                     matches = wordMatches(name, overlay.query) ?: return@mapNotNull null,
-                                    group = if (isDark) t("temas oscuros") else t("temas claros"),
+                                    group = when {
+                                        isHighContrast -> t("temas de alto contraste")
+                                        isDark -> t("temas oscuros")
+                                        else -> t("temas claros")
+                                    },
                                     onPick = { onSelectTheme(name) },
                                 )
                             }
@@ -605,7 +610,7 @@ private fun HoverCardModal(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("LSP Hover", color = colors.tabActiveBorderTop, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text("LSP Hover", color = colors.textLinkFg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 Text(t("Cerrar"), color = colors.tabInactiveFg, fontSize = 11.sp, modifier = Modifier.clickable(onClick = onDismiss))
             }
             Text(
@@ -805,7 +810,7 @@ private fun KeyboardShortcutsModal(
                     ) {
                         Text(
                             text = item.category,
-                            color = colors.tabActiveBorderTop,
+                            color = colors.textLinkFg,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.width(74.dp),
@@ -870,7 +875,7 @@ private fun AboutValCodeModal(
         ) {
             Text(
                 text = "ValCode",
-                color = colors.tabActiveBorderTop,
+                color = colors.textLinkFg,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -897,14 +902,14 @@ private fun AboutValCodeModal(
             ) {
                 Text(
                     text = t("Licencias de terceros"),
-                    color = colors.tabActiveBorderTop,
+                    color = colors.textLinkFg,
                     fontSize = 12.sp,
                     modifier = Modifier.clickable(onClick = onShowLicenses).padding(vertical = 6.dp),
                 )
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
-                        .background(colors.buttonBg)
+                        .buttonSurface(colors, RoundedCornerShape(4.dp))
                         .clickable(onClick = onDismiss)
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                 ) {
@@ -1152,11 +1157,13 @@ internal fun DialogButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = ValCodeTheme.colors
     Box(
         modifier = modifier
             .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(4.dp))
             .then(if (bg != null) Modifier.background(bg) else Modifier)
+            .then(if (bg != null && colors.buttonBorder.alpha > 0f) Modifier.border(1.dp, colors.buttonBorder, RoundedCornerShape(4.dp)) else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,

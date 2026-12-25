@@ -52,6 +52,7 @@ import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.theme.selectionOutline
 import dev.valcode.ide.ui.icons.SymbolIcon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -261,6 +262,7 @@ private fun OutlineRow(
                     else -> Color.Transparent
                 },
             )
+            .selectionOutline(isSelected, colors)
             .indentGuides(item.depth, metrics, colors.treeIndentGuideFg)
             .clickable(interactions, indication = null, onClick = onClick)
             .padding(start = metrics.start(item.depth), end = 10.dp),

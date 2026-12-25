@@ -122,6 +122,10 @@ pub struct EngineInfo {
 pub struct ThemeTokens {
     pub name: String,
     pub is_dark: bool,
+    pub is_high_contrast: bool,
+    /// Los bordes de un tema de alto contraste, o 0.
+    pub contrast_border: u32,
+    pub contrast_active_border: u32,
     pub title_bar_bg: u32,
     pub title_bar_fg: u32,
     pub title_bar_border: u32,
@@ -139,6 +143,9 @@ pub struct ThemeTokens {
     pub editor_bg: u32,
     pub editor_fg: u32,
     pub editor_line_highlight_bg: u32,
+    pub editor_line_highlight_border: u32,
+    /// 0 si lo seleccionado conserva sus colores.
+    pub editor_selection_fg: u32,
     pub editor_selection_bg: u32,
     pub editor_cursor_fg: u32,
     pub editor_line_number_fg: u32,
@@ -202,6 +209,8 @@ pub struct ThemeTokens {
     pub symbol_type_fg: u32,
     pub button_bg: u32,
     pub button_fg: u32,
+    pub button_border: u32,
+    pub progress_bar_bg: u32,
 }
 
 impl From<&WorkbenchThemeColors> for ThemeTokens {
@@ -209,6 +218,9 @@ impl From<&WorkbenchThemeColors> for ThemeTokens {
         Self {
             name: c.name.clone(),
             is_dark: c.is_dark,
+            is_high_contrast: c.is_high_contrast,
+            contrast_border: c.contrast_border,
+            contrast_active_border: c.contrast_active_border,
             title_bar_bg: c.title_bar_bg,
             title_bar_fg: c.title_bar_fg,
             title_bar_border: c.title_bar_border,
@@ -226,6 +238,8 @@ impl From<&WorkbenchThemeColors> for ThemeTokens {
             editor_bg: c.editor_bg,
             editor_fg: c.editor_fg,
             editor_line_highlight_bg: c.editor_line_highlight_bg,
+            editor_line_highlight_border: c.editor_line_highlight_border,
+            editor_selection_fg: c.editor_selection_fg,
             editor_selection_bg: c.editor_selection_bg,
             editor_cursor_fg: c.editor_cursor_fg,
             editor_line_number_fg: c.editor_line_number_fg,
@@ -289,6 +303,8 @@ impl From<&WorkbenchThemeColors> for ThemeTokens {
             symbol_type_fg: c.symbol_type_fg,
             button_bg: c.button_bg,
             button_fg: c.button_fg,
+            button_border: c.button_border,
+            progress_bar_bg: c.progress_bar_bg,
         }
     }
 }

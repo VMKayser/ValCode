@@ -116,6 +116,8 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.theme.buttonSurface
+import dev.valcode.ide.theme.selectionOutline
 import dev.valcode.ide.ui.editor.CodeHelpController
 import dev.valcode.ide.ui.editor.EditorScrollMemory
 import dev.valcode.ide.ui.editor.EditorSurfaceView
@@ -895,7 +897,7 @@ private fun ExitZenButton(onExitZenMode: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(colors.buttonBg)
+            .buttonSurface(colors, RoundedCornerShape(4.dp))
             .clickable(onClick = onExitZenMode)
             .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
@@ -1217,9 +1219,10 @@ private fun EditorPaneColumn(
                                     .align(Alignment.TopCenter)
                                     .fillMaxWidth()
                                     .height(2.dp)
-                                    .background(if (isFocused) colors.tabActiveBorderTop else colors.tabBorder),
+                                    .background(if (isFocused || colors.isHighContrast) colors.tabActiveBorderTop else colors.tabBorder),
                             )
                         }
+                        if (isSelected) Box(Modifier.matchParentSize().padding(4.dp).selectionOutline(isSelected, colors))
                         Row(
                             modifier = Modifier
                                 .fillMaxHeight()
@@ -1676,7 +1679,7 @@ private fun FindToggle(glyph: String, description: String, checked: Boolean, siz
             .semantics { contentDescription = description }
             .padding(2.dp)
             .clip(RoundedCornerShape(3.dp))
-            .background(if (checked) colors.buttonBg else Color.Transparent),
+            .then(if (checked) Modifier.buttonSurface(colors, RoundedCornerShape(3.dp)) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         CodiconGlyph(glyph, if (checked) colors.buttonFg else colors.inputFg, size = 16.sp)
@@ -2003,7 +2006,7 @@ private fun SearchSideBar(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(3.dp))
-                    .background(if (state.searchCaseSensitive) colors.buttonBg else colors.inputBg)
+                    .then(if (state.searchCaseSensitive) Modifier.buttonSurface(colors, RoundedCornerShape(3.dp)) else Modifier.background(colors.inputBg))
                     .clickable(onClick = onToggleCase)
                     .padding(horizontal = 6.dp, vertical = 5.dp),
             ) {
@@ -2012,7 +2015,7 @@ private fun SearchSideBar(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(3.dp))
-                    .background(colors.buttonBg)
+                    .buttonSurface(colors, RoundedCornerShape(3.dp))
                     .clickable(onClick = onRunSearch)
                     .padding(horizontal = 8.dp, vertical = 5.dp),
             ) {
@@ -2040,7 +2043,7 @@ private fun SearchSideBar(
                     ) {
                         Text(
                             text = "${hit.lineNumber}",
-                            color = colors.tabActiveBorderTop,
+                            color = colors.textLinkFg,
                             fontSize = 10.sp,
                             fontFamily = JetBrainsMonoFamily,
                         )
@@ -2095,7 +2098,7 @@ private fun RunAndDebugSideBar(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(colors.buttonBg)
+                    .buttonSurface(colors, RoundedCornerShape(4.dp))
                     .clickable {
                         if (snap.state == "stopped") onDapAction(CoreDapAction.CONTINUE)
                         else onStartDebug()
@@ -2149,7 +2152,7 @@ private fun RunAndDebugSideBar(
                         .clickable { onInstallTool(activeLang.dapInstall) }
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Text(t("Instalar"), color = colors.tabActiveBorderTop, fontSize = 9.sp)
+                    Text(t("Instalar"), color = colors.textLinkFg, fontSize = 9.sp)
                 }
             }
         }
@@ -2198,7 +2201,7 @@ private fun RunAndDebugSideBar(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(v.name, color = colors.tabActiveBorderTop, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
+                        Text(v.name, color = colors.textLinkFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
                         Text("= ${v.value}", color = colors.sideBarFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -2250,7 +2253,7 @@ private fun RunAndDebugSideBar(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(3.dp))
-                            .background(colors.buttonBg)
+                            .buttonSurface(colors, RoundedCornerShape(3.dp))
                             .clickable {
                                 if (watchDraft.isNotBlank()) {
                                     onAddWatchExpr(watchDraft)
@@ -2303,6 +2306,7 @@ private fun RunAndDebugSideBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(if (selected) colors.listActiveSelectionBg else colors.sideBarBg)
+                        .selectionOutline(selected, colors)
                         .clickable {
                             onSelectFrame(frame.id)
                             frame.sourcePath?.let { p ->
@@ -2414,7 +2418,7 @@ private fun DebugConsolePanel(
                 items(lines) { line ->
                     val fg = when (line.category) {
                         "stderr" -> colors.errorFg
-                        "console", "repl" -> colors.tabActiveBorderTop
+                        "console", "repl" -> colors.textLinkFg
                         else -> colors.sideBarFg
                     }
                     Text(
@@ -2432,7 +2436,7 @@ private fun DebugConsolePanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(">", color = colors.tabActiveBorderTop, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp)
+            Text(">", color = colors.textLinkFg, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -2458,7 +2462,7 @@ private fun DebugConsolePanel(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(3.dp))
-                    .background(colors.buttonBg)
+                    .buttonSurface(colors, RoundedCornerShape(3.dp))
                     .clickable(onClick = onEval)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {

@@ -125,8 +125,8 @@ internal fun NoticeCard(
         }
         when {
             progress == null -> Unit
-            progress < 0 -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = colors.buttonBg, trackColor = colors.widgetBorder)
-            else -> LinearProgressIndicator({ progress }, Modifier.fillMaxWidth(), color = colors.buttonBg, trackColor = colors.widgetBorder)
+            progress < 0 -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = colors.progressBarBg, trackColor = colors.widgetBorder)
+            else -> LinearProgressIndicator({ progress }, Modifier.fillMaxWidth(), color = colors.progressBarBg, trackColor = colors.widgetBorder)
         }
     }
 }

@@ -154,7 +154,7 @@ internal fun MenuEntries(
             ) {
                 Box(modifier = Modifier.width(18.dp), contentAlignment = Alignment.CenterStart) {
                     if (entry.checked == true) {
-                        CodiconGlyph(Codicons.CHECK, colors.tabActiveBorderTop, size = 12.sp)
+                        CodiconGlyph(Codicons.CHECK, colors.sideBarFg, size = 12.sp)
                     }
                 }
                 Text(

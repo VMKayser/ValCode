@@ -22,7 +22,7 @@ use core_languages::{vscode_id, LanguageDefinition};
 use core_lsp::{path_to_file_uri, Diagnostics, Finder, LspClient, LspError};
 use core_protocol::{AgentClient, ProcessSpawnSpec, RpcMethod, RuntimeBackend};
 use core_syntax::settings::EditorSettings;
-use core_syntax::{scan_installed_extensions, trust_extension_dir, InstalledExtensionInfo};
+use core_syntax::{scan_installed_extensions, trust_extension_dir, InstalledExtensionInfo, WorkbenchThemeColors};
 use ropey::Rope;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
@@ -68,7 +68,7 @@ struct KnownByHost {
     /// El lenguaje de cada documento abierto.
     languages: HashMap<String, String>,
     editors: Value,
-    is_dark: Option<bool>,
+    theme_kind: u8,
 }
 
 /// Un documento abierto, para ponerlo al día.
@@ -83,7 +83,7 @@ struct OpenText {
 struct Desktop {
     texts: Vec<OpenText>,
     editors: Value,
-    is_dark: bool,
+    theme_kind: u8,
 }
 
 /// Cómo quedó el anfitrión tras [`ValCodeEngine::extensions_start`].
@@ -131,8 +131,8 @@ impl ExtensionHost {
             }
             self.client.sync_document(&text.path, &text.language, text.revision, || text.rope.to_string()).await?;
         }
-        if known.is_dark.replace(desktop.is_dark) != Some(desktop.is_dark) {
-            self.client.send_notification("valcode/theme", json!({ "kind": theme_kind(desktop.is_dark) })).await?;
+        if std::mem::replace(&mut known.theme_kind, desktop.theme_kind) != desktop.theme_kind {
+            self.client.send_notification("valcode/theme", json!({ "kind": desktop.theme_kind })).await?;
         }
         if known.editors != desktop.editors {
             self.client.send_notification("valcode/editors", desktop.editors.clone()).await?;
@@ -174,8 +174,14 @@ impl ExtensionHost {
     }
 }
 
-fn theme_kind(is_dark: bool) -> u8 {
-    if is_dark { 2 } else { 1 }
+/// Su `ColorThemeKind` en VS Code.
+fn theme_kind(theme: &WorkbenchThemeColors) -> u8 {
+    match (theme.is_high_contrast, theme.is_dark) {
+        (false, false) => 1,
+        (false, true) => 2,
+        (true, true) => 3,
+        (true, false) => 4,
+    }
 }
 
 /// Los ajustes por separado: las extensiones preguntan de dónde sale cada uno.
@@ -250,7 +256,7 @@ impl EngineState {
             })
         }).collect();
         let active = shown.iter().position(|(id, _, _)| Some(**id) == self.focused_doc);
-        Desktop { texts: texts.collect(), editors: json!({ "visible": editors, "active": active }), is_dark: self.active_theme.is_dark }
+        Desktop { texts: texts.collect(), editors: json!({ "visible": editors, "active": active }), theme_kind: theme_kind(&self.active_theme) }
     }
 }
 
@@ -305,7 +311,7 @@ impl ValCodeEngine {
                 "settings": settings_of(&guard),
                 "languages": languages_of(&guard),
                 "root": project,
-                "themeKind": theme_kind(guard.active_theme.is_dark)
+                "themeKind": theme_kind(&guard.active_theme)
             })
         };
         let desk = Arc::new(Desk::new(Arc::clone(&self.extension_news)));

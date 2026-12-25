@@ -26,13 +26,15 @@
 - **Ocultar archivos** del explorador y de las búsquedas con `files.exclude` y `search.exclude`, también desde la configuración.
 - **Los proyectos de Termux tienen su propio `.vscode/settings.json`,** que se lee y se edita como los demás.
 - Al volver a ValCode, cada pestaña sigue con su cursor, su desplazamiento y su ajuste de línea.
-- **Los temas de VS Code, los de verdad:** Dark Modern y Light Modern eran una versión resumida. Ahora son los suyos, y vienen también Dark+, Light+, Monokai, Solarized, Abyss, Quiet Light y los demás. Los de alto contraste aún no.
+- **Los temas de VS Code, los de verdad:** Dark Modern y Light Modern eran una versión resumida. Ahora son los suyos, y vienen también Dark+, Light+, Monokai, Solarized, Abyss, Quiet Light y los demás.
+- **Temas de alto contraste,** oscuro y claro, para quien necesita distinguir mejor las cosas: cada parte lleva su borde y lo elegido se rodea en vez de teñirse, como en VS Code.
 - **El tema puede seguir al modo claro u oscuro del dispositivo,** como en VS Code: se activa en la configuración con `window.autoDetectColorScheme`, y se elige un tema para cada modo.
 - **La terminal usa los colores del tema,** también en lo ya escrito. Con un tema claro el `$` de Termux no se veía; ahora un texto que no se leería sobre su fondo se oscurece o se aclara lo justo, como en VS Code.
 - El código de la ficha de las extensiones y de la ayuda de las sugerencias tiene sus colores.
 
 ### Cambia
 
+- La línea del cursor lleva un marco fino, como en VS Code.
 - Al volver a una sección de la barra lateral, está como la dejaste: desplazada por donde ibas y con lo mismo abierto y plegado.
 - Los menús del editor y del explorador van por grupos, en el orden de VS Code.
 - Con el editor partido, los botones de las extensiones salen solo en el panel que tiene el foco, como en VS Code.
@@ -45,6 +47,8 @@
 
 - **ValCode se cerraba** al escribir «coment» en la paleta de comandos, desde la 0.4.0.
 - El texto que un tema tacha ahora sale tachado.
+- El botón «Enviar» de la terminal casi no se leía con un tema claro.
+- Al cambiar de tema con una comparación abierta, el código seguía con los colores del anterior.
 - **Con un teclado físico, algunas letras salían cambiadas de orden** al escribir rápido justo después de volver al editor.
 - Al escribir rápido, la lista de sugerencias podía quedarse en la letra anterior, y aceptar una escribía otra.
 - Las sugerencias que van detrás de un punto marcan en azul las letras escritas, como las demás.

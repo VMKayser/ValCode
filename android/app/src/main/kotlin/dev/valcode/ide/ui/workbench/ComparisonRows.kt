@@ -42,6 +42,7 @@ internal class ComparisonRows(
     private val chunks = mutableStateMapOf<Pair<Boolean, Int>, List<CoreComparedRow>>()
     private val asked = HashSet<Pair<Boolean, Int>>()
     private var isClosed = false
+    private var paintedWith: String? = null
 
     /** Compara otra vez; lo anterior sigue a la vista hasta que haya con qué cambiarlo. */
     fun load(workspaceRoot: String, source: CoreCompareSource) = work {
@@ -67,9 +68,14 @@ internal class ComparisonRows(
 
     fun row(index: Int, inline: Boolean): CoreComparedRow? = chunks[inline to index / COMPARED_CHUNK]?.getOrNull(index % COMPARED_CHUNK)
 
-    /** Trae lo que falte de las filas [rows] y de las de al lado, y suelta lo que quedó lejos. */
-    fun show(rows: IntRange, inline: Boolean) {
+    /**
+     * Trae lo que falte de las filas [rows] y de las de al lado, y suelta lo que quedó lejos. Si [theme]
+     * ya no es el de antes las trae otra vez: los colores del código vienen con ellas.
+     */
+    fun show(rows: IntRange, inline: Boolean, theme: String) {
         val current = comparison ?: return
+        if (paintedWith != theme) asked.clear()
+        paintedWith = theme
         val total = if (inline) current.inlineRows else current.splitRows
         val visible = rows.first / COMPARED_CHUNK..rows.last / COMPARED_CHUNK
         val wanted = (visible.first - 1..visible.last + 1).filter { it >= 0 && it * COMPARED_CHUNK < total }

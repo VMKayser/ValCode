@@ -76,6 +76,7 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.IconText
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.theme.selectionOutline
 import dev.valcode.ide.ui.icons.FileIcon
 import dev.valcode.ide.ui.icons.LocalFileIcons
 import dev.valcode.ide.ui.icons.SvgIconCache
@@ -347,6 +348,7 @@ private fun ViewRow(
             .fillMaxWidth()
             .height(metrics.rowHeight)
             .background(background)
+            .selectionOutline(isSelected, colors)
             .indentGuides(row.depth, metrics, colors.treeIndentGuideFg)
             .onContextMenu(onMenu)
             .onPointerDown { pressedAt = it }
