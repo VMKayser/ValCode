@@ -2381,6 +2381,11 @@ class MainActivity : ComponentActivity() {
                 if (current.agentStatus.connected) disconnectTermuxAsync() else showTermuxSetup(visible = true)
                 return
             }
+            KeyCommand.OPEN_FOLDER -> {
+                uiState = current
+                pickFolder()
+                return
+            }
             KeyCommand.OPEN_LICENSES -> {
                 uiState = current
                 openLicensesAsync()

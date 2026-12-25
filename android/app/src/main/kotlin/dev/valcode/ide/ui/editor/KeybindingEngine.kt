@@ -72,6 +72,7 @@ fun KeyEvent.toStroke() = KeyStroke(
 )
 
 enum class KeyCommand {
+    OPEN_FOLDER,
     SAVE,
     SAVE_AS,
     SAVE_ALL,
@@ -187,6 +188,7 @@ object KeybindingCatalog {
     val all: List<ShortcutDescriptor> get() = listOf(
         ShortcutDescriptor(t("Archivo"), t("Nuevo archivo sin título"), "Ctrl+N", KeyCommand.NEW_UNTITLED_FILE),
         ShortcutDescriptor(t("Archivo"), t("Abrir archivo (Quick Open)"), "Ctrl+P", KeyCommand.QUICK_OPEN),
+        ShortcutDescriptor(t("Archivo"), t("Abrir carpeta..."), "Ctrl+K Ctrl+O", KeyCommand.OPEN_FOLDER),
         ShortcutDescriptor(t("Archivo"), t("Guardar"), "Ctrl+S", KeyCommand.SAVE),
         ShortcutDescriptor(t("Archivo"), t("Guardar como..."), "Ctrl+Shift+S", KeyCommand.SAVE_AS),
         ShortcutDescriptor(t("Archivo"), t("Guardar todo"), "Ctrl+K S", KeyCommand.SAVE_ALL),
@@ -353,6 +355,7 @@ class KeybindingEngine(
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.OPEN_KEYBINDINGS
                     !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_S -> KeyCommand.SAVE_ALL
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_R -> KeyCommand.OPEN_KEYBINDINGS
+                    stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_O -> KeyCommand.OPEN_FOLDER
                     !stroke.ctrl && !stroke.shift && !stroke.alt && stroke.keyCode == KeyEvent.KEYCODE_Z -> KeyCommand.TOGGLE_ZEN_MODE
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_T -> KeyCommand.OPEN_THEME_PICKER
                     stroke.ctrl && stroke.keyCode == KeyEvent.KEYCODE_W -> KeyCommand.CLOSE_ALL_TABS

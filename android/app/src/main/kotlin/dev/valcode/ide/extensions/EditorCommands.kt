@@ -10,6 +10,7 @@ internal object EditorCommands {
     val OPEN_EXTENSION = setOf("extension.open", "workbench.extensions.action.showExtensionsWithIds")
 
     private val KNOWN = mapOf(
+        "workbench.action.files.openFolder" to KeyCommand.OPEN_FOLDER,
         "workbench.action.files.save" to KeyCommand.SAVE,
         "workbench.action.files.saveAs" to KeyCommand.SAVE_AS,
         "workbench.action.files.saveAll" to KeyCommand.SAVE_ALL,

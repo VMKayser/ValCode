@@ -101,7 +101,7 @@ El desarrollo se organiza en 5 fases incrementales. Cada fase produce un entrega
 ### Entregables Implementados
 - **Menú Superior VS Code (`TopMenuBarStrip` + `TopMenuDropdownOverlay`):** Menús **Archivo**, **Editar**, **Selección**, **Ver**, **Ir**, **Ejecutar**, **Terminal** y **Ayuda** integrados en el `TitleBar`, con conmutación al pasar el ratón con menú abierto y badges de atajo en monoespaciado.
 - **Atajos de Teclado y Acciones VS Code (`KeybindingEngine` + `KeybindingCatalog`):**
-  - 71 comandos con acordes de 1 y 2 pasos (`Ctrl+N`, `Ctrl+K S`, `Ctrl+Shift+T`, `Ctrl+Shift+K`, `Ctrl+Enter`/`Ctrl+Shift+Enter`, `Shift+Alt+↑/↓`, `Ctrl+L`, `Ctrl+Shift+L`, `Ctrl+Alt+↑/↓`, `Ctrl+G`, `Ctrl+Shift+O`, `Ctrl+Shift+\`, `Alt+←/→`, `F1`, `F8`/`Shift+F8`, `Alt+Z`, `Ctrl+K Z` Modo Zen, `Ctrl+]`/`Ctrl+[`, ``Ctrl+Shift+` ``, `Ctrl+0`, `Ctrl+K Ctrl+S`).
+  - 72 comandos con acordes de 1 y 2 pasos (`Ctrl+N`, `Ctrl+K S`, `Ctrl+K Ctrl+O`, `Ctrl+Shift+T`, `Ctrl+Shift+K`, `Ctrl+Enter`/`Ctrl+Shift+Enter`, `Shift+Alt+↑/↓`, `Ctrl+L`, `Ctrl+Shift+L`, `Ctrl+Alt+↑/↓`, `Ctrl+G`, `Ctrl+Shift+O`, `Ctrl+Shift+\`, `Alt+←/→`, `F1`, `F8`/`Shift+F8`, `Alt+Z`, `Ctrl+K Z` Modo Zen, `Ctrl+]`/`Ctrl+[`, ``Ctrl+Shift+` ``, `Ctrl+0`, `Ctrl+K Ctrl+S`).
   - Modal buscable de Atajos de Teclado, Go to Line (`Ctrl+G`), Go to Symbol AST (`Ctrl+Shift+O`), Acerca de ValCode, historial de navegación y CRUD renombrar/eliminar en el Explorador.
 - **Optimizaciones Core & Canvas:**
   - Perfil Rust optimizado para dependencias en desarrollo (`[profile.dev.package."*"] opt-level = 2`, reduciendo `libvalcode_core.so` en disco de `175 MB` a `60 MB` y dentro del APK de `38.1 MB` a `28.5 MB`).

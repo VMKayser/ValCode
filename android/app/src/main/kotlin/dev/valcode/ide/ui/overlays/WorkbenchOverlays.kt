@@ -439,6 +439,7 @@ private fun paletteCommands(
         PaletteActionItem(KeyCommand.JUMP_TO_BRACKET, "goto_bracket", t("Ir al paréntesis pareja"), "Ctrl+Shift+\\"),
         PaletteActionItem(KeyCommand.NAVIGATE_BACK, "nav_back", t("Navegación: Ir atrás"), "Alt+←"),
         PaletteActionItem(KeyCommand.NAVIGATE_FORWARD, "nav_fwd", t("Navegación: Ir adelante"), "Alt+→"),
+        PaletteActionItem(KeyCommand.OPEN_FOLDER, "open_folder", t("Archivo: Abrir carpeta..."), "Ctrl+K Ctrl+O"),
         PaletteActionItem(KeyCommand.SAVE, "save", t("Archivo: Guardar"), "Ctrl+S"),
         PaletteActionItem(KeyCommand.SAVE_AS, "save_as", t("Archivo: Guardar como..."), "Ctrl+Shift+S"),
         PaletteActionItem(KeyCommand.SAVE_ALL, "save_all", t("Archivo: Guardar todo"), "Ctrl+K S"),

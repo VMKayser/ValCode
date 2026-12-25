@@ -265,7 +265,7 @@ private fun buildMenuEntries(
         TopMenuCategory.FILE -> listOf(
             cmd(t("Nuevo archivo sin título"), "Ctrl+N", KeyCommand.NEW_UNTITLED_FILE),
             cmd(t("Abrir archivo..."), "Ctrl+P", KeyCommand.QUICK_OPEN),
-            TopMenuEntry.Action(t("Abrir carpeta..."), onClick = onOpenFolder),
+            TopMenuEntry.Action(t("Abrir carpeta..."), shortcut = "Ctrl+K Ctrl+O", onClick = onOpenFolder),
             TopMenuEntry.Action(t("Abrir todo /sdcard"), onClick = onOpenSdcard),
             TopMenuEntry.Action(t("Abrir Termux \$HOME..."), onClick = onOpenTermuxHome),
             TopMenuEntry.Divider,
