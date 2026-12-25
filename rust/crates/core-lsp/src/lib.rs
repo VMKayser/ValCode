@@ -2,13 +2,15 @@
 
 pub mod assist;
 pub mod client;
+mod lens;
 pub mod manager;
 mod reading;
 pub mod transport;
 pub mod types;
 
-pub use assist::{parse_workspace_edit, LspCodeAction, LspFileEdits, LspRange, LspSignature, LspSignatureHelp, RenameTarget};
+pub use assist::{parse_location, parse_workspace_edit, LspCodeAction, LspFileEdits, LspRange, LspSignature, LspSignatureHelp, RenameTarget};
 pub use client::{ChangedFile, Diagnostics, Finder, Guest, LspClient, ServerSettings};
+pub use lens::{LensOrder, LspCodeLens};
 pub use manager::{resolve_project_root, LspManager};
 pub use types::{
     file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,

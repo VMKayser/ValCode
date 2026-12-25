@@ -43,6 +43,7 @@ import dev.valcode.ide.bridge.CoreAgentReconnect
 import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreDapAction
 import dev.valcode.ide.bridge.CoreDocumentMeta
+import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreRefreshOutcome
 import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreEditorAction
@@ -52,6 +53,7 @@ import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.NativeValCodeCoreClient
 import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.code.CodeHelp
+import dev.valcode.ide.code.CodeLenses
 import dev.valcode.ide.extensions.ExtensionRuntime
 import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.l10n.L10n
@@ -133,6 +135,7 @@ class MainActivity : ComponentActivity() {
         private const val AGENT_PING_MS = 2_000
         private const val DIAGNOSTICS_WAIT_MS = 60_000
         private const val DIAGNOSTICS_PAUSE_MS = 100L
+        private const val LENSES_REST_MS = 250L
         private const val DISK_REFRESH_QUIET_MS = 600L
         private const val DISK_REFRESH_GAP_MS = 5_000L
         /** Ctrl+C, Ctrl+D y Enter: lo que lanza o termina un comando. */
@@ -170,6 +173,9 @@ class MainActivity : ComponentActivity() {
     /** Lo de Git que pasa por la red: puede tardar minutos. */
     private val gitExecutor = Executors.newSingleThreadExecutor()
     private var extensionSearch: Job? = null
+
+    /** Contar referencias por todo el proyecto no puede hacer esperar a las sugerencias. */
+    private val lensExecutor = Executors.newSingleThreadExecutor()
 
     /** Arrancar las extensiones, y contestarles. */
     private val extensionStarter = Executors.newSingleThreadExecutor()
@@ -448,6 +454,8 @@ class MainActivity : ComponentActivity() {
                     onRegisterSurface = { paneId, view ->
                         activeSurfaces[paneId] = view
                         view.askExtensions { extensionRuntime.press(it, CoreExtensionFocus.EDITOR) }
+                        view.onLensesNeeded = codeLenses::need
+                        view.onLensPicked = codeHelp::runLens
                         if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
                             editorWantsFocus = false
                             view.post { view.requestEditorFocus() }
@@ -805,6 +813,7 @@ class MainActivity : ComponentActivity() {
         termuxRpcExecutor.shutdownNow()
         marketplaceExecutor.shutdownNow()
         gitExecutor.shutdownNow()
+        lensExecutor.shutdownNow()
         extensionStarter.shutdownNow()
         extensionWorker.shutdownNow()
         extensionCommands.shutdownNow()
@@ -1504,7 +1513,22 @@ class MainActivity : ComponentActivity() {
                     refreshGitStatusAsync()
                 }
                 override fun run(call: CoreExtensionCall) = extensionRuntime.run(call)
+                override fun runInTerminal(command: String, folder: String) {
+                    dispatchCommand(KeyCommand.SAVE_ALL)
+                    uiState = uiState?.let { controller.selectPanelTab(it, BottomPanelTab.TERMINAL) }
+                    openTermuxTerminalTab(command, folder)
+                }
             },
+        )
+    }
+
+    private val codeLenses by lazy {
+        CodeLenses(
+            core = coreClient,
+            worker = lensExecutor,
+            mainThread = ::runOnUiThread,
+            soon = { action -> ptyPollerExecutor.schedule({ runOnUiThread(action) }, LENSES_REST_MS, TimeUnit.MILLISECONDS) },
+            onShown = { id -> activeSurfaces.values.forEach { it.lensesShown(id) } },
         )
     }
 
@@ -1532,6 +1556,7 @@ class MainActivity : ComponentActivity() {
             showChangedDocuments(listOf(id))
             refreshGitStatusAsync()
         }
+        override fun showPlaces(places: List<CoreReference>) = codeHelp.showReferences(places)
         override fun reveal(docId: Long, line: Int) {
             val st = uiState ?: return
             val pane = listOfNotNull(st.focusedPane(), st.primaryPane, st.secondaryPane).find { it.activeDocId == docId } ?: return

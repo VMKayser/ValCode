@@ -1,11 +1,14 @@
 'use strict';
 const { Disposable } = require('./events');
 const { Uri } = require('./uri');
+const { to } = require('./convert');
 
 /** Con más pendientes que estas ya nadie va a pulsar las primeras. */
 const MAX_REMEMBERED = 2000;
 /** La orden con que el núcleo devuelve una de las que recibió con sus argumentos guardados aquí. */
 const REMEMBERED = '_valcode.remembered';
+/** Las del editor que enseñan unos sitios: todas reciben desde dónde se piden y cuáles son. */
+const SHOW_PLACES = new Set(['editor.action.showReferences', 'editor.action.goToLocations', 'editor.action.peekLocations']);
 
 /** El archivo de un menú llega como `{ $uri }`. */
 function revive(value) {
@@ -54,6 +57,7 @@ class Commands {
       const command = this.remembered.get(args[0]);
       return command && this.run(command.command, command.arguments ?? []);
     }
+    if (SHOW_PLACES.has(id)) return this.peer.notify('valcode/showPlaces', { places: (args[2] ?? []).map(to.location) });
     if (!this.registered.has(id)) await this.beforeRun(id);
     const handler = this.registered.get(id);
     if (handler) return handler(...args);

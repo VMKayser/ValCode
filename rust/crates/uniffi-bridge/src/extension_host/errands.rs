@@ -2,11 +2,12 @@
 //! la interfaz, que lo recoge con [`ValCodeEngine::extensions_take`].
 
 use core_languages::{canonical_id, vscode_id};
-use core_lsp::{file_uri_to_path, parse_workspace_edit};
+use core_lsp::{file_uri_to_path, parse_location, parse_workspace_edit};
 use serde_json::{json, Value};
 
 use super::desk::{is_on, text_of, Errand};
 use super::{ExtensionCallDto, ExtensionHost};
+use crate::code_help::ReferenceDto;
 use crate::settings_page::SettingValueDto;
 use crate::{now_unix_ms, sync_syntax_incremental, EditorSettingsDto, EngineState, Indentation, ValCodeEngine};
 
@@ -61,6 +62,8 @@ pub enum ExtensionErrand {
     /// Con `text` no es un archivo, sino algo que la extensión quiere enseñar.
     OpenDocument { id: u64, path: String, text: Option<String>, language_id: String, line: Option<u32>, col_utf16: u32 },
     Reveal { doc_id: u64, line: u32 },
+    /// Unos sitios del proyecto, para ir a uno.
+    ShowPlaces { places: Vec<ReferenceDto> },
     ReadClipboard { id: u64 },
     WriteClipboard { id: u64, text: String },
     OpenLink { id: u64, uri: String },
@@ -277,6 +280,10 @@ impl ValCodeEngine {
                 Some(doc_id) => Ask(ExtensionErrand::Reveal { doc_id, line: number(params, "/range/start/line").unwrap_or_default() }),
                 None => Nothing,
             },
+            "valcode/showPlaces" => {
+                let places = params["places"].as_array().into_iter().flatten().filter_map(parse_location).collect();
+                Outcome::AnswerAndTell(Value::Null, ExtensionErrand::ShowPlaces { places: self.places(places).unwrap_or_default() })
+            }
             "valcode/showMessage" => Ask(ExtensionErrand::Message {
                 id,
                 severity: number(params, "/severity").unwrap_or(3).clamp(1, 3) as u8,

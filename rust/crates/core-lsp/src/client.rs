@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
+use crate::lens::RUN_CARGO;
 use crate::reading::ProjectReading;
 use crate::transport::{encode_lsp_message, LspFramingBuffer};
 use crate::types::{
@@ -50,11 +51,27 @@ type ByPath = HashMap<String, Vec<LspDiagnostic>>;
 #[derive(Default)]
 pub struct Diagnostics {
     found: StdMutex<[ByPath; 3]>,
+    lens_round: AtomicU64,
     /// Avisa de cada cambio a quien duerma esperándolo.
     pub changed: OutputSignal,
 }
 
 impl Diagnostics {
+    /// Cambia cuando los CodeLens que se dieron ya no valen, aunque el texto sea el mismo.
+    pub fn lens_round(&self) -> u64 {
+        self.lens_round.load(Ordering::Acquire)
+    }
+
+    pub fn ask_lenses_again(&self) {
+        self.lens_round.fetch_add(1, Ordering::AcqRel);
+        self.wake();
+    }
+
+    /// Que quien espere cambios vuelva a mirar.
+    pub fn wake(&self) {
+        self.changed.notify();
+    }
+
     /// Lo que encontró uno solo, por archivo.
     pub fn read<T>(&self, finder: Finder, look: impl FnOnce(&ByPath) -> T) -> T {
         look(&self.lock()[finder as usize])
@@ -150,7 +167,7 @@ pub struct LspClient {
 impl Drop for LspClient {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
-        self.clear_owned_diagnostics();
+        self.forget_findings();
         self.reader_task.abort();
         self.writer_task.abort();
     }
@@ -270,11 +287,17 @@ impl LspClient {
         self.alive.load(Ordering::Acquire)
     }
 
-    pub fn clear_owned_diagnostics(&self) {
+    pub(crate) fn is_extensions(&self) -> bool {
+        self.finder == Finder::Extensions
+    }
+
+    /// Al marcharse, lo que encontró deja de valer.
+    fn forget_findings(&self) {
         let paths = std::mem::take(&mut *self.owned_paths.lock().unwrap_or_else(|p| p.into_inner()));
         for path in &paths {
             self.diagnostics.set(self.finder, path, Vec::new());
         }
+        self.diagnostics.ask_lenses_again();
     }
 
     fn open_docs(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
@@ -545,7 +568,7 @@ impl LspClient {
             .await;
         let _ = self.send_notification("exit", Value::Null).await;
         self.alive.store(false, Ordering::Release);
-        self.clear_owned_diagnostics();
+        self.forget_findings();
         let _ = self.channel.close().await;
     }
 
@@ -640,12 +663,15 @@ fn server_introduction(root_path: &str) -> Value {
                 "applyEdit": true,
                 "workspaceEdit": { "documentChanges": true, "resourceOperations": [] },
                 "executeCommand": {},
+                "codeLens": { "refreshSupport": true },
                 "didChangeConfiguration": { "dynamicRegistration": false }
             },
             "window": { "workDoneProgress": true },
             "general": {
                 "positionEncodings": ["utf-16"]
             },
+            // Lo que rust-analyzer solo ofrece a quien dice que sabe hacerlo.
+            "experimental": { "commands": { "commands": [RUN_CARGO, "rust-analyzer.showReferences"] } },
             "textDocument": {
                 "synchronization": {
                     "didSave": true,
@@ -686,6 +712,7 @@ fn server_introduction(root_path: &str) -> Value {
                         "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"] }
                     }
                 },
+                "codeLens": {},
                 "signatureHelp": {
                     "contextSupport": false,
                     "signatureInformation": {
@@ -705,9 +732,15 @@ impl Inbound {
         let id = msg.get_mut("id").map(Value::take).filter(|id| !id.is_null());
         let method = msg.get("method").and_then(Value::as_str).map(str::to_owned);
         let params = msg.get_mut("params").map(Value::take).unwrap_or_default();
+        if method.as_deref() == Some("workspace/codeLens/refresh") {
+            self.diagnostics.ask_lenses_again();
+            if id.is_none() {
+                return;
+            }
+        }
         match (id, method, &self.guest) {
-            (Some(id), Some(method), Some(guest)) => guest.asked(id, &method, params),
-            (Some(id), Some(method), None) => {
+            (Some(id), Some(method), Some(guest)) if method != "workspace/codeLens/refresh" => guest.asked(id, &method, params),
+            (Some(id), Some(method), _) => {
                 let reply = json!({ "jsonrpc": "2.0", "id": id, "result": self.answer(&method, &params) });
                 if let Ok(bytes) = encode_lsp_message(&reply) {
                     let _ = self.outbound_tx.send(bytes).await;

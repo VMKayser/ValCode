@@ -35,6 +35,7 @@ import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
+import dev.valcode.ide.bridge.CoreLensOutcome
 import dev.valcode.ide.bridge.CoreLspDiagnostic
 import dev.valcode.ide.bridge.CoreLspHover
 import dev.valcode.ide.bridge.CoreLspLocation
@@ -436,6 +437,10 @@ class WorkbenchStateTest {
         override fun lspApplyCodeAction(docId: Long, index: Int) = CoreWorkspaceChange(0, 0, emptyList())
         override fun signatureOpens(docId: Long, typed: String) = false
         override fun lspSignatureHelp(docId: Long): CoreSignatureHelp? = null
+        override fun fetchCodeLenses(docId: Long, lines: IntRange): Boolean = false
+        override fun showCodeLenses(docId: Long): Boolean = false
+        override fun codeLensesSeenAgain(docId: Long) = Unit
+        override fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome? = null
         override fun lspActiveServers(): List<CoreLspServerStatus> = emptyList()
         override fun lspEvictIdle(maxIdleSecs: Long) {}
         override fun lspShutdownAll() {}

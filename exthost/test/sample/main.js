@@ -4,6 +4,8 @@ const vscode = require('vscode');
 exports.activate = (context) => {
   const problems = vscode.languages.createDiagnosticCollection('sample');
   const output = vscode.window.createOutputChannel('Sample');
+  const tasksChanged = new vscode.EventEmitter();
+  let isDone = false;
   const look = (document) => {
     const at = document.getText().indexOf('TODO');
     problems.set(document.uri, at < 0 ? [] : [new vscode.Diagnostic(new vscode.Range(document.positionAt(at), document.positionAt(at + 4)), 'left to do', vscode.DiagnosticSeverity.Warning)]);
@@ -69,6 +71,23 @@ exports.activate = (context) => {
     }),
     vscode.languages.registerDocumentFormattingEditProvider('plaintext', {
       provideDocumentFormattingEdits: (document, { tabSize }) => [vscode.TextEdit.insert(new vscode.Position(0, 0), ' '.repeat(tabSize))],
+    }),
+    vscode.commands.registerCommand('sample.done', (line) => {
+      isDone = true;
+      tasksChanged.fire();
+      return line;
+    }),
+    vscode.languages.registerCodeLensProvider('plaintext', {
+      onDidChangeCodeLenses: tasksChanged.event,
+      provideCodeLenses(document) {
+        const lines = document.getText().split('\n').flatMap((text, line) => (text.includes('TODO') ? [line] : []));
+        const whole = (line) => document.lineAt(line).range;
+        return [...lines.map((line) => new vscode.CodeLens(whole(line))), ...lines.slice(0, 1).map((line) => new vscode.CodeLens(whole(line), { title: `${lines.length} tasks`, command: 'editor.action.showReferences', arguments: [document.uri, whole(line).start, lines.map((at) => new vscode.Location(document.uri, whole(at)))] }))];
+      },
+      resolveCodeLens(lens) {
+        lens.command = { title: isDone ? 'Undo' : '$(check) Done', command: 'sample.done', arguments: [lens.range.start.line] };
+        return lens;
+      },
     }),
     vscode.window.createTreeView('sample.tree', { treeDataProvider: {} }),
   );

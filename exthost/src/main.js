@@ -29,6 +29,7 @@ const CAPABILITIES = {
   renameProvider: { prepareProvider: true },
   codeActionProvider: { resolveProvider: true },
   signatureHelpProvider: {},
+  codeLensProvider: { resolveProvider: true },
 };
 
 function start(input, output, quit) {

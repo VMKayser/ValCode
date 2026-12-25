@@ -157,19 +157,27 @@ impl LspClient {
     pub async fn code_action_edits(&self, action: &LspCodeAction) -> Result<Vec<LspFileEdits>, LspError> {
         let (mut edits, command) = self.code_action_steps(action).await?;
         if let Some((name, arguments)) = command {
-            self.asked_edits.is_expected.store(true, Ordering::Release);
-            let done = self.send_request("workspace/executeCommand", json!({ "command": name, "arguments": arguments })).await;
-            self.asked_edits.is_expected.store(false, Ordering::Release);
-            let asked = std::mem::take(&mut *self.asked_edits.list.lock().unwrap_or_else(|p| p.into_inner()));
-            // Con los cambios ya hechos no hace falta la orden: muchas solo mueven el cursor de otro editor.
-            if edits.is_empty() && asked.is_empty() {
-                done?;
-            }
-            for edit in &asked {
-                edits.extend(parse_workspace_edit(edit)?);
+            match self.command_edits(&name, arguments).await {
+                Ok(asked) => edits.extend(asked),
+                // Con los cambios ya hechos no hace falta la orden: muchas solo mueven el cursor de otro editor.
+                Err(e) if edits.is_empty() || matches!(e, LspError::Protocol(_)) => return Err(e),
+                Err(_) => {}
             }
         }
         Ok(edits)
+    }
+
+    /// Le da al servidor una orden suya. Devuelve lo que pidió cambiar mientras la cumplía.
+    pub async fn command_edits(&self, name: &str, arguments: Value) -> Result<Vec<LspFileEdits>, LspError> {
+        self.asked_edits.is_expected.store(true, Ordering::Release);
+        let done = self.send_request("workspace/executeCommand", json!({ "command": name, "arguments": arguments })).await;
+        self.asked_edits.is_expected.store(false, Ordering::Release);
+        let asked = std::mem::take(&mut *self.asked_edits.list.lock().unwrap_or_else(|p| p.into_inner()));
+        if asked.is_empty() {
+            done?;
+        }
+        let edits: Result<Vec<_>, _> = asked.iter().map(parse_workspace_edit).collect();
+        Ok(edits?.concat())
     }
 
     /// Lo que, al escribirlo, abre la ayuda de los parámetros: un paréntesis, una coma…
@@ -188,11 +196,11 @@ impl LspClient {
     }
 }
 
-fn number(value: &Value, pointer: &str) -> Option<u32> {
+pub(crate) fn number(value: &Value, pointer: &str) -> Option<u32> {
     value.pointer(pointer).and_then(Value::as_u64).map(|n| n as u32)
 }
 
-fn parse_location(item: &Value) -> Option<LspRange> {
+pub fn parse_location(item: &Value) -> Option<LspRange> {
     Some(LspRange {
         path: file_uri_to_path(item.get("uri")?.as_str()?),
         start_line: number(item, "/range/start/line")?,

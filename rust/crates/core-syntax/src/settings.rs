@@ -44,6 +44,8 @@ pub struct EditorSettings {
     pub format_on_save: bool,
     #[serde(rename = "editor.parameterHints.enabled")]
     pub parameter_hints: bool,
+    #[serde(rename = "editor.codeLens")]
+    pub code_lens: bool,
     #[serde(rename = "editor.quickSuggestions")]
     pub quick_suggestions: bool,
     #[serde(rename = "editor.suggestOnTriggerCharacters")]
@@ -95,6 +97,7 @@ impl Default for EditorSettings {
             auto_indent: "full".to_owned(),
             format_on_save: false,
             parameter_hints: true,
+            code_lens: true,
             quick_suggestions: true,
             suggest_on_trigger_characters: true,
             accept_suggestion_on_enter: "on".to_owned(),
@@ -162,6 +165,7 @@ impl EditorSettings {
             text("editor.autoIndent", &mut merged.auto_indent);
             toggle("editor.formatOnSave", &mut merged.format_on_save);
             toggle("editor.parameterHints.enabled", &mut merged.parameter_hints);
+            toggle("editor.codeLens", &mut merged.code_lens);
             toggle("editor.quickSuggestions", &mut merged.quick_suggestions);
             // La forma larga distingue el código de los textos y comentarios; solo se usa la del código.
             if let Some(code) = layer.get("editor.quickSuggestions").and_then(|v| v.get("other")) {
@@ -275,6 +279,7 @@ pub const SETTINGS: &[SettingDef] = &[
         t_later!("Dar formato a un archivo al guardarlo. Hace falta un servidor de lenguaje que sepa hacerlo, y no se aplica al guardado automático.")),
     def(TEXT_EDITOR, "editor.parameterHints.enabled", SettingKind::Toggle,
         t_later!("Habilita un elemento emergente que muestra documentación de los parámetros e información de los tipos mientras escribe.")),
+    def(TEXT_EDITOR, "editor.codeLens", SettingKind::Toggle, t_later!("Controla si el editor muestra CodeLens.")),
     def(TEXT_EDITOR, "editor.quickSuggestions", SettingKind::Toggle,
         t_later!("Controla si las sugerencias deben mostrarse automáticamente al escribir.")),
     def(TEXT_EDITOR, "editor.suggestOnTriggerCharacters", SettingKind::Toggle,

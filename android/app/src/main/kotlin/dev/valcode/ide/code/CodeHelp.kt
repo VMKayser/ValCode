@@ -1,6 +1,7 @@
 package dev.valcode.ide.code
 
 import dev.valcode.ide.bridge.CoreExtensionCall
+import dev.valcode.ide.bridge.CoreLensOutcome
 import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreWorkspaceChange
 import dev.valcode.ide.bridge.ValCodeCoreClient
@@ -33,16 +34,35 @@ class CodeHelp(
 
         /** Lo que quedó por hacer, si lo pide quien ofreció el cambio. */
         fun run(call: CoreExtensionCall)
+
+        /** Lo ejecuta en una terminal nueva, con los archivos ya guardados. */
+        fun runInTerminal(command: String, folder: String)
     }
 
     /** El último encargo: lo que conteste el anterior ya no interesa. */
     private var lastRequest = 0
 
-    fun findReferences() = ask(t("Buscando dónde se usa…"), { core.lspReferences(it) }) { _, found ->
+    fun findReferences() = ask(t("Buscando dónde se usa…"), { core.lspReferences(it) }) { _, found -> showReferences(found) }
+
+    fun showReferences(found: List<CoreReference>) {
         when (found.size) {
             0 -> say(t("No se usa en ningún sitio"))
             1 -> goTo(found.single())
             else -> open(WorkbenchOverlay.References(places = found))
+        }
+    }
+
+    /** Hace lo que ofrece un CodeLens. */
+    fun runLens(docId: Long, lens: Long) = ask(null, { core.runCodeLens(it, lens) }, docId) { _, outcome ->
+        when (outcome) {
+            is CoreLensOutcome.References -> showReferences(outcome.places)
+            is CoreLensOutcome.Terminal -> host.runInTerminal(outcome.command, outcome.folder)
+            is CoreLensOutcome.Extension -> host.run(outcome.call)
+            is CoreLensOutcome.Changed -> {
+                host.documentsChanged(outcome.change.documents)
+                outcome.change.then?.let(host::run)
+            }
+            null -> Unit
         }
     }
 
@@ -83,8 +103,13 @@ class CodeHelp(
         say(if (change.changes == 0) t("No hizo falta cambiar nada") else t("{0}: {1} cambios en {2}", what, change.changes, where))
     }
 
-    private fun <T> ask(doing: String, request: (docId: Long) -> T, onAnswer: (docId: Long, T) -> Unit) {
-        val docId = host.state?.activeTab()?.docId ?: return
+    private fun <T> ask(
+        doing: String?,
+        request: (docId: Long) -> T,
+        docId: Long? = host.state?.activeTab()?.docId,
+        onAnswer: (docId: Long, T) -> Unit,
+    ) {
+        if (docId == null) return
         val number = ++lastRequest
         say(doing)
         worker.execute {

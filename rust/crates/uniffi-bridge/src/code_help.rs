@@ -14,6 +14,7 @@ use core_buffer::Document;
 use core_languages::vscode_id;
 use core_lsp::{ChangedFile, LspClient, LspCodeAction, LspFileEdits, LspRange, LspSignatureHelp, RenameTarget};
 use core_protocol::AgentClient;
+use serde_json::Value;
 
 use crate::extension_page::{Links, MarkdownBlockDto};
 use crate::suggest::{caret, edits_of, word_start};
@@ -415,6 +416,20 @@ impl ValCodeEngine {
     pub(crate) fn revisions(&self) -> HashMap<u64, u64> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.docs.iter().map(|(id, entry)| (*id, entry.doc.text_revision())).collect()
+    }
+
+    /// Le da a `owner`, uno de los que atienden ese documento, una orden suya, y hace los cambios que pida.
+    pub(crate) fn run_on_server(&self, doc_id: u64, owner: &Arc<LspClient>, name: &str, arguments: Value) -> Result<WorkspaceChangeDto, ValCodeError> {
+        let Asked { helpers, .. } = self.ask_at_cursor(doc_id, true, "codeLens")?;
+        let server = helpers.iter().find(|helper| Arc::ptr_eq(&helper.client, owner)).ok_or_else(text_moved_on)?;
+        let known = self.revisions();
+        let files = server.runtime.block_on(server.client.command_edits(name, arguments)).map_err(failed)?;
+        self.apply_everywhere(files, &known, &self.closed_files()?, Some(server), Afterwards::Save)
+    }
+
+    /// Unos sitios con el texto de su línea.
+    pub(crate) fn places(&self, found: Vec<LspRange>) -> Result<Vec<ReferenceDto>, ValCodeError> {
+        Ok(self.with_previews(found, &self.closed_files()?))
     }
 
     fn closed_files(&self) -> Result<TermuxFiles, ValCodeError> {

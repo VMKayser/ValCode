@@ -41,7 +41,7 @@ flowchart LR
 
 | Parte de la API | En ValCode |
 | :--- | :--- |
-| `languages.*` | Sugerencias, información, definición, referencias, símbolos, correcciones, parámetros, cambio de nombre, formato y diagnósticos |
+| `languages.*` | Sugerencias, información, definición, referencias, símbolos, correcciones, parámetros, cambio de nombre, formato, CodeLens y diagnósticos |
 | `commands` | En la paleta, en los menús y con sus teclas (abajo), y los de VS Code que tienen equivalente (`EditorCommands.kt`) |
 | `window` | Avisos con botones, diálogos, listas, textos con comprobación, progreso, barra de estado, canales de salida y terminales |
 | `workspace` | Abrir, editar y guardar documentos, `applyEdit`, participantes al guardar y vigilancia de archivos |
@@ -65,6 +65,10 @@ Lo que `createTextEditorDecorationType` y `setDecorations` pintan sobre el texto
 - **Viajan juntas:** los tramos son una sola lista de números, y lo que se repite sin cambios no se envía.
 - **No se ve:** `before`, un `after` en medio de la línea, los iconos del margen y las marcas de la barra de desplazamiento.
 
+### CodeLens
+
+`registerCodeLensProvider` funciona entero: la lista, `resolveCodeLens` al verse cada uno y `onDidChangeCodeLenses`. Con iconos (`$(check)`) en el título. Las órdenes `editor.action.showReferences`, `goToLocations` y `peekLocations` abren la lista de sitios de ValCode, las llame quien las llame.
+
 ### Lenguajes
 
 `extensions.all` incluye una extensión `vscode.languages` con la configuración de cada lenguaje (`contributes.languages`), que en VS Code traen las suyas. Better Comments y otras la leen para saber cómo se comenta.
@@ -72,7 +76,7 @@ Lo que `createTextEditorDecorationType` y `setDecorations` pintan sobre el texto
 ## 5. Lo que aún no
 
 - Vistas propias: `Webview`, árboles laterales, editores personalizados y cuadernos.
-- CodeLens e indicaciones incrustadas.
+- Indicaciones incrustadas.
 - Menús de vistas, del control de código fuente y de los comentarios, y atajos con teclas de escribir.
 - Depuradores, tareas y proveedores de control de código fuente.
 - Las opciones `env`, `shellPath` y `shellArgs` de las terminales.
@@ -85,4 +89,4 @@ Una extensión que usa algo de esto no se detiene: recibe un objeto que no hace 
 - `node --test exthost/test/*.test.js`: la API, sin la app.
 - `cargo test -p uniffi-bridge --lib -- --include-ignored extension_host`: el núcleo, el agente y Node juntos.
 - `ExtensionRuntimeTest`: lo que se enseña y se responde en pantalla.
-- Comprobado en un emulador, con Termux y Node.js 24, con Prettier, ESLint, Code Runner, Markdown All in One y Path Intellisense de Open VSX.
+- Comprobado en un emulador, con Termux y Node.js 24, con Prettier, ESLint, Code Runner, Markdown All in One, Path Intellisense y REST Client de Open VSX.

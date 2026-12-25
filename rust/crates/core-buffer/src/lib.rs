@@ -13,6 +13,7 @@ pub mod typing;
 pub mod undo;
 mod conflict;
 mod fold;
+mod marks;
 pub mod wrap;
 
 use encoding::{
@@ -27,6 +28,7 @@ use undo::{TextEdit, Transaction, UndoHistory};
 use typing::AutoClosed;
 use conflict::ConflictMarkers;
 pub use conflict::{Conflict, ConflictSide};
+use marks::LineMarks;
 use fold::{all_blocks, block_at, innermost_open_block, is_foldable, FoldSet};
 use wrap::{RowLayout, RowMetrics, WrapMap};
 
@@ -148,6 +150,7 @@ pub struct Document {
     find: FindState,
     folds: FoldSet,
     conflicts: ConflictMarkers,
+    marks: LineMarks,
     /// Es una de las versiones de una comparación: ahí cada fila es una línea.
     has_only_text_rows: bool,
     file_path: Option<String>,
@@ -163,6 +166,7 @@ impl Document {
         Self {
             id,
             conflicts: ConflictMarkers::find(&rope),
+            marks: LineMarks::default(),
             rope,
             version: 1,
             text_revision: 1,
@@ -339,7 +343,21 @@ impl Document {
         if self.has_only_text_rows {
             return Vec::new();
         }
-        self.conflicts().iter().map(|conflict| conflict.start).collect()
+        let marked = self.marks.lines().iter().copied().filter(|line| *line < self.rope.len_lines());
+        let mut lines: Vec<usize> = self.conflicts().iter().map(|conflict| conflict.start).chain(marked).collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    }
+
+    /// Pone una fila encima de cada una de `lines`, que van por orden y siguen a su texto.
+    pub fn set_line_marks(&mut self, lines: Vec<usize>) {
+        self.marks.set(lines);
+    }
+
+    /// Dónde está ahora cada una de las líneas señaladas, en el mismo orden.
+    pub fn line_marks(&self) -> &[usize] {
+        self.marks.lines()
     }
 
     pub fn keep_only_text_rows(&mut self) {
@@ -1913,7 +1931,8 @@ impl Document {
         if self.folds.apply_edit(&edit) {
             self.sync_hidden_rows();
         }
-        if self.conflicts.apply_edit(&edit, &self.rope) {
+        let have_marks_moved = self.marks.apply_edit(&edit);
+        if self.conflicts.apply_edit(&edit, &self.rope) || have_marks_moved {
             let headed = self.headed_lines();
             self.wrap_maps.iter_mut().for_each(|map| map.set_headed(&headed));
         }

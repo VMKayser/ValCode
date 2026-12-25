@@ -136,6 +136,40 @@ fn an_extension_helps_with_a_document() {
 
 #[test]
 #[ignore = "necesita node en el PATH"]
+fn an_extension_writes_above_a_line() {
+    let play = Play::new();
+    let slug = play.installs("sample").slug;
+    play.engine.trust_extension(play.path("storage"), slug, true).unwrap();
+    let doc = play.opens("a.txt", "one\n\tTODO a\nTODO b\n");
+    assert_eq!(play.starts(), ExtensionHostState::Running);
+    let engine = &play.engine;
+    // La primera respuesta llega tarde: el texto ya es otro, y hay que volver a preguntar.
+    play.waits(|_| engine.fetch_code_lenses(doc, 0, 50).then_some(()));
+    engine.apply_action(doc, EditorAction::InsertText { text: "x".into(), timestamp_ms: 1 }).unwrap();
+    assert!(!engine.show_code_lenses(doc));
+    let shown = || crate::code_lens::tests::settled(engine, doc);
+    let of_line = |line: u32| shown().into_iter().find(|row| row.line == line).unwrap();
+    assert_eq!(shown().len(), 2);
+    let row = of_line(1);
+    assert_eq!((row.cell, row.items.iter().map(|item| item.title.as_str()).collect::<Vec<_>>()), (4, vec!["$(check) Done", "2 tasks"]));
+    let run = |item: &crate::conflicts::LensItemDto| {
+        let crate::conflicts::LensActionDto::Run { lens } = item.action else { panic!("{item:?}") };
+        let Some(crate::code_lens::LensOutcomeDto::Extension { call }) = engine.run_code_lens(doc, lens).unwrap() else { panic!("{item:?}") };
+        engine.extension_run(call).unwrap();
+    };
+    run(&row.items[1]);
+    let places = play.waits(|errands| {
+        errands.iter().find_map(|errand| if let ExtensionErrand::ShowPlaces { places } = errand { Some(places.clone()) } else { None })
+    });
+    assert_eq!(places.iter().map(|at| (at.line, at.preview.as_str())).collect::<Vec<_>>(), [(1, "\tTODO a"), (2, "TODO b")]);
+    run(&row.items[0]);
+    play.waits(|_| (of_line(1).items[0].title == "Undo").then_some(()));
+    engine.extensions_stop();
+    assert!(shown().is_empty());
+}
+
+#[test]
+#[ignore = "necesita node en el PATH"]
 fn a_command_can_ask_and_change_the_text() {
     let play = Play::new();
     let slug = play.installs("sample").slug;

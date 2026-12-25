@@ -41,7 +41,7 @@ Todas las versiones van firmadas con el mismo certificado, cuya huella SHA-256 e
 | Lenguajes | Tree-sitter para 14 lenguajes. Para el resto, las gramáticas TextMate de VS Code (67) o de una extensión, con un motor propio en Rust |
 | Teclado y ratón | Atajos de VS Code, incluidos los de dos pasos, y teclas muertas en español. También hay un modo táctil |
 | Terminal | Varias pestañas, con la shell de Termux o con la de Android, que no necesita instalar nada |
-| Inteligencia de código | Sugerencias del servidor de lenguaje, información al pasar el ratón, ir a la definición y a las referencias, cambiar nombres en todo el proyecto, correcciones rápidas, parámetros, diagnósticos y formato (también al guardar) mediante LSP |
+| Inteligencia de código | Sugerencias del servidor de lenguaje, información al pasar el ratón, ir a la definición y a las referencias, cambiar nombres en todo el proyecto, correcciones rápidas, parámetros, CodeLens, diagnósticos y formato (también al guardar) mediante LSP |
 | Depuración | Puntos de interrupción, variables, pila de llamadas y consola mediante DAP |
 | Git | Preparar, confirmar, subir, bajar y clonar, con ramas, conflictos al fusionar, marcas en el margen y comparación de versiones lado a lado |
 | Temas | 17 de los que trae VS Code, y los de cualquier extensión |

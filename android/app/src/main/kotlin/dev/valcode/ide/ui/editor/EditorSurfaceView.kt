@@ -40,6 +40,7 @@ import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.theme.IconText
 import dev.valcode.ide.theme.ValCodeThemeTokens
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -131,6 +132,10 @@ class EditorSurfaceView(
     var onFontZoomDelta: ((deltaSp: Int) -> Unit)? = null
     var onBreakpointToggleListener: ((line0Based: Int) -> Unit)? = null
 
+    /** A esas líneas les faltan CodeLens por pedir. */
+    var onLensesNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
+    var onLensPicked: ((docId: Long, lens: Long) -> Unit)? = null
+
     private val keybindings = KeybindingEngine()
     private val desktopStrategy = DesktopInputStrategy(context, this, keybindings)
     private val touchStrategy = TouchInputStrategy(context, this, desktopStrategy)
@@ -182,6 +187,12 @@ class EditorSurfaceView(
     private var isSuggestAnchorStale: Boolean = false
     private var cachedFrame: CoreViewportFrame? = null
 
+    /** Lo de encima de las líneas de [cachedFrame], ya medido. */
+    private var placedLenses: List<PlacedLens> = emptyList()
+
+    /** Entraron o salieron filas: en el próximo cuadro, lo que está arriba tiene que seguir arriba. */
+    private var keepsTopLine: Boolean = false
+
     /** Celdas por fila con que se pidió [cachedFrame]; 0 = sin ajuste de línea. */
     private var frameWrapCols: Int = 0
 
@@ -221,6 +232,7 @@ class EditorSurfaceView(
     }
     /** Las opciones de encima de una línea, algo más pequeñas que el código. */
     private val lensPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = baseTypeface }
+    private val lensIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = context.resources.getFont(R.font.codicon) }
     private val fillPaint = Paint()
     private val linePaint = Paint().apply { strokeWidth = 1f }
     private val diagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -293,6 +305,7 @@ class EditorSurfaceView(
             suggest.close()
             help.close()
             help.forgetFix()
+            newDocId?.let(coreClient::codeLensesSeenAgain)
         }
         docId = newDocId
         docVersion = newDocVersion
@@ -366,6 +379,14 @@ class EditorSurfaceView(
         invalidate()
     }
 
+    /** Aparecieron o se fueron filas encima de las líneas de ese documento. */
+    fun lensesShown(id: Long) {
+        if (id != docId) return
+        // Desde arriba del todo se tiene que ver también lo que haya encima de la primera.
+        keepsTopLine = scrollYpx > 0f
+        invalidateFrameFromExternalMutation()
+    }
+
     fun scrollToLine(targetLine: Int) {
         // La fila se busca al dibujar: aquí la vista puede seguir enlazada al documento anterior.
         pendingRevealLine = targetLine.coerceAtLeast(0)
@@ -406,6 +427,7 @@ class EditorSurfaceView(
         boldItalicPaint.textSize = px
         gutterPaint.textSize = px * 0.86f
         lensPaint.textSize = px * 0.9f
+        lensIconPaint.textSize = px
         charAdvancePx = max(6f, textPaint.measureText("M"))
         val fm = textPaint.fontMetrics
         val rawHeight = fm.descent - fm.ascent
@@ -593,23 +615,18 @@ class EditorSurfaceView(
             is CoreLensAction.ResolveConflict ->
                 dispatchCoreAction(CoreEditorAction.ResolveConflict(line, action.side, SystemClock.uptimeMillis()))
             CoreLensAction.CompareConflicts -> dispatchKeyCommand(KeyCommand.COMPARE_CONFLICTS)
+            is CoreLensAction.Run -> docId?.let { onLensPicked?.invoke(it, action.lens) }
+            CoreLensAction.Nothing -> return false
         }
         return true
     }
 
     private fun lensAt(xPx: Float, yPx: Float): Pair<Int, CoreLensAction>? {
         val row = floor((yPx + scrollYpx) / lineHeightPx).toInt()
-        val lens = cachedFrame?.lenses?.find { it.row == row } ?: return null
-        // Cada opción llega hasta la mitad de la raya que la separa de la siguiente.
-        val halfGap = lensPaint.measureText(LENS_SEPARATOR) / 2f
-        val isShort = !fitsWhole(lens)
-        var left = cellX(0) - halfGap
-        for (item in lens.items) {
-            val right = left + lensPaint.measureText(if (isShort) item.shortTitle else item.title) + halfGap * 2f
-            if (xPx in left..right) return lens.line to item.action
-            left = right
-        }
-        return null
+        val lens = placedLenses.find { it.row == row } ?: return null
+        val x = xPx - cellX(lens.cell)
+        val target = lens.targets.find { x in it.left..it.right } ?: return null
+        return (lens.line to target.action).takeIf { target.action != CoreLensAction.Nothing }
     }
 
     override fun onHoverEvent(event: MotionEvent): Boolean {
@@ -799,13 +816,16 @@ class EditorSurfaceView(
             val row = coreClient.rowOfPosition(id, saved.line, saved.colUtf16, wrapCols)
             scrollYpx = max(0f, (row + saved.rowsBelow) * lineHeightPx)
             scrollXpx = saved.scrollXpx
-        } else if (wrapCols != frameWrapCols && top != null) {
+        } else if ((wrapCols != frameWrapCols || keepsTopLine) && top != null) {
             // Cambió el reparto en filas: lo que estaba arriba sigue arriba.
-            cancelFling()
             val below = scrollYpx / lineHeightPx - top.row
             val row = coreClient.rowOfPosition(id, top.lineNumber, top.startColUtf16, wrapCols)
-            scrollYpx = max(0f, (row + below) * lineHeightPx)
+            if (row != top.row) {
+                cancelFling()
+                scrollYpx = max(0f, (row + below) * lineHeightPx)
+            }
         }
+        keepsTopLine = false
         if (wrapCols > 0) scrollXpx = 0f
         frameWrapCols = wrapCols
 
@@ -839,7 +859,12 @@ class EditorSurfaceView(
             scrollYpx = min(scrollYpx, maxScrollY())
             scrollXpx = min(scrollXpx, maxScrollX())
         }
-        return if (pastEnd || (gutterChanged && wordWrap)) refreshFrame(id) else frame
+        if (pastEnd || (gutterChanged && wordWrap)) return refreshFrame(id)
+        placedLenses = if (frame.lenses.isEmpty()) emptyList() else frame.lenses.map(::place)
+        if (frame.needsCodeLenses && frame.lines.isNotEmpty()) {
+            onLensesNeeded?.invoke(id, frame.docVersion, frame.lines.first().lineNumber..frame.lines.last().lineNumber)
+        }
+        return frame
     }
 
     private fun ensureCursorVisibleAfterAction(id: Long, centered: Boolean = false) {
@@ -1023,7 +1048,7 @@ class EditorSurfaceView(
             rl.foldMarkerCell?.let { drawFoldMarker(canvas, cellX(it), top + lineHeightPx * 0.55f) }
         }
         for (i in frame.lineNotes.indices) drawLineNote(canvas, frame.lineNotes[i])
-        for (i in frame.lenses.indices) drawLens(canvas, frame.lenses[i])
+        for (i in placedLenses.indices) drawLens(canvas, placedLenses[i])
 
         // Layer 5: Snippet Tab Stops
         if (frame.snippetStops.isNotEmpty()) {
@@ -1269,27 +1294,67 @@ class EditorSurfaceView(
         drawTextLines(canvas, note.styleFlags, note.fgArgb, left, right, top + baselineOffsetPx)
     }
 
-    private fun drawLens(canvas: Canvas, lens: CoreLensRow) {
-        lensPaint.color = lens.fgArgb
-        val isShort = !fitsWhole(lens)
-        val baseline = rowTop(lens.row) + baselineOffsetPx
-        var x = cellX(0)
-        for (i in lens.items.indices) {
-            if (i > 0) {
-                canvas.drawText(LENS_SEPARATOR, x, baseline, lensPaint)
-                x += lensPaint.measureText(LENS_SEPARATOR)
+    private fun drawLens(canvas: Canvas, lens: PlacedLens) {
+        lensPaint.color = lens.argb
+        lensIconPaint.color = lens.argb
+        val left = cellX(lens.cell)
+        val top = rowTop(lens.row)
+        // Las letras de los iconos ocupan todo su alto: se centran en la fila en vez de ir sobre la línea base.
+        val iconBaseline = top + (lineHeightPx - lensIconPaint.ascent() - lensIconPaint.descent()) / 2f
+        for (i in lens.pieces.indices) {
+            val piece = lens.pieces[i]
+            if (piece.isIcon) {
+                canvas.drawText(piece.text, left + piece.left, iconBaseline, lensIconPaint)
+            } else {
+                canvas.drawText(piece.text, left + piece.left, top + baselineOffsetPx, lensPaint)
             }
-            val item = lens.items[i]
-            val title = if (isShort) item.shortTitle else item.title
-            canvas.drawText(title, x, baseline, lensPaint)
-            x += lensPaint.measureText(title)
         }
     }
 
-    private fun fitsWhole(lens: CoreLensRow): Boolean {
-        var needed = lensPaint.measureText(LENS_SEPARATOR) * (lens.items.size - 1)
-        for (i in lens.items.indices) needed += lensPaint.measureText(lens.items[i].title)
-        return needed <= width - gutterWidthPx - minimapWidthPx
+    /** Un trozo de texto o un icono, y dónde va desde el principio de lo escrito en su fila. */
+    private class LensPiece(val text: String, val isIcon: Boolean, val left: Float)
+
+    private class LensTarget(val left: Float, val right: Float, val action: CoreLensAction)
+
+    private class PlacedLens(
+        val row: Int,
+        val line: Int,
+        val cell: Int,
+        val argb: Int,
+        val pieces: List<LensPiece>,
+        val targets: List<LensTarget>,
+    )
+
+    private fun place(lens: CoreLensRow): PlacedLens {
+        val whole = place(lens, isShort = false)
+        val room = width - gutterWidthPx - minimapWidthPx - lens.cell * charAdvancePx
+        return if ((whole.targets.lastOrNull()?.right ?: 0f) <= room) whole else place(lens, isShort = true)
+    }
+
+    private fun place(lens: CoreLensRow, isShort: Boolean): PlacedLens {
+        val pieces = ArrayList<LensPiece>()
+        var x = 0f
+        fun put(text: String, isIcon: Boolean) {
+            if (text.isEmpty()) return
+            pieces += LensPiece(text, isIcon, x)
+            x += (if (isIcon) lensIconPaint else lensPaint).measureText(text)
+        }
+        // Cada opción llega hasta la mitad de la raya que la separa de la siguiente.
+        val halfGap = lensPaint.measureText(LENS_SEPARATOR) / 2f
+        val targets = lens.items.mapIndexed { index, item ->
+            if (index > 0) put(LENS_SEPARATOR, isIcon = false)
+            val left = x
+            val title = IconText.parse(if (isShort) item.shortTitle else item.title)
+            var from = 0
+            for (icon in title.icons) {
+                put(title.text.substring(from, icon.first), isIcon = false)
+                put(title.text.substring(icon), isIcon = true)
+                from = icon.last + 1
+            }
+            put(title.text.substring(from), isIcon = false)
+            LensTarget(left - halfGap, x + halfGap, item.action)
+        }
+        return PlacedLens(lens.row, lens.line, lens.cell, lens.fgArgb, pieces, targets)
     }
 
     /** El subrayado y el tachado. */

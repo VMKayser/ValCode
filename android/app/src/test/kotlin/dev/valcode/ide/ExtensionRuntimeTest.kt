@@ -14,6 +14,7 @@ import dev.valcode.ide.bridge.CoreExtensionPick
 import dev.valcode.ide.bridge.CoreExtensionPickEvent
 import dev.valcode.ide.bridge.CoreExtensionPickItem
 import dev.valcode.ide.bridge.CoreExtensionPlace
+import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreRunningExtension
 import dev.valcode.ide.extensions.ExtensionRuntime
@@ -68,6 +69,7 @@ class ExtensionRuntimeTest {
         override fun repaintEditors() { done += "pintar" }
         override fun documentSaved(id: Long) = Unit
         override fun reveal(docId: Long, line: Int) = Unit
+        override fun showPlaces(places: List<CoreReference>) = Unit
         override fun openDocument(asked: CoreExtensionErrand.OpenDocument, then: (String?) -> Unit) = then(if (asked.path == "/no") "no existe" else null)
         override fun readClipboard() = "copiado"
         override fun writeClipboard(text: String) { done += text }

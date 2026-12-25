@@ -661,10 +661,24 @@ internal fun CoreSetting.matches(query: String, inWorkspace: Boolean): Boolean {
     return wordMatches("$category $name $key $group $description $options", words) != null
 }
 
+/** Los nombres que no se escriben solo con la inicial en mayúscula, como en VS Code. */
+private val OWN_SPELLING = mapOf(
+    "typescript" to "TypeScript",
+    "javascript" to "JavaScript",
+    "github" to "GitHub",
+    "powershell" to "PowerShell",
+    "css" to "CSS",
+    "html" to "HTML",
+    "scss" to "SCSS",
+    "less" to "LESS",
+    "json" to "JSON",
+    "php" to "PHP",
+)
+
 /** `editor.minimap.enabled` → «Editor › Minimap» y «Enabled», como lo titula VS Code en todos los idiomas. */
 internal fun settingTitle(key: String): Pair<String, String> {
     val words = key.split('.').map { part ->
-        part.replace(Regex("([a-z0-9])([A-Z])"), "$1 $2").replaceFirstChar { it.uppercase() }
+        OWN_SPELLING[part] ?: part.replace(Regex("([a-z0-9])([A-Z])"), "$1 $2").replaceFirstChar { it.uppercase() }
     }
     return words.dropLast(1).joinToString(" › ") to words.last()
 }

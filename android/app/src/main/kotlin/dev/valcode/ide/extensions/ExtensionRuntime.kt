@@ -12,6 +12,7 @@ import dev.valcode.ide.bridge.CoreExtensionMenuItem
 import dev.valcode.ide.bridge.CoreExtensionPick
 import dev.valcode.ide.bridge.CoreExtensionPickEvent
 import dev.valcode.ide.bridge.CoreExtensionPlace
+import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.l10n.t
@@ -73,6 +74,7 @@ class ExtensionRuntime(
         fun repaintEditors()
         fun documentSaved(id: Long)
         fun reveal(docId: Long, line: Int)
+        fun showPlaces(places: List<CoreReference>)
 
         /** Con lo que salió mal, o null si ya se ve. */
         fun openDocument(asked: CoreExtensionErrand.OpenDocument, then: (problem: String?) -> Unit)
@@ -322,6 +324,7 @@ class ExtensionRuntime(
                 reply(errand.id, problem?.let { CoreExtensionAnswer.Refused(it) } ?: CoreExtensionAnswer.Done)
             }
             is CoreExtensionErrand.Reveal -> host.reveal(errand.docId, errand.line)
+            is CoreExtensionErrand.ShowPlaces -> host.showPlaces(errand.places)
             is CoreExtensionErrand.ReadClipboard -> reply(errand.id, CoreExtensionAnswer.Text(host.readClipboard()))
             is CoreExtensionErrand.WriteClipboard -> {
                 host.writeClipboard(errand.text)
