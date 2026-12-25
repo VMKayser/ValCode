@@ -61,6 +61,7 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.theme.selectionOutline
 import dev.valcode.ide.ui.icons.symbolGlyph
 import dev.valcode.ide.theme.ValCodeThemeTokens
 import dev.valcode.ide.ui.markdown.MarkdownBlock
@@ -200,6 +201,7 @@ private fun SuggestRow(
                     else -> Color.Transparent
                 },
             )
+            .selectionOutline(isSelected, colors)
             .hoverable(hover)
             // No `clickable`: con ratón se llevaría el foco, y lo siguiente que se teclee es del editor.
             .pointerInput(Unit) { detectTapGestures { accept() } }

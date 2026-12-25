@@ -64,6 +64,7 @@ import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.theme.buttonSurface
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.icons.FileIcon
 
@@ -284,7 +285,7 @@ internal fun PanelButton(
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(4.dp))
-            .background(colors.buttonBg.copy(alpha = alpha)),
+            .buttonSurface(colors, RoundedCornerShape(4.dp), strength = alpha),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(

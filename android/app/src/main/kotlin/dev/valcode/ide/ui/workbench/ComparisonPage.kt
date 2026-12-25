@@ -56,6 +56,7 @@ import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.theme.buttonSurface
 import java.util.concurrent.Executor
 import kotlinx.coroutines.launch
 
@@ -103,9 +104,9 @@ internal fun ComparisonPage(
                     if (!isPlaced && first != null) list.scrollToItem((first - ROWS_ABOVE).coerceAtLeast(0))
                     isPlaced = true
                 }
-                LaunchedEffect(comparison.id, inline) {
+                LaunchedEffect(comparison.id, inline, state.theme.name) {
                     snapshotFlow { list.firstVisibleItemIndex..(list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) }
-                        .collect { rows.show(it.first..maxOf(it.first, it.last), inline) }
+                        .collect { rows.show(it.first..maxOf(it.first, it.last), inline, state.theme.name) }
                 }
                 Header(page, comparison, changes, list, touch, actions) {
                     if (canSplit) {
@@ -210,7 +211,7 @@ private fun ChooseVersion(docId: Long, touch: Boolean, actions: ComparisonAction
             .weight(1f)
             .heightIn(min = if (touch) 40.dp else 28.dp)
             .clip(RoundedCornerShape(4.dp))
-            .background(colors.buttonBg)
+            .buttonSurface(colors, RoundedCornerShape(4.dp))
             .clickable(role = Role.Button) { actions.settle(docId, keepMine) }
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,

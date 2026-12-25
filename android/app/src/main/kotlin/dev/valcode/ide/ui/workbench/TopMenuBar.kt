@@ -48,6 +48,7 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.theme.selectionOutline
 import dev.valcode.ide.ui.editor.KeyCommand
 import kotlin.math.roundToInt
 
@@ -100,6 +101,7 @@ fun TopMenuBarStrip(
                     }
                     .clip(RoundedCornerShape(4.dp))
                     .background(if (selected) colors.listActiveSelectionBg else Color.Transparent)
+                    .selectionOutline(selected, colors, RoundedCornerShape(4.dp))
                     .pointerInput(activeCategory != null, cat) {
                         awaitPointerEventScope {
                             while (true) {

@@ -62,6 +62,7 @@ import dev.valcode.ide.l10n.tLater
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.theme.buttonSurface
 import dev.valcode.ide.ui.icons.RemoteImageState
 import dev.valcode.ide.ui.icons.rememberRemoteImage
 import java.util.Locale
@@ -325,7 +326,7 @@ internal fun SmallButton(label: String, touch: Boolean, isEnabled: Boolean = tru
     Box(
         Modifier
             .clip(RoundedCornerShape(3.dp))
-            .background(if (isEnabled) colors.buttonBg else colors.buttonBg.copy(alpha = 0.4f))
+            .buttonSurface(colors, RoundedCornerShape(3.dp), strength = if (isEnabled) 1f else 0.4f)
             .clickable(enabled = isEnabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = if (touch) 14.dp else 8.dp, vertical = if (touch) 8.dp else 2.dp),
     ) {

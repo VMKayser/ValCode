@@ -88,6 +88,7 @@ import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.theme.ValCodeThemeTokens
+import dev.valcode.ide.theme.selectionOutline
 import dev.valcode.ide.ui.workbench.IconAction
 import dev.valcode.ide.ui.workbench.MenuButton
 import dev.valcode.ide.ui.workbench.TerminalTabState
@@ -195,6 +196,7 @@ private fun TerminalTab(tab: TerminalTabState, isSelected: Boolean, canClose: Bo
             .height(if (touch) 34.dp else 22.dp)
             .clip(RoundedCornerShape(4.dp))
             .background(if (isSelected) colors.listActiveSelectionBg else Color.Transparent)
+            .selectionOutline(isSelected, colors, RoundedCornerShape(4.dp))
             .clickable(role = Role.Tab, onClick = onSelect)
             .semantics { selected = isSelected }
             .padding(start = if (touch) 10.dp else 6.dp, end = if (canClose) 0.dp else 10.dp),
@@ -365,7 +367,7 @@ private fun TerminalPanelContent(
                 .background(colors.terminalBg)
                 .border(
                     1.dp,
-                    if (viewportFocused) colors.tabActiveBorderTop.copy(alpha = 0.5f) else Color.Transparent,
+                    if (viewportFocused) colors.focusBorder.copy(alpha = 0.5f) else Color.Transparent,
                 )
                 .focusRequester(focusRequester)
                 .onFocusChanged { focusState ->
@@ -600,7 +602,7 @@ private fun TerminalPanelContent(
                     inner()
                 },
             )
-            TerminalChipButton(t("Enviar"), colors.buttonFg, colors.buttonBg) {
+            TerminalChipButton(t("Enviar"), colors.buttonFg, colors.buttonBg, isMain = true) {
                 onSendPtyBytes((lineInput + "\r").toByteArray(Charsets.UTF_8))
                 lineInput = ""
             }
@@ -639,6 +641,7 @@ private fun TouchKeyRow(
             "CTRL",
             if (ctrlArmed) colors.buttonFg else fg,
             if (ctrlArmed) colors.buttonBg else bg,
+            isMain = ctrlArmed,
             onClick = onToggleCtrl,
         )
         TerminalChipButton("^C", fg, bg, t("Interrumpir (Ctrl+C)")) { onSend(byteArrayOf(0x03)) }
@@ -745,7 +748,7 @@ private fun TermuxSetupWizardCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!termuxEnv.hasRunCommandPermission) {
-                TerminalChipButton(t("Conceder permiso"), colors.buttonFg, colors.buttonBg, onClick = onRequestPermission)
+                TerminalChipButton(t("Conceder permiso"), colors.buttonFg, colors.buttonBg, isMain = true, onClick = onRequestPermission)
             }
             TerminalChipButton(t("Copiar comando (1 vez)"), colors.sideBarFg, colors.widgetBorder, onClick = onCopySetupCommand)
             if (termuxEnv.termuxInstalled) {
@@ -756,6 +759,7 @@ private fun TermuxSetupWizardCard(
                 if (isConnecting) t("Conectando...") else t("Conectar valcode-agent"),
                 colors.buttonFg,
                 colors.buttonBg,
+                isMain = true,
                 onClick = onConnectTermux,
             )
         }
@@ -789,14 +793,17 @@ private fun TerminalChipButton(
     bg: Color,
     /** Para quien no ve la pantalla, si [label] no se entiende al leerlo. */
     description: String? = null,
+    isMain: Boolean = false,
     onClick: () -> Unit,
 ) {
     val touch = LocalTouchChips.current
+    val colors = ValCodeTheme.colors
     Box(
         modifier = Modifier
             .then(if (touch) Modifier.height(34.dp).widthIn(min = 40.dp) else Modifier)
-            .background(bg.copy(alpha = 0.28f), RoundedCornerShape(3.dp))
-            .border(1.dp, bg, RoundedCornerShape(3.dp))
+            // La letra de un botón solo se lee sobre su fondo entero.
+            .background(if (isMain) bg else bg.copy(alpha = 0.28f), RoundedCornerShape(3.dp))
+            .border(1.dp, if (colors.isHighContrast) colors.contrastBorder else bg, RoundedCornerShape(3.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { if (description != null) contentDescription = description }
             .padding(horizontal = if (touch) 10.dp else 8.dp, vertical = 3.dp),

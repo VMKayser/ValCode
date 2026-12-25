@@ -34,8 +34,9 @@
       for (const [name, value] of Object.entries(variables)) style.setProperty(name, value);
       const { body } = document;
       if (!body) return;
-      body.classList.remove('vscode-light', 'vscode-dark');
+      body.classList.remove('vscode-light', 'vscode-dark', 'vscode-high-contrast', 'vscode-high-contrast-light');
       body.classList.add(kind);
+      if (kind === 'vscode-high-contrast-light') body.classList.add('vscode-high-contrast');
       Object.assign(body.dataset, { vscodeThemeKind: kind, vscodeThemeName: theme, vscodeThemeId: theme });
     },
   });

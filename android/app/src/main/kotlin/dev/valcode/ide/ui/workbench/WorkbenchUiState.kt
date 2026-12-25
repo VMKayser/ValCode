@@ -191,7 +191,7 @@ data class TerminalTabState(
     val isLocal: Boolean = false,
 )
 
-data class ThemeChoice(val name: String, val isDark: Boolean)
+data class ThemeChoice(val name: String, val isDark: Boolean, val isHighContrast: Boolean = false)
 
 data class NavigationPoint(
     val path: String?,
@@ -1940,11 +1940,11 @@ class WorkbenchController(
     /** Abre el selector con esos temas, o con todos. */
     fun pickTheme(state: WorkbenchUiState, names: List<String> = state.themesList): WorkbenchUiState {
         val themes = names.mapNotNull { name ->
-            runCatching { ThemeChoice(name, coreClient.loadTheme(name).isDark) }.getOrNull()
+            runCatching { coreClient.loadTheme(name).let { ThemeChoice(name, it.isDark, it.isHighContrast) } }.getOrNull()
         }
         val forSystemDark = state.settings.systemIsDark
-        // Primero los del modo que toca.
-        val inOrder = themes.sortedBy { it.isDark != (forSystemDark ?: false) }
+        // Primero los del modo que toca; los de alto contraste, al final.
+        val inOrder = themes.sortedWith(compareBy({ it.isHighContrast }, { it.isDark != (forSystemDark ?: false) }))
         return state.copy(overlay = WorkbenchOverlay.ThemePicker("", inOrder, forSystemDark), activeTopMenu = null)
     }
 

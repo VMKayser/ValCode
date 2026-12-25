@@ -292,7 +292,16 @@ Todos los paneles del Workbench leen desde una única instancia inmutable `ValCo
 | `terminal.ansiBlack` .. `terminal.ansiBrightWhite` | Paleta completa de 16 colores de la terminal integrada. Las celdas guardan el número del color, no el color: al cambiar de tema cambia lo ya escrito |
 | `terminal.background`, `terminal.foreground`, `terminalCursor.*` | Fondo, texto y cursor de la terminal. Todo texto llega a un contraste de 4,5 con su fondo (`minimumContrastRatio`) |
 | `statusBar.background` / `foreground` / `noFolderBackground` | Barra de estado inferior (24dp) |
+| `editor.lineHighlightBorder` | Marco de la línea del cursor. No se pinta si el tema le pone un fondo y no define el marco |
 | `quickInput.background` / `list.activeSelectionBackground` | Command Palette (`Ctrl+Shift+P`) y Quick Open (`Ctrl+P`) |
+
+#### Alto contraste
+
+- Un tema es de alto contraste si su `uiTheme` es `hc-black` o `hc-light`, o si dentro pone `"type": "hcDark"` o `"hcLight"`.
+- Esos temas casi no escriben colores: cuentan con los del registro de VS Code, que para ellos son otros. `core-syntax::contrast` tiene esa tabla, y un color que depende de otro (`sideBar.border` → `contrastBorder`) respeta lo que el tema escriba.
+- `contrastActiveBorder` rodea lo elegido (filas, pestaña, menú) y `editor.selectionForeground` pinta el texto seleccionado. La interfaz lo hace con `Modifier.selectionOutline` y `Modifier.buttonSurface`, que en los demás temas no pintan nada de más.
+- El comparador de VS Code rodea los cambios sin rellenarlos. ValCode los rellena con el color de ese borde, a media fuerza, porque una fila puede ocupar varias líneas en pantalla.
+- Las páginas de las extensiones reciben `vscode-high-contrast` (y además `vscode-high-contrast-light` en el claro), y los programas, `ColorThemeKind` 3 o 4.
 
 ### 6.3 Integración de `codicon.ttf` (`CC-BY-4.0`)
 - El archivo `assets/fonts/codicon.ttf` procedente de `microsoft/vscode-codicons` se compila en `res/font/codicon.ttf`.

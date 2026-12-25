@@ -233,7 +233,12 @@ impl Look {
             ("editor-font-size", &format!("{font_size}px")),
         ];
         variables.extend(own.map(|(name, value)| (name.to_owned(), value.to_owned())));
-        let kind = if theme.is_dark { "vscode-dark" } else { "vscode-light" };
+        let kind = match (theme.is_high_contrast, theme.is_dark) {
+            (false, true) => "vscode-dark",
+            (false, false) => "vscode-light",
+            (true, true) => "vscode-high-contrast",
+            (true, false) => "vscode-high-contrast-light",
+        };
         Self { kind, theme: theme.name.clone(), variables }
     }
 
@@ -243,6 +248,11 @@ impl Look {
             let _ = write!(styles, " --vscode-{name}: {value};");
         }
         styles
+    }
+
+    /// Como en VS Code, uno claro de alto contraste lleva también la del oscuro.
+    fn classes(&self) -> &'static str {
+        if self.kind == "vscode-high-contrast-light" { "vscode-high-contrast vscode-high-contrast-light" } else { self.kind }
     }
 
     fn body(&self) -> String {
@@ -347,7 +357,7 @@ fn dress(html: &str, head: &str, look: &Look) -> String {
                 // Con un atributo repetido vale el primero.
                 let class = attribute(text, lower, "class").unwrap_or_default().replace('"', "&quot;");
                 let at = tag.start + "<body".len();
-                changes.push((at..at, format!(" class=\"vscode-body {} {class}\"{}", look.kind, look.body())));
+                changes.push((at..at, format!(" class=\"vscode-body {} {class}\"{}", look.classes(), look.body())));
                 has_body = true;
                 break;
             }
@@ -366,7 +376,7 @@ fn dress(html: &str, head: &str, look: &Look) -> String {
     page.push_str(&html[at..]);
     if !has_body {
         // Una segunda `<body>` solo añade sus atributos a la que el navegador puso por su cuenta.
-        let _ = write!(page, "<body class=\"vscode-body {}\"{}>", look.kind, look.body());
+        let _ = write!(page, "<body class=\"vscode-body {}\"{}>", look.classes(), look.body());
     }
     page
 }
@@ -492,6 +502,13 @@ mod tests {
     fn dressed(html: &str) -> String {
         let look = look();
         dress(html, "[head]", &look).replace(&look.body(), " [theme]")
+    }
+
+    #[test]
+    fn a_page_knows_whether_the_theme_is_high_contrast() {
+        let kind = |theme: &str| Look::new(&core_syntax::theme::ThemeRegistry::load_builtin(theme).unwrap(), &HashMap::new(), 14).classes();
+        assert_eq!(["Light Modern", "Default High Contrast"].map(kind), ["vscode-light", "vscode-high-contrast"]);
+        assert_eq!(kind("Default High Contrast Light"), "vscode-high-contrast vscode-high-contrast-light");
     }
 
     #[test]

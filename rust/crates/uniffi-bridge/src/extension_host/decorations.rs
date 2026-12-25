@@ -290,7 +290,12 @@ impl Colors<'_> {
                 return Some(color);
             }
             let color = self.contributed.get(name)?;
-            name = if self.theme.is_dark { &color.dark } else { &color.light };
+            name = match (self.theme.is_high_contrast, self.theme.is_dark) {
+                (false, true) => &color.dark,
+                (false, false) => &color.light,
+                (true, true) => &color.contrast_dark,
+                (true, false) => &color.contrast_light,
+            };
         }
         None
     }

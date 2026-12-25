@@ -3,6 +3,7 @@
 
 pub mod brackets;
 mod bundled;
+mod contrast;
 pub mod extension_settings;
 pub mod icons;
 pub mod json_check;
@@ -174,6 +175,27 @@ mod tests {
         let parsed = ThemeRegistry::from_json_str(jsonc).expect("jsonc parses");
         assert_eq!(parsed.editor_bg, 0xFF28_2A36);
         assert_eq!(parsed.editor_fg, 0xFFBB_BBBB);
+    }
+
+    #[test]
+    fn a_high_contrast_theme_brings_its_borders_and_the_others_have_none() {
+        let dark = ThemeRegistry::load_builtin("Default High Contrast").unwrap();
+        assert!(dark.is_dark && dark.is_high_contrast);
+        assert_eq!((dark.contrast_border, dark.contrast_active_border, dark.side_bar_border), (0xFF6F_C3DF, 0xFFF3_8518, 0xFF6F_C3DF));
+        // Lo seleccionado va sobre blanco: solo se lee en negro.
+        assert_eq!((dark.editor_selection_bg, dark.editor_selection_fg, dark.editor_line_highlight_border), (0xFFFF_FFFF, 0xFF00_0000, 0xFFF3_8518));
+        let light = ThemeRegistry::load_builtin("Default High Contrast Light").unwrap();
+        assert!(!light.is_dark && light.is_high_contrast);
+        assert_eq!((light.contrast_border, light.button_bg, light.button_fg), (0xFF0F_4A85, 0xFF0F_4A85, 0xFFFF_FFFF));
+        for theme in [&dark, &light] {
+            assert!([theme.diff_inserted_line_bg, theme.diff_removed_line_bg, theme.diff_inserted_text_bg, theme.diff_removed_text_bg].iter().all(|color| color >> 24 != 0));
+        }
+
+        let modern = ThemeRegistry::load_builtin("Dark Modern").unwrap();
+        assert_eq!((modern.is_high_contrast, modern.contrast_border, modern.contrast_active_border, modern.editor_selection_fg), (false, 0, 0, 0));
+        assert_eq!(modern.editor_line_highlight_border, 0xFF28_2828);
+        let filled = ThemeRegistry::from_json_str(r##"{"colors":{"editor.lineHighlightBackground":"#333333"}}"##).unwrap();
+        assert_eq!(filled.editor_line_highlight_border, 0);
     }
 
     #[test]

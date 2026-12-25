@@ -1,6 +1,6 @@
 //! VS Code theme schema parser (`colors` + `tokenColors`) and scope style resolver.
 
-use crate::{bundled, SyntaxError};
+use crate::{bundled, contrast, SyntaxError};
 use core_l10n::t;
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -99,6 +99,10 @@ pub struct TokenRule {
 pub struct WorkbenchThemeColors {
     pub name: String,
     pub is_dark: bool,
+    pub is_high_contrast: bool,
+    /// Los bordes de un tema de alto contraste: el de cada parte y el de lo elegido. 0 si no los hay.
+    pub contrast_border: u32,
+    pub contrast_active_border: u32,
     pub title_bar_bg: u32,
     pub title_bar_fg: u32,
     pub title_bar_border: u32,
@@ -116,7 +120,11 @@ pub struct WorkbenchThemeColors {
     pub editor_bg: u32,
     pub editor_fg: u32,
     pub editor_line_highlight_bg: u32,
+    /// 0 si basta con el fondo.
+    pub editor_line_highlight_border: u32,
     pub editor_selection_bg: u32,
+    /// 0 si lo seleccionado conserva sus colores.
+    pub editor_selection_fg: u32,
     pub editor_cursor_fg: u32,
     pub editor_line_number_fg: u32,
     pub editor_line_number_active_fg: u32,
@@ -184,6 +192,8 @@ pub struct WorkbenchThemeColors {
     pub symbol_type_fg: u32,
     pub button_bg: u32,
     pub button_fg: u32,
+    pub button_border: u32,
+    pub progress_bar_bg: u32,
     pub token_rules: Vec<TokenRule>,
     /// Todos por su nombre de VS Code, que es como los piden las extensiones.
     pub by_name: Arc<HashMap<String, u32>>,
@@ -383,9 +393,18 @@ fn hex_nibble(b: u8, original: &str) -> Result<u32, SyntaxError> {
     }
 }
 
-/// Si el `uiTheme` de un tema es oscuro.
-fn is_dark_base(base: &str) -> bool {
-    !matches!(base, "vs" | "hc-light")
+/// De qué clase es un tema.
+#[derive(Clone, Copy)]
+struct ThemeKind {
+    is_dark: bool,
+    is_high_contrast: bool,
+}
+
+impl ThemeKind {
+    /// Por su `uiTheme`, o el `type` que lleva dentro.
+    fn of(base: &str) -> Self {
+        Self { is_dark: !matches!(base, "vs" | "light" | "hc-light" | "hcLight"), is_high_contrast: base.starts_with("hc") }
+    }
 }
 
 fn faded(argb: u32, factor: f32) -> u32 {
@@ -445,7 +464,7 @@ impl ThemeRegistry {
         let unknown = || SyntaxError::UnknownTheme(name.to_owned());
         let theme = bundled::themes().find(|theme| theme.name == name).ok_or_else(unknown)?;
         let raw = serde_json::from_slice(&theme.read().ok_or_else(unknown)?)?;
-        Self::resolve(raw, Some(name), Some(is_dark_base(theme.base)))
+        Self::resolve(raw, Some(name), Some(ThemeKind::of(theme.base)))
     }
 
     /// Lee el tema de una extensión, con los archivos que incluya sin salir de `root`. Manda la
@@ -457,8 +476,7 @@ impl ThemeRegistry {
         ui_theme: Option<&str>,
     ) -> Result<WorkbenchThemeColors, SyntaxError> {
         let raw = Self::read_with_includes(path, root, MAX_INCLUDES)?;
-        let is_dark = ui_theme.map(is_dark_base);
-        Self::resolve(raw, label, is_dark)
+        Self::resolve(raw, label, ui_theme.map(ThemeKind::of))
     }
 
     fn read_with_includes(path: &Path, root: &Path, depth: usize) -> Result<RawVsCodeTheme, SyntaxError> {
@@ -486,7 +504,7 @@ impl ThemeRegistry {
     fn resolve(
         raw: RawVsCodeTheme,
         label: Option<&str>,
-        is_dark: Option<bool>,
+        kind: Option<ThemeKind>,
     ) -> Result<WorkbenchThemeColors, SyntaxError> {
         let theme_name = label
             .map(str::to_owned)
@@ -494,12 +512,10 @@ impl ThemeRegistry {
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| "Custom VS Code Theme".to_owned());
 
-        let is_dark = is_dark.unwrap_or_else(|| {
-            !matches!(raw.theme_type.as_deref(), Some("light" | "hcLight"))
-        });
+        let ThemeKind { is_dark, is_high_contrast } = kind.unwrap_or_else(|| ThemeKind::of(raw.theme_type.as_deref().unwrap_or_default()));
         let by_kind = |dark: u32, light: u32| if is_dark { dark } else { light };
         // Los niveles que el tema deja transparentes no cuentan; de fábrica hay tres.
-        let own_brackets = [by_kind(0xFFFF_D700, 0xFF04_31FA), by_kind(0xFFDA_70D6, 0xFF31_9331), by_kind(0xFF17_9FFF, 0xFF7B_3814), 0, 0, 0];
+        let own_brackets = [by_kind(0xFFFF_D700, 0xFF04_31FA), by_kind(0xFFDA_70D6, 0xFF31_9331), by_kind(if is_high_contrast { 0xFF87_CEFA } else { 0xFF17_9FFF }, 0xFF7B_3814), 0, 0, 0];
         let bracket_color = |(level, own): (usize, u32)| {
             let hex = raw.colors.get(&format!("editorBracketHighlight.foreground{}", level + 1)).cloned().flatten();
             hex.and_then(|hex| parse_vscode_hex_to_argb(&hex).ok()).unwrap_or(own)
@@ -507,7 +523,13 @@ impl ThemeRegistry {
         let bracket_colors = own_brackets.into_iter().enumerate().map(bracket_color).filter(|color| color >> 24 != 0).collect();
         let by_kind_f = |dark: f32, light: f32| if is_dark { dark } else { light };
         let written = raw.colors.iter().filter_map(|(key, hex)| Some((key.clone(), parse_vscode_hex_to_argb(hex.as_ref()?).ok()?)));
-        let by_name: RefCell<HashMap<String, u32>> = RefCell::new(written.collect());
+        let mut written: HashMap<String, u32> = written.collect();
+        // Con un fondo en la línea del cursor, el marco solo se pinta si el tema lo pide.
+        let has_line_border = written.get("editor.lineHighlightBackground").is_none_or(|color| color >> 24 == 0) || written.contains_key("editor.lineHighlightBorder");
+        if is_high_contrast {
+            contrast::fill(&mut written, is_dark);
+        }
+        let by_name: RefCell<HashMap<String, u32>> = RefCell::new(written);
         let pick = |key: &str, fallback: u32| -> Result<u32, SyntaxError> {
             Ok(*by_name.borrow_mut().entry(key.to_owned()).or_insert(fallback))
         };
@@ -586,9 +608,14 @@ impl ThemeRegistry {
         let terminal_bg = pick("terminal.background", panel_bg)?;
         let terminal_fg = pick("terminal.foreground", by_kind(0xFFCC_CCCC, 0xFF33_3333))?;
 
+        let contrast_border = pick("contrastBorder", 0)?;
+        let line_border = pick("editor.lineHighlightBorder", by_kind(0xFF28_2828, 0xFFEE_EEEE))?;
         let mut theme = WorkbenchThemeColors {
             name: theme_name,
             is_dark,
+            is_high_contrast,
+            contrast_border,
+            contrast_active_border: pick("contrastActiveBorder", 0)?,
             title_bar_bg,
             title_bar_fg: pick("titleBar.activeForeground", by_kind(0xFFCC_CCCC, 0xFF33_3333))?,
             title_bar_border: pick("titleBar.border", title_bar_bg)?,
@@ -606,6 +633,8 @@ impl ThemeRegistry {
             editor_bg,
             editor_fg,
             editor_line_highlight_bg: pick("editor.lineHighlightBackground", editor_bg)?,
+            editor_line_highlight_border: if has_line_border { line_border } else { 0 },
+            editor_selection_fg: pick("editor.selectionForeground", 0)?,
             editor_selection_bg: pick("editor.selectionBackground", by_kind(0xFF26_4F78, 0xFFAD_D6FF))?,
             editor_cursor_fg: pick("editorCursor.foreground", by_kind(0xFFAE_AFAD, 0xFF00_0000))?,
             editor_line_number_fg: pick("editorLineNumber.foreground", by_kind(0xFF85_8585, 0xFF23_7893))?,
@@ -674,10 +703,21 @@ impl ThemeRegistry {
             symbol_type_fg: pick("symbolIcon.interfaceForeground", by_kind(0xFF75_BEFF, 0xFF00_7ACC))?,
             button_bg: pick("button.background", by_kind(0xFF0E_639C, 0xFF00_7ACC))?,
             button_fg: pick("button.foreground", 0xFFFF_FFFF)?,
+            button_border: pick("button.border", contrast_border)?,
+            progress_bar_bg: pick("progressBar.background", 0xFF0E_70C0)?,
             token_rules,
             by_name: Arc::default(),
         };
         let mut by_name = by_name.take();
+        if is_high_contrast {
+            // VS Code no rellena los cambios: los rodea. Aquí van con el color de ese borde, a media fuerza.
+            let edges = ["diffEditor.insertedTextBorder", "diffEditor.removedTextBorder"].map(|name| by_name.get(name).copied().unwrap_or(0));
+            let fill = |color: &mut u32, edge: u32, strength: f32| if *color >> 24 == 0 { *color = faded(edge, strength) };
+            fill(&mut theme.diff_inserted_line_bg, edges[0], 0.15);
+            fill(&mut theme.diff_inserted_text_bg, edges[0], 0.35);
+            fill(&mut theme.diff_removed_line_bg, edges[1], 0.15);
+            fill(&mut theme.diff_removed_text_bg, edges[1], 0.35);
+        }
         for (name, source, strength) in DERIVED_COLORS {
             if let Some(color) = by_name.get(source).copied() {
                 by_name.entry(name.to_owned()).or_insert_with(|| faded(color, strength));

@@ -76,6 +76,8 @@ pub struct InstalledExtensionInfo {
 pub struct ContributedColor {
     pub dark: String,
     pub light: String,
+    pub contrast_dark: String,
+    pub contrast_light: String,
 }
 
 pub fn import_vsix_file(vsix_path: &Path, dest_dir: &Path) -> Result<InstalledExtensionInfo, SyntaxError> {
@@ -268,7 +270,10 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
     let color = |entry: &Value| {
         let defaults = entry.get("defaults")?;
         let of_kind = |kind: &str| text_of(defaults, kind).unwrap_or_default();
-        Some((text_of(entry, "id")?, ContributedColor { dark: of_kind("dark"), light: of_kind("light") }))
+        let (dark, light) = (of_kind("dark"), of_kind("light"));
+        let contrast = |kind: &str, normal: &str| text_of(defaults, kind).unwrap_or_else(|| normal.to_owned());
+        let (contrast_dark, contrast_light) = (contrast("highContrast", &dark), contrast("highContrastLight", &light));
+        Some((text_of(entry, "id")?, ContributedColor { dark, light, contrast_dark, contrast_light }))
     };
     let colors = list_of(contributes, "colors").iter().filter_map(color).collect();
 

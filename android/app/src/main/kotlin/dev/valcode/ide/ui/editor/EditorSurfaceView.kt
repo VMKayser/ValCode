@@ -254,6 +254,7 @@ class EditorSurfaceView(
     private val squigglePath = Path()
 
     private val density = context.resources.displayMetrics.density
+    private val framePaint = Paint().apply { style = Paint.Style.STROKE }
     private val bracketStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = max(1f, 1.2f * density)
@@ -1030,6 +1031,16 @@ class EditorSurfaceView(
             val top = rowTop(frame.cursors[i].row)
             canvas.drawRect(codeLeft, top, codeRight, top + lineHeightPx, fillPaint)
         }
+        val lineBorder = theme.editorLineHighlightBorder.toArgb()
+        if (lineBorder != 0 && frame.selections.isEmpty()) {
+            framePaint.color = lineBorder
+            framePaint.strokeWidth = (if (theme.isHighContrast) 1f else 2f) * density
+            val inset = framePaint.strokeWidth / 2f
+            for (i in frame.cursors.indices) {
+                val top = rowTop(frame.cursors[i].row)
+                canvas.drawRect(codeLeft + inset, top + inset, codeRight - inset, top + lineHeightPx - inset, framePaint)
+            }
+        }
 
         // Layer 2a: Find matches
         fillPaint.color = theme.focusBorder.toArgb()
@@ -1072,6 +1083,10 @@ class EditorSurfaceView(
             val baseline = top + baselineOffsetPx
             drawRenderedLine(canvas, rl, baseline, defaultFg)
             rl.foldMarkerCell?.let { drawFoldMarker(canvas, cellX(it), top + lineHeightPx * 0.55f) }
+        }
+        val selectionFg = theme.editorSelectionFg.toArgb()
+        if (selectionFg != 0) {
+            for (i in frame.selections.indices) drawSelectedText(canvas, frame, frame.selections[i], selectionFg)
         }
         for (i in frame.lineNotes.indices) drawLineNote(canvas, frame.lineNotes[i])
         for (i in placedLenses.indices) drawLens(canvas, placedLenses[i])
@@ -1425,6 +1440,24 @@ class EditorSurfaceView(
     private fun drawRenderedLine(canvas: Canvas, line: CoreRenderedLine, baselineY: Float, defaultFg: Int) {
         val lineStartX = cellX(line.originCell)
         drawStyledText(canvas, line.text, line.spans, line.text.length, lineStartX, cellX(line.textCell), baselineY, defaultFg, line.hasComplexScripts)
+    }
+
+    /** Otra vez lo seleccionado, con el color que el tema quiere sobre ese fondo. */
+    private fun drawSelectedText(canvas: Canvas, frame: CoreViewportFrame, cells: CoreCellRect, argb: Int) {
+        val theme = themeTokens ?: return
+        val top = rowTop(cells.row)
+        for (i in frame.lines.indices) {
+            val line = frame.lines[i]
+            if (line.row != cells.row) continue
+            canvas.save()
+            canvas.clipRect(cellX(cells.startCell), top, cellX(cells.endCell), top + lineHeightPx)
+            canvas.drawColor(theme.editorBg.toArgb())
+            canvas.drawColor(theme.editorSelectionBg.toArgb())
+            textPaint.color = argb
+            val startX = cellX(line.textCell)
+            drawSliceExpandingTabs(canvas, line.text, 0, line.text.length, startX, top + baselineOffsetPx, textPaint, cellX(line.originCell), line.hasComplexScripts)
+            canvas.restore()
+        }
     }
 
     /** Dibuja los primeros [len] caracteres con sus colores. Los tabuladores se cuentan desde [lineStartX]. */

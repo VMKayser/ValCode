@@ -1199,6 +1199,15 @@ data class CoreTheme(
     val symbolTypeFg: UInt,
     val buttonBg: UInt,
     val buttonFg: UInt,
+    val isHighContrast: Boolean = false,
+    /** Los bordes de un tema de alto contraste, o 0: el de cada parte y el de lo elegido. */
+    val contrastBorder: UInt = 0u,
+    val contrastActiveBorder: UInt = 0u,
+    val editorLineHighlightBorder: UInt = 0u,
+    /** 0 si lo seleccionado conserva sus colores. */
+    val editorSelectionFg: UInt = 0u,
+    val buttonBorder: UInt = 0u,
+    val progressBarBg: UInt = buttonBg,
 )
 
 /**
@@ -2777,6 +2786,13 @@ private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
 private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     name = name,
     isDark = isDark,
+    isHighContrast = isHighContrast,
+    contrastBorder = contrastBorder,
+    contrastActiveBorder = contrastActiveBorder,
+    editorLineHighlightBorder = editorLineHighlightBorder,
+    editorSelectionFg = editorSelectionFg,
+    buttonBorder = buttonBorder,
+    progressBarBg = progressBarBg,
     titleBarBg = titleBarBg,
     titleBarFg = titleBarFg,
     titleBarBorder = titleBarBorder,

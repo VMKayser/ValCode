@@ -76,6 +76,7 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.theme.ValCodeThemeTokens
+import dev.valcode.ide.theme.selectionOutline
 import dev.valcode.ide.ui.icons.FileIcon
 import dev.valcode.ide.ui.icons.LocalFileIcons
 import kotlinx.coroutines.launch
@@ -418,6 +419,7 @@ private fun TreeRow(
             .fillMaxWidth()
             .height(metrics.rowHeight)
             .background(background)
+            .selectionOutline(isSelected, colors)
             .indentGuides(node.depth, metrics, colors.treeIndentGuideFg)
             .onContextMenu(onMenu)
             .onPointerDown { pressedAt = it }
