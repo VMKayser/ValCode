@@ -14,6 +14,12 @@ pub type SettingsLayer = Map<String, Value>;
 pub struct EditorSettings {
     #[serde(rename = "workbench.colorTheme")]
     pub color_theme: String,
+    #[serde(rename = "window.autoDetectColorScheme")]
+    pub follows_system: bool,
+    #[serde(rename = "workbench.preferredDarkColorTheme")]
+    pub dark_theme: String,
+    #[serde(rename = "workbench.preferredLightColorTheme")]
+    pub light_theme: String,
     #[serde(rename = "workbench.iconTheme")]
     pub icon_theme: String,
     #[serde(rename = "editor.fontSize")]
@@ -81,7 +87,10 @@ pub struct EditorSettings {
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
-            color_theme: "Dark Modern".to_owned(),
+            color_theme: default_theme(true).to_owned(),
+            follows_system: false,
+            dark_theme: default_theme(true).to_owned(),
+            light_theme: default_theme(false).to_owned(),
             icon_theme: DEFAULT_ICON_THEME.to_owned(),
             font_size: 14,
             tab_size: 4,
@@ -150,6 +159,9 @@ impl EditorSettings {
                 }
             };
             text("workbench.colorTheme", &mut merged.color_theme);
+            toggle("window.autoDetectColorScheme", &mut merged.follows_system);
+            text("workbench.preferredDarkColorTheme", &mut merged.dark_theme);
+            text("workbench.preferredLightColorTheme", &mut merged.light_theme);
             text("workbench.iconTheme", &mut merged.icon_theme);
             number("editor.fontSize", FONT_SIZE, &mut merged.font_size);
             number("editor.tabSize", TAB_SIZE, &mut merged.tab_size);
@@ -191,6 +203,24 @@ impl EditorSettings {
         merged
     }
 
+    /// El tema que toca: el elegido, o el del modo en que esté el sistema si hay que seguirlo.
+    pub fn theme(&self, is_system_dark: bool) -> &str {
+        match (self.follows_system, is_system_dark) {
+            (false, _) => &self.color_theme,
+            (true, true) => &self.dark_theme,
+            (true, false) => &self.light_theme,
+        }
+    }
+
+    /// Cambia el que da [`Self::theme`].
+    pub fn choose_theme(&mut self, name: String, is_system_dark: bool) {
+        *match (self.follows_system, is_system_dark) {
+            (false, _) => &mut self.color_theme,
+            (true, true) => &mut self.dark_theme,
+            (true, false) => &mut self.light_theme,
+        } = name;
+    }
+
     /// Cada clave con su valor, como en `settings.json`.
     pub fn to_layer(&self) -> SettingsLayer {
         match serde_json::to_value(self) {
@@ -204,6 +234,11 @@ impl EditorSettings {
         let old = old.to_layer();
         self.to_layer().into_iter().filter(|(key, value)| old.get(key) != Some(value)).collect()
     }
+}
+
+/// El tema de fábrica de cada modo.
+pub const fn default_theme(is_dark: bool) -> &'static str {
+    if is_dark { "Dark Modern" } else { "Light Modern" }
 }
 
 pub enum SettingKind {
@@ -311,6 +346,12 @@ pub const SETTINGS: &[SettingDef] = &[
         t_later!("Controla si está habilitada o no la coloración de pares de corchetes.")),
     def(WORKBENCH, "workbench.colorTheme", SettingKind::ColorTheme,
         t_later!("Especifica el tema de color utilizado en el área de trabajo.")),
+    def(WORKBENCH, "window.autoDetectColorScheme", SettingKind::Toggle,
+        t_later!("Elige el tema de color según el modo del sistema: «workbench.preferredDarkColorTheme» si es oscuro y «workbench.preferredLightColorTheme» si es claro.")),
+    def(WORKBENCH, "workbench.preferredDarkColorTheme", SettingKind::ColorTheme,
+        t_later!("Especifica el tema de color cuando el sistema está en modo oscuro y «window.autoDetectColorScheme» está activado.")),
+    def(WORKBENCH, "workbench.preferredLightColorTheme", SettingKind::ColorTheme,
+        t_later!("Especifica el tema de color cuando el sistema está en modo claro y «window.autoDetectColorScheme» está activado.")),
     def(WORKBENCH, "workbench.iconTheme", SettingKind::IconTheme,
         t_later!("Especifica el tema de iconos de archivo utilizado en el área de trabajo.")),
     def(SEARCH, "search.exclude", SettingKind::Patterns,

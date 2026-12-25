@@ -227,7 +227,8 @@ sealed interface WorkbenchOverlay {
     data class LanguagePicker(val query: String) : QuickInput {
         override val input get() = query
     }
-    data class ThemePicker(val query: String, val themes: List<ThemeChoice>) : QuickInput {
+    /** Con [forSystemDark], el tema que se elige es el de ese modo del sistema. */
+    data class ThemePicker(val query: String, val themes: List<ThemeChoice>, val forSystemDark: Boolean? = null) : QuickInput {
         override val input get() = query
     }
     data class IconThemePicker(val query: String, val themes: List<String>) : QuickInput {
@@ -1263,9 +1264,15 @@ class WorkbenchController(
         return state.copy(theme = ValCodeThemeTokens.fromCoreTheme(theme))
     }
 
+    /** El sistema pasó al modo oscuro o al claro. */
+    fun followSystem(state: WorkbenchUiState, isDark: Boolean): WorkbenchUiState =
+        coreClient.setSystemDark(isDark)?.let { applySettings(state, it) } ?: state
+
     fun toggleTheme(state: WorkbenchUiState): WorkbenchUiState {
-        val next = if (state.theme.isDark) "Light Modern" else "Dark Modern"
-        return setThemeByName(state, next)
+        if (state.settings.systemIsDark != null) {
+            return setStatusMessage(state, t("El tema sigue al del sistema. Para cambiarlo a mano, desactiva «window.autoDetectColorScheme» en la configuración"))
+        }
+        return setThemeByName(state, if (state.theme.isDark) state.settings.lightTheme else state.settings.darkTheme)
     }
 
     fun toggleMinimap(state: WorkbenchUiState): WorkbenchUiState =
@@ -1935,7 +1942,10 @@ class WorkbenchController(
         val themes = names.mapNotNull { name ->
             runCatching { ThemeChoice(name, coreClient.loadTheme(name).isDark) }.getOrNull()
         }
-        return state.copy(overlay = WorkbenchOverlay.ThemePicker("", themes.sortedBy { it.isDark }), activeTopMenu = null)
+        val forSystemDark = state.settings.systemIsDark
+        // Primero los del modo que toca.
+        val inOrder = themes.sortedBy { it.isDark != (forSystemDark ?: false) }
+        return state.copy(overlay = WorkbenchOverlay.ThemePicker("", inOrder, forSystemDark), activeTopMenu = null)
     }
 
     fun pickIconTheme(state: WorkbenchUiState, names: List<String> = state.iconThemesList): WorkbenchUiState =

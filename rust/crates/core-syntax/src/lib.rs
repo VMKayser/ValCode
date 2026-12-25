@@ -28,7 +28,7 @@ use thiserror::Error;
 pub use bundled::{bundled_languages, bundled_snippets};
 pub use icons::{FileIcon, IconThemeRegistry};
 pub use manifest::{describe_extension, ContributedLanguage, Contribution, ContributionItem, ExtensionDetails};
-pub use settings::EditorSettings;
+pub use settings::{default_theme, EditorSettings};
 pub use textmate::{ContributedFile, GrammarSource, HighlightRequest, Highlighted, TextMateDocCache, TextMateEngine};
 pub use theme::{
     parse_vscode_hex_to_argb, ThemeRegistry, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC,

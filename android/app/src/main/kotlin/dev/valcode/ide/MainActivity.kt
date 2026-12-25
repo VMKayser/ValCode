@@ -324,6 +324,7 @@ class MainActivity : ComponentActivity() {
         coreClient = NativeValCodeCoreClient()
         controller = WorkbenchController(coreClient) { resources.configuration.locales[0].toLanguageTag() }
         val globalSettings = File(filesDir, "settings.json").absolutePath
+        coreClient.setSystemDark(isSystemDark(resources.configuration))
         // Las extensiones traen textos en varios idiomas. El resto de los ajustes se lee después: puede nombrar un tema suyo.
         controller.useDisplayLanguage(coreClient.loadSettings(globalSettings, workspaceRoot = null, inTermux = false).displayLanguage)
 
@@ -723,6 +724,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun isSystemDark(configuration: Configuration): Boolean =
+        configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
     /** Con sus textos en el idioma en uso, si los traen. */
     private fun loadInstalledExtensions(): List<CoreInstalledExtension> =
         runCatching { coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath) }.getOrDefault(emptyList())
@@ -735,7 +739,7 @@ class MainActivity : ComponentActivity() {
         super.onConfigurationChanged(newConfig)
         uiState?.let { st ->
             controller.useDisplayLanguage(st.settings.displayLanguage)
-            uiState = controller.applyHardwareKeyboardState(st, hasHardwareKeyboard(newConfig))
+            uiState = controller.applyHardwareKeyboardState(controller.followSystem(st, isSystemDark(newConfig)), hasHardwareKeyboard(newConfig))
         }
     }
 
@@ -3131,7 +3135,7 @@ class MainActivity : ComponentActivity() {
             result.onSuccess { remaining ->
                 var next = controller.updateInstalledExtensions(before, remaining)
                 if (next.settings.colorTheme !in next.themesList) {
-                    next = runCatching { controller.setThemeByName(next, "Dark Modern") }.getOrDefault(next)
+                    next = runCatching { controller.setThemeByName(next, if (before.theme.isDark) "Dark Modern" else "Light Modern") }.getOrDefault(next)
                 }
                 if (next.settings.iconTheme !in next.iconThemesList) next = controller.setIconThemeByName(next, "vs-seti")
                 SvgIconCache.clear()

@@ -207,6 +207,9 @@ ValCode respeta la precedencia estándar de VS Code:
 ```json
 {
   "workbench.colorTheme": "Dark Modern",
+  "window.autoDetectColorScheme": false,
+  "workbench.preferredDarkColorTheme": "Dark Modern",
+  "workbench.preferredLightColorTheme": "Light Modern",
   "workbench.iconTheme": "vs-seti",
   "workbench.activityBar.location": "side",
   "workbench.sideBar.location": "left",
