@@ -10,6 +10,8 @@ import dev.valcode.ide.bridge.CoreDapAction
 import dev.valcode.ide.bridge.CoreDapBreakpoint
 import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
+import dev.valcode.ide.bridge.CoreColor
+import dev.valcode.ide.bridge.CoreColorForms
 import dev.valcode.ide.bridge.CoreDocumentMeta
 import dev.valcode.ide.bridge.CoreGitAction
 import dev.valcode.ide.bridge.CoreGitAvailability
@@ -450,6 +452,9 @@ class WorkbenchStateTest {
         override fun showInlayHints(docId: Long): Boolean = false
         override fun fetchColors(docId: Long): Boolean = false
         override fun showColors(docId: Long): Boolean = false
+        override fun colorAt(docId: Long, row: Int, cell: Int, wrapCols: Int) = null
+        override fun colorForms(docId: Long, color: CoreColor, argb: Int): CoreColorForms? = null
+        override fun writeColor(docId: Long, color: CoreColor, text: String, argb: Int): CoreColor? = null
         override fun documentSeenAgain(docId: Long) = Unit
         override fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome? = null
         override fun lspActiveServers(): List<CoreLspServerStatus> = emptyList()

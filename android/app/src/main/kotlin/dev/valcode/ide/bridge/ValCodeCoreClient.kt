@@ -4,6 +4,7 @@ import dev.valcode.ide.l10n.t
 import dev.valcode.ide.rust.AgentStatusDto
 import dev.valcode.ide.rust.BufferProbeResult
 import dev.valcode.ide.rust.CellRect
+import dev.valcode.ide.rust.ColorDto
 import dev.valcode.ide.rust.CompareSourceDto
 import dev.valcode.ide.rust.ComparedRowDto
 import dev.valcode.ide.rust.ComparedTextDto
@@ -338,6 +339,18 @@ data class CoreGutterIcon(
 )
 
 /** Un texto que se enseña detrás de una línea sin ser parte de ella. */
+/** Un color escrito en el documento. */
+data class CoreColor(val line: Int, val colUtf16: Int, val text: String, val argb: Int)
+
+/** Dónde se ve la muestra de un color. */
+data class CoreColorSample(val color: CoreColor, val row: Int, val cell: Int)
+
+/** Una forma de escribir un color. */
+data class CoreColorForm(val label: String, val text: String)
+
+/** @param current la que más se parece a lo que hay escrito. */
+data class CoreColorForms(val forms: List<CoreColorForm>, val current: Int)
+
 data class CoreLineNote(
     val row: Int,
     val cell: Int,
@@ -1608,6 +1621,15 @@ interface ValCodeCoreClient {
     /** `false` si lo que llegó ya no sirve. */
     fun showColors(docId: Long): Boolean
 
+    /** El color cuya muestra se ve en esa celda. */
+    fun colorAt(docId: Long, row: Int, cell: Int, wrapCols: Int): CoreColorSample?
+
+    /** Cómo se puede escribir [argb] en el sitio de [color]. Espera a que contesten. `null` si ya no está ahí. */
+    fun colorForms(docId: Long, color: CoreColor, argb: Int): CoreColorForms?
+
+    /** Escribe [text], que es [argb], en el sitio de [color]. Devuelve lo que queda, o `null` si ya no está ahí. */
+    fun writeColor(docId: Long, color: CoreColor, text: String, argb: Int): CoreColor?
+
     /** El documento vuelve a estar a la vista: lo que se contó en otros pudo cambiar. */
     fun documentSeenAgain(docId: Long)
     fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome?
@@ -2124,6 +2146,17 @@ class NativeValCodeCoreClient(
     override fun fetchColors(docId: Long): Boolean = engine.fetchColors(docId.toULong())
 
     override fun showColors(docId: Long): Boolean = engine.showColors(docId.toULong())
+
+    override fun colorAt(docId: Long, row: Int, cell: Int, wrapCols: Int): CoreColorSample? =
+        engine.colorAt(docId.toULong(), row.toUInt(), cell.toUInt(), wrapCols.toUInt())
+            ?.let { CoreColorSample(it.color.toCore(), it.row.toInt(), it.cell.toInt()) }
+
+    override fun colorForms(docId: Long, color: CoreColor, argb: Int): CoreColorForms? =
+        engine.colorForms(docId.toULong(), color.toDto(), argb.toUInt())
+            ?.let { found -> CoreColorForms(found.forms.map { CoreColorForm(it.label, it.text) }, found.current.toInt()) }
+
+    override fun writeColor(docId: Long, color: CoreColor, text: String, argb: Int): CoreColor? =
+        engine.writeColor(docId.toULong(), color.toDto(), text, argb.toUInt())?.toCore()
 
     override fun documentSeenAgain(docId: Long) = engine.documentSeenAgain(docId.toULong())
 
@@ -3016,3 +3049,7 @@ private fun CoreSettingValue.toRust(): SettingValueDto = when (this) {
     is CoreSettingValue.Text -> SettingValueDto.Text(value)
     is CoreSettingValue.Json -> SettingValueDto.Json(text)
 }
+
+private fun ColorDto.toCore() = CoreColor(line.toInt(), colUtf16.toInt(), text, argb.toInt())
+
+private fun CoreColor.toDto() = ColorDto(line.toUInt(), colUtf16.toUInt(), text, argb.toUInt())

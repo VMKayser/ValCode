@@ -213,6 +213,11 @@ class Languages {
     on('textDocument/documentColor', async (document, { token }) =>
       (await this.ask('documentColor', document, async (provider) => (await provider.provideDocumentColors(document, token)) ?? [])).flat().map(to.colorIn),
     );
+    on('textDocument/colorPresentation', async (document, { color: { red, green, blue, alpha }, range, token }) => {
+      const color = new types.Color(red, green, blue, alpha);
+      const found = await this.askFirst('documentColor', document, (provider) => provider.provideColorPresentations(color, { document, range: from.range(range) }, token));
+      return found?.map(to.colorForm);
+    });
     on('textDocument/inlayHint', (document, { range, token }) => this.inlayHints(document, document.validateRange(from.range(range)), token));
     peer.onRequest('codeLens/resolve', (lens, token) => this.resolveCodeLens(lens, token));
   }

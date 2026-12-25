@@ -412,7 +412,7 @@ class MainActivity : ComponentActivity() {
                     val next = controller.navigateSystemBack(cur)
                     uiState = next
                     if (!next.isPanelVisible) isTerminalFocused = false
-                } else {
+                } else if (!focusedSurface().closesPopup()) {
                     moveTaskToBack(true)
                 }
             }
@@ -474,6 +474,7 @@ class MainActivity : ComponentActivity() {
                         view.onInlayHintsNeeded = inlayHints::need
                         view.onColorsNeeded = colors::need
                         view.onLensPicked = codeHelp::runLens
+                        view.colorPick.onWritten = { showChangedDocuments(listOf(it)) }
                         if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
                             editorWantsFocus = false
                             view.post { view.requestEditorFocus() }
@@ -2537,15 +2538,21 @@ class MainActivity : ComponentActivity() {
     /** Lo siguiente que cierra `Esc` cuando no hay menús ni cuadros: las sugerencias, la búsqueda, los cursores… */
     private fun escapeFromEditor(): Boolean {
         val pane = uiState?.focusedPane() ?: return false
-        val surface = activeSurfaces[pane.paneId]?.takeIf { it.isAttachedToWindow }
+        val surface = focusedSurface()
         when {
-            surface?.suggest?.close() == true || surface?.help?.close() == true -> Unit
+            surface.closesPopup() -> Unit
             pane.findVisible -> closeFind(pane.paneId)
             surface?.isFocused == true -> surface.dispatchCoreAction(CoreEditorAction.Cancel)
             else -> return false
         }
         return true
     }
+
+    private fun focusedSurface(): EditorSurfaceView? = uiState?.focusedPane()?.let { activeSurfaces[it.paneId] }?.takeIf { it.isAttachedToWindow }
+
+    /** Cierra lo que haya abierto junto al código. `false` si no había nada. */
+    private fun EditorSurfaceView?.closesPopup(): Boolean =
+        this != null && (colorPick.close() || suggest.close() || help.close())
 
     private fun closeFind(paneId: Int) {
         uiState = uiState?.let { controller.closeFind(it, paneId) }
