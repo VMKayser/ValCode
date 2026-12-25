@@ -1,7 +1,8 @@
 //! Los ajustes como se ven en la pestaña de configuración, los de ValCode y los de cada extensión, y
 //! lo que de ellos les llega a los servidores de lenguaje.
 
-use crate::{apply_settings, EditorSettingsDto, EngineState, ValCodeEngine, ValCodeError};
+use crate::{EditorSettingsDto, EngineState, ValCodeEngine, ValCodeError};
+use core_l10n::tr;
 use core_lsp::ServerSettings;
 use core_syntax::extension_settings::{nested, ExtensionSetting, ExtensionSettingKind};
 use core_syntax::settings::{EditorSettings, SettingKind, SettingsLayer, SETTINGS};
@@ -33,6 +34,8 @@ pub enum SettingKindDto {
     Number { min: Option<f64>, max: Option<f64>, is_integer: bool },
     Text,
     Choice { options: Vec<SettingOptionDto> },
+    /// Globs con `true`, `false` o `{ "when": … }`. Cada archivo se suma a los de abajo.
+    Patterns,
     /// Solo se puede editar en `settings.json`.
     Json,
 }
@@ -53,7 +56,7 @@ pub enum SettingValueDto {
 }
 
 impl SettingValueDto {
-    fn from_json(value: &Value) -> Self {
+    pub(crate) fn from_json(value: &Value) -> Self {
         match value {
             Value::Bool(on) => Self::Toggle { on: *on },
             Value::Number(n) if n.as_f64().is_some() => Self::Number { value: n.as_f64().unwrap_or_default() },
@@ -93,9 +96,10 @@ static SERVER_DEFAULTS: LazyLock<SettingsLayer> = LazyLock::new(|| {
     defaults.as_object().cloned().unwrap_or_default()
 });
 
-/// Lleva a los servidores de lenguaje los ajustes que valen ahora.
+/// Lleva a los servidores de lenguaje y a las extensiones los ajustes que valen ahora.
 pub(crate) fn share_with_servers(state: &EngineState) {
-    let own = state.settings.to_layer();
+    crate::extension_host::share_settings(state);
+    let own = state.settings.general.to_layer();
     let written: Vec<(&String, &Value)> = state.settings_files.layers().into_iter().flatten().filter(|(key, _)| !own.contains_key(*key)).collect();
     let is_custom = !written.is_empty() || !state.extension_settings.is_empty();
     let extensions = state.extension_settings.iter().map(|setting| (&setting.key, &setting.default));
@@ -140,16 +144,17 @@ impl ValCodeEngine {
         let defaults = EditorSettings::default().to_layer();
         let own = SETTINGS.iter().map(|def| SettingDto {
             key: def.key.to_owned(),
-            group: def.group.to_owned(),
+            group: tr(def.group).to_owned(),
             section: String::new(),
             extension_id: String::new(),
-            description: def.description.to_owned(),
+            description: tr(def.description).to_owned(),
             deprecation: String::new(),
             kind: match def.kind {
                 SettingKind::Toggle => SettingKindDto::Toggle,
                 SettingKind::Number { min, max } => SettingKindDto::Number { min: Some(min.into()), max: Some(max.into()), is_integer: true },
+                SettingKind::Patterns => SettingKindDto::Patterns,
                 SettingKind::Choice(options) => {
-                    SettingKindDto::Choice { options: options.iter().map(|(value, about)| option(value, about)).collect() }
+                    SettingKindDto::Choice { options: options.iter().map(|(value, about)| option(value, tr(about))).collect() }
                 }
                 SettingKind::ColorTheme => SettingKindDto::Choice { options: guard.themes.list_names().iter().map(|name| option(name, "")).collect() },
                 SettingKind::IconTheme => SettingKindDto::Choice { options: guard.icon_themes.list_names().iter().map(|name| option(name, "")).collect() },
@@ -177,11 +182,16 @@ impl ValCodeEngine {
 
     /// Cambia un ajuste en el `settings.json` del usuario o del proyecto; sin valor, lo quita.
     pub fn change_setting(&self, key: String, value: Option<SettingValueDto>, in_workspace: bool) -> Result<EditorSettingsDto, ValCodeError> {
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let default = guard.extension_settings.iter().find(|setting| setting.key == key).map(|setting| setting.default.clone());
+        let extensions = Arc::clone(&self.state.lock().unwrap_or_else(|p| p.into_inner()).extension_settings);
+        let default = extensions.iter().find(|setting| setting.key == key).map(|setting| setting.default.clone());
         let default = default.or_else(|| EditorSettings::default().to_layer().remove(&key));
-        guard.settings_files.set(&key, value.map(SettingValueDto::into_json), in_workspace, default)?;
-        Ok(apply_settings(&mut guard))
+        self.change_settings_files(|files| files.set(&key, value.map(SettingValueDto::into_json), in_workspace, default))
+    }
+
+    /// La ruta del `settings.json` del proyecto, que se crea vacío si no existe.
+    pub fn create_workspace_settings(&self) -> Result<String, ValCodeError> {
+        let _turn = self.settings_turn.lock().unwrap_or_else(|p| p.into_inner());
+        self.connected_settings_files().create_workspace()
     }
 
     /// El primer error de los `settings.json` que valen ahora, si hay alguno mal escrito.
@@ -212,7 +222,7 @@ mod tests {
         fs::write(extension.join("package.json"), manifest.to_string()).unwrap();
         let engine = ValCodeEngine::new().unwrap();
         let settings = dir.path().join("settings.json");
-        engine.load_settings(Some(settings.to_string_lossy().into_owned()), None);
+        engine.load_settings(Some(settings.to_string_lossy().into_owned()), None, false);
         engine.load_installed_extensions(dir.path().join("extensiones").to_string_lossy().into_owned());
 
         let of_extension = || engine.list_settings().into_iter().filter(|setting| setting.extension_id == "yo.mia").collect::<Vec<_>>();

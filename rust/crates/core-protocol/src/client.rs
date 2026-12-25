@@ -1,5 +1,6 @@
 //! Cliente multiplexado `AgentClient` sobre conexión TCP loopback única con HMAC-SHA256.
 
+use core_l10n::t;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex as StdMutex};
@@ -17,7 +18,7 @@ use crate::framing::{
     decode_msgpack, encode_msgpack, read_frame, write_frame, Frame, FrameType, ProtocolError,
 };
 use crate::rpc::{
-    DirEntryMeta, FileChunk, FileSnapshot, FileStatInfo, GrepFileMatch, GrepSearchReq,
+    DirEntryMeta, ExcludeRule, FileChunk, FileSnapshot, FileStatInfo, GrepFileMatch, GrepSearchReq,
     OneshotOutput, OneshotSpec, ProcessSpawnSpec, PtyInfo, PtySpawnSpec, RpcEvent, RpcMethod,
     RpcOutcome, RpcRequest, RpcResponse, RpcResult, SysEnvInfo,
 };
@@ -148,7 +149,7 @@ impl ClientShared {
                     req_id,
                     outcome: RpcOutcome::Err {
                         code: -1,
-                        detail: "Conexión cerrada con valcode-agent".into(),
+                        detail: t!("Conexión cerrada con valcode-agent").into(),
                     },
                 });
             }
@@ -395,14 +396,14 @@ impl AgentClient {
                     .unwrap_or(ts_ms);
                 Ok(end_ms.saturating_sub(ts_ms))
             }
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para SysPing".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para SysPing").into())),
         }
     }
 
     pub async fn env_info(&self) -> Result<SysEnvInfo, ProtocolError> {
         match self.call(RpcMethod::SysEnvInfo).await? {
             RpcResult::EnvInfo(info) => Ok(info),
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para SysEnvInfo".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para SysEnvInfo").into())),
         }
     }
 
@@ -414,7 +415,7 @@ impl AgentClient {
             .await?
         {
             RpcResult::Ack => Ok(()),
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para SysShutdown".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para SysShutdown").into())),
         }
     }
 
@@ -426,7 +427,7 @@ impl AgentClient {
             .await?
         {
             RpcResult::Stat(st) => Ok(st),
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para FsStat".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para FsStat").into())),
         }
     }
 
@@ -443,15 +444,15 @@ impl AgentClient {
             .await?
         {
             RpcResult::DirListing(entries) => Ok(entries),
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para FsListDir".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para FsListDir").into())),
         }
     }
 
-    pub async fn fs_list_files(&self, root: &str, max_files: u32) -> Result<Vec<String>, ProtocolError> {
-        let method = RpcMethod::FsListFiles { root: root.to_string(), max_files };
+    pub async fn fs_list_files(&self, root: &str, max_files: u32, exclude: Vec<ExcludeRule>) -> Result<Vec<String>, ProtocolError> {
+        let method = RpcMethod::FsListFiles { root: root.to_string(), max_files, exclude };
         match self.call(method).await? {
             RpcResult::FileList(files) => Ok(files),
-            _ => Err(ProtocolError::Decode("Respuesta inválida para FsListFiles".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta inválida para FsListFiles").into())),
         }
     }
 
@@ -470,7 +471,7 @@ impl AgentClient {
             .await?
         {
             RpcResult::Chunk(chunk) => Ok(chunk),
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para FsReadChunk".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para FsReadChunk").into())),
         }
     }
 
@@ -512,7 +513,7 @@ impl AgentClient {
             .await?
         {
             RpcResult::Written { new_mtime_ns } => Ok(new_mtime_ns),
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para FsWriteAtomic".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para FsWriteAtomic").into())),
         }
     }
 
@@ -522,7 +523,7 @@ impl AgentClient {
     ) -> Result<std::collections::BTreeMap<String, Option<String>>, ProtocolError> {
         match self.call(RpcMethod::ProcWhich { binaries }).await? {
             RpcResult::WhichMap(map) => Ok(map),
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para ProcWhich".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para ProcWhich").into())),
         }
     }
 
@@ -536,7 +537,7 @@ impl AgentClient {
                 self.shared.register_buffered_stream(res.channel_id);
                 Ok(res)
             }
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para PtySpawn".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para PtySpawn").into())),
         }
     }
 
@@ -544,7 +545,7 @@ impl AgentClient {
     pub async fn list_ptys(&self) -> Result<Vec<PtyInfo>, ProtocolError> {
         match self.call(RpcMethod::PtyList).await? {
             RpcResult::PtyList(list) => Ok(list),
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para PtyList".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para PtyList").into())),
         }
     }
 
@@ -582,7 +583,7 @@ impl AgentClient {
             }
             Ok(_) => {
                 self.shared.unregister_stream(channel_id);
-                Err(ProtocolError::Decode("Respuesta RPC inválida para PtyAttach".into()))
+                Err(ProtocolError::Decode(t!("Respuesta RPC inválida para PtyAttach").into()))
             }
             Err(e) => {
                 self.shared.unregister_stream(channel_id);
@@ -654,7 +655,7 @@ impl AgentClient {
             .await?
         {
             RpcResult::Ack => Ok(()),
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para PtyResize".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para PtyResize").into())),
         }
     }
 
@@ -664,7 +665,7 @@ impl AgentClient {
             .await?
         {
             RpcResult::Ack => Ok(()),
-            _ => Err(ProtocolError::Decode("Respuesta RPC inválida para PtySignal".into())),
+            _ => Err(ProtocolError::Decode(t!("Respuesta RPC inválida para PtySignal").into())),
         }
     }
 }
@@ -787,7 +788,7 @@ impl RuntimeBackend for Arc<AgentClient> {
     async fn spawn_pty(&self, spec: PtySpawnSpec) -> Result<Box<dyn PtyChannel>, BackendError> {
         let spawned = match self.call(RpcMethod::PtySpawn(spec)).await? {
             RpcResult::PtySpawned(res) => res,
-            _ => return Err(BackendError::Other("Respuesta inválida para PtySpawn".into())),
+            _ => return Err(BackendError::Other(t!("Respuesta inválida para PtySpawn").into())),
         };
         let rx = self.shared.register_stream_consumer(spawned.channel_id);
         Ok(Box::new(AgentPtyChannel {
@@ -808,7 +809,7 @@ impl RuntimeBackend for Arc<AgentClient> {
     ) -> Result<Box<dyn ByteDuplexChannel>, BackendError> {
         let spawned = match self.call(RpcMethod::LspSpawn(spec)).await? {
             RpcResult::LspSpawned(res) => res,
-            _ => return Err(BackendError::Other("Respuesta inválida para LspSpawn".into())),
+            _ => return Err(BackendError::Other(t!("Respuesta inválida para LspSpawn").into())),
         };
         let rx = self.shared.register_stream_consumer(spawned.channel_id);
         Ok(Box::new(AgentDuplexChannel {
@@ -829,14 +830,14 @@ impl RuntimeBackend for Arc<AgentClient> {
             .await?
         {
             RpcResult::Oneshot(out) => Ok(out),
-            _ => Err(BackendError::Other("Respuesta inválida para ProcExecOneshot".into())),
+            _ => Err(BackendError::Other(t!("Respuesta inválida para ProcExecOneshot").into())),
         }
     }
 
     async fn grep_search(&self, req: GrepSearchReq) -> Result<Vec<GrepFileMatch>, BackendError> {
         match self.call(RpcMethod::FsSearchGrep(req)).await? {
             RpcResult::GrepMatches(matches) => Ok(matches),
-            _ => Err(BackendError::Other("Respuesta inválida para FsSearchGrep".into())),
+            _ => Err(BackendError::Other(t!("Respuesta inválida para FsSearchGrep").into())),
         }
     }
 }

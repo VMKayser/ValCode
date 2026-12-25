@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreOutlineItem
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
@@ -107,14 +108,14 @@ internal fun OutlineView(
     val roots = remember(items) { outlineTree(items.orEmpty()) }
 
     Column(modifier) {
-        SideBarSectionHeader("Esquema", isOpen, touch, onToggle) {
+        SideBarSectionHeader(t("Esquema"), isOpen, touch, onToggle) {
             val buttonSize = if (touch) 34.dp else 22.dp
-            IconAction(Codicons.COLLAPSE_ALL, "Contraer todo", buttonSize) { collapse(outlineParents(roots)) }
+            IconAction(Codicons.COLLAPSE_ALL, t("Contraer todo"), buttonSize) { collapse(outlineParents(roots)) }
             Box {
-                IconAction(Codicons.ELLIPSIS, "Más acciones del esquema", buttonSize) { hasMenu = true }
+                IconAction(Codicons.ELLIPSIS, t("Más acciones del esquema"), buttonSize) { hasMenu = true }
                 if (hasMenu) {
                     val entries = buildList {
-                        add(TopMenuEntry.Action("Seguir al cursor", checked = followsCursor) { followsCursor = !followsCursor })
+                        add(TopMenuEntry.Action(t("Seguir al cursor"), checked = followsCursor) { followsCursor = !followsCursor })
                         add(TopMenuEntry.Divider)
                         OutlineOrder.entries.forEach { add(TopMenuEntry.Action(it.label, checked = it == order) { order = it }) }
                     }
@@ -124,9 +125,9 @@ internal fun OutlineView(
         }
         if (!isOpen) return@Column
         when {
-            tab == null -> OutlineMessage("El editor activo no puede proporcionar información de esquema.")
+            tab == null -> OutlineMessage(t("El editor activo no puede proporcionar información de esquema."))
             items == null -> Unit
-            items.isEmpty() -> OutlineMessage("No se encontraron símbolos en el documento «${tab.title}».")
+            items.isEmpty() -> OutlineMessage(t("No se encontraron símbolos en el documento «{0}».", tab.title))
             else -> OutlineTree(
                 roots = roots,
                 rows = remember(roots, collapsed, order) { outlineRows(roots, collapsed, order) },
@@ -273,7 +274,7 @@ private fun OutlineRow(
                 Modifier
                     .width(metrics.arrow)
                     .height(metrics.rowHeight)
-                    .clickable(onClickLabel = if (isExpanded) "Contraer" else "Expandir", onClick = onToggle),
+                    .clickable(onClickLabel = if (isExpanded) t("Contraer") else t("Expandir"), onClick = onToggle),
                 contentAlignment = Alignment.Center,
             ) {
                 CodiconGlyph(if (isExpanded) Codicons.CHEVRON_DOWN else Codicons.CHEVRON_RIGHT, nameColor, size = 16.sp)

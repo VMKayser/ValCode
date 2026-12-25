@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import dev.valcode.ide.l10n.t
 import java.util.concurrent.CompletableFuture
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -30,7 +31,7 @@ class TermuxResultReceiver : BroadcastReceiver() {
         val exitCode = resultBundle?.getInt("exitCode", -1) ?: -1
         val errCode = resultBundle?.getInt("err", 0) ?: 0
         val rawErrMsg = resultBundle?.getString("errmsg")?.takeIf { it.isNotBlank() }
-        val errMsg = rawErrMsg ?: if (errCode != 0) "Error Termux (err=$errCode)" else null
+        val errMsg = rawErrMsg ?: if (errCode != 0) t("Error Termux (err={0})", errCode) else null
 
         Log.d(
             TAG,

@@ -2,14 +2,15 @@
 //! `.vscode` del proyecto.
 
 use crate::{write_file_safely, EngineState, ValCodeEngine, ValCodeError};
+use core_l10n::{t, t_later, tr};
 use core_languages::vscode_id;
 use core_syntax::{ContributedFile, SnippetSource};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const SHARED_EXTENSION: &str = "code-snippets";
-const OF_USER: &str = "Fragmento de código del usuario";
-const OF_WORKSPACE: &str = "Fragmento de código del área de trabajo";
+const OF_USER: &str = t_later!("Fragmento de código del usuario");
+const OF_WORKSPACE: &str = t_later!("Fragmento de código del área de trabajo");
 
 /// Un archivo de fragmentos que ya existe, o el que tendría un lenguaje que aún no lo tiene.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -37,32 +38,38 @@ fn stem_of(path: &Path) -> String {
 
 fn template(language: Option<&str>) -> String {
     let (what, scope, about) = match language {
-        Some(name) => (format!("tus fragmentos de código para {name}"), "", ""),
+        Some(name) => (t!("tus fragmentos de código para {0}", name), "", ""),
         None => (
-            "tus fragmentos de código".to_owned(),
+            t!("tus fragmentos de código").to_owned(),
             "\t// \t\"scope\": \"javascript,typescript\",\n",
-            "\t// «scope» dice en qué lenguajes salen, separados por comas; sin él, salen en todos.\n",
+            t!("\t// «scope» dice en qué lenguajes salen, separados por comas; sin él, salen en todos.\n"),
         ),
     };
-    format!(
-        "{{\n\t// Escribe aquí {what}. Cada uno lleva un nombre, un prefijo, un cuerpo y una descripción.\n\
+    let help = t!(
+        "\t// Escribe aquí {0}. Cada uno lleva un nombre, un prefijo, un cuerpo y una descripción.\n\
          \t// El prefijo es lo que escribes para llamarlo, y el cuerpo, lo que inserta: $1 y $2 son los sitios por los que pasa\n\
-         \t// el tabulador, $0 es donde queda el cursor al final y ${{1:nombre}} trae un texto ya escrito.\n{about}\
-         \t// Ejemplo:\n\
-         \t// \"Escribir en la consola\": {{\n{scope}\
+         \t// el tabulador, $0 es donde queda el cursor al final y {1} trae un texto ya escrito.\n",
+        what,
+        t!("${1:nombre}")
+    );
+    let (example, title, about_example) = (t!("Ejemplo:"), t!("Escribir en la consola"), t!("Escribe algo en la consola"));
+    format!(
+        "{{\n{help}{about}\
+         \t// {example}\n\
+         \t// \"{title}\": {{\n{scope}\
          \t// \t\"prefix\": \"log\",\n\
          \t// \t\"body\": [\n\
          \t// \t\t\"console.log('$1');\",\n\
          \t// \t\t\"$2\"\n\
          \t// \t],\n\
-         \t// \t\"description\": \"Escribe algo en la consola\"\n\
+         \t// \t\"description\": \"{about_example}\"\n\
          \t// }}\n}}\n"
     )
 }
 
 impl EngineState {
     fn workspace_snippets_dir(&self) -> Option<PathBuf> {
-        self.workspace_root.as_deref().map(|root| Path::new(root).join(".vscode"))
+        self.workspace_root.as_deref().filter(|_| !self.is_workspace_in_termux).map(|root| Path::new(root).join(".vscode"))
     }
 
     pub(crate) fn is_snippet_file(&self, path: &str) -> bool {
@@ -81,12 +88,12 @@ impl EngineState {
         if let Some(dir) = &self.snippets_dir {
             found.extend(files_in(dir, "json").into_iter().map(|path| {
                 let language = stem_of(&path);
-                source(path, Some(language), OF_USER)
+                source(path, Some(language), tr(OF_USER))
             }));
-            found.extend(files_in(dir, SHARED_EXTENSION).into_iter().map(|path| source(path, None, OF_USER)));
+            found.extend(files_in(dir, SHARED_EXTENSION).into_iter().map(|path| source(path, None, tr(OF_USER))));
         }
         if let Some(dir) = self.workspace_snippets_dir() {
-            found.extend(files_in(&dir, SHARED_EXTENSION).into_iter().map(|path| source(path, None, OF_WORKSPACE)));
+            found.extend(files_in(&dir, SHARED_EXTENSION).into_iter().map(|path| source(path, None, tr(OF_WORKSPACE))));
         }
         self.snippets.set_user(found);
     }
@@ -133,11 +140,11 @@ impl ValCodeEngine {
         let fail = |detail: String| ValCodeError::IoError { detail };
         let is_shared = language_id.is_empty();
         let dir = if is_shared && in_workspace { guard.workspace_snippets_dir() } else { guard.snippets_dir.clone() };
-        let dir = dir.ok_or_else(|| fail("no hay dónde guardar los fragmentos de código".to_owned()))?;
+        let dir = dir.ok_or_else(|| fail(t!("no hay dónde guardar los fragmentos de código").to_owned()))?;
         let name = name.trim().trim_end_matches(SHARED_EXTENSION).trim_end_matches('.');
         let stem = if is_shared { name } else { language_id.as_str() };
         if stem.is_empty() || stem.starts_with('.') || stem.contains(['/', '\\', '\0']) {
-            return Err(fail(format!("«{stem}» no sirve como nombre de archivo")));
+            return Err(fail(t!("«{0}» no sirve como nombre de archivo", stem)));
         }
         let path = dir.join(format!("{stem}.{}", if is_shared { SHARED_EXTENSION } else { "json" }));
         if !path.exists() {
@@ -161,7 +168,7 @@ mod tests {
         let project = dir.path().join("proyecto");
         fs::create_dir_all(&project).unwrap();
         let engine = ValCodeEngine::new().unwrap();
-        engine.load_settings(Some(dir.path().join("settings.json").to_string_lossy().into_owned()), Some(project.to_string_lossy().into_owned()));
+        engine.load_settings(Some(dir.path().join("settings.json").to_string_lossy().into_owned()), Some(project.to_string_lossy().into_owned()), false);
         let listed = engine.list_snippet_files();
         assert!(listed.iter().all(|file| file.path.is_empty()));
         assert!(listed.iter().any(|file| file.language_id == "shellscript") && listed.iter().any(|file| file.label == "Python"));

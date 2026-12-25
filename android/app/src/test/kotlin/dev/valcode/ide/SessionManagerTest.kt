@@ -1,5 +1,6 @@
 package dev.valcode.ide
 
+import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.session.SavedSession
 import dev.valcode.ide.session.SessionManager
 import dev.valcode.ide.ui.editor.KeyCommand
@@ -50,8 +51,12 @@ class SessionManagerTest {
         state = controller.run(state, KeyCommand.NEW_UNTITLED_FILE)
         val untitledId = state.activeTab()!!.docId
         core.type(untitledId, "borrador")
-        state = sync(controller, core, state, untitledId).copy(cursorLine = 3, cursorCol = 7)
-        manager.persist(state)
+        state = sync(controller, core, state, untitledId)
+        core.jumpToLocation(editedId, 4, 1)
+        core.jumpToLocation(untitledId, 2, 6)
+        core.applyAction(editedId, CoreEditorAction.ToggleWordWrap)
+        state = sync(controller, core, state, editedId)
+        manager.persist(state, topLines = mapOf((1 to editedId) to 30))
 
         val (core2, manager2, controller2) = relaunch()
         val session = manager2.load()!!
@@ -65,6 +70,9 @@ class SessionManagerTest {
         assertNull(tabs[2].path)
         assertEquals(tabs[2].docId, restored.state.activeTab()?.docId)
         assertEquals(3 to 7, restored.state.cursorLine to restored.state.cursorCol)
+        assertEquals(listOf(0 to 0, 4 to 1, 2 to 6), tabs.map { core2.cursorPosition(it.docId)!!.run { line to colUtf16 } })
+        assertEquals(listOf(false, true, false), tabs.map { it.wordWrap })
+        assertEquals(listOf(0, 30, 0), tabs.map { restored.topLines[1 to it.docId] })
         assertNull(restored.pendingTermux)
     }
 
@@ -131,6 +139,51 @@ class SessionManagerTest {
         val third = manager3.restore(controller3, emptyState(controller3), again)
         assertEquals("b editado", core3.docs.getValue(third.state.activeTab()!!.docId).text)
         assertEquals(listOf("$home/limpio.py"), third.pendingTermux?.tabs?.map { it.path })
+    }
+
+    @Test
+    fun `la pestana de Termux que se usaba vuelve a ser la activa`() {
+        val (core, manager, controller) = relaunch("p1")
+        val home = "/data/data/com.termux/files/home/app"
+        var state = emptyState(controller).copy(workspaceRoot = home, isTermuxWorkspace = true)
+        val used = core.addRemote("$home/uno.py", "a", 5)
+        state = controller.showDocument(state, core.addRemote("$home/otro.py", "b", 5))
+        state = controller.selectTab(controller.showDocument(state, used), 1, used.docId)
+        state = controller.selectTab(controller.showDocument(state, core.addRemote("$home/dos.py", "c", 5)), 1, used.docId)
+        core.jumpToLocation(used.docId, 8, 2)
+        manager.persist(state)
+
+        val (_, manager2, controller2) = relaunch()
+        val restored = manager2.restore(controller2, emptyState(controller2), manager2.load()!!)
+        // Sin conectar, guardar otra vez no lo olvida.
+        manager2.persist(restored.state, restored.pendingTermux)
+        val pending = manager2.restore(controller2, emptyState(controller2), manager2.load()!!).pendingTermux!!
+        val active = pending.tabs.single { it.docKey == pending.activeDocKey }
+        assertEquals(Triple("uno.py", 8, 2), Triple(active.title, active.line, active.colUtf16))
+    }
+
+    @Test
+    fun `un archivo del equipo no se queda en el sitio de la pestana de Termux que se usaba`() {
+        val (core, manager, controller) = relaunch("p1")
+        val used = core.addRemote("/data/data/com.termux/files/home/app/uno.py", "a", 5)
+        val state = controller.openFile(emptyState(controller), file("local.txt", "x"))
+        manager.persist(controller.showDocument(state, used))
+
+        val (core2, manager2, controller2) = relaunch()
+        val first = manager2.restore(controller2, emptyState(controller2), manager2.load()!!)
+        manager2.persist(first.state, first.pendingTermux)
+        val restored = manager2.restore(controller2, emptyState(controller2), manager2.load()!!)
+        val pending = restored.pendingTermux!!
+        val shown = restored.state.activeTab()!!
+        assertEquals("local.txt", shown.title)
+        assertEquals("uno.py", pending.tabs.single { it.docKey == pending.activeDocKey }.title)
+        assertTrue(manager2.isWaiting(pending, shown))
+
+        // Si mientras tanto se escribe en él, ya no se le cambia a nadie la pestaña de delante.
+        core2.jumpToLocation(shown.docId, 0, 1)
+        assertFalse(manager2.isWaiting(pending, shown))
+        manager2.persist(restored.state, pending)
+        assertEquals("local.txt", manager2.load()!!.run { primary.tabs.single { it.docKey == primary.activeDocKey } }.title)
     }
 
     @Test

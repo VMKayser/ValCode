@@ -1,23 +1,114 @@
-//! Los dos `settings.json` que cuentan: el del usuario y el del proyecto.
+//! Los dos `settings.json` que cuentan: el del usuario y el del proyecto, y lo que resulta de juntarlos.
 
 use crate::settings_page::SettingsProblemDto;
 use crate::{write_file_safely, ValCodeError};
+use core_l10n::t;
+use core_protocol::{AgentClient, ExcludeRule, ProtocolError};
 use core_syntax::jsonc;
+use core_syntax::language_settings::by_language;
 use core_syntax::settings::{EditorSettings, SettingsLayer};
 use core_syntax::settings_check::check_settings;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::runtime::Runtime;
 
+/// El agente está en el mismo aparato: si tarda más es que ya no contesta.
+const AGENT_WAIT: Duration = Duration::from_millis(1500);
+const NOT_FOUND: i32 = 404;
+
+/// Los ajustes que valen ahora.
 #[derive(Default)]
+pub(crate) struct ActiveSettings {
+    pub(crate) general: EditorSettings,
+    /// Los de los lenguajes que tienen algo propio.
+    by_language: HashMap<String, EditorSettings>,
+}
+
+impl ActiveSettings {
+    pub(crate) fn of(&self, language: &str) -> &EditorSettings {
+        self.by_language.get(language).unwrap_or(&self.general)
+    }
+
+    /// Lo que no se enseña en el explorador.
+    pub(crate) fn hidden(&self) -> Vec<ExcludeRule> {
+        rules(&self.general.files_exclude)
+    }
+
+    /// Lo que no se busca: `search.exclude` puede devolver algo de lo anterior.
+    pub(crate) fn unsearched(&self) -> Vec<ExcludeRule> {
+        let mut all = self.general.files_exclude.clone();
+        all.extend(self.general.search_exclude.clone());
+        rules(&all)
+    }
+}
+
+fn rules(patterns: &SettingsLayer) -> Vec<ExcludeRule> {
+    let rule = |(glob, value): (&String, &Value)| {
+        let when = value.get("when").and_then(Value::as_str).map(str::to_owned);
+        (when.is_some() || value == &Value::Bool(true)).then(|| ExcludeRule { glob: glob.clone(), when })
+    };
+    patterns.iter().filter_map(rule).collect()
+}
+
+/// Quién lee y escribe el archivo: la app no alcanza lo de Termux y se lo pide al agente.
+#[derive(Clone, Default)]
+pub(crate) enum Disk {
+    #[default]
+    Local,
+    /// Sin nadie si el agente no está conectado.
+    Termux(Option<(Arc<Runtime>, Arc<AgentClient>)>),
+}
+
+impl Disk {
+    fn ask<T>(&self, request: impl AsyncFnOnce(&AgentClient) -> Result<T, ProtocolError>) -> Result<T, ProtocolError> {
+        let Self::Termux(Some((runtime, agent))) = self else { return Err(ProtocolError::Closed) };
+        let wait = async { tokio::time::timeout(AGENT_WAIT, request(agent)).await.unwrap_or(Err(ProtocolError::Timeout)) };
+        runtime.block_on(wait)
+    }
+
+    /// `None` si no existe.
+    fn read(&self, path: &Path) -> Result<Option<String>, String> {
+        match self {
+            Self::Local => match fs::read_to_string(path) {
+                Ok(text) => Ok(Some(text)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
+            },
+            Self::Termux(_) => match self.ask(async |agent| agent.fs_read_all(&path.to_string_lossy()).await) {
+                Ok(found) => String::from_utf8(found.bytes).map(Some).map_err(|_| t!("no es texto UTF-8").to_owned()),
+                Err(ProtocolError::RpcRemote { code: NOT_FOUND, .. }) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            },
+        }
+    }
+
+    fn write(&self, path: &Path, text: &str) -> Result<(), String> {
+        if let Self::Termux(_) = self {
+            // Crea también la carpeta.
+            let bytes = text.as_bytes().to_vec();
+            return self.ask(async |agent| agent.fs_write_atomic(&path.to_string_lossy(), None, bytes).await).map(drop).map_err(|e| e.to_string());
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        write_file_safely(path, text.as_bytes()).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Clone, Default)]
 struct SettingsFile {
     path: Option<PathBuf>,
+    disk: Disk,
     layer: SettingsLayer,
     problem: Option<Problem>,
 }
 
 /// El primer error de un archivo mal escrito.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Problem {
     /// Desde 1.
     line: u32,
@@ -26,17 +117,20 @@ struct Problem {
 }
 
 impl SettingsFile {
-    fn at(path: Option<PathBuf>) -> Self {
-        let mut file = Self { path, ..Self::default() };
-        file.reload();
-        file
+    /// Pasa a ser el archivo de `path`. Si es el mismo, conserva lo que valía por si ahora no se entiende.
+    fn open(&mut self, path: Option<PathBuf>, disk: Disk) {
+        if self.path != path {
+            *self = Self { path, ..Self::default() };
+        }
+        self.disk = disk;
+        self.reload();
     }
 
     /// De un archivo mal escrito vale lo que se entiende, sobre lo último que valía.
     fn reload(&mut self) {
         let Some(path) = &self.path else { return };
-        match fs::read_to_string(path) {
-            Ok(text) => {
+        match self.disk.read(path) {
+            Ok(Some(text)) => {
                 let found = check_settings(&text, &[]);
                 self.problem = found.first_error().map(|error| Problem::at(&text, error.range.start, &error.message));
                 if self.problem.is_none() {
@@ -45,7 +139,9 @@ impl SettingsFile {
                     self.layer.extend(found.to_map().into_iter().filter(|(_, value)| !value.is_null()));
                 }
             }
-            Err(_) => {
+            // El agente no contesta: seguirá diciendo lo mismo.
+            Err(_) if matches!(self.disk, Disk::Termux(_)) => {}
+            _ => {
                 self.layer.clear();
                 self.problem = None;
             }
@@ -54,21 +150,14 @@ impl SettingsFile {
 
     fn set(&mut self, key: &str, value: Option<Value>) -> Result<(), ValCodeError> {
         if let Some(path) = &self.path {
-            let before = match fs::read_to_string(path) {
-                Ok(text) => text,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-                Err(e) => return Err(cannot_write(path, &e.to_string())),
-            };
+            let before = self.disk.read(path).map_err(|e| cannot_write(path, &e))?.unwrap_or_default();
             if let Some(error) = check_settings(&before, &[]).first_error() {
                 let Problem { line, message, .. } = Problem::at(&before, error.range.start, &error.message);
-                return Err(cannot_write(path, &format!("corrige antes la línea {line}. {message}")));
+                return Err(cannot_write(path, &t!("corrige antes la línea {0}. {1}", line, message)));
             }
             let after = jsonc::set_property(&before, key, value.as_ref()).map_err(|e| cannot_write(path, &e))?;
             if after != before && !(value.is_none() && before.is_empty()) {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).map_err(|e| cannot_write(path, &e.to_string()))?;
-                }
-                write_file_safely(path, after.as_bytes()).map_err(|e| cannot_write(path, &e.to_string()))?;
+                self.disk.write(path, &after).map_err(|e| cannot_write(path, &e))?;
             }
             self.reload();
         }
@@ -94,23 +183,55 @@ impl Problem {
 
 fn cannot_write(path: &Path, why: &str) -> ValCodeError {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    ValCodeError::IoError { detail: format!("no se pudo escribir en {name}: {why}") }
+    ValCodeError::IoError { detail: t!("no se pudo escribir en {0}: {1}", name, why) }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct SettingsFiles {
     user: SettingsFile,
     workspace: SettingsFile,
 }
 
 impl SettingsFiles {
-    pub(crate) fn open(user: Option<PathBuf>, workspace_root: Option<&Path>) -> Self {
-        let workspace = workspace_root.map(|root| root.join(".vscode").join("settings.json"));
-        Self { user: SettingsFile::at(user), workspace: SettingsFile::at(workspace) }
+    /// Lee el del usuario y el del proyecto, que está en `disk`.
+    pub(crate) fn open(&mut self, user: Option<PathBuf>, workspace_root: Option<&Path>, disk: Disk) {
+        self.user.open(user, Disk::Local);
+        self.workspace.open(workspace_root.map(|root| root.join(".vscode").join("settings.json")), disk);
+    }
+
+    /// Vuelve a leerlos. Devuelve si cambió algo.
+    pub(crate) fn reload(&mut self) -> bool {
+        [&mut self.user, &mut self.workspace].into_iter().fold(false, |changed, file| {
+            let before = (file.layer.clone(), file.problem.clone());
+            file.reload();
+            changed || before != (file.layer.clone(), file.problem.clone())
+        })
+    }
+
+    /// El agente puede ser otro desde que se abrió el proyecto.
+    pub(crate) fn reconnect(&mut self, runtime: &Arc<Runtime>, agent: Option<&Arc<AgentClient>>) {
+        if let Disk::Termux(reader) = &mut self.workspace.disk {
+            *reader = agent.map(|agent| (Arc::clone(runtime), Arc::clone(agent)));
+        }
+    }
+
+    /// Crea el del proyecto si no existe, y dice cuál es.
+    pub(crate) fn create_workspace(&self) -> Result<String, ValCodeError> {
+        let SettingsFile { path: Some(path), disk, .. } = &self.workspace else {
+            return Err(ValCodeError::IoError { detail: t!("no hay ningún proyecto abierto").to_owned() });
+        };
+        if disk.read(path).map_err(|e| cannot_write(path, &e))?.is_none() {
+            disk.write(path, "{\n}\n").map_err(|e| cannot_write(path, &e))?;
+        }
+        Ok(path.to_string_lossy().into_owned())
     }
 
     pub(crate) fn merged(&self) -> EditorSettings {
-        EditorSettings::from_layers(&[&self.user.layer, &self.workspace.layer])
+        EditorSettings::from_layers(&self.layers())
+    }
+
+    pub(crate) fn active(&self) -> ActiveSettings {
+        ActiveSettings { general: self.merged(), by_language: by_language(&self.layers()) }
     }
 
     pub(crate) fn layers(&self) -> [&SettingsLayer; 2] {
@@ -173,7 +294,8 @@ mod tests {
         let written = "{\n    // para la tablet\n    \"editor.fontSize\": 18,\n    \"prettier.semi\": false\n}\n";
         fs::write(&user, written).unwrap();
         fs::write(&workspace, "{\n    \"editor.tabSize\": 2\n}\n").unwrap();
-        let mut files = SettingsFiles::open(Some(user.clone()), Some(&dir.path().join("proyecto")));
+        let mut files = SettingsFiles::default();
+        files.open(Some(user.clone()), Some(&dir.path().join("proyecto")), Disk::Local);
 
         let mut wanted = files.merged();
         assert_eq!((wanted.font_size, wanted.tab_size), (18, 2));
@@ -199,7 +321,8 @@ mod tests {
     fn a_broken_file_is_reported_and_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();
         let user = dir.path().join("settings.json");
-        let mut files = SettingsFiles::open(Some(user.clone()), None);
+        let mut files = SettingsFiles::default();
+        files.open(Some(user.clone()), None, Disk::Local);
         files.set("editor.fontSize", None, false, None).unwrap();
         assert!(!user.exists(), "quitar lo que no hay no crea el archivo");
         files.set("editor.fontSize", Some(json!(20)), false, None).unwrap();
@@ -215,11 +338,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let user = dir.path().join("settings.json");
         fs::write(&user, "{\n    \"editor.fontSize\": 20\n    \"editor.tabSize\": 2,\n}\n").unwrap();
-        let files = SettingsFiles::open(Some(user.clone()), None);
+        let mut files = SettingsFiles::default();
+        files.open(Some(user.clone()), None, Disk::Local);
         assert_eq!((files.merged().font_size, files.merged().tab_size), (20, 2));
         let problem = files.problem().unwrap();
         assert_eq!((problem.line, problem.col_utf16, problem.message.as_str(), problem.in_workspace), (3, 4, "Se esperaba una coma.", false));
         fs::write(&user, "{ \"editor.fontSize\": \"x\" }").unwrap();
-        assert_eq!(SettingsFiles::open(Some(user), None).problem(), None, "un valor que no sirve no es un archivo roto");
+        assert!(files.reload() && !files.reload());
+        assert_eq!(files.problem(), None, "un valor que no sirve no es un archivo roto");
     }
 }

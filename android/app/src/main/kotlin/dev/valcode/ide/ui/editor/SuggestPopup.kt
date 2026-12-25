@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreSuggestion
 import dev.valcode.ide.bridge.CoreSuggestionDetails
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
@@ -113,10 +114,10 @@ fun SuggestPopup(controller: SuggestController, fontSizeSp: Int, touch: Boolean)
                 val stackedRoom = room - listHeight - 6.dp
                 val isStacked = !isBeside && stackedRoom >= rowHeight * 2
                 if (isStacked && !isBelow) panel(Modifier.width(width).heightIn(max = stackedRoom).padding(bottom = 4.dp))
-                Panel(Modifier.width(width)) {
+                PopupPanel(Modifier.width(width)) {
                     if (items.isEmpty()) {
                         Text(
-                            text = if (controller.isAsking) "Cargando…" else "No hay sugerencias.",
+                            text = if (controller.isAsking) t("Cargando…") else t("No hay sugerencias."),
                             color = ValCodeTheme.colors.sideBarFg,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -132,8 +133,9 @@ fun SuggestPopup(controller: SuggestController, fontSizeSp: Int, touch: Boolean)
     }
 }
 
+/** El marco de lo que flota sobre el editor. */
 @Composable
-private fun Panel(modifier: Modifier, content: @Composable () -> Unit) {
+internal fun PopupPanel(modifier: Modifier, content: @Composable () -> Unit) {
     val colors = ValCodeTheme.colors
     val shape = RoundedCornerShape(3.dp)
     // Los toques que caen aquí no son para el editor, que está debajo.
@@ -233,7 +235,7 @@ private fun SuggestRow(
         }
         if (isSelected && item.hasDetails) {
             val toggle by rememberUpdatedState(onToggleDetails)
-            val label = if (showsDetails) "Ocultar detalles" else "Mostrar detalles"
+            val label = if (showsDetails) t("Ocultar detalles") else t("Mostrar detalles")
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -255,7 +257,7 @@ private fun SuggestRow(
 
 @Composable
 private fun DetailsPanel(details: CoreSuggestionDetails, modifier: Modifier) {
-    Panel(modifier) {
+    PopupPanel(modifier) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp)) {
             if (details.detail.isNotEmpty()) {
                 Text(details.detail, color = ValCodeTheme.colors.editorFg, fontFamily = JetBrainsMonoFamily, fontSize = 12.sp, lineHeight = 17.sp)

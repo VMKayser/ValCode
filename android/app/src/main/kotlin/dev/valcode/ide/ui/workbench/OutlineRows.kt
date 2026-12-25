@@ -1,12 +1,17 @@
 package dev.valcode.ide.ui.workbench
 
 import dev.valcode.ide.bridge.CoreOutlineItem
+import dev.valcode.ide.l10n.t
+import dev.valcode.ide.l10n.tLater
 
 /** Cómo se ordena lo que cuelga de un mismo elemento. */
-enum class OutlineOrder(val label: String) {
-    POSITION("Ordenar por: posición"),
-    NAME("Ordenar por: nombre"),
-    CATEGORY("Ordenar por: categoría"),
+enum class OutlineOrder(private val text: String) {
+    POSITION(tLater("Ordenar por: posición")),
+    NAME(tLater("Ordenar por: nombre")),
+    CATEGORY(tLater("Ordenar por: categoría")),
+    ;
+
+    val label get() = t(text)
 }
 
 /** Un elemento del esquema con lo que contiene. */

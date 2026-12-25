@@ -1,9 +1,10 @@
 //! Las sugerencias que salen junto al cursor al escribir: las del servidor de lenguaje, los snippets y,
 //! si el servidor no da ninguna, las palabras de los archivos abiertos. Es el mismo reparto que hace VS Code.
 
-use crate::extension_page::MarkdownBlockDto;
+use crate::extension_host::ExtensionCallDto;
+use crate::extension_page::{Links, MarkdownBlockDto};
 use crate::snippet_variables::SnippetVariables;
-use crate::{sync_syntax_incremental, token_kind_at, DocumentServer, EngineState, OpenDocumentEntry, ValCodeEngine, ValCodeError};
+use crate::{ask_all, sync_syntax_incremental, token_kind_at, EngineState, OpenDocumentEntry, ValCodeEngine};
 use core_buffer::snippet::{Snippet, SnippetPlace};
 use core_buffer::selection::is_word_char;
 use core_buffer::Document;
@@ -91,7 +92,7 @@ enum Source {
     Choice,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Suggestion {
     source: Source,
     label: String,
@@ -114,6 +115,10 @@ struct Suggestion {
     elsewhere: Vec<LspTextEdit>,
     /// Lo que hay que mandarle al servidor para que cuente el resto.
     unresolved: Option<Arc<Value>>,
+    /// Quién la ofreció.
+    client: Option<Arc<LspClient>>,
+    /// Lo que pide hacer después de escribirla.
+    then: Option<ExtensionCallDto>,
 }
 
 /// Una sugerencia ya escrita de la que falta saber qué más cambia.
@@ -147,20 +152,18 @@ pub(crate) struct Suggestions {
     /// Las que se ven, por orden.
     shown: Vec<usize>,
     server: Server,
-    /// Quien contestó.
-    client: Option<Arc<LspClient>>,
     /// Se pidió, o viene tras un punto: sigue abierta aunque aún no haya nada escrito.
     allows_empty: bool,
 }
 
 /// La línea del cursor principal y su columna en bytes.
-fn caret(doc: &Document) -> (usize, usize, String) {
+pub(crate) fn caret(doc: &Document) -> (usize, usize, String) {
     let (line, col) = doc.byte_to_line_col(doc.selections().primary().head.0);
     let text = doc.line_text(line).unwrap_or_default();
     (line, col.min(text.len()), text)
 }
 
-fn word_start(text: &str, col: usize) -> usize {
+pub(crate) fn word_start(text: &str, col: usize) -> usize {
     text[..col].char_indices().rev().take_while(|(_, c)| is_word_char(*c)).last().map_or(col, |(at, _)| at)
 }
 
@@ -198,6 +201,8 @@ impl Suggestion {
             is_deprecated: false,
             elsewhere: Vec::new(),
             unresolved: None,
+            client: None,
+            then: None,
         }
     }
 
@@ -216,7 +221,7 @@ impl Suggestion {
         }
     }
 
-    fn server(item: LspCompletionItem, line: &str, col: usize, start: usize) -> Self {
+    fn server(item: LspCompletionItem, client: Option<Arc<LspClient>>, line: &str, col: usize, start: usize) -> Self {
         let byte = |utf16: u32| {
             let mut units = 0;
             let is_there = |(_, c): &(usize, char)| {
@@ -227,7 +232,13 @@ impl Suggestion {
             line.char_indices().find(is_there).map_or(line.len(), |(at, _)| at)
         };
         let (start, end) = item.edit_cols_utf16.map_or((start, col), |(from, to)| (byte(from).min(col), byte(to).max(col)));
+        let then = item.command.and_then(|command| {
+            let arguments = command.get("arguments").map_or_else(|| "[]".to_owned(), Value::to_string);
+            Some(ExtensionCallDto { command: command.get("command")?.as_str()?.to_owned(), arguments })
+        });
         Self {
+            client,
+            then,
             signature: item.signature.unwrap_or_default(),
             note: item.origin.unwrap_or_default(),
             detail: item.detail.unwrap_or_default(),
@@ -352,7 +363,7 @@ fn utf16_columns(text: &str, chars: &[u32]) -> Vec<u32> {
     found
 }
 
-fn edits_of(edits: &[LspTextEdit]) -> Vec<(u32, u32, u32, u32, String)> {
+pub(crate) fn edits_of(edits: &[LspTextEdit]) -> Vec<(u32, u32, u32, u32, String)> {
     let edits = edits.iter().map(|edit| (edit.start_line, edit.start_col_utf16, edit.end_line, edit.end_col_utf16, edit.new_text.clone()));
     edits.collect()
 }
@@ -373,23 +384,30 @@ fn write_late_edits(entry: &mut OpenDocumentEntry, before: &Rope, word: (u32, u3
 impl EngineState {
     /// Si lo que se acaba de teclear abre la lista sola, y con qué se pregunta al servidor.
     fn opens_alone(&mut self, doc_id: u64, typed: &str) -> Option<Option<String>> {
+        let of_extensions = self.triggers_of_extensions(doc_id);
         let Self { docs, settings, tm_engine, .. } = self;
         let entry = docs.get(&doc_id)?;
+        let settings = settings.of(&entry.language_id);
         let (line, col, text) = caret(&entry.doc);
         let last = typed.chars().next_back()?;
         if !is_word_char(last) {
-            let trigger = entry.lsp_triggers.iter().find(|trigger| text[..col].ends_with(trigger.as_str()) && trigger.ends_with(last));
+            let trigger = entry.lsp_triggers.iter().chain(&of_extensions).find(|trigger| text[..col].ends_with(trigger.as_str()) && trigger.ends_with(last));
             return trigger.filter(|_| settings.suggest_on_trigger_characters).map(|trigger| Some(trigger.clone()));
         }
         let word = &text[word_start(&text, col)..col];
         let is_inside_word = text[col..].starts_with(is_word_char) && word.chars().count() > 1;
         let is_number = word.starts_with(|c: char| c.is_ascii_digit());
         let is_held_back = settings.snippets_prevent_suggestions && entry.doc.is_in_snippet();
-        if !settings.quick_suggestions || is_held_back || is_inside_word || is_number || entry.language_id == "markdown" {
+        if !settings.quick_suggestions || is_held_back || is_inside_word || is_number {
             return None;
         }
         let start = entry.doc.rope().line_to_byte(line) + col;
         (token_kind_at(tm_engine, entry, start) == TokenKind::Code).then_some(None)
+    }
+
+    fn triggers_of_extensions(&self, doc_id: u64) -> Vec<String> {
+        let path = self.docs.get(&doc_id).and_then(|entry| entry.doc.file_path());
+        self.live_host().zip(path).map(|(host, path)| host.completion_triggers(path)).unwrap_or_default()
     }
 
     fn open_suggestions(&mut self, doc_id: u64, trigger: Option<String>, is_invoked: bool) -> Option<SuggestionsDto> {
@@ -399,6 +417,7 @@ impl EngineState {
         let start = word_start(&text, col);
         let language = entry.language_id.clone();
         let has_server = entry.lsp_opened
+            || self.extensions_offer(entry, "completion")
             || (is_invoked && entry.doc.file_path().is_some() && self.languages.by_id(&language).is_some_and(|language| language.lsp.is_some()));
         let server = if has_server && is_connected { Server::Needed { trigger: trigger.clone() } } else { Server::Unneeded };
 
@@ -411,7 +430,7 @@ impl EngineState {
             }
         }
         let allows_empty = is_invoked || trigger.is_some();
-        let mut suggestions = Suggestions { line, start, items, shown: Vec::new(), server, client: None, allows_empty };
+        let mut suggestions = Suggestions { line, start, items, shown: Vec::new(), server, allows_empty };
         let entry = self.docs.get_mut(&doc_id)?;
         let shown = suggestions.refresh(&entry.doc);
         entry.suggestions = shown.is_some().then_some(suggestions);
@@ -419,7 +438,7 @@ impl EngineState {
     }
 
     fn snippet_suggestions(&mut self, language: &str, line: &str, col: usize) -> Vec<Suggestion> {
-        let order = match self.settings.snippet_suggestions.as_str() {
+        let order = match self.settings.of(language).snippet_suggestions.as_str() {
             "none" => return Vec::new(),
             "top" => "\0",
             "bottom" => "\u{10ffff}",
@@ -433,15 +452,18 @@ impl EngineState {
         let Some(entry) = self.docs.get(&doc_id) else { return Vec::new() };
         let mut words: BTreeSet<String> = entry.doc.words_around_cursor(WORDS_BYTES).into_iter().collect();
         let language = entry.language_id.clone();
-        let is_wanted = |other: &OpenDocumentEntry| match self.settings.word_based_suggestions.as_str() {
+        let wanted = self.settings.of(&language).word_based_suggestions.as_str();
+        let is_wanted = |other: &OpenDocumentEntry| match wanted {
             "allDocuments" => true,
             "matchingDocuments" => other.language_id == language,
             _ => false,
         };
-        if self.settings.word_based_suggestions == "off" {
+        if wanted == "off" {
             return Vec::new();
         }
-        for (_, other) in self.docs.iter_mut().filter(|(id, other)| **id != doc_id && is_wanted(other)) {
+        let compared: Vec<u64> = self.comparisons.values().flat_map(|comparison| comparison.docs).collect();
+        let is_other = |id: &u64| *id != doc_id && !compared.contains(id);
+        for (_, other) in self.docs.iter_mut().filter(|(id, other)| is_other(id) && is_wanted(other)) {
             let revision = other.doc.text_revision();
             if other.words.0 != revision {
                 other.words = (revision, other.doc.words_around_cursor(WORDS_BYTES).into_iter().collect());
@@ -472,7 +494,7 @@ impl EngineState {
 
     /// `Tab` justo detrás del nombre de un snippet, si `editor.tabCompletion` lo pide.
     pub(crate) fn expand_snippet_at_cursor(&mut self, doc_id: u64, now_ms: u64) -> bool {
-        let Some(entry) = self.docs.get(&doc_id).filter(|_| self.settings.tab_completion != "off") else { return false };
+        let Some(entry) = self.docs.get(&doc_id).filter(|entry| self.settings.of(&entry.language_id).tab_completion != "off") else { return false };
         let (_, col, text) = caret(&entry.doc);
         let language = entry.language_id.clone();
         if !entry.doc.selections().ranges.iter().all(|sel| sel.is_empty()) {
@@ -509,7 +531,7 @@ impl ValCodeEngine {
                 if items.is_empty() {
                     return None;
                 }
-                let mut suggestions = Suggestions { line, start, items, shown: Vec::new(), server: Server::Unneeded, client: None, allows_empty: true };
+                let mut suggestions = Suggestions { line, start, items, shown: Vec::new(), server: Server::Unneeded, allows_empty: true };
                 let shown = suggestions.refresh(&entry.doc);
                 entry.suggestions = Some(suggestions);
                 shown
@@ -540,9 +562,18 @@ impl ValCodeEngine {
             (line, open.start, col, text, trigger)
         };
         let col_utf16 = text[..col].encode_utf16().count() as u32;
-        let answer = self.language_server(doc_id, None).and_then(|DocumentServer { path, client, runtime, .. }| {
-            let answer = runtime.block_on(client.completion(&path, line as u32, col_utf16, trigger.as_deref()));
-            answer.map(|answer| (answer, Some(client))).map_err(|e| ValCodeError::AgentError { detail: e.to_string() })
+        let helpers = self.helpers(doc_id, "completion").unwrap_or_default();
+        let of_extensions = self.state.lock().unwrap_or_else(|p| p.into_inner()).triggers_of_extensions(doc_id);
+        let answers = ask_all(&helpers, |client, path| {
+            let is_extensions = helpers.iter().any(|helper| helper.is_extensions && Arc::ptr_eq(&helper.client, &client));
+            let triggers = if is_extensions { of_extensions.clone() } else { client.completion_triggers() };
+            // Lo que abre la lista para uno no le dice nada al otro.
+            let is_mine = trigger.as_ref().is_none_or(|trigger| triggers.contains(trigger));
+            let trigger = trigger.clone();
+            async move {
+                let answer = if is_mine { client.completion(&path, line as u32, col_utf16, trigger.as_deref()).await? } else { Default::default() };
+                Ok((client, answer))
+            }
         });
 
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -551,12 +582,13 @@ impl ValCodeEngine {
         // Mientras contestaba se pudo cerrar la lista, o abrir otra.
         let is_same = |open: &Suggestions| open.line == line && open.start == start && matches!(open.server, Server::Asked { .. });
         let mut open = entry.suggestions.take_if(|open| is_same(open))?;
-        let (answer, client) = answer.unwrap_or_default();
-        open.client = client;
-        open.server = Server::Answered { is_partial: answer.is_incomplete };
+        let answers = answers.unwrap_or_default();
+        open.server = Server::Answered { is_partial: answers.iter().any(|(_, answer)| answer.is_incomplete) };
         open.items.retain(|item| item.source == Source::Snippet);
-        let has_none = answer.items.is_empty();
-        open.items.extend(answer.items.into_iter().map(|item| Suggestion::server(item, &text, col, start)));
+        let has_none = answers.iter().all(|(_, answer)| answer.items.is_empty());
+        for (client, answer) in answers {
+            open.items.extend(answer.items.into_iter().map(|item| Suggestion::server(item, Some(Arc::clone(&client)), &text, col, start)));
+        }
         if has_none && trigger.is_none() {
             open.server = Server::Unneeded;
             open.items.extend(state.word_suggestions(doc_id, start));
@@ -579,12 +611,13 @@ impl ValCodeEngine {
         let (line, col, text) = caret(&entry.doc);
         let before = col.saturating_sub(item.start);
         let changes_nothing = !item.is_snippet && text[..col].ends_with(item.insert.as_str());
-        match state.settings.accept_suggestion_on_enter.as_str() {
+        match state.settings.of(&entry.language_id).accept_suggestion_on_enter.as_str() {
             "off" if by_enter => return Rejected,
             "smart" if by_enter && changes_nothing => return Rejected,
             _ => {}
         }
-        entry.accepted = item.unresolved.clone().zip(open.client).map(|(unresolved, client)| {
+        entry.after_accept = item.then.clone();
+        entry.accepted = item.unresolved.clone().zip(item.client.clone()).map(|(unresolved, client)| {
             let rope = entry.doc.rope();
             let word = rope.byte_to_char(rope.line_to_byte(line) + item.start.min(col));
             AcceptedSuggestion {
@@ -646,13 +679,20 @@ impl ValCodeEngine {
         is_done
     }
 
+    /// Lo que quiere que se haga la última aceptada, una sola vez. Se hace con
+    /// [`ValCodeEngine::extension_run`], cuando ya está escrita del todo.
+    pub fn take_suggestion_call(&self, doc_id: u64) -> Option<ExtensionCallDto> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.docs.get_mut(&doc_id)?.after_accept.take()
+    }
+
     /// Los detalles de la que está en ese puesto, preguntando al servidor lo que no contó.
     pub fn resolve_suggestion(&self, doc_id: u64, index: u32) -> Option<SuggestionDetailsDto> {
         let (item, client, runtime) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let open = guard.docs.get(&doc_id)?.suggestions.as_ref()?;
             let item = open.items.get(*open.shown.get(index as usize)?)?;
-            (item.unresolved.clone()?, open.client.clone()?, Arc::clone(&guard.runtime))
+            (item.unresolved.clone()?, item.client.clone()?, Arc::clone(&guard.runtime))
         };
         let answer = runtime.block_on(client.resolve_completion(item.as_ref().clone())).ok()?;
         {
@@ -677,21 +717,24 @@ impl ValCodeEngine {
 
     /// Lo que se cuenta de la que está en ese puesto.
     pub fn suggestion_details(&self, doc_id: u64, index: u32) -> Option<SuggestionDetailsDto> {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = guard.docs.get(&doc_id)?;
-        let open = entry.suggestions.as_ref()?;
-        let item = open.items.get(*open.shown.get(index as usize)?)?;
-        let documentation = if item.source == Source::Snippet {
-            // Un snippet de Markdown puede traer su propio bloque de código.
-            format!("``````{}\n{}\n``````", entry.language_id, Snippet::parse(&item.insert).preview())
-        } else {
-            item.documentation.clone()
+        let (detail, documentation) = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let entry = guard.docs.get(&doc_id)?;
+            let open = entry.suggestions.as_ref()?;
+            let item = open.items.get(*open.shown.get(index as usize)?)?;
+            let documentation = if item.source == Source::Snippet {
+                // Un snippet de Markdown puede traer su propio bloque de código.
+                format!("``````{}\n{}\n``````", entry.language_id, Snippet::parse(&item.insert).preview())
+            } else {
+                item.documentation.clone()
+            };
+            (item.detail.clone(), documentation)
         };
-        if item.detail.is_empty() && documentation.is_empty() {
+        if detail.is_empty() && documentation.is_empty() {
             return None;
         }
-        let documentation = core_markdown::parse(&documentation).into_iter().map(MarkdownBlockDto::from).collect();
-        Some(SuggestionDetailsDto { detail: item.detail.clone(), documentation })
+        let documentation = self.colored(core_markdown::parse(&documentation), Links::Web);
+        Some(SuggestionDetailsDto { detail, documentation })
     }
 }
 
@@ -745,9 +788,9 @@ mod tests {
             let entry = guard.docs.get_mut(&self.doc).unwrap();
             let (line, col, text) = caret(&entry.doc);
             let start = word_start(&text, col);
-            let items = items.into_iter().map(|item| Suggestion::server(item, &text, col, start)).collect();
+            let items = items.into_iter().map(|item| Suggestion::server(item, None, &text, col, start)).collect();
             let server = Server::Answered { is_partial: false };
-            let mut open = Suggestions { line, start, items, shown: Vec::new(), server, client: None, allows_empty: true };
+            let mut open = Suggestions { line, start, items, shown: Vec::new(), server, allows_empty: true };
             let shown = open.refresh(&entry.doc);
             entry.suggestions = Some(open);
             labels(shown)
@@ -880,7 +923,7 @@ mod tests {
     fn settings_decide_when_indentation_is_not_detected() {
         let dir = tempfile::tempdir().unwrap();
         let play = Play::open("a.ts", "if (a) {\n  b();\n}\n");
-        play.engine.load_settings(Some(dir.path().join("settings.json").to_string_lossy().into_owned()), None);
+        play.engine.load_settings(Some(dir.path().join("settings.json").to_string_lossy().into_owned()), None, false);
         let detect = |on| play.engine.change_setting("editor.detectIndentation".to_owned(), Some(crate::settings_page::SettingValueDto::Toggle { on }), false).unwrap();
         let size = || play.engine.get_document_meta(play.doc).unwrap().tab_size;
         detect(false);

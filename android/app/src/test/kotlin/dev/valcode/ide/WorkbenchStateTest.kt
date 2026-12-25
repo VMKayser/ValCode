@@ -2,16 +2,30 @@ package dev.valcode.ide
 
 import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreBufferProbe
+import dev.valcode.ide.bridge.CoreCodeAction
+import dev.valcode.ide.bridge.CoreCompareSource
+import dev.valcode.ide.bridge.CoreComparedRows
+import dev.valcode.ide.bridge.CoreComparison
 import dev.valcode.ide.bridge.CoreDapAction
 import dev.valcode.ide.bridge.CoreDapBreakpoint
 import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
 import dev.valcode.ide.bridge.CoreDocumentMeta
+import dev.valcode.ide.bridge.CoreGitAction
+import dev.valcode.ide.bridge.CoreGitAvailability
+import dev.valcode.ide.bridge.CoreGitBranch
+import dev.valcode.ide.bridge.CoreGitOutcome
+import dev.valcode.ide.bridge.CoreGitOutcomeKind
+import dev.valcode.ide.bridge.CoreMarkdownPreview
 import dev.valcode.ide.bridge.CoreOutline
 import dev.valcode.ide.bridge.CoreOutlineItem
+import dev.valcode.ide.bridge.CoreReference
+import dev.valcode.ide.bridge.CoreSignatureHelp
 import dev.valcode.ide.bridge.CoreSuggestionOutcome
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
+import dev.valcode.ide.bridge.CoreDisplayLanguage
+import dev.valcode.ide.bridge.CoreDisplayTexts
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreExtensionDetails
 import dev.valcode.ide.bridge.CoreFileIcon
@@ -43,10 +57,10 @@ import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.CoreTheme
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
-import dev.valcode.ide.bridge.CoreVsixImportSummary
 import dev.valcode.ide.bridge.CoreWasmExecResult
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.CoreWasmPluginCommand
+import dev.valcode.ide.bridge.CoreWorkspaceChange
 import dev.valcode.ide.bridge.CoreWorkspaceSearchFile
 import dev.valcode.ide.bridge.CoreWorkspaceSearchHit
 import dev.valcode.ide.bridge.ValCodeCoreClient
@@ -109,6 +123,7 @@ class WorkbenchStateTest {
                 tabsBg = chrome, tabsBorder = border, tabActiveBg = bg, tabActiveFg = fg,
                 tabInactiveBg = chrome, tabInactiveFg = 0xFF9D9D9Du, tabBorder = border, tabActiveBorderTop = accent,
                 breadcrumbBg = bg, breadcrumbFg = 0xFFA9A9A9u, panelBg = chrome, panelBorder = border,
+                terminalBg = chrome, terminalFg = fg, terminalCursorBg = fg, terminalCursorFg = chrome, terminalAnsi = List(16) { fg },
                 panelTitleActiveBorder = accent, panelTitleActiveFg = fg, panelTitleInactiveFg = 0xFF9D9D9Du,
                 statusBarBg = chrome, statusBarFg = fg, statusBarBorder = border,
                 statusBarRemoteBg = accent, statusBarRemoteFg = 0xFFFFFFFFu,
@@ -131,9 +146,9 @@ class WorkbenchStateTest {
             return loadTheme(name)
         }
 
-        override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary {
+        override fun importVsixFile(vsixPath: String, storageDir: String): CoreInstalledExtension {
             themes.add("Cat Demo")
-            return CoreVsixImportSummary(installedExtension("acme.cat", "Cat Demo", listOf("Cat Demo")), 1)
+            return installedExtension("acme.cat", "Cat Demo", listOf("Cat Demo"))
         }
 
         private val installedExts = mutableListOf<CoreInstalledExtension>()
@@ -150,6 +165,11 @@ class WorkbenchStateTest {
             CoreExtensionDetails("", "", "", "", emptyList(), false, emptyList())
 
         override fun parseMarkdown(text: String): List<CoreMarkdownBlock> = emptyList()
+        override fun openMarkdownPreview(docId: Long?, path: String?, known: Long?): CoreMarkdownPreview? = null
+        override fun markdownPreviewBlocks(id: Long, first: Int, count: Int): List<CoreMarkdownBlock> = emptyList()
+        override fun closeMarkdownPreview(id: Long) = Unit
+        override fun hasPreview(path: String): Boolean = path.endsWith(".md")
+        override fun readProjectFile(path: String, maxBytes: Long): ByteArray = ByteArray(0)
 
         override fun listLanguages() = listOf(
             CoreLanguage("rust", "Rust", "tree-sitter", "rs", "rust-analyzer"),
@@ -195,7 +215,8 @@ class WorkbenchStateTest {
         override fun closeDocument(docId: Long): Boolean = docs.remove(docId) != null
 
         override fun applyAction(docId: Long, action: CoreEditorAction): Long {
-            docs[docId] = docs[docId]!!.copy(isDirty = true)
+            val doc = docs[docId]!!
+            docs[docId] = if (action == CoreEditorAction.ToggleWordWrap) doc.copy(wordWrap = !doc.wordWrap) else doc.copy(isDirty = true)
             return 2L
         }
 
@@ -240,7 +261,6 @@ class WorkbenchStateTest {
         override fun listDirectory(path: String, showHidden: Boolean): List<CoreDirEntry> {
             return if (path == "/ws") {
                 listOf(
-                    CoreDirEntry(".git", "/ws/.git", true, 0, ""),
                     CoreDirEntry("main.rs", "/ws/main.rs", false, 100, "rust"),
                     CoreDirEntry("app.py", "/ws/app.py", false, 80, "python"),
                 )
@@ -256,7 +276,9 @@ class WorkbenchStateTest {
         override fun quickOpenSearch(query: String, maxResults: Int) =
             listOf(CoreQuickOpenMatch("app.py", "/ws/app.py", 90))
 
-        override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings = settings
+        override fun loadSettings(globalPath: String?, workspaceRoot: String?, inTermux: Boolean): CoreEditorSettings = settings
+        override fun refreshSettings(): CoreEditorSettings? = null
+        override fun createWorkspaceSettings(): String = "/ws/.vscode/settings.json"
         override fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings {
             check(settingsWritable) { "settings.json: corrige antes el archivo" }
             return settings.also { this.settings = it }
@@ -331,7 +353,12 @@ class WorkbenchStateTest {
             return updated
         }
 
-        override fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long = 5L
+        private val cursors = mutableMapOf<Long, CoreTextPosition>()
+        override fun cursorPosition(docId: Long): CoreTextPosition? = cursors[docId]
+        override fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long {
+            cursors[docId] = CoreTextPosition(line, colUtf16, colUtf16)
+            return 5L
+        }
         override fun termuxCreateFile(remotePath: String) {}
         override fun termuxCreateDir(remotePath: String) {}
         override fun termuxRenamePath(from: String, to: String): List<CoreDocumentMeta> = docsMovedOnRename
@@ -352,7 +379,7 @@ class WorkbenchStateTest {
         )
 
         override fun gitStatus(workspaceRoot: String) = CoreGitStatus(
-            isRepo = true,
+            availability = CoreGitAvailability.READY,
             branch = "develop",
             ahead = 1,
             behind = 0,
@@ -361,10 +388,12 @@ class WorkbenchStateTest {
             untracked = emptyList(),
         )
 
-        override fun gitStage(workspaceRoot: String, relPath: String) {}
-        override fun gitUnstage(workspaceRoot: String, relPath: String) {}
-        override fun gitDiscard(workspaceRoot: String, relPath: String) {}
-        override fun gitCommit(workspaceRoot: String, message: String) = "[develop abc1234] $message"
+        override fun gitBranches(workspaceRoot: String): List<CoreGitBranch> = emptyList()
+        override fun gitRun(folder: String, action: CoreGitAction) = CoreGitOutcome(CoreGitOutcomeKind.DONE, "")
+        override fun openComparison(workspaceRoot: String, source: CoreCompareSource) =
+            CoreComparison(1L, "antes", "ahora", 0, 0, emptyList(), emptyList(), 0, 0)
+        override fun comparedRows(id: Long, firstRow: Int, count: Int, inline: Boolean) = CoreComparedRows(emptyList(), false)
+        override fun closeComparison(id: Long) {}
         override fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String) = 0
         override fun lspSyncDocument(docId: Long, workspaceRoot: String) = true
         override fun lspCloseDocuments() {}
@@ -398,6 +427,15 @@ class WorkbenchStateTest {
         override fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover? = null
         override fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation? = null
         override fun lspFormatDocument(docId: Long) = 0
+        override fun formatsOnSave(docId: Long) = false
+        override fun formatBeforeSaving(docId: Long) = false
+        override fun lspReferences(docId: Long): List<CoreReference> = emptyList()
+        override fun lspRenameTarget(docId: Long) = ""
+        override fun lspRename(docId: Long, newName: String) = CoreWorkspaceChange(0, 0, emptyList())
+        override fun lspCodeActions(docId: Long, byHand: Boolean): List<CoreCodeAction> = emptyList()
+        override fun lspApplyCodeAction(docId: Long, index: Int) = CoreWorkspaceChange(0, 0, emptyList())
+        override fun signatureOpens(docId: Long, typed: String) = false
+        override fun lspSignatureHelp(docId: Long): CoreSignatureHelp? = null
         override fun lspActiveServers(): List<CoreLspServerStatus> = emptyList()
         override fun lspEvictIdle(maxIdleSecs: Long) {}
         override fun lspShutdownAll() {}
@@ -437,6 +475,9 @@ class WorkbenchStateTest {
         override fun dapSelectFrame(frameId: Long): CoreDapSnapshot = CoreDapSnapshot.IDLE
         override fun dapEvaluate(expression: String): String = "42"
         override fun listIconThemes(): List<String> = iconThemes.toList()
+        override fun displayLanguages() = listOf(CoreDisplayLanguage("es", "Español"), CoreDisplayLanguage("en", "English"))
+        override fun setDisplayLanguage(tag: String): CoreDisplayTexts =
+            if (tag.startsWith("es")) CoreDisplayTexts("es", emptyMap()) else CoreDisplayTexts("en", mapOf("Modo de entrada: {0}" to "Input mode: {0}", "táctil" to "touch"))
         override fun setIconTheme(name: String): String {
             currentIconTheme = name
             return name
@@ -654,7 +695,7 @@ class WorkbenchStateTest {
         val found = controller.updateExtensions(controller.initialState("/ws", null)) {
             it.copy(results = listOf(storeExtension("acme.cat", "Cat"), storeExtension("acme.dog", "Dog")))
         }
-        val installed = controller.extensionInstalled(found, CoreVsixImportSummary(cat, 0), listOf(cat))
+        val installed = controller.extensionInstalled(found, cat, listOf(cat))
         assertEquals(listOf("Cat Demo"), (installed.overlay as WorkbenchOverlay.ThemePicker).themes.map { it.name })
 
         val (known, unknown) = installed.extensions.storeItems(installed.extensions.results)
@@ -853,7 +894,7 @@ class WorkbenchStateTest {
         val sSticky = controller.toggleStickyScroll(sKeys)
         assertFalse(sSticky.settings.stickyScrollEnabled)
         val sWrap = controller.toggleWordWrap(sSticky)
-        assertEquals("on", sWrap.settings.wordWrap)
+        assertEquals(true to "off", sWrap.activeTab()?.wordWrap to sWrap.settings.wordWrap)
         val sAutoSave = controller.toggleAutoSave(sWrap)
         assertEquals("off", sAutoSave.settings.autoSave)
         assertFalse(sAutoSave.settings.keyboardSuggestions)

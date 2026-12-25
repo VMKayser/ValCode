@@ -1,8 +1,13 @@
 package dev.valcode.ide.bridge
 
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.rust.AgentStatusDto
 import dev.valcode.ide.rust.BufferProbeResult
 import dev.valcode.ide.rust.CellRect
+import dev.valcode.ide.rust.CompareSourceDto
+import dev.valcode.ide.rust.ComparedRowDto
+import dev.valcode.ide.rust.ComparedTextDto
+import dev.valcode.ide.rust.ComparisonDto
 import dev.valcode.ide.rust.CursorVisual
 import dev.valcode.ide.rust.DapBreakpointDto
 import dev.valcode.ide.rust.DapConsoleLineDto
@@ -20,7 +25,10 @@ import dev.valcode.ide.rust.FileIconDto
 import dev.valcode.ide.rust.FindMove
 import dev.valcode.ide.rust.FindQueryDto
 import dev.valcode.ide.rust.FindStatusDto
+import dev.valcode.ide.rust.GitActionDto
+import dev.valcode.ide.rust.GitAvailabilityDto
 import dev.valcode.ide.rust.GitFileChangeDto
+import dev.valcode.ide.rust.GitOutcomeKindDto
 import dev.valcode.ide.rust.GitStatusDto
 import dev.valcode.ide.rust.InstalledExtensionDto
 import dev.valcode.ide.rust.LanguageSummary
@@ -28,6 +36,7 @@ import dev.valcode.ide.rust.LspDiagnosticDto
 import dev.valcode.ide.rust.LspHoverDto
 import dev.valcode.ide.rust.LspLocationDto
 import dev.valcode.ide.rust.LspServerStatusDto
+import dev.valcode.ide.rust.MarkdownAlignDto
 import dev.valcode.ide.rust.MarkdownBlockDto
 import dev.valcode.ide.rust.MarkdownKindDto
 import dev.valcode.ide.rust.MarkdownSpanDto
@@ -56,10 +65,10 @@ import dev.valcode.ide.rust.ThemeTokens
 import dev.valcode.ide.rust.ValCodeEngine
 import dev.valcode.ide.rust.ViewportFrame
 import dev.valcode.ide.rust.ViewportQuery
-import dev.valcode.ide.rust.VsixImportSummary
 import dev.valcode.ide.rust.WasmExecResultDto
 import dev.valcode.ide.rust.WasmPluginCommandDto
 import dev.valcode.ide.rust.WasmPluginDto
+import dev.valcode.ide.rust.WorkspaceChangeDto
 import dev.valcode.ide.rust.WorkspaceSearchFileDto
 import dev.valcode.ide.rust.WorkspaceSearchHitDto
 
@@ -112,6 +121,11 @@ data class CoreDocumentMeta(
     val lineEnding: String,
     val tabSize: Int = 4,
     val insertSpaces: Boolean = true,
+    val wordWrap: Boolean = false,
+    val minimap: Boolean = true,
+    val stickyScroll: Boolean = true,
+    /** Se puede ver con su formato, como un Markdown. */
+    val hasPreview: Boolean = false,
 )
 
 data class CoreViewportQuery(
@@ -223,6 +237,27 @@ data class CoreDiagnosticSpan(
 data class CoreStickyLine(
     val lineNumber: Int,
     val text: String,
+    val spans: List<CoreStyledSpan> = emptyList(),
+)
+
+/** Lo que pinta una extensión en una fila. [borderSides]: 1 arriba, 2 derecha, 4 abajo, 8 izquierda. */
+data class CoreDecoration(
+    val rect: CoreCellRect,
+    /** De lado a lado del editor, y no solo bajo el texto. */
+    val isWholeLine: Boolean,
+    val backgroundArgb: Int,
+    val borderArgb: Int,
+    val borderSides: Int,
+)
+
+/** Un texto que se enseña detrás de una línea sin ser parte de ella. */
+data class CoreLineNote(
+    val row: Int,
+    val cell: Int,
+    val text: String,
+    val fgArgb: Int,
+    val backgroundArgb: Int,
+    val styleFlags: Int,
 )
 
 /** Un elemento del esquema. Van en el orden del texto, con cada uno detrás del que lo contiene. */
@@ -273,6 +308,8 @@ data class CoreViewportFrame(
     /** Los huecos del snippet que se está rellenando. */
     val snippetStops: List<CoreCellRect> = emptyList(),
     val stickyLines: List<CoreStickyLine> = emptyList(),
+    val decorations: List<CoreDecoration> = emptyList(),
+    val lineNotes: List<CoreLineNote> = emptyList(),
 )
 
 data class CoreLspDiagnostic(
@@ -341,6 +378,46 @@ data class CoreLspHover(
     val markdown: String,
 )
 
+/** Un sitio donde se usa un nombre. El nombre está en [preview] de [nameStart] a [nameEnd]. */
+data class CoreReference(
+    val path: String,
+    val relativePath: String,
+    val line: Int,
+    val colUtf16: Int,
+    val preview: String,
+    val nameStart: Int,
+    val nameEnd: Int,
+)
+
+/** Lo que cambió en varios archivos a la vez; [documents] son los que están abiertos. */
+data class CoreWorkspaceChange(
+    val files: Int,
+    val changes: Int,
+    val documents: List<Long>,
+    /** Lo que falta por hacer, si lo ofreció una extensión. */
+    val then: CoreExtensionCall? = null,
+)
+
+data class CoreCodeAction(
+    val title: String,
+    /** `quickfix`, `refactor.extract`, `source.organizeImports`… */
+    val kind: String,
+    val isPreferred: Boolean = false,
+) {
+    val isFix: Boolean get() = kind.startsWith("quickfix")
+}
+
+/** El parámetro que se escribe está en [label] de [activeStart] a [activeEnd]. */
+data class CoreSignature(
+    val label: String,
+    val activeStart: Int,
+    val activeEnd: Int,
+    val parameterDocumentation: List<CoreMarkdownBlock> = emptyList(),
+    val documentation: List<CoreMarkdownBlock> = emptyList(),
+)
+
+data class CoreSignatureHelp(val signatures: List<CoreSignature>, val active: Int)
+
 data class CoreLspLocation(
     val path: String,
     val line: Int,
@@ -378,10 +455,16 @@ sealed interface CoreFileIcon {
 data class CoreGitFileChange(
     val relPath: String,
     val fullPath: String,
+    /** La letra de `git status`; `??` si Git no lo conoce y `U` si está en conflicto. */
     val statusCode: String,
-)
+    /** Cómo se llamaba antes, si se renombró. */
+    val originalPath: String? = null,
+) {
+    val isNew: Boolean get() = statusCode == "??"
+    val isConflict: Boolean get() = statusCode == "U"
+}
 
-/** Una extensión instalada. [filesDir] es donde están su `package.json`, su README y su icono. */
+/** Una extensión instalada. [filesDir] es donde están su `package.json` y su README. */
 data class CoreInstalledExtension(
     val slug: String,
     val id: String,
@@ -394,6 +477,11 @@ data class CoreInstalledExtension(
     val grammars: List<String>,
     val iconThemes: List<String> = emptyList(),
     val hasSettings: Boolean = false,
+    /** Trae un programa, que solo se ejecuta si se confía en ella. */
+    val hasProgram: Boolean = false,
+    val isTrusted: Boolean = false,
+    /** El archivo de su imagen, si trae una. */
+    val icon: String? = null,
 )
 
 data class CoreDapBreakpoint(
@@ -477,8 +565,23 @@ data class CoreWasmExecResult(
     val message: String,
 )
 
+/** Si hay algo que enseñar de Git en la carpeta abierta y, si no, qué lo impide. */
+enum class CoreGitAvailability {
+    /** Aún no se ha mirado. */
+    UNKNOWN,
+    READY,
+    NO_REPOSITORY,
+    /** La carpeta es de otro dueño y Git no se fía: pasa en el almacenamiento compartido. */
+    UNTRUSTED,
+    NOT_INSTALLED,
+    /** Termux no puede entrar en la carpeta: es de las que guarda ValCode para sí. */
+    OUT_OF_REACH,
+    /** Termux no contesta. */
+    UNREACHABLE,
+}
+
 data class CoreGitStatus(
-    val isRepo: Boolean,
+    val availability: CoreGitAvailability,
     val branch: String,
     val ahead: Int,
     val behind: Int,
@@ -487,11 +590,108 @@ data class CoreGitStatus(
     val untracked: List<CoreGitFileChange>,
     /** Rutas completas; las de carpetas acaban en `/`. */
     val ignored: List<String> = emptyList(),
+    /** La rama del servidor a la que se suben los cambios; vacío si no tiene. */
+    val upstream: String = "",
+    val hasCommits: Boolean = true,
 ) {
+    val isRepo: Boolean get() = availability == CoreGitAvailability.READY
+
     companion object {
-        val EMPTY = CoreGitStatus(false, "", 0, 0, emptyList(), emptyList(), emptyList())
+        val EMPTY = CoreGitStatus(CoreGitAvailability.UNKNOWN, "", 0, 0, emptyList(), emptyList(), emptyList())
     }
 }
+
+data class CoreGitBranch(
+    val name: String,
+    /** Solo está en el servidor: elegirla la trae. */
+    val isRemote: Boolean,
+    val isCurrent: Boolean,
+    val lastCommitSeconds: Long,
+    val subject: String,
+)
+
+/** Lo que se le puede pedir a Git. Los caminos van desde la raíz del repositorio. */
+sealed interface CoreGitAction {
+    data object Init : CoreGitAction
+    data object TrustFolder : CoreGitAction
+    /** Clona en la carpeta en la que se pide. */
+    data class Clone(val url: String) : CoreGitAction
+    data class Stage(val paths: List<String>) : CoreGitAction
+    data object StageAll : CoreGitAction
+    data class Unstage(val paths: List<String>) : CoreGitAction
+    data object UnstageAll : CoreGitAction
+    data class Discard(val paths: List<String>) : CoreGitAction
+    /** Borra archivos que Git no conoce. */
+    data class DeleteNew(val paths: List<String>) : CoreGitAction
+    /** Con [everything] se prepara antes todo lo cambiado. */
+    data class Commit(val message: String, val everything: Boolean) : CoreGitAction
+    data class SetIdentity(val name: String, val email: String) : CoreGitAction
+    data class AddRemote(val url: String) : CoreGitAction
+    data object Fetch : CoreGitAction
+    data object Pull : CoreGitAction
+    data object Push : CoreGitAction
+    /** Bajar y después subir. */
+    data object Sync : CoreGitAction
+    /** Primera subida de una rama. */
+    data object Publish : CoreGitAction
+    data class Switch(val branch: String, val isRemote: Boolean) : CoreGitAction
+    data class CreateBranch(val name: String) : CoreGitAction
+}
+
+enum class CoreGitOutcomeKind { DONE, FAILED, NEEDS_LOGIN, NEEDS_IDENTITY, NEEDS_REMOTE, CONFLICTS }
+
+data class CoreGitOutcome(
+    val kind: CoreGitOutcomeKind,
+    val message: String,
+    /** Para entrar en el servidor desde la terminal. */
+    val command: String? = null,
+    /** Lo que creó [CoreGitAction.Clone]. */
+    val folder: String? = null,
+)
+
+/** Qué dos versiones se comparan. */
+sealed interface CoreCompareSource {
+    /** Lo que entrará en el próximo commit, con el último commit. */
+    data class Staged(val change: CoreGitFileChange) : CoreCompareSource
+    /** Lo que hay ahora en el archivo, con lo preparado. */
+    data class Unstaged(val change: CoreGitFileChange) : CoreCompareSource
+    /** Un documento con cambios sin guardar, con su archivo. */
+    data class Disk(val docId: Long) : CoreCompareSource
+}
+
+data class CoreComparison(
+    val id: Long,
+    val leftTitle: String,
+    val rightTitle: String,
+    /** Filas lado a lado y, aparte, con todo en una columna. */
+    val splitRows: Int,
+    val inlineRows: Int,
+    /** La fila en la que empieza cada cambio. */
+    val splitChanges: List<Int>,
+    val inlineChanges: List<Int>,
+    val added: Int,
+    val removed: Int,
+)
+
+data class CoreComparedText(
+    val text: String,
+    val spans: List<CoreStyledSpan>,
+    /** Las palabras que cambiaron, cuando no es toda la línea. */
+    val changed: List<IntRange>,
+)
+
+/** Una fila. Los números de línea empiezan en 0 y faltan en el lado que no la tiene. */
+data class CoreComparedRow(
+    val isChanged: Boolean,
+    val leftLine: Int?,
+    val rightLine: Int?,
+    /** En una sola columna, lo que no cambió viene solo a la derecha. */
+    val left: CoreComparedText?,
+    val right: CoreComparedText?,
+)
+
+/** [isHighlightPending]: faltan colores por calcular, hay que volver a pedirlas. */
+data class CoreComparedRows(val rows: List<CoreComparedRow>, val isHighlightPending: Boolean)
 
 enum class CoreMoveDir {
     LEFT, RIGHT, UP, DOWN, LINE_START, LINE_END, DOC_START, DOC_END, PAGE_UP, PAGE_DOWN,
@@ -531,6 +731,9 @@ sealed interface CoreEditorAction {
 
     /** Rehace la sangría que ya hay. */
     data class ConvertIndentation(val insertSpaces: Boolean, val timestampMs: Long) : CoreEditorAction
+
+    /** Solo en este archivo, digan lo que digan los ajustes. */
+    data object ToggleWordWrap : CoreEditorAction
     data class MoveLines(val delta: Int, val timestampMs: Long) : CoreEditorAction
     data class Indent(val timestampMs: Long) : CoreEditorAction
     data class Outdent(val timestampMs: Long) : CoreEditorAction
@@ -583,11 +786,6 @@ data class CoreTextAroundCursor(
     val selected: String = "",
 )
 
-data class CoreVsixImportSummary(
-    val extension: CoreInstalledExtension,
-    val ignoredScriptsCount: Int,
-)
-
 /** Lo que dice de sí misma una extensión en su `package.json`. */
 data class CoreExtensionDetails(
     val license: String,
@@ -617,11 +815,27 @@ data class CoreMarkdownBlock(
 sealed interface CoreMarkdownContent {
     data class Paragraph(val spans: List<CoreMarkdownSpan>) : CoreMarkdownContent
     data class Heading(val level: Int, val spans: List<CoreMarkdownSpan>) : CoreMarkdownContent
-    data class Code(val language: String, val text: String) : CoreMarkdownContent
+
+    /** Las columnas de [colors] cuentan desde el principio de [text], saltos de línea incluidos. */
+    data class Code(val language: String, val text: String, val colors: List<CoreStyledSpan> = emptyList()) : CoreMarkdownContent
 
     /** Filas de celdas; la primera es la cabecera. */
-    data class Table(val rows: List<List<List<CoreMarkdownSpan>>>) : CoreMarkdownContent
+    data class Table(val rows: List<List<List<CoreMarkdownSpan>>>, val aligns: List<CoreMarkdownAlign> = emptyList()) : CoreMarkdownContent
     data object Rule : CoreMarkdownContent
+}
+
+/** Hacia dónde va el texto de una columna. */
+enum class CoreMarkdownAlign { Start, Center, End }
+
+/** Una vista previa abierta en el motor. */
+data class CoreMarkdownPreview(
+    val id: Long,
+    /** La línea del archivo en la que empieza cada bloque, desde 0. */
+    val lines: List<Int>,
+    /** Los sitios a los que se va con un enlace `#nombre`, y su bloque. */
+    val anchors: Map<String, Int>,
+) {
+    fun blockOf(anchor: String): Int? = anchors[anchor] ?: anchors[anchor.lowercase()]
 }
 
 data class CoreMarkdownSpan(
@@ -749,6 +963,8 @@ data class CoreEditorSettings(
     val autoSave: String = "afterDelay",
     val inputMode: String = "auto",
     val keyboardSuggestions: Boolean = false,
+    /** «auto» o el código de un idioma. */
+    val displayLanguage: String = "auto",
 )
 
 /** Un ajuste de `settings.json` y lo que vale en cada sitio donde puede estar escrito. */
@@ -792,6 +1008,9 @@ sealed interface CoreSettingKind {
     data class Number(val min: Double?, val max: Double?, val isInteger: Boolean) : CoreSettingKind
     data object Text : CoreSettingKind
     data class Choice(val options: List<CoreSettingOption>) : CoreSettingKind
+
+    /** Un objeto de globs con `true`, `false` o `{ "when": … }`. Cada archivo se suma a los de abajo. */
+    data object Patterns : CoreSettingKind
 
     /** Solo se edita en `settings.json`. */
     data object Json : CoreSettingKind
@@ -856,6 +1075,11 @@ data class CoreTheme(
     val breadcrumbFg: UInt,
     val panelBg: UInt,
     val panelBorder: UInt,
+    val terminalBg: UInt,
+    val terminalFg: UInt,
+    val terminalCursorBg: UInt,
+    val terminalCursorFg: UInt,
+    val terminalAnsi: List<UInt>,
     val panelTitleActiveBorder: UInt,
     val panelTitleActiveFg: UInt,
     val panelTitleInactiveFg: UInt,
@@ -880,6 +1104,11 @@ data class CoreTheme(
     val gitDeletedFg: UInt,
     val gitUntrackedFg: UInt,
     val gitIgnoredFg: UInt,
+    val diffInsertedLineBg: UInt = 0u,
+    val diffRemovedLineBg: UInt = 0u,
+    val diffInsertedTextBg: UInt = 0u,
+    val diffRemovedTextBg: UInt = 0u,
+    val diffDiagonalFill: UInt = 0u,
     val quickInputBg: UInt,
     val listHighlightFg: UInt,
     val textLinkFg: UInt,
@@ -896,19 +1125,39 @@ data class CoreTheme(
  * Abstraction layer isolating UniFFI bindings from UI/ViewModel code so `:app` unit
  * tests execute directly on the JVM without loading the ARM64 `.so` library.
  */
+/** Un idioma de la interfaz, con su nombre en esa misma lengua. */
+data class CoreDisplayLanguage(val id: String, val name: String)
+
+/** El idioma en uso y sus textos; ninguno si es el del código. */
+data class CoreDisplayTexts(val id: String, val texts: Map<String, String>)
+
 interface ValCodeCoreClient {
     fun engineInfo(): CoreEngineInfo
     fun loadTheme(name: String): CoreTheme
     fun listThemes(): List<String>
     /** Pinta con otro tema. Para elegirlo hay que guardarlo con [updateSettings]. */
     fun setTheme(name: String): CoreTheme
-    fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary
+    fun importVsixFile(vsixPath: String, storageDir: String): CoreInstalledExtension
     fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension>
     fun uninstallExtension(storageDir: String, slug: String): List<CoreInstalledExtension>
 
     /** [strings] son los textos traducidos del `package.json`, el idioma preferido primero. */
     fun describeExtension(manifest: String, strings: List<String>): CoreExtensionDetails
     fun parseMarkdown(text: String): List<CoreMarkdownBlock>
+
+    /**
+     * Interpreta el documento [docId], con lo que aún no se guardó, o el archivo [path]. Hay que
+     * cerrarla con [closeMarkdownPreview]. Es null si nada cambió desde la vista [known].
+     */
+    fun openMarkdownPreview(docId: Long?, path: String?, known: Long?): CoreMarkdownPreview?
+    fun markdownPreviewBlocks(id: Long, first: Int, count: Int): List<CoreMarkdownBlock>
+    fun closeMarkdownPreview(id: Long)
+
+    /** Si el archivo [path] tendría vista previa al abrirlo. */
+    fun hasPreview(path: String): Boolean
+
+    /** Un archivo del proyecto que no se abre en el editor, como una imagen. */
+    fun readProjectFile(path: String, maxBytes: Long): ByteArray
     fun listLanguages(): List<CoreLanguage>
     fun detectLanguage(filename: String, firstLine: String? = null): String
     fun probeBuffer(sampleText: String): CoreBufferProbe
@@ -931,11 +1180,11 @@ interface ValCodeCoreClient {
 
     /** "Guardar como" dentro de Termux; falla si [remotePath] ya existe. */
     fun termuxSaveDocumentAs(docId: Long, remotePath: String): CoreDocumentMeta =
-        throw UnsupportedOperationException("Guardar en Termux no disponible")
+        throw UnsupportedOperationException(t("Guardar en Termux no disponible"))
 
     /** Escribe el texto actual en [targetPath] sin marcar el documento como guardado. */
     fun backupDocument(docId: Long, targetPath: String): CoreDocumentBackup =
-        throw UnsupportedOperationException("Copias de seguridad no disponibles")
+        throw UnsupportedOperationException(t("Copias de seguridad no disponibles"))
 
     /** Reabre con los cambios sin guardar de [backupPath]; el documento queda modificado. */
     fun restoreDocument(
@@ -945,7 +1194,7 @@ interface ValCodeCoreClient {
         languageId: String?,
         isRemote: Boolean,
         diskMtimeNs: Long?,
-    ): CoreDocumentMeta = throw UnsupportedOperationException("Copias de seguridad no disponibles")
+    ): CoreDocumentMeta = throw UnsupportedOperationException(t("Copias de seguridad no disponibles"))
 
     /** Marca como guardada una revisión escrita por fuera del núcleo. */
     fun markDocumentSaved(docId: Long, textRevision: Long): CoreDocumentMeta = getDocumentMeta(docId)
@@ -994,7 +1243,14 @@ interface ValCodeCoreClient {
     fun quickOpenLoad(workspaceRoot: String, useTermux: Boolean): Int
     fun quickOpenSearch(query: String, maxResults: Int = 40): List<CoreQuickOpenMatch>
 
-    fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings
+    /** Con [inTermux], el `settings.json` del proyecto se lee por el agente. */
+    fun loadSettings(globalPath: String?, workspaceRoot: String?, inTermux: Boolean): CoreEditorSettings
+
+    /** Vuelve a leer los `settings.json`, que pudo cambiar otro programa. Null si siguen igual. */
+    fun refreshSettings(): CoreEditorSettings?
+
+    /** La ruta del `settings.json` del proyecto, que se crea vacío si no existe. */
+    fun createWorkspaceSettings(): String
 
     /** Guarda lo que cambie, sin tocar lo demás de los `settings.json`, y devuelve lo que queda. */
     fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings
@@ -1026,7 +1282,7 @@ interface ValCodeCoreClient {
 
     /** Reconecta al mismo agente (puerto y clave en memoria) y reengancha sus PTYs. */
     fun termuxReconnectAgent(): CoreAgentReconnect =
-        throw UnsupportedOperationException("Reconexión no disponible")
+        throw UnsupportedOperationException(t("Reconexión no disponible"))
 
     fun termuxHasResumableSession(): Boolean = false
     fun termuxListDirectory(path: String, showHidden: Boolean = false): List<CoreDirEntry>
@@ -1072,6 +1328,9 @@ interface ValCodeCoreClient {
     fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta
     fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long
 
+    /** Dónde está el cursor principal. Null si el documento ya no está abierto. */
+    fun cursorPosition(docId: Long): CoreTextPosition?
+
     fun termuxCreateFile(remotePath: String)
     fun termuxCreateDir(remotePath: String)
     fun termuxRenamePath(from: String, to: String): List<CoreDocumentMeta>
@@ -1086,10 +1345,13 @@ interface ValCodeCoreClient {
     ): List<CoreWorkspaceSearchFile>
 
     fun gitStatus(workspaceRoot: String): CoreGitStatus
-    fun gitStage(workspaceRoot: String, relPath: String)
-    fun gitUnstage(workspaceRoot: String, relPath: String)
-    fun gitDiscard(workspaceRoot: String, relPath: String)
-    fun gitCommit(workspaceRoot: String, message: String): String
+    fun gitBranches(workspaceRoot: String): List<CoreGitBranch>
+    /** Lo de la red puede tardar minutos: no va en el hilo de lo demás. */
+    fun gitRun(folder: String, action: CoreGitAction): CoreGitOutcome
+    /** Hay que cerrarla con [closeComparison]. */
+    fun openComparison(workspaceRoot: String, source: CoreCompareSource): CoreComparison
+    fun comparedRows(id: Long, firstRow: Int, count: Int, inline: Boolean): CoreComparedRows
+    fun closeComparison(id: Long)
     fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String): Int
 
     /** Las sugerencias tras un cambio, o null si no hay que enseñarlas. */
@@ -1103,6 +1365,9 @@ interface ValCodeCoreClient {
 
     /** Pone el `import` de la que se acaba de aceptar, esperando al servidor. `true` si cambió algo. */
     fun finishSuggestion(docId: Long): Boolean
+
+    /** Lo que pide hacer la última que se aceptó, una sola vez. */
+    fun takeSuggestionCall(docId: Long): CoreExtensionCall? = null
     fun closeSuggestions(docId: Long)
     fun suggestionDetails(docId: Long, index: Int): CoreSuggestionDetails?
 
@@ -1120,6 +1385,25 @@ interface ValCodeCoreClient {
     fun lspHover(docId: Long, line: Int, colUtf16: Int): CoreLspHover?
     fun lspGotoDefinition(docId: Long, line: Int, colUtf16: Int): CoreLspLocation?
     fun lspFormatDocument(docId: Long): Int
+
+    /** Si al guardar hay que darle formato antes con [formatBeforeSaving], que espera al servidor. */
+    fun formatsOnSave(docId: Long): Boolean
+    fun formatBeforeSaving(docId: Long): Boolean
+
+    /** Dónde se usa el nombre del cursor. */
+    fun lspReferences(docId: Long): List<CoreReference>
+
+    /** El nombre que cambiaría [lspRename]. */
+    fun lspRenameTarget(docId: Long): String
+    fun lspRename(docId: Long, newName: String): CoreWorkspaceChange
+
+    /** Sin [byHand] solo pregunta si hay un error en la línea. */
+    fun lspCodeActions(docId: Long, byHand: Boolean): List<CoreCodeAction>
+    fun lspApplyCodeAction(docId: Long, index: Int): CoreWorkspaceChange
+
+    /** Si lo que se acaba de teclear pide enseñar los parámetros de la llamada. */
+    fun signatureOpens(docId: Long, typed: String): Boolean
+    fun lspSignatureHelp(docId: Long): CoreSignatureHelp?
     fun lspActiveServers(): List<CoreLspServerStatus>
     fun lspEvictIdle(maxIdleSecs: Long)
     fun lspShutdownAll()
@@ -1134,6 +1418,12 @@ interface ValCodeCoreClient {
     fun dapEvaluate(expression: String): String
 
     fun listIconThemes(): List<String>
+
+    /** Los idiomas en los que se puede ver ValCode. */
+    fun displayLanguages(): List<CoreDisplayLanguage>
+
+    /** Pone los textos del núcleo en ese idioma, o en inglés si no lo hay, y devuelve los de la interfaz. */
+    fun setDisplayLanguage(tag: String): CoreDisplayTexts
     fun setIconTheme(name: String): String
     /** Con [languageId] vacío lo deduce del nombre. */
     fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): CoreFileIcon?
@@ -1146,14 +1436,49 @@ interface ValCodeCoreClient {
 
 class NativeValCodeCoreClient(
     private val engine: ValCodeEngine = ValCodeEngine(),
-) : ValCodeCoreClient {
+) : ValCodeCoreClient, CoreExtensionHost {
+
+    override fun trustExtension(storageDir: String, slug: String, isTrusted: Boolean): List<CoreInstalledExtension> =
+        engine.trustExtension(storageDir, slug, isTrusted).map { it.toCore() }
+
+    override fun extensionsStart(storageDir: String, project: String?): CoreExtensionHostState = engine.extensionsStart(storageDir, project).toCore()
+
+    override fun extensionsStop() = engine.extensionsStop()
+
+    override fun extensionsWatch(shown: List<Long>, focused: Long?) = engine.extensionsWatch(shown.map { it.toULong() }, focused?.toULong())
+
+    override fun extensionsWait(seen: Long, timeoutMs: Int): Long = engine.extensionsWait(seen.toULong(), timeoutMs.toUInt()).toLong()
+
+    override fun extensionsTake(): List<CoreExtensionErrand> = engine.extensionsTake().map { it.toCore() }
+
+    override fun extensionsBoard(): CoreExtensionBoard = engine.extensionsBoard().toCore()
+
+    override fun extensionOutput(channel: String): String = engine.extensionOutput(channel)
+
+    override fun extensionRun(call: CoreExtensionCall) = engine.extensionRun(call.toDto())
+
+    override fun extensionAnswer(id: Long, answer: CoreExtensionAnswer) = engine.extensionAnswer(id.toULong(), answer.toDto())
+
+    override fun extensionPickEvent(id: Long, event: CoreExtensionPickEvent) = engine.extensionPickEvent(id.toULong(), event.toDto())
+
+    override fun extensionCancel(taskId: Long) = engine.extensionCancel(taskId.toULong())
+
+    override fun extensionTerminalClosed(id: Long) = engine.extensionTerminalClosed(id.toULong())
+
+    override fun extensionMenu(menu: String, place: CoreExtensionPlace): List<CoreExtensionMenuItem> =
+        engine.extensionMenu(menu, place.toDto()).map { it.toCore() }
+
+    override fun extensionKeys(): List<String> = engine.extensionKeys()
+
+    override fun extensionKey(keys: String, place: CoreExtensionPlace): CoreExtensionKeyAnswer =
+        engine.extensionKey(keys, place.toDto()).toCore()
 
     override fun engineInfo(): CoreEngineInfo = engine.engineInfo().toCore()
     override fun loadTheme(name: String): CoreTheme = engine.loadBuiltinTheme(name).toCore()
     override fun listThemes(): List<String> = engine.listThemes()
     override fun setTheme(name: String): CoreTheme = engine.setTheme(name).toCore()
 
-    override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary =
+    override fun importVsixFile(vsixPath: String, storageDir: String): CoreInstalledExtension =
         engine.importVsixFile(vsixPath, storageDir).toCore()
 
     override fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension> =
@@ -1179,6 +1504,23 @@ class NativeValCodeCoreClient(
         }
 
     override fun parseMarkdown(text: String): List<CoreMarkdownBlock> = engine.parseMarkdown(text).map { it.toCore() }
+
+    override fun openMarkdownPreview(docId: Long?, path: String?, known: Long?): CoreMarkdownPreview? =
+        engine.openMarkdownPreview(docId?.toULong(), path, known?.toULong())?.let { preview ->
+            CoreMarkdownPreview(
+                id = preview.id.toLong(),
+                lines = preview.lines.map { it.toInt() },
+                // Con dos iguales manda el primero, como en un navegador.
+                anchors = preview.anchors.asReversed().associate { it.name to it.block.toInt() },
+            )
+        }
+
+    override fun markdownPreviewBlocks(id: Long, first: Int, count: Int): List<CoreMarkdownBlock> =
+        engine.markdownPreviewBlocks(id.toULong(), first.toUInt(), count.toUInt()).map { it.toCore() }
+
+    override fun closeMarkdownPreview(id: Long) = engine.closeMarkdownPreview(id.toULong())
+    override fun hasPreview(path: String): Boolean = engine.hasPreview(path)
+    override fun readProjectFile(path: String, maxBytes: Long): ByteArray = engine.readProjectFile(path, maxBytes.toULong())
 
     override fun listLanguages(): List<CoreLanguage> = engine.listLanguages().map { it.toCore() }
     override fun detectLanguage(filename: String, firstLine: String?): String =
@@ -1308,8 +1650,12 @@ class NativeValCodeCoreClient(
     override fun quickOpenSearch(query: String, maxResults: Int): List<CoreQuickOpenMatch> =
         engine.quickOpenSearch(query, maxResults.toUInt()).map { it.toCore() }
 
-    override fun loadSettings(globalPath: String?, workspaceRoot: String?): CoreEditorSettings =
-        engine.loadSettings(globalPath, workspaceRoot).toCore()
+    override fun loadSettings(globalPath: String?, workspaceRoot: String?, inTermux: Boolean): CoreEditorSettings =
+        engine.loadSettings(globalPath, workspaceRoot, inTermux).toCore()
+
+    override fun refreshSettings(): CoreEditorSettings? = engine.refreshSettings()?.toCore()
+
+    override fun createWorkspaceSettings(): String = engine.createWorkspaceSettings()
 
     override fun updateSettings(settings: CoreEditorSettings): CoreEditorSettings =
         engine.updateSettings(settings.toRust()).toCore()
@@ -1323,6 +1669,7 @@ class NativeValCodeCoreClient(
                 SettingKindDto.Toggle -> CoreSettingKind.Toggle
                 is SettingKindDto.Number -> CoreSettingKind.Number(kind.min, kind.max, kind.isInteger)
                 SettingKindDto.Text -> CoreSettingKind.Text
+                SettingKindDto.Patterns -> CoreSettingKind.Patterns
                 SettingKindDto.Json -> CoreSettingKind.Json
                 is SettingKindDto.Choice ->
                     CoreSettingKind.Choice(kind.options.map { CoreSettingOption(it.value, it.description) })
@@ -1424,6 +1771,8 @@ class NativeValCodeCoreClient(
     override fun setDocumentLanguage(docId: Long, languageId: String): CoreDocumentMeta =
         engine.setDocumentLanguage(docId.toULong(), languageId).toCore()
 
+    override fun cursorPosition(docId: Long): CoreTextPosition? = engine.cursorPosition(docId.toULong())?.toCore()
+
     override fun jumpToLocation(docId: Long, line: Int, colUtf16: Int): Long =
         engine.jumpToLocation(docId.toULong(), line.coerceAtLeast(0).toUInt(), colUtf16.coerceAtLeast(0).toUInt()).toLong()
 
@@ -1447,17 +1796,23 @@ class NativeValCodeCoreClient(
     override fun gitStatus(workspaceRoot: String): CoreGitStatus =
         engine.gitStatus(workspaceRoot).toCore()
 
-    override fun gitStage(workspaceRoot: String, relPath: String) =
-        engine.gitStage(workspaceRoot, relPath)
+    override fun gitBranches(workspaceRoot: String): List<CoreGitBranch> =
+        engine.gitBranches(workspaceRoot).map {
+            CoreGitBranch(it.name, it.isRemote, it.isCurrent, it.lastCommitSeconds, it.subject)
+        }
 
-    override fun gitUnstage(workspaceRoot: String, relPath: String) =
-        engine.gitUnstage(workspaceRoot, relPath)
+    override fun gitRun(folder: String, action: CoreGitAction): CoreGitOutcome =
+        engine.gitRun(folder, action.toDto()).let { CoreGitOutcome(it.kind.toCore(), it.message, it.command, it.folder) }
 
-    override fun gitDiscard(workspaceRoot: String, relPath: String) =
-        engine.gitDiscard(workspaceRoot, relPath)
+    override fun openComparison(workspaceRoot: String, source: CoreCompareSource): CoreComparison =
+        engine.openComparison(workspaceRoot, source.toDto()).toCore()
 
-    override fun gitCommit(workspaceRoot: String, message: String): String =
-        engine.gitCommit(workspaceRoot, message)
+    override fun comparedRows(id: Long, firstRow: Int, count: Int, inline: Boolean): CoreComparedRows =
+        engine.comparedRows(id.toULong(), firstRow.toUInt(), count.toUInt(), inline).let { found ->
+            CoreComparedRows(found.rows.map { it.toCore() }, found.isHighlightPending)
+        }
+
+    override fun closeComparison(id: Long) = engine.closeComparison(id.toULong())
 
     override fun gitRefreshFileMarkers(docId: Long, workspaceRoot: String): Int =
         engine.gitRefreshFileMarkers(docId.toULong(), workspaceRoot).toInt()
@@ -1475,6 +1830,8 @@ class NativeValCodeCoreClient(
         }
 
     override fun finishSuggestion(docId: Long): Boolean = engine.finishSuggestion(docId.toULong())
+
+    override fun takeSuggestionCall(docId: Long): CoreExtensionCall? = engine.takeSuggestionCall(docId.toULong())?.toCore()
 
     override fun closeSuggestions(docId: Long) = engine.closeSuggestions(docId.toULong())
 
@@ -1503,6 +1860,39 @@ class NativeValCodeCoreClient(
 
     override fun lspFormatDocument(docId: Long): Int =
         engine.lspFormatDocument(docId.toULong()).toInt()
+
+    override fun formatsOnSave(docId: Long): Boolean = engine.formatsOnSave(docId.toULong())
+
+    override fun formatBeforeSaving(docId: Long): Boolean = engine.formatBeforeSaving(docId.toULong())
+
+    override fun lspReferences(docId: Long): List<CoreReference> = engine.lspReferences(docId.toULong()).map {
+        CoreReference(it.path, it.relativePath, it.line.toInt(), it.colUtf16.toInt(), it.preview, it.nameStart.toInt(), it.nameEnd.toInt())
+    }
+
+    override fun lspRenameTarget(docId: Long): String = engine.lspRenameTarget(docId.toULong())
+
+    override fun lspRename(docId: Long, newName: String): CoreWorkspaceChange = engine.lspRename(docId.toULong(), newName).toCore()
+
+    override fun lspCodeActions(docId: Long, byHand: Boolean): List<CoreCodeAction> =
+        engine.lspCodeActions(docId.toULong(), byHand).map { CoreCodeAction(it.title, it.kind, it.isPreferred) }
+
+    override fun lspApplyCodeAction(docId: Long, index: Int): CoreWorkspaceChange =
+        engine.lspApplyCodeAction(docId.toULong(), index.toUInt()).toCore()
+
+    override fun signatureOpens(docId: Long, typed: String): Boolean = engine.signatureOpens(docId.toULong(), typed)
+
+    override fun lspSignatureHelp(docId: Long): CoreSignatureHelp? = engine.lspSignatureHelp(docId.toULong())?.let { help ->
+        val signatures = help.signatures.map { signature ->
+            CoreSignature(
+                label = signature.label,
+                activeStart = signature.activeStart.toInt(),
+                activeEnd = signature.activeEnd.toInt(),
+                parameterDocumentation = signature.parameterDocumentation.map { it.toCore() },
+                documentation = signature.documentation.map { it.toCore() },
+            )
+        }
+        CoreSignatureHelp(signatures, help.active.toInt())
+    }
 
     override fun lspActiveServers(): List<CoreLspServerStatus> =
         engine.lspActiveServers().map { it.toCore() }
@@ -1543,6 +1933,10 @@ class NativeValCodeCoreClient(
         engine.dapEvaluate(expression)
 
     override fun listIconThemes(): List<String> = engine.listIconThemes()
+
+    override fun displayLanguages(): List<CoreDisplayLanguage> = engine.displayLanguages().map { CoreDisplayLanguage(it.id, it.name) }
+
+    override fun setDisplayLanguage(tag: String): CoreDisplayTexts = engine.setDisplayLanguage(tag).let { CoreDisplayTexts(it.id, it.texts) }
 
     override fun setIconTheme(name: String): String = engine.setIconTheme(name)
 
@@ -1664,6 +2058,10 @@ private fun DocumentMeta.toCore(): CoreDocumentMeta = CoreDocumentMeta(
     lineEnding = lineEnding,
     tabSize = tabSize.toInt(),
     insertSpaces = insertSpaces,
+    wordWrap = wordWrap,
+    minimap = minimap,
+    stickyScroll = stickyScroll,
+    hasPreview = hasPreview,
 )
 
 private fun CoreViewportQuery.toRust(): ViewportQuery = ViewportQuery(
@@ -1789,6 +2187,8 @@ private fun SuggestionsDto.toCore(): CoreSuggestions = CoreSuggestions(
 
 private fun LspHoverDto.toCore(): CoreLspHover = CoreLspHover(markdown = markdown)
 
+private fun WorkspaceChangeDto.toCore() = CoreWorkspaceChange(files.toInt(), changes.toInt(), documents.map { it.toLong() }, then?.toCore())
+
 private fun LspLocationDto.toCore(): CoreLspLocation = CoreLspLocation(
     path = path,
     line = line.toInt(),
@@ -1818,10 +2218,85 @@ private fun GitFileChangeDto.toCore(): CoreGitFileChange = CoreGitFileChange(
     relPath = relPath,
     fullPath = fullPath,
     statusCode = statusCode,
+    originalPath = originalPath,
+)
+
+private fun CoreGitFileChange.toDto() = GitFileChangeDto(relPath, fullPath, statusCode, originalPath)
+
+private fun GitAvailabilityDto.toCore(): CoreGitAvailability = when (this) {
+    GitAvailabilityDto.READY -> CoreGitAvailability.READY
+    GitAvailabilityDto.NO_REPOSITORY -> CoreGitAvailability.NO_REPOSITORY
+    GitAvailabilityDto.UNTRUSTED -> CoreGitAvailability.UNTRUSTED
+    GitAvailabilityDto.NOT_INSTALLED -> CoreGitAvailability.NOT_INSTALLED
+    GitAvailabilityDto.OUT_OF_REACH -> CoreGitAvailability.OUT_OF_REACH
+    GitAvailabilityDto.UNREACHABLE -> CoreGitAvailability.UNREACHABLE
+}
+
+private fun GitOutcomeKindDto.toCore(): CoreGitOutcomeKind = when (this) {
+    GitOutcomeKindDto.DONE -> CoreGitOutcomeKind.DONE
+    GitOutcomeKindDto.FAILED -> CoreGitOutcomeKind.FAILED
+    GitOutcomeKindDto.NEEDS_LOGIN -> CoreGitOutcomeKind.NEEDS_LOGIN
+    GitOutcomeKindDto.NEEDS_IDENTITY -> CoreGitOutcomeKind.NEEDS_IDENTITY
+    GitOutcomeKindDto.NEEDS_REMOTE -> CoreGitOutcomeKind.NEEDS_REMOTE
+    GitOutcomeKindDto.CONFLICTS -> CoreGitOutcomeKind.CONFLICTS
+}
+
+private fun CoreGitAction.toDto(): GitActionDto = when (this) {
+    CoreGitAction.Init -> GitActionDto.Init
+    CoreGitAction.TrustFolder -> GitActionDto.TrustFolder
+    is CoreGitAction.Clone -> GitActionDto.Clone(url)
+    is CoreGitAction.Stage -> GitActionDto.Stage(paths)
+    CoreGitAction.StageAll -> GitActionDto.StageAll
+    is CoreGitAction.Unstage -> GitActionDto.Unstage(paths)
+    CoreGitAction.UnstageAll -> GitActionDto.UnstageAll
+    is CoreGitAction.Discard -> GitActionDto.Discard(paths)
+    is CoreGitAction.DeleteNew -> GitActionDto.DeleteNew(paths)
+    is CoreGitAction.Commit -> GitActionDto.Commit(message, everything)
+    is CoreGitAction.SetIdentity -> GitActionDto.SetIdentity(name, email)
+    is CoreGitAction.AddRemote -> GitActionDto.AddRemote(url)
+    CoreGitAction.Fetch -> GitActionDto.Fetch
+    CoreGitAction.Pull -> GitActionDto.Pull
+    CoreGitAction.Push -> GitActionDto.Push
+    CoreGitAction.Sync -> GitActionDto.Sync
+    CoreGitAction.Publish -> GitActionDto.Publish
+    is CoreGitAction.Switch -> GitActionDto.Switch(branch, isRemote)
+    is CoreGitAction.CreateBranch -> GitActionDto.CreateBranch(name)
+}
+
+private fun CoreCompareSource.toDto(): CompareSourceDto = when (this) {
+    is CoreCompareSource.Staged -> CompareSourceDto.Staged(change.toDto())
+    is CoreCompareSource.Unstaged -> CompareSourceDto.Unstaged(change.toDto())
+    is CoreCompareSource.Disk -> CompareSourceDto.Disk(docId.toULong())
+}
+
+private fun ComparisonDto.toCore(): CoreComparison = CoreComparison(
+    id = id.toLong(),
+    leftTitle = leftTitle,
+    rightTitle = rightTitle,
+    splitRows = splitRows.toInt(),
+    inlineRows = inlineRows.toInt(),
+    splitChanges = splitChanges.map { it.toInt() },
+    inlineChanges = inlineChanges.map { it.toInt() },
+    added = added.toInt(),
+    removed = removed.toInt(),
+)
+
+private fun ComparedTextDto.toCore(): CoreComparedText = CoreComparedText(
+    text = text,
+    spans = spans.map { it.toCore() },
+    changed = changed.map { it.startUtf16.toInt() until it.endUtf16.toInt() },
+)
+
+private fun ComparedRowDto.toCore(): CoreComparedRow = CoreComparedRow(
+    isChanged = isChanged,
+    leftLine = leftLine?.toInt(),
+    rightLine = rightLine?.toInt(),
+    left = left?.toCore(),
+    right = right?.toCore(),
 )
 
 private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
-    isRepo = isRepo,
+    availability = availability.toCore(),
     branch = branch,
     ahead = ahead.toInt(),
     behind = behind.toInt(),
@@ -1829,11 +2304,14 @@ private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
     unstaged = unstaged.map { it.toCore() },
     untracked = untracked.map { it.toCore() },
     ignored = ignored,
+    upstream = upstream,
+    hasCommits = hasCommits,
 )
 
 private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
     lineNumber = lineNumber.toInt(),
     text = text,
+    spans = spans.map { it.toCore() },
 )
 
 private fun OutlineItemDto.toCore(): CoreOutlineItem = CoreOutlineItem(
@@ -1871,6 +2349,8 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     matchingBrackets = matchingBrackets.map { it.toCore() },
     snippetStops = snippetStops.map { it.toCore() },
     stickyLines = stickyLines.map { it.toCore() },
+    decorations = decorations.map { CoreDecoration(it.rect.toCore(), it.isWholeLine, it.backgroundArgb.toInt(), it.borderArgb.toInt(), it.borderSides.toInt()) },
+    lineNotes = lineNotes.map { CoreLineNote(it.row.toInt(), it.cell.toInt(), it.text, it.fgArgb.toInt(), it.backgroundArgb.toInt(), it.styleFlags.toInt()) },
 )
 
 private fun CoreMoveDir.toRust(): MoveDir = when (this) {
@@ -1911,6 +2391,7 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
     is CoreEditorAction.SetIndentation -> EditorAction.SetIndentation(tabSize.toUInt(), insertSpaces)
     CoreEditorAction.DetectIndentation -> EditorAction.DetectIndentation
     is CoreEditorAction.ConvertIndentation -> EditorAction.ConvertIndentation(insertSpaces, timestampMs.toULong())
+    CoreEditorAction.ToggleWordWrap -> EditorAction.ToggleWordWrap
     is CoreEditorAction.MoveLines -> EditorAction.MoveLines(delta, timestampMs.toULong())
     is CoreEditorAction.Indent -> EditorAction.Indent(timestampMs.toULong())
     is CoreEditorAction.Outdent -> EditorAction.Outdent(timestampMs.toULong())
@@ -1962,9 +2443,6 @@ private fun TextAroundCursor.toCore(): CoreTextAroundCursor = CoreTextAroundCurs
     selected = selected,
 )
 
-private fun VsixImportSummary.toCore(): CoreVsixImportSummary =
-    CoreVsixImportSummary(extension.toCore(), ignoredScriptsCount.toInt())
-
 private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstalledExtension(
     slug = slug,
     id = id,
@@ -1973,18 +2451,30 @@ private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstall
     version = version,
     description = description,
     filesDir = filesDir,
+    icon = icon,
     themes = themes,
     grammars = grammars,
     iconThemes = iconThemes,
     hasSettings = hasSettings,
+    hasProgram = hasProgram,
+    isTrusted = isTrusted,
 )
 
 private fun MarkdownBlockDto.toCore(): CoreMarkdownBlock = CoreMarkdownBlock(
     content = when (val kind = kind) {
         is MarkdownKindDto.Paragraph -> CoreMarkdownContent.Paragraph(kind.spans.map { it.toCore() })
         is MarkdownKindDto.Heading -> CoreMarkdownContent.Heading(kind.level.toInt(), kind.spans.map { it.toCore() })
-        is MarkdownKindDto.Code -> CoreMarkdownContent.Code(kind.language, kind.text)
-        is MarkdownKindDto.Table -> CoreMarkdownContent.Table(kind.rows.map { row -> row.map { cell -> cell.map { it.toCore() } } })
+        is MarkdownKindDto.Code -> CoreMarkdownContent.Code(kind.language, kind.text, kind.colors.map { it.toCore() })
+        is MarkdownKindDto.Table -> CoreMarkdownContent.Table(
+            rows = kind.rows.map { row -> row.map { cell -> cell.map { it.toCore() } } },
+            aligns = kind.aligns.map {
+                when (it) {
+                    MarkdownAlignDto.START -> CoreMarkdownAlign.Start
+                    MarkdownAlignDto.CENTER -> CoreMarkdownAlign.Center
+                    MarkdownAlignDto.END -> CoreMarkdownAlign.End
+                }
+            },
+        )
         MarkdownKindDto.Rule -> CoreMarkdownContent.Rule
     },
     indent = indent.toInt(),
@@ -2062,7 +2552,7 @@ private fun WasmExecResultDto.toCore(): CoreWasmExecResult = CoreWasmExecResult(
     message = message,
 )
 
-private fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
+internal fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
     colorTheme = colorTheme,
     iconTheme = iconTheme,
     fontSize = fontSize.toInt(),
@@ -2075,6 +2565,7 @@ private fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
     autoSave = autoSave,
     inputMode = inputMode,
     keyboardSuggestions = keyboardSuggestions,
+    displayLanguage = displayLanguage,
 )
 
 private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
@@ -2090,6 +2581,7 @@ private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
     autoSave = autoSave,
     inputMode = inputMode,
     keyboardSuggestions = keyboardSuggestions,
+    displayLanguage = displayLanguage,
 )
 
 private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
@@ -2131,6 +2623,11 @@ private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     breadcrumbFg = breadcrumbFg,
     panelBg = panelBg,
     panelBorder = panelBorder,
+    terminalBg = terminalBg,
+    terminalFg = terminalFg,
+    terminalCursorBg = terminalCursorBg,
+    terminalCursorFg = terminalCursorFg,
+    terminalAnsi = terminalAnsi,
     panelTitleActiveBorder = panelTitleActiveBorder,
     panelTitleActiveFg = panelTitleActiveFg,
     panelTitleInactiveFg = panelTitleInactiveFg,
@@ -2155,6 +2652,11 @@ private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     gitDeletedFg = gitDeletedFg,
     gitUntrackedFg = gitUntrackedFg,
     gitIgnoredFg = gitIgnoredFg,
+    diffInsertedLineBg = diffInsertedLineBg,
+    diffRemovedLineBg = diffRemovedLineBg,
+    diffInsertedTextBg = diffInsertedTextBg,
+    diffRemovedTextBg = diffRemovedTextBg,
+    diffDiagonalFill = diffDiagonalFill,
     quickInputBg = quickInputBg,
     listHighlightFg = listHighlightFg,
     textLinkFg = textLinkFg,

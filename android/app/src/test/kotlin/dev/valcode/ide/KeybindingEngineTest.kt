@@ -1,6 +1,8 @@
 package dev.valcode.ide
 
 import android.view.KeyEvent
+import dev.valcode.ide.bridge.CoreExtensionCall
+import dev.valcode.ide.bridge.CoreExtensionKeyAnswer
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.editor.KeyMatchResult
 import dev.valcode.ide.ui.editor.KeyStroke
@@ -61,6 +63,22 @@ class KeybindingEngineTest {
         assertEquals(
             KeyMatchResult.Matched(KeyCommand.GOTO_DEFINITION),
             engine.match(KeyStroke(KeyEvent.KEYCODE_F12), 770L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.FIND_REFERENCES),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F12, shift = true), 772L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.RENAME_SYMBOL),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_F2), 773L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.QUICK_FIX),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_PERIOD, ctrl = true), 774L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.TRIGGER_PARAMETER_HINTS),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_SPACE, ctrl = true, shift = true), 775L),
         )
         assertEquals(
             KeyMatchResult.Matched(KeyCommand.FORMAT_DOCUMENT),
@@ -176,6 +194,16 @@ class KeybindingEngineTest {
             engine.match(KeyStroke(KeyEvent.KEYCODE_S), 1480L),
         )
 
+        assertTrue(engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 1485L) is KeyMatchResult.PendingChord)
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.MARKDOWN_PREVIEW_BESIDE),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_V), 1490L),
+        )
+        assertEquals(
+            KeyMatchResult.Matched(KeyCommand.MARKDOWN_PREVIEW),
+            engine.match(KeyStroke(KeyEvent.KEYCODE_V, ctrl = true, shift = true), 1495L),
+        )
+
         assertTrue(engine.match(KeyStroke(KeyEvent.KEYCODE_K, ctrl = true), 1500L) is KeyMatchResult.PendingChord)
         assertEquals(
             KeyMatchResult.Matched(KeyCommand.SHOW_HOVER),
@@ -206,5 +234,38 @@ class KeybindingEngineTest {
         val afterTimeout = engine.match(KeyStroke(KeyEvent.KEYCODE_S, ctrl = true), 4000L)
         assertEquals(KeyMatchResult.Matched(KeyCommand.SAVE), afterTimeout)
         assertTrue(!engine.hasPendingChord(4000L))
+    }
+
+    @Test
+    fun extension_shortcuts_win_and_can_have_two_parts() {
+        val engine = KeybindingEngine()
+        val asked = mutableListOf<String>()
+        val call = CoreExtensionCall("x")
+        engine.askExtensions = { keys ->
+            asked += keys
+            when (keys) {
+                "ctrl+b", "ctrl+k v", "alt+l alt+o", "ctrl+shift+]" -> CoreExtensionKeyAnswer.Runs(call)
+                "ctrl+k", "alt+l" -> CoreExtensionKeyAnswer.Waits
+                else -> CoreExtensionKeyAnswer.Nothing
+            }
+        }
+        val ctrlK = KeyStroke(KeyEvent.KEYCODE_K, ctrl = true)
+        assertEquals(KeyMatchResult.OfExtension, engine.match(KeyStroke(KeyEvent.KEYCODE_B, ctrl = true), 0L))
+        assertEquals(KeyMatchResult.OfExtension, engine.match(KeyStroke(KeyEvent.KEYCODE_RIGHT_BRACKET, ctrl = true, shift = true), 0L))
+        assertTrue(engine.match(KeyStroke(KeyEvent.KEYCODE_L, alt = true), 10L) is KeyMatchResult.PendingChord)
+        assertEquals(KeyMatchResult.OfExtension, engine.match(KeyStroke(KeyEvent.KEYCODE_O, alt = true), 20L))
+        assertTrue(engine.match(ctrlK, 30L) is KeyMatchResult.PendingChord)
+        assertEquals(KeyMatchResult.OfExtension, engine.match(KeyStroke(KeyEvent.KEYCODE_V), 40L))
+        // La segunda parte que no es suya sigue siendo de ValCode.
+        engine.match(ctrlK, 50L)
+        assertEquals(KeyMatchResult.Matched(KeyCommand.TOGGLE_ZEN_MODE), engine.match(KeyStroke(KeyEvent.KEYCODE_Z), 60L))
+        // Pasado un rato ya no hay nada a medias.
+        engine.match(ctrlK, 100L)
+        assertEquals(KeyMatchResult.Unmatched, engine.match(KeyStroke(KeyEvent.KEYCODE_V), 5000L))
+        assertEquals("v", asked.last())
+        // Con AltGr se está escribiendo.
+        asked.clear()
+        engine.match(KeyStroke(KeyEvent.KEYCODE_Q, alt = true, isTyping = true), 6000L)
+        assertTrue(asked.isEmpty())
     }
 }

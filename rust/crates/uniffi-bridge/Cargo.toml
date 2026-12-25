@@ -9,6 +9,7 @@ name = "valcode_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+core-l10n = { path = "../core-l10n" }
 core-buffer = { path = "../core-buffer" }
 core-dap = { path = "../core-dap" }
 core-languages = { path = "../core-languages" }
@@ -17,12 +18,14 @@ core-plugins = { path = "../core-plugins" }
 core-protocol = { path = "../core-protocol" }
 core-pty = { path = "../core-pty" }
 core-markdown = { path = "../core-markdown" }
+core-search = { path = "../core-search" }
 core-syntax = { path = "../core-syntax" }
 core-terminal = { path = "../core-terminal" }
-ignore.workspace = true
+imara-diff.workspace = true
 libc.workspace = true
 nucleo-matcher.workspace = true
 ropey.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

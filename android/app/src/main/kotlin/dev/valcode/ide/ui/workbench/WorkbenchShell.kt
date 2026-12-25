@@ -92,21 +92,32 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import dev.valcode.ide.bridge.CoreDapAction
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreExtensionCall
 import dev.valcode.ide.bridge.CoreFindMove
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
+import dev.valcode.ide.bridge.CoreGitAction
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.code.CodeHelp
+import dev.valcode.ide.extensions.ExtensionRuntime
+import dev.valcode.ide.extensions.mergedMenu
+import dev.valcode.ide.extensions.titleButtons
+import dev.valcode.ide.git.SourceControl
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.editor.CodeHelpController
 import dev.valcode.ide.ui.editor.EditorScrollMemory
 import dev.valcode.ide.ui.editor.EditorSurfaceView
+import dev.valcode.ide.ui.editor.FixLightBulb
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
+import dev.valcode.ide.ui.editor.SignaturePopup
 import dev.valcode.ide.ui.editor.SuggestController
 import dev.valcode.ide.ui.editor.SuggestPopup
 import dev.valcode.ide.ui.editor.TouchAccessoryBar
@@ -126,6 +137,7 @@ fun WorkbenchShell(
     coreClient: ValCodeCoreClient,
     /** Donde se espera a los servidores de lenguaje. */
     languageWorker: Executor,
+    scrollMemory: EditorScrollMemory,
     onRegisterSurface: (Int, EditorSurfaceView) -> Unit,
     onToggleTheme: () -> Unit,
     onSelectTheme: (String) -> Unit,
@@ -182,12 +194,12 @@ fun WorkbenchShell(
     onToggleSearchCaseSensitive: () -> Unit,
     onRunGlobalSearch: () -> Unit,
     onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
-    onRefreshGit: () -> Unit,
-    onGitCommitMessageChange: (String) -> Unit,
-    onGitStageFile: (String) -> Unit,
-    onGitUnstageFile: (String) -> Unit,
-    onGitDiscardFile: (String) -> Unit,
-    onGitCommit: () -> Unit,
+    sourceControl: SourceControlActions,
+    codeHelp: CodeHelp,
+    runtime: ExtensionRuntime,
+    comparisons: ComparisonActions,
+    previews: MarkdownPreviewActions,
+    onCompareWithDisk: (docId: Long, title: String) -> Unit,
     onOpenLanguagePicker: () -> Unit,
     onChangeIndentation: (CoreEditorAction) -> Unit,
     onPickIndentSize: (insertSpaces: Boolean) -> Unit,
@@ -204,6 +216,7 @@ fun WorkbenchShell(
     onRunDebugConsoleEval: () -> Unit,
     onClearBreakpoints: () -> Unit,
     onSelectIconTheme: (String) -> Unit,
+    onSelectDisplayLanguage: (String) -> Unit,
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
     onCycleInputMode: () -> Unit,
     onTouchInsertText: (String) -> Unit,
@@ -254,7 +267,6 @@ fun WorkbenchShell(
             WorkbenchLayout.resolve(maxWidth.value, maxHeight.value, touch, keyboardOpen, typingInPanel)
         }
         LaunchedEffect(layout.sidebarAsDrawer) { onWindowLayout(layout.sidebarAsDrawer) }
-        val scrollMemory = remember { EditorScrollMemory() }
         val isSplit = state.secondaryPane != null
         LaunchedEffect(isSplit) { if (!isSplit) scrollMemory.mergePane(from = 2, into = 1) }
         // Hasta que el estado se entere del cambio de ancho no se dibuja la barra: evita que el
@@ -283,12 +295,7 @@ fun WorkbenchShell(
                 onToggleSearchCaseSensitive = onToggleSearchCaseSensitive,
                 onRunGlobalSearch = onRunGlobalSearch,
                 onJumpToLocation = onJumpToLocation,
-                onRefreshGit = onRefreshGit,
-                onGitCommitMessageChange = onGitCommitMessageChange,
-                onGitStageFile = onGitStageFile,
-                onGitUnstageFile = onGitUnstageFile,
-                onGitDiscardFile = onGitDiscardFile,
-                onGitCommit = onGitCommit,
+                sourceControl = sourceControl,
                 onInstallLanguageTool = onInstallLanguageTool,
                 onStartDebug = onStartDebug,
                 onDapAction = onDapAction,
@@ -389,6 +396,8 @@ fun WorkbenchShell(
                                 onOpenSettingsFile = onOpenSettingsFile,
                                 onSettingsFound = onSettingsFound,
                                 extensions = extensions,
+                                comparisons = comparisons,
+                                previews = previews,
                             ) },
                             secondary = state.secondaryPane?.let { secPane -> { paneModifier ->
                                 EditorPaneColumn(
@@ -423,6 +432,8 @@ fun WorkbenchShell(
                                     onOpenSettingsFile = onOpenSettingsFile,
                                     onSettingsFound = onSettingsFound,
                                     extensions = extensions,
+                                    comparisons = comparisons,
+                                    previews = previews,
                                 )
                             } },
                         )
@@ -455,6 +466,7 @@ fun WorkbenchShell(
                                 )
                             }
                             BottomPanel(
+                                runtime = runtime,
                                 state = state,
                                 layout = layout,
                                 onFocusChanged = { panelHasFocus = it },
@@ -491,6 +503,7 @@ fun WorkbenchShell(
                     )
                 }
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    if (!state.isZenMode) ExtensionNotices(state.running, touch, runtime)
                     if (settingsNotice != null) SettingsNotice(settingsNotice, touch, onOpenSettingsProblem, onCloseSettingsNotice)
                     StatusToast(
                         message = state.statusMessage,
@@ -518,8 +531,10 @@ fun WorkbenchShell(
                 HorizontalDividerLine(colors.statusBarBorder)
                 StatusBar(
                     state = state,
+                    runtime = runtime,
+                    git = sourceControl.git,
                     compact = layout.compactChrome,
-                    onOpenTerminal = { onSelectPanelTab(BottomPanelTab.TERMINAL) },
+                    onRemote = { if (state.agentStatus.connected) onSelectPanelTab(BottomPanelTab.TERMINAL) else onKeyCommand(KeyCommand.TOGGLE_TERMUX) },
                     onOpenProblems = { onSelectPanelTab(BottomPanelTab.PROBLEMS) },
                     onOpenSourceControl = { onSelectActivity(ActivitySection.SOURCE_CONTROL) },
                     onOpenRunDebug = { onSelectActivity(ActivitySection.RUN_DEBUG) },
@@ -565,11 +580,15 @@ fun WorkbenchShell(
             onPreviewTheme = onPreviewTheme,
             onSelectTheme = onSelectTheme,
             onSelectIconTheme = onSelectIconTheme,
+            displayLanguage = state.settings.displayLanguage,
+            onSelectDisplayLanguage = onSelectDisplayLanguage,
             languages = state.languages,
             wasmPlugins = state.wasmPlugins,
             engineInfo = state.engineInfo,
             themesCount = state.themesList.size,
-            installedExtensionsCount = state.extensions.installed.size,
+            installedExtensions = state.extensions.installed,
+            isConnected = state.agentStatus.connected,
+            runtime = runtime,
             onDismiss = onDismissOverlay,
             onQuickInputChange = onQuickInputChange,
             onOpenFile = { explorer.openFile(it, true) },
@@ -585,7 +604,9 @@ fun WorkbenchShell(
             onPickIndentSize = onPickIndentSize,
             onNewSnippetFile = onNewSnippetFile,
             onCreateSnippetFile = onCreateSnippetFile,
-            onRefreshGit = onRefreshGit,
+            git = sourceControl.git,
+            codeHelp = codeHelp,
+            activePath = state.activeTab()?.path,
             onCycleInputMode = onCycleInputMode,
             onRunWasmPlugin = onRunWasmPlugin,
             onGoToLine = onGoToLine,
@@ -594,6 +615,7 @@ fun WorkbenchShell(
             onDiscardAndClose = onDiscardAndClose,
             onSaveAs = onSaveAs,
             onResolveConflict = onResolveConflict,
+            onCompareWithDisk = { onCompareWithDisk(it.docId, it.title) },
         )
     }
 }
@@ -649,7 +671,7 @@ private fun StatusToast(message: String?, enabled: Boolean, modifier: Modifier) 
             .clip(RoundedCornerShape(6.dp))
             .background(colors.panelBg)
             .border(1.dp, colors.widgetBorder, RoundedCornerShape(6.dp))
-            .clickable(onClickLabel = "Cerrar aviso") { visible = false }
+            .clickable(onClickLabel = t("Cerrar aviso")) { visible = false }
             .semantics { liveRegion = LiveRegionMode.Polite }
             .padding(horizontal = 14.dp, vertical = 10.dp),
     )
@@ -658,32 +680,14 @@ private fun StatusToast(message: String?, enabled: Boolean, modifier: Modifier) 
 /** Un `settings.json` que no se entiende del todo: qué dice y dónde. Se queda hasta arreglarlo o cerrarlo. */
 @Composable
 private fun SettingsNotice(problem: CoreSettingsProblem, touch: Boolean, onOpen: (CoreSettingsProblem) -> Unit, onClose: () -> Unit) {
-    val colors = ValCodeTheme.colors
-    val file = if (problem.inWorkspace) "La configuración del proyecto" else "Tu configuración"
-    Column(
-        modifier = Modifier
-            .padding(12.dp)
-            .widthIn(max = 440.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(colors.quickInputBg)
-            .border(1.dp, colors.widgetBorder, RoundedCornerShape(6.dp))
-            .semantics { liveRegion = LiveRegionMode.Polite },
-    ) {
-        Row(Modifier.padding(start = 12.dp, top = if (touch) 2.dp else 6.dp, end = 2.dp)) {
-            CodiconGlyph(Codicons.WARNING, colors.warningFg, size = 16.sp, modifier = Modifier.padding(top = if (touch) 10.dp else 3.dp))
-            Text(
-                "$file (settings.json) tiene un error en la línea ${problem.line}: ${problem.message} Se aplica solo lo que se entiende.",
-                color = colors.editorFg,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.weight(1f).padding(start = 10.dp, top = if (touch) 9.dp else 2.dp),
-            )
-            IconAction(Codicons.CLOSE, "Cerrar aviso", if (touch) 38.dp else 24.dp, colors.editorFg, onClose)
-        }
-        Box(Modifier.align(Alignment.End).padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 10.dp)) {
-            SmallButton("Abrir settings.json", touch) { onOpen(problem) }
-        }
-    }
+    val file = if (problem.inWorkspace) t("La configuración del proyecto") else t("Tu configuración")
+    NoticeCard(
+        severity = 2,
+        text = t("{0} (settings.json) tiene un error en la línea {1}: {2} Se aplica solo lo que se entiende.", file, problem.line, problem.message),
+        touch = touch,
+        onClose = onClose,
+        actions = listOf(t("Abrir settings.json") to { onOpen(problem) }),
+    )
 }
 
 /** Barra lateral por encima del editor; tocar fuera la cierra. */
@@ -757,7 +761,7 @@ private fun TitleBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!state.isZenMode) {
-                TitleActionIcon(Codicons.MENU, "Barra lateral", iconSize, onToggleSidebar)
+                TitleActionIcon(Codicons.MENU, t("Barra lateral"), iconSize, onToggleSidebar)
             }
             CommandCenterBox(
                 label = workspaceName,
@@ -767,8 +771,8 @@ private fun TitleBar(
             if (state.isZenMode) {
                 ExitZenButton(onExitZenMode)
             } else {
-                TitleActionIcon(Codicons.LAYOUT_PANEL, "Panel inferior", iconSize, onTogglePanel)
-                TitleActionIcon(Codicons.ELLIPSIS, "Menú", iconSize) { onSelectTopMenu(TopMenuCategory.FILE) }
+                TitleActionIcon(Codicons.LAYOUT_PANEL, t("Panel inferior"), iconSize, onTogglePanel)
+                TitleActionIcon(Codicons.ELLIPSIS, t("Menú"), iconSize) { onSelectTopMenu(TopMenuCategory.FILE) }
             }
         }
         return
@@ -782,7 +786,7 @@ private fun TitleBar(
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TitleActionIcon(Codicons.MENU, "Paleta de comandos", iconSize, onOpenCommandPalette)
+        TitleActionIcon(Codicons.MENU, t("Paleta de comandos"), iconSize, onOpenCommandPalette)
         Spacer(Modifier.width(4.dp))
         TopMenuBarStrip(
             activeCategory = state.activeTopMenu,
@@ -831,13 +835,13 @@ private fun TitleBar(
             Spacer(Modifier.width(6.dp))
         }
 
-        TitleActionIcon(Codicons.SPLIT_HORIZONTAL, "Dividir editor", iconSize, onToggleSplit)
+        TitleActionIcon(Codicons.SPLIT_HORIZONTAL, t("Dividir editor"), iconSize, onToggleSplit)
         Spacer(Modifier.width(4.dp))
-        TitleActionIcon(Codicons.LAYOUT_SIDEBAR_LEFT, "Barra lateral", iconSize, onToggleSidebar)
+        TitleActionIcon(Codicons.LAYOUT_SIDEBAR_LEFT, t("Barra lateral"), iconSize, onToggleSidebar)
         Spacer(Modifier.width(4.dp))
-        TitleActionIcon(Codicons.LAYOUT_PANEL, "Panel inferior", iconSize, onTogglePanel)
+        TitleActionIcon(Codicons.LAYOUT_PANEL, t("Panel inferior"), iconSize, onTogglePanel)
         Spacer(Modifier.width(4.dp))
-        TitleActionIcon(Codicons.COLOR_MODE, "Cambiar tema claro u oscuro", iconSize, onToggleTheme)
+        TitleActionIcon(Codicons.COLOR_MODE, t("Cambiar tema claro u oscuro"), iconSize, onToggleTheme)
     }
 }
 
@@ -849,7 +853,7 @@ private fun CommandCenterBox(label: String, onClick: () -> Unit, modifier: Modif
             .clip(RoundedCornerShape(5.dp))
             .background(colors.inputBg)
             .border(1.dp, colors.inputBorder, RoundedCornerShape(5.dp))
-            .clickable(onClickLabel = "Buscar archivo", onClick = onClick)
+            .clickable(onClickLabel = t("Buscar archivo"), onClick = onClick)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -876,7 +880,7 @@ private fun ExitZenButton(onExitZenMode: () -> Unit) {
             .clickable(onClick = onExitZenMode)
             .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
-        Text("Salir Zen", color = colors.buttonFg, fontSize = 10.5.sp)
+        Text(t("Salir Zen"), color = colors.buttonFg, fontSize = 10.5.sp)
     }
 }
 
@@ -952,7 +956,7 @@ private fun ActivityBar(
                 .fillMaxWidth()
                 .height(48.dp)
                 .clickable(role = Role.Button) { isMenuOpen = true }
-                .semantics { contentDescription = "Administrar" },
+                .semantics { contentDescription = t("Administrar") },
             contentAlignment = Alignment.Center,
         ) {
             CodiconGlyph(Codicons.SETTINGS_GEAR, colors.activityBarInactiveFg, size = 20.sp)
@@ -960,14 +964,14 @@ private fun ActivityBar(
                 fun entry(label: String, shortcut: String, command: KeyCommand) =
                     TopMenuEntry.Action(label, shortcut) { onKeyCommand(command) }
                 val entries = listOf(
-                    entry("Paleta de comandos...", "Ctrl+Shift+P", KeyCommand.COMMAND_PALETTE),
+                    entry(t("Paleta de comandos..."), "Ctrl+Shift+P", KeyCommand.COMMAND_PALETTE),
                     TopMenuEntry.Divider,
-                    entry("Configuración", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
-                    entry("Extensiones", "Ctrl+Shift+X", KeyCommand.SHOW_EXTENSIONS),
-                    entry("Métodos abreviados de teclado", "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
+                    entry(t("Configuración"), "Ctrl+,", KeyCommand.OPEN_SETTINGS),
+                    entry(t("Extensiones"), "Ctrl+Shift+X", KeyCommand.SHOW_EXTENSIONS),
+                    entry(t("Métodos abreviados de teclado"), "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
                     TopMenuEntry.Divider,
-                    entry("Tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
-                    entry("Tema de icono de archivo", "", KeyCommand.OPEN_ICON_THEME_PICKER),
+                    entry(t("Tema de color"), "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
+                    entry(t("Tema de icono de archivo"), "", KeyCommand.OPEN_ICON_THEME_PICKER),
                 )
                 val barWidth = with(LocalDensity.current) { 48.dp.toPx() }
                 PointerMenu(Offset(barWidth, 0f), entries, touch) { isMenuOpen = false }
@@ -989,12 +993,7 @@ private fun SideBar(
     onToggleSearchCaseSensitive: () -> Unit,
     onRunGlobalSearch: () -> Unit,
     onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
-    onRefreshGit: () -> Unit,
-    onGitCommitMessageChange: (String) -> Unit,
-    onGitStageFile: (String) -> Unit,
-    onGitUnstageFile: (String) -> Unit,
-    onGitDiscardFile: (String) -> Unit,
-    onGitCommit: () -> Unit,
+    sourceControl: SourceControlActions,
     onInstallLanguageTool: (String) -> Unit,
     onStartDebug: () -> Unit,
     onDapAction: (CoreDapAction) -> Unit,
@@ -1025,6 +1024,7 @@ private fun SideBar(
             )
             if (state.activeActivity == ActivitySection.EXPLORER) ExplorerMoreButton(touch, explorer)
             if (state.activeActivity == ActivitySection.LANGUAGES) ExtensionsMoreButton(touch, extensions)
+            if (state.activeActivity == ActivitySection.SOURCE_CONTROL) SourceControlHeaderButtons(state, touch, sourceControl)
         }
 
         when (state.activeActivity) {
@@ -1043,16 +1043,7 @@ private fun SideBar(
                 )
             }
             ActivitySection.SOURCE_CONTROL -> {
-                SourceControlSideBar(
-                    state = state,
-                    onRefreshGit = onRefreshGit,
-                    onCommitMessageChange = onGitCommitMessageChange,
-                    onStageFile = onGitStageFile,
-                    onUnstageFile = onGitUnstageFile,
-                    onDiscardFile = onGitDiscardFile,
-                    onCommit = onGitCommit,
-                    onOpenFile = { explorer.openFile(it, true) },
-                )
+                SourceControlView(state, touch, sourceControl)
             }
             ActivitySection.RUN_DEBUG -> {
                 RunAndDebugSideBar(
@@ -1115,6 +1106,8 @@ private fun EditorPaneColumn(
     onOpenSettingsFile: (inWorkspace: Boolean) -> Unit,
     onSettingsFound: () -> Unit,
     extensions: ExtensionActions,
+    comparisons: ComparisonActions,
+    previews: MarkdownPreviewActions,
 ) {
     val colors = ValCodeTheme.colors
     val activeTab = pane.activeTab()
@@ -1131,75 +1124,111 @@ private fun EditorPaneColumn(
         knownPages += openPages
     }
 
+    // La línea del texto por la que va cada vista previa, para volver a él por ahí.
+    val previewLines = remember { mutableMapOf<Long, Int>() }
+
     Column(modifier = modifier.background(colors.editorBg)) {
         // Tab bar
         if (layout.showTabs) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(layout.tabHeightDp.dp)
-                .background(colors.tabsBg)
-                .horizontalScroll(rememberScrollState()),
+                .background(colors.tabsBg),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            pane.tabs.forEach { tab ->
-                val isSelected = tab.docId == pane.activeDocId
-                val tabPosition = remember(tab.docId) { BringIntoViewRequester() }
-                val hover = remember(tab.docId) { MutableInteractionSource() }
-                val isHovered by hover.collectIsHoveredAsState()
-                LaunchedEffect(tab.docId, isSelected) {
-                    if (isSelected) tabPosition.bringIntoView()
-                }
-                Box(
-                    modifier = Modifier
-                        .bringIntoViewRequester(tabPosition)
-                        .fillMaxHeight()
-                        .background(if (isSelected) colors.tabActiveBg else colors.tabInactiveBg)
-                        .hoverable(hover)
-                        .clickable { onSelectTab(tab.docId) },
-                ) {
-                    if (isSelected) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(if (isFocused) colors.tabActiveBorderTop else colors.tabBorder),
-                        )
+            // Solo se desplazan las pestañas: los botones están siempre a la vista.
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                pane.tabs.forEach { tab ->
+                    val isSelected = tab.docId == pane.activeDocId
+                    val tabPosition = remember(tab.docId) { BringIntoViewRequester() }
+                    val hover = remember(tab.docId) { MutableInteractionSource() }
+                    val isHovered by hover.collectIsHoveredAsState()
+                    LaunchedEffect(tab.docId, isSelected) {
+                        if (isSelected) tabPosition.bringIntoView()
                     }
-                    Row(
+                    Box(
                         modifier = Modifier
+                            .bringIntoViewRequester(tabPosition)
                             .fillMaxHeight()
-                            .padding(start = 10.dp, end = if (touch) 2.dp else 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .background(if (isSelected) colors.tabActiveBg else colors.tabInactiveBg)
+                            .hoverable(hover)
+                            .clickable { onSelectTab(tab.docId) },
                     ) {
-                        when (tab.page) {
-                            EditorPage.Settings -> CodiconGlyph(Codicons.SETTINGS, colors.sideBarFg, size = 16.sp)
-                            is EditorPage.Extension -> CodiconGlyph(Codicons.EXTENSIONS, colors.sideBarFg, size = 16.sp)
-                            null -> FileIcon(tab.title, languageId = tab.languageId)
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .background(if (isFocused) colors.tabActiveBorderTop else colors.tabBorder),
+                            )
                         }
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = tab.title,
-                            color = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
-                            fontSize = 13.sp,
-                        )
-                        Spacer(Modifier.width(if (touch) 2.dp else 6.dp))
-                        TabCloseButton(
-                            title = tab.title,
-                            isDirty = tab.isDirty,
-                            isHovered = isHovered,
-                            isAlwaysVisible = isSelected || touch,
-                            size = if (touch) 32.dp else 20.dp,
-                            onClose = { onCloseTab(tab.docId) },
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(start = 10.dp, end = if (touch) 2.dp else 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            when (val tabPage = tab.page) {
+                                EditorPage.Settings -> CodiconGlyph(Codicons.SETTINGS, colors.sideBarFg, size = 16.sp)
+                                is EditorPage.Extension -> CodiconGlyph(Codicons.EXTENSIONS, colors.sideBarFg, size = 16.sp)
+                                is EditorPage.Comparison -> FileIcon(tabPage.name)
+                                is EditorPage.MarkdownPreview -> CodiconGlyph(Codicons.PREVIEW, colors.sideBarFg, size = 16.sp)
+                                null -> FileIcon(tab.title, languageId = tab.languageId)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = tab.title,
+                                color = if (isSelected) colors.tabActiveFg else colors.tabInactiveFg,
+                                fontSize = 13.sp,
+                            )
+                            Spacer(Modifier.width(if (touch) 2.dp else 6.dp))
+                            TabCloseButton(
+                                title = tab.title,
+                                isDirty = tab.isDirty,
+                                isHovered = isHovered,
+                                isAlwaysVisible = isSelected || touch,
+                                size = if (touch) 32.dp else 20.dp,
+                                onClose = { onCloseTab(tab.docId) },
+                            )
+                        }
                     }
+                    VerticalDividerLine(colors.tabBorder)
                 }
-                VerticalDividerLine(colors.tabBorder)
             }
-            Spacer(Modifier.weight(1f))
+            val actionSize = if (touch) 32.dp else 22.dp
+            if (activeTab?.hasPreview == true) {
+                // En un teléfono los paneles van uno sobre otro y no queda sitio para leer.
+                val command = if (layout.stackSplitEditors) KeyCommand.MARKDOWN_PREVIEW else KeyCommand.MARKDOWN_PREVIEW_BESIDE
+                IconAction(Codicons.OPEN_PREVIEW, t("Abrir vista previa"), actionSize, colors.tabInactiveFg) {
+                    onFocusPane()
+                    onKeyCommand(command)
+                }
+            }
+            if (page is EditorPage.MarkdownPreview) {
+                IconAction(Codicons.GO_TO_FILE, t("Mostrar el texto"), actionSize, colors.tabInactiveFg) {
+                    previews.showSource(page, previewLines[page.tabId] ?: 0)
+                }
+            }
+            val titleItems = activeTab?.takeIf { page == null }?.let { state.running.titles[it.docId] }.orEmpty()
+            if (titleItems.isNotEmpty()) {
+                val run = { call: CoreExtensionCall ->
+                    onFocusPane()
+                    extensions.run(call)
+                }
+                // En un teléfono los botones le quitarían el sitio a las pestañas.
+                val (buttons, more) = titleButtons(titleItems, limit = if (layout.stackSplitEditors) 1 else 4)
+                buttons.forEach { ExtensionTitleButton(it, actionSize, run) }
+                if (more.isNotEmpty()) {
+                    MenuButton(Codicons.ELLIPSIS, t("Más acciones..."), actionSize, touch) { mergedMenu(emptyMap(), more, run) }
+                }
+            }
             Box(
                 modifier = Modifier
-                    .padding(end = 8.dp)
+                    .padding(horizontal = 8.dp)
                     .clickable(onClick = onToggleSplit),
             ) {
                 CodiconGlyph(
@@ -1255,8 +1284,8 @@ private fun EditorPaneColumn(
                             when (page) {
                                 EditorPage.Settings -> SettingsPage(
                                     settings = remember(state.settings, state.mutationTick) { coreClient.listSettings() },
+                                    isStopped = { id -> state.extensions.installedById(id)?.let { it.hasProgram && !it.isTrusted } == true },
                                     touch = touch,
-                                    hasWorkspaceFile = !state.isTermuxWorkspace,
                                     takeFocus = isFocused && state.pendingFocus == FocusTarget.FIND,
                                     onFocusTaken = onFocusTaken,
                                     wanted = state.wantedSettings.takeIf { isFocused },
@@ -1264,7 +1293,21 @@ private fun EditorPaneColumn(
                                     onChange = onChangeSetting,
                                     onOpenJson = onOpenSettingsFile,
                                 )
-                                is EditorPage.Extension -> ExtensionPage(page.id, state.extensions, touch, extensions)
+                                is EditorPage.Extension -> ExtensionPage(page.id, state.extensions, state.running.board, state.agentStatus.connected, touch, extensions)
+                                is EditorPage.Comparison -> ComparisonPage(page, state, coreClient, languageWorker, touch, comparisons)
+                                is EditorPage.MarkdownPreview -> {
+                                    val other = if (pane.paneId == 1) state.secondaryPane else state.primaryPane
+                                    MarkdownPreviewPage(
+                                        page = page,
+                                        state = state,
+                                        core = coreClient,
+                                        worker = languageWorker,
+                                        scrollMemory = scrollMemory,
+                                        isBeside = other?.activeDocId != null && other.activeDocId == page.sourceIn(state)?.docId,
+                                        onTopLine = { previewLines[page.tabId] = it },
+                                        actions = previews,
+                                    )
+                                }
                             }
                         }
                     } else if (activeTab == null) {
@@ -1278,13 +1321,15 @@ private fun EditorPaneColumn(
                         key(density.density, density.fontScale) {
                             val context = LocalContext.current
                             val suggest = remember { SuggestController(coreClient, languageWorker, ContextCompat.getMainExecutor(context)) }
+                            val help = remember { CodeHelpController(coreClient, languageWorker, ContextCompat.getMainExecutor(context)) }
                             AndroidView(
                                 factory = { ctx ->
-                                    EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory, suggest).also { view ->
+                                    EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory, suggest, help).also { view ->
                                         onRegisterSurface(view)
                                     }
                                 },
                                 update = { view ->
+                                    suggest.onCall = extensions.run
                                     view.onKeyCommandListener = { cmd ->
                                         onFocusPane()
                                         onKeyCommand(cmd)
@@ -1306,10 +1351,10 @@ private fun EditorPaneColumn(
                                         theme = state.theme,
                                         fontSize = state.settings.fontSize,
                                         tabSize = activeTab.tabSize,
-                                        minimap = state.settings.minimapEnabled,
+                                        minimap = activeTab.minimap,
                                         inputMode = state.effectiveInputMode,
-                                        stickyScroll = state.settings.stickyScrollEnabled,
-                                        wordWrap = state.settings.wordWrap != "off",
+                                        stickyScroll = activeTab.stickyScroll,
+                                        wordWrap = activeTab.wordWrap,
                                         keyboardSuggestions = state.settings.keyboardSuggestions,
                                         find = pane.find.takeIf { pane.findVisible },
                                     )
@@ -1318,6 +1363,11 @@ private fun EditorPaneColumn(
                                 // Sin alto (la terminal ocupa todo) seguiría pintando encima de lo que tenga al lado.
                                 modifier = Modifier.fillMaxSize().clipToBounds(),
                             )
+                            FixLightBulb(help, touch) {
+                                onFocusPane()
+                                onKeyCommand(KeyCommand.QUICK_FIX)
+                            }
+                            SignaturePopup(help, suggest, state.settings.fontSize, touch)
                             SuggestPopup(suggest, state.settings.fontSize, touch)
                         }
                     }
@@ -1347,7 +1397,7 @@ private fun TabCloseButton(
             .size(size)
             .clip(RoundedCornerShape(5.dp))
             .clickable(role = Role.Button, onClick = onClose)
-            .semantics { contentDescription = if (isDirty) "Cerrar $title, sin guardar" else "Cerrar $title" },
+            .semantics { contentDescription = if (isDirty) t("Cerrar {0}, sin guardar", title) else t("Cerrar {0}", title) },
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -1382,7 +1432,7 @@ private fun Breadcrumbs(path: String, languageId: String, symbol: String?, onOpe
         if (!symbol.isNullOrEmpty()) {
             CodiconGlyph(Codicons.CHEVRON_RIGHT, colors.breadcrumbFg, size = 14.sp)
             Row(
-                modifier = Modifier.clickable(onClickLabel = "Ir a símbolo", onClick = onOpenSymbols),
+                modifier = Modifier.clickable(onClickLabel = t("Ir a símbolo"), onClick = onOpenSymbols),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CodiconGlyph(Codicons.SYMBOL_STRUCTURE, colors.breadcrumbFg, size = 14.sp)
@@ -1404,17 +1454,17 @@ private fun EmptyEditorHints(touch: Boolean, onKeyCommand: (KeyCommand) -> Unit)
     ) {
         if (!touch) {
             Text(
-                text = "ValCode — Ctrl+P para abrir un archivo o Ctrl+Shift+P para comandos",
+                text = t("ValCode — Ctrl+P para abrir un archivo o Ctrl+Shift+P para comandos"),
                 color = colors.tabInactiveFg,
                 fontSize = 13.sp,
             )
             return@Column
         }
-        Text("Ningún archivo abierto", color = colors.tabInactiveFg, fontSize = 13.sp)
+        Text(t("Ningún archivo abierto"), color = colors.tabInactiveFg, fontSize = 13.sp)
         listOf(
-            "Explorador de archivos" to KeyCommand.SHOW_EXPLORER,
-            "Buscar un archivo" to KeyCommand.QUICK_OPEN,
-            "Archivo nuevo" to KeyCommand.NEW_UNTITLED_FILE,
+            t("Explorador de archivos") to KeyCommand.SHOW_EXPLORER,
+            t("Buscar un archivo") to KeyCommand.QUICK_OPEN,
+            t("Archivo nuevo") to KeyCommand.NEW_UNTITLED_FILE,
         ).forEach { (label, command) ->
             Box(
                 modifier = Modifier
@@ -1457,10 +1507,10 @@ private fun FindReplaceWidget(
     val counter: @Composable (Modifier) -> Unit = { counterModifier ->
         Text(
             text = when {
-                status.invalid -> "Expresión inválida"
+                status.invalid -> t("Expresión inválida")
                 find.text.isEmpty() -> ""
-                status.total == 0 -> "Sin resultados"
-                else -> "${if (status.current > 0) status.current.toString() else "?"} de ${status.total}"
+                status.total == 0 -> t("Sin resultados")
+                else -> t("{0} de {1}", if (status.current > 0) status.current.toString() else "?", status.total)
             },
             color = if (status.invalid || (status.total == 0 && find.text.isNotEmpty())) colors.errorFg else colors.panelTitleInactiveFg,
             fontSize = 12.sp,
@@ -1470,8 +1520,8 @@ private fun FindReplaceWidget(
         )
     }
     val steps: @Composable () -> Unit = {
-        FindButton(Codicons.ARROW_UP, "Coincidencia anterior", buttonSize, enabled = hasMatches) { onStep(CoreFindMove.PREVIOUS) }
-        FindButton(Codicons.ARROW_DOWN, "Coincidencia siguiente", buttonSize, enabled = hasMatches) { onStep(CoreFindMove.NEXT) }
+        FindButton(Codicons.ARROW_UP, t("Coincidencia anterior"), buttonSize, enabled = hasMatches) { onStep(CoreFindMove.PREVIOUS) }
+        FindButton(Codicons.ARROW_DOWN, t("Coincidencia siguiente"), buttonSize, enabled = hasMatches) { onStep(CoreFindMove.NEXT) }
     }
 
     val frame = if (docked) {
@@ -1491,20 +1541,20 @@ private fun FindReplaceWidget(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             SearchField(
                 value = find.text,
-                placeholder = "Buscar",
+                placeholder = t("Buscar"),
                 takeFocus = takeFocus,
                 onFocusTaken = onFocusTaken,
                 onValueChange = { onFindChange(find.copy(text = it)) },
                 onEnter = { shift -> onStep(if (shift) CoreFindMove.PREVIOUS else CoreFindMove.NEXT) },
                 modifier = Modifier.weight(1f),
             ) {
-                FindToggle(Codicons.CASE_SENSITIVE, "Distinguir mayúsculas", find.caseSensitive, buttonSize) {
+                FindToggle(Codicons.CASE_SENSITIVE, t("Distinguir mayúsculas"), find.caseSensitive, buttonSize) {
                     onFindChange(find.copy(caseSensitive = !find.caseSensitive))
                 }
-                FindToggle(Codicons.WHOLE_WORD, "Palabra completa", find.wholeWord, buttonSize) {
+                FindToggle(Codicons.WHOLE_WORD, t("Palabra completa"), find.wholeWord, buttonSize) {
                     onFindChange(find.copy(wholeWord = !find.wholeWord))
                 }
-                FindToggle(Codicons.REGEX, "Expresión regular", find.regex, buttonSize) {
+                FindToggle(Codicons.REGEX, t("Expresión regular"), find.regex, buttonSize) {
                     onFindChange(find.copy(regex = !find.regex))
                 }
             }
@@ -1512,19 +1562,19 @@ private fun FindReplaceWidget(
                 counter(Modifier.widthIn(min = 72.dp))
                 steps()
             }
-            FindButton(Codicons.CLOSE, "Cerrar búsqueda", buttonSize, onClick = onClose)
+            FindButton(Codicons.CLOSE, t("Cerrar búsqueda"), buttonSize, onClick = onClose)
         }
         if (pane.replaceVisible) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 SearchField(
                     value = pane.replaceQuery,
-                    placeholder = "Reemplazar",
+                    placeholder = t("Reemplazar"),
                     onValueChange = onReplaceChange,
                     onEnter = { onReplaceNext() },
                     modifier = Modifier.weight(1f),
                 )
-                FindButton(Codicons.REPLACE, "Reemplazar", buttonSize, enabled = hasMatches, onClick = onReplaceNext)
-                FindButton(Codicons.REPLACE_ALL, "Reemplazar todo", buttonSize, enabled = hasMatches, onClick = onReplaceAll)
+                FindButton(Codicons.REPLACE, t("Reemplazar"), buttonSize, enabled = hasMatches, onClick = onReplaceNext)
+                FindButton(Codicons.REPLACE_ALL, t("Reemplazar todo"), buttonSize, enabled = hasMatches, onClick = onReplaceAll)
             }
         }
         if (docked) {
@@ -1641,6 +1691,7 @@ private fun SearchField(
 
 @Composable
 private fun BottomPanel(
+    runtime: ExtensionRuntime,
     state: WorkbenchUiState,
     layout: WorkbenchLayout,
     onFocusChanged: (Boolean) -> Unit,
@@ -1731,7 +1782,7 @@ private fun BottomPanel(
                     .clickable(role = Role.Button, onClick = onToggleMaximize)
                     .semantics {
                         contentDescription =
-                            if (state.isBottomPanelMaximized) "Restaurar panel" else "Maximizar panel"
+                            if (state.isBottomPanelMaximized) t("Restaurar panel") else t("Maximizar panel")
                     },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1749,7 +1800,7 @@ private fun BottomPanel(
                 modifier = Modifier
                     .size(iconSize)
                     .clickable(role = Role.Button, onClick = onClose)
-                    .semantics { contentDescription = "Cerrar panel" },
+                    .semantics { contentDescription = t("Cerrar panel") },
                 contentAlignment = Alignment.Center,
             ) {
                 CodiconGlyph(Codicons.CLOSE, colors.panelTitleInactiveFg, size = 14.sp)
@@ -1793,7 +1844,7 @@ private fun BottomPanel(
                 if (state.diagnostics.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                         Text(
-                            text = "0 problemas detectados en archivos abiertos",
+                            text = t("0 problemas detectados en archivos abiertos"),
                             color = colors.sideBarFg,
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 12.sp,
@@ -1845,21 +1896,21 @@ private fun BottomPanel(
                 )
             }
             else -> {
-                Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                run {
                     val lspNote = if (state.lspServers.isNotEmpty()) {
-                        " · LSP activos: " + state.lspServers.joinToString { it.command }
+                        t(" · LSP activos: ") + state.lspServers.joinToString { it.command }
                     } else ""
                     val outputLine = if (state.agentStatus.connected) {
                         "[ValCode Core v${state.engineInfo.coreVersion}] Termux ${state.agentStatus.arch} PID ${state.agentStatus.pid} (${state.agentStatus.lastRttMs} ms)$lspNote"
                     } else {
-                        "[ValCode Core v${state.engineInfo.coreVersion}] Tree-sitter (${state.engineInfo.treeSitterCount}) + TextMate (${state.engineInfo.textmateCount}) listos"
+                        t(
+                            "[ValCode Core v{0}] Tree-sitter ({1}) + TextMate ({2}) listos",
+                            state.engineInfo.coreVersion,
+                            state.engineInfo.treeSitterCount,
+                            state.engineInfo.textmateCount,
+                        )
                     }
-                    Text(
-                        text = outputLine,
-                        color = colors.sideBarFg,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 12.sp,
-                    )
+                    OutputPanel(state, outputLine, touch, runtime)
                 }
             }
         }
@@ -1884,7 +1935,7 @@ private fun SearchSideBar(
         ) {
             SearchField(
                 value = state.searchQuery,
-                placeholder = "Buscar en el proyecto",
+                placeholder = t("Buscar en el proyecto"),
                 takeFocus = state.pendingFocus == FocusTarget.WORKSPACE_SEARCH,
                 onFocusTaken = onFocusTaken,
                 onValueChange = onQueryChange,
@@ -1907,13 +1958,13 @@ private fun SearchSideBar(
                     .clickable(onClick = onRunSearch)
                     .padding(horizontal = 8.dp, vertical = 5.dp),
             ) {
-                Text(if (state.isSearching) "..." else "Ir", color = colors.buttonFg, fontSize = 10.sp)
+                Text(if (state.isSearching) "..." else t("Ir"), color = colors.buttonFg, fontSize = 10.sp)
             }
         }
         Spacer(Modifier.height(6.dp))
         val totalHits = state.searchResults.sumOf { it.matches.size }
         Text(
-            text = "$totalHits resultado(s) en ${state.searchResults.size} archivo(s)",
+            text = t("{0} resultado(s) en {1} archivo(s)", totalHits, state.searchResults.size),
             color = colors.tabInactiveFg,
             fontSize = 10.sp,
         )
@@ -1947,165 +1998,6 @@ private fun SearchSideBar(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun SourceControlSideBar(
-    state: WorkbenchUiState,
-    onRefreshGit: () -> Unit,
-    onCommitMessageChange: (String) -> Unit,
-    onStageFile: (String) -> Unit,
-    onUnstageFile: (String) -> Unit,
-    onDiscardFile: (String) -> Unit,
-    onCommit: () -> Unit,
-    onOpenFile: (String) -> Unit,
-) {
-    val colors = ValCodeTheme.colors
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val branchText = if (state.gitStatus.isRepo) {
-                "${state.gitStatus.branch} (+${state.gitStatus.ahead}/-${state.gitStatus.behind})"
-            } else {
-                "Sin repositorio Git"
-            }
-            Text(branchText, color = colors.sideBarTitleFg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(colors.inputBg)
-                    .clickable(onClick = onRefreshGit)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-                Text(if (state.isGitBusy) "..." else "Actualizar", color = colors.tabActiveBorderTop, fontSize = 10.sp)
-            }
-        }
-
-        if (!state.gitStatus.isRepo) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "Abre un proyecto con .git o inicializa con 'git init' en la Terminal.",
-                color = colors.tabInactiveFg,
-                fontSize = 11.sp,
-            )
-            return
-        }
-
-        Spacer(Modifier.height(8.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(3.dp))
-                .background(colors.inputBg)
-                .border(1.dp, colors.inputBorder, RoundedCornerShape(3.dp))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-        ) {
-            if (state.gitCommitMessage.isEmpty()) {
-                Text("Mensaje de commit...", color = colors.tabInactiveFg, fontSize = 11.sp)
-            }
-            BasicTextField(
-                value = state.gitCommitMessage,
-                onValueChange = onCommitMessageChange,
-                singleLine = true,
-                textStyle = TextStyle(color = colors.inputFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily),
-                cursorBrush = SolidColor(colors.editorCursorFg),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(3.dp))
-                .background(colors.buttonBg)
-                .clickable(onClick = onCommit)
-                .padding(vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("Commit (${state.gitStatus.staged.size} staged)", color = colors.buttonFg, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.height(8.dp))
-
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            if (state.gitStatus.staged.isNotEmpty()) {
-                item {
-                    Text("STAGED (${state.gitStatus.staged.size})", color = colors.editorGutterAddedBg, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                }
-                items(state.gitStatus.staged, key = { "st:${it.relPath}" }) { ch ->
-                    GitChangeRow(ch.relPath, ch.statusCode, primaryActionLabel = "-", onOpen = { onOpenFile(ch.fullPath) }, onPrimaryAction = { onUnstageFile(ch.relPath) })
-                }
-            }
-            if (state.gitStatus.unstaged.isNotEmpty()) {
-                item {
-                    Text("MODIFICADOS (${state.gitStatus.unstaged.size})", color = colors.warningFg, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
-                }
-                items(state.gitStatus.unstaged, key = { "un:${it.relPath}" }) { ch ->
-                    GitChangeRow(
-                        ch.relPath,
-                        ch.statusCode,
-                        primaryActionLabel = "+",
-                        secondaryActionLabel = "↺",
-                        onOpen = { onOpenFile(ch.fullPath) },
-                        onPrimaryAction = { onStageFile(ch.relPath) },
-                        onSecondaryAction = { onDiscardFile(ch.relPath) },
-                    )
-                }
-            }
-            if (state.gitStatus.untracked.isNotEmpty()) {
-                item {
-                    Text("SIN SEGUIMIENTO (${state.gitStatus.untracked.size})", color = colors.tabInactiveFg, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
-                }
-                items(state.gitStatus.untracked, key = { "ut:${it.relPath}" }) { ch ->
-                    GitChangeRow(ch.relPath, "U", primaryActionLabel = "+", onOpen = { onOpenFile(ch.fullPath) }, onPrimaryAction = { onStageFile(ch.relPath) })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GitChangeRow(
-    relPath: String,
-    code: String,
-    primaryActionLabel: String,
-    secondaryActionLabel: String? = null,
-    onOpen: () -> Unit,
-    onPrimaryAction: () -> Unit,
-    onSecondaryAction: (() -> Unit)? = null,
-) {
-    val colors = ValCodeTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        FileNameAndFolder(relPath, Modifier.weight(1f))
-        Text(code, color = colors.tabActiveBorderTop, fontSize = 11.sp)
-        if (secondaryActionLabel != null && onSecondaryAction != null) {
-            Text(
-                text = secondaryActionLabel,
-                color = colors.errorFg,
-                fontSize = 11.sp,
-                modifier = Modifier.clickable(onClick = onSecondaryAction).padding(horizontal = 4.dp),
-            )
-        }
-        Text(
-            text = primaryActionLabel,
-            color = colors.buttonFg,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier
-                .background(colors.buttonBg.copy(alpha = 0.5f), RoundedCornerShape(3.dp))
-                .clickable(onClick = onPrimaryAction)
-                .padding(horizontal = 6.dp, vertical = 1.dp),
-        )
     }
 }
 
@@ -2155,9 +2047,9 @@ private fun RunAndDebugSideBar(
             ) {
                 Text(
                     text = when (snap.state) {
-                        "stopped" -> "▶ Continuar (F5)"
-                        "running" -> "▶ Ejecutando..."
-                        else -> "▶ Iniciar Debug (F5)"
+                        "stopped" -> t("▶ Continuar (F5)")
+                        "running" -> t("▶ Ejecutando...")
+                        else -> t("▶ Iniciar Debug (F5)")
                     },
                     color = colors.buttonFg,
                     fontSize = 11.sp,
@@ -2182,9 +2074,9 @@ private fun RunAndDebugSideBar(
         ) {
             Text(
                 text = when {
-                    activeLang == null -> "Abre un archivo para depurar"
-                    dapCmd == null -> "${activeLang.name}: sin DAP"
-                    dapOk -> "DAP listo: $dapCmd"
+                    activeLang == null -> t("Abre un archivo para depurar")
+                    dapCmd == null -> t("{0}: sin DAP", activeLang.name)
+                    dapOk -> t("DAP listo: {0}", dapCmd)
                     else -> "DAP: $dapCmd (${snap.state})"
                 },
                 color = colors.tabInactiveFg,
@@ -2199,7 +2091,7 @@ private fun RunAndDebugSideBar(
                         .clickable { onInstallTool(activeLang.dapInstall) }
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    Text("Instalar", color = colors.tabActiveBorderTop, fontSize = 9.sp)
+                    Text(t("Instalar"), color = colors.tabActiveBorderTop, fontSize = 9.sp)
                 }
             }
         }
@@ -2213,7 +2105,7 @@ private fun RunAndDebugSideBar(
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
             if (state.dapArgsInput.isEmpty()) {
-                Text("Args CLI (ej. --port 8080)...", color = colors.tabInactiveFg, fontSize = 10.sp)
+                Text(t("Args CLI (ej. --port 8080)..."), color = colors.tabInactiveFg, fontSize = 10.sp)
             }
             BasicTextField(
                 value = state.dapArgsInput,
@@ -2240,7 +2132,7 @@ private fun RunAndDebugSideBar(
             }
             if (snap.variables.isEmpty()) {
                 item {
-                    Text("Sin pausa activa o sin variables locales", color = colors.tabInactiveFg, fontSize = 10.sp)
+                    Text(t("Sin pausa activa o sin variables locales"), color = colors.tabInactiveFg, fontSize = 10.sp)
                 }
             } else {
                 itemsIndexed(snap.variables, key = { index, it -> "v:$index:${it.name}" }) { _, v ->
@@ -2277,7 +2169,7 @@ private fun RunAndDebugSideBar(
                             .padding(horizontal = 6.dp, vertical = 3.dp),
                     ) {
                         if (watchDraft.isEmpty()) {
-                            Text("Expresión Watch...", color = colors.tabInactiveFg, fontSize = 10.sp)
+                            Text(t("Expresión Watch..."), color = colors.tabInactiveFg, fontSize = 10.sp)
                         }
                         BasicTextField(
                             value = watchDraft,
@@ -2395,7 +2287,7 @@ private fun RunAndDebugSideBar(
                     )
                     if (state.breakpoints.isNotEmpty()) {
                         Text(
-                            text = "Limpiar",
+                            text = t("Limpiar"),
                             color = colors.errorFg,
                             fontSize = 10.sp,
                             modifier = Modifier.clickable(onClick = onClearBreakpoints),
@@ -2454,7 +2346,7 @@ private fun DebugConsolePanel(
             if (lines.isEmpty()) {
                 item {
                     Text(
-                        text = "Debug Console (DAP) — Inicia depuración con F5 o evalúa expresiones estando pausado.",
+                        text = t("Debug Console (DAP) — Inicia depuración con F5 o evalúa expresiones estando pausado."),
                         color = colors.tabInactiveFg,
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 11.sp,
@@ -2492,7 +2384,7 @@ private fun DebugConsolePanel(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 if (state.debugConsoleInput.isEmpty()) {
-                    Text("Evaluar expresión en REPL DAP...", color = colors.tabInactiveFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
+                    Text(t("Evaluar expresión en REPL DAP..."), color = colors.tabInactiveFg, fontSize = 11.sp, fontFamily = JetBrainsMonoFamily)
                 }
                 BasicTextField(
                     value = state.debugConsoleInput,
@@ -2521,8 +2413,10 @@ private fun DebugConsolePanel(
 @Composable
 private fun StatusBar(
     state: WorkbenchUiState,
+    runtime: ExtensionRuntime,
+    git: SourceControl,
     compact: Boolean,
-    onOpenTerminal: () -> Unit,
+    onRemote: () -> Unit,
     onOpenProblems: () -> Unit,
     onOpenSourceControl: () -> Unit,
     onOpenRunDebug: () -> Unit,
@@ -2534,7 +2428,7 @@ private fun StatusBar(
     val colors = ValCodeTheme.colors
     val tab = state.activeTab()
     val remoteLabel = when {
-        state.isConnectingAgent -> "Conectando..."
+        state.isConnectingAgent -> t("Conectando...")
         state.agentStatus.connected -> if (compact) "Termux" else "Termux: ${state.agentStatus.arch}"
         else -> null
     }
@@ -2552,7 +2446,7 @@ private fun StatusBar(
             modifier = Modifier
                 .fillMaxHeight()
                 .background(colors.statusBarRemoteBg)
-                .clickable(onClickLabel = "Abrir la terminal", onClick = onOpenTerminal)
+                .clickable(onClickLabel = if (state.agentStatus.connected) t("Abrir la terminal") else t("Conectar Termux"), onClick = onRemote)
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -2566,13 +2460,21 @@ private fun StatusBar(
                 text = state.gitStatus.branch,
                 glyph = Codicons.GIT_BRANCH,
                 maxTextWidth = if (compact) 90.dp else 220.dp,
-                onClick = onOpenSourceControl,
+                onClick = git::pickBranch,
             )
+            val counts = syncCounts(state.gitStatus)
+            when {
+                state.gitTask != null -> StatusItem(if (compact) "…" else state.gitTask, Codicons.SYNC, onClick = onOpenSourceControl)
+                state.gitStatus.upstream.isNotEmpty() ->
+                    StatusItem(counts, Codicons.SYNC, description = t("Sincronizar cambios")) { git.run(CoreGitAction.Sync) }
+                state.gitStatus.canPublish ->
+                    StatusItem("", Codicons.CLOUD_UPLOAD, description = t("Publicar rama")) { git.run(CoreGitAction.Publish) }
+            }
         }
         Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .clickable(onClickLabel = "Ver problemas", onClick = onOpenProblems)
+                .clickable(onClickLabel = t("Ver problemas"), onClick = onOpenProblems)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -2582,6 +2484,8 @@ private fun StatusBar(
             CodiconGlyph(Codicons.WARNING, if (warnCount > 0) colors.warningFg else colors.statusBarFg, size = 14.sp)
             Text("$warnCount", color = colors.statusBarFg, fontSize = 12.sp)
         }
+
+        ExtensionStatusItems(state.running, isRight = false, compact, runtime)
 
         // El aviso ocupa lo que sobra: así nada se corre de sitio cuando aparece. En compacto no
         // cabe y lo muestra StatusToast.
@@ -2594,26 +2498,27 @@ private fun StatusBar(
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
         )
 
+        ExtensionStatusItems(state.running, isRight = true, compact, runtime)
         if (!compact && state.dapSnapshot.state != "idle") {
             StatusItem("DAP: ${state.dapSnapshot.state}", glyph = Codicons.DEBUG_ALT, onClick = onOpenRunDebug)
         }
         if (!compact && state.lspServers.isNotEmpty()) StatusItem("LSP: ${state.lspServers.size}")
         if (tab != null) {
-            StatusItem("Lín. ${state.cursorLine}, col. ${state.cursorCol}", onClick = onOpenGoToLine)
+            StatusItem(t("Lín. {0}, col. {1}", state.cursorLine, state.cursorCol), onClick = onOpenGoToLine)
             if (!compact) {
                 StatusItem(
-                    if (tab.insertSpaces) "Espacios: ${tab.tabSize}" else "Tamaño de tabulación: ${tab.tabSize}",
+                    if (tab.insertSpaces) t("Espacios: {0}", tab.tabSize) else t("Tamaño de tabulación: {0}", tab.tabSize),
                     onClick = onOpenIndentation,
                 )
                 StatusItem("UTF-8")
                 StatusItem(tab.lineEnding)
             }
-            val language = state.languages.find { it.id == tab.languageId }?.name ?: "Texto sin formato"
+            val language = state.languages.find { it.id == tab.languageId }?.name ?: t("Texto sin formato")
             StatusItem(language, onClick = onOpenLanguagePicker)
         }
         if (!compact) {
             StatusItem(
-                if (state.effectiveInputMode == InputMode.TOUCH) "Táctil" else "Escritorio",
+                if (state.effectiveInputMode == InputMode.TOUCH) t("Táctil") else t("Escritorio"),
                 onClick = onCycleInputMode,
             )
         }
@@ -2626,19 +2531,22 @@ private fun StatusItem(
     text: String,
     glyph: String? = null,
     maxTextWidth: Dp = Dp.Unspecified,
+    /** Lo que hace, si [text] no basta para saberlo. */
+    description: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = ValCodeTheme.colors
     Row(
         modifier = Modifier
             .fillMaxHeight()
+            .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (glyph != null) CodiconGlyph(glyph, colors.statusBarFg, size = 14.sp)
-        Text(
+        if (text.isNotEmpty()) Text(
             text = text,
             color = colors.statusBarFg,
             fontSize = 12.sp,

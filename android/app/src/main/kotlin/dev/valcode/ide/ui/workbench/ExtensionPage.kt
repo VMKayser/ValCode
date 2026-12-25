@@ -41,8 +41,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreContribution
 import dev.valcode.ide.bridge.CoreContributionItem
+import dev.valcode.ide.bridge.CoreExtensionBoard
 import dev.valcode.ide.bridge.CoreExtensionDetails
 import dev.valcode.ide.bridge.CoreMarkdownBlock
+import dev.valcode.ide.l10n.t
+import dev.valcode.ide.l10n.tLater
 import dev.valcode.ide.marketplace.ExtensionPageContent
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
@@ -52,15 +55,18 @@ import dev.valcode.ide.ui.markdown.MarkdownBlock
 import java.io.File
 import java.net.URI
 
-private enum class ExtensionTab(val label: String) {
-    DETAILS("Detalles"),
-    FEATURES("Características"),
-    CHANGELOG("Registro de cambios"),
+private enum class ExtensionTab(private val text: String) {
+    DETAILS(tLater("Detalles")),
+    FEATURES(tLater("Características")),
+    CHANGELOG(tLater("Registro de cambios")),
+    ;
+
+    val label get() = t(text)
 }
 
 /** La ficha de una extensión: qué es, qué aporta y qué de eso funciona en ValCode. */
 @Composable
-internal fun ExtensionPage(id: String, extensions: ExtensionsState, touch: Boolean, actions: ExtensionActions) {
+internal fun ExtensionPage(id: String, extensions: ExtensionsState, running: CoreExtensionBoard, isConnected: Boolean, touch: Boolean, actions: ExtensionActions) {
     val colors = ValCodeTheme.colors
     val item = remember(extensions, id) { extensions.item(id) }
     val page = extensions.pages[id]
@@ -74,7 +80,8 @@ internal fun ExtensionPage(id: String, extensions: ExtensionsState, touch: Boole
         val side = if (isWide) 24.dp else 14.dp
         Column(Modifier.widthIn(max = 1100.dp).fillMaxSize()) {
             // Con el teclado abierto o en apaisado la cabecera se encoge para dejar sitio al texto.
-            Header(item, content?.details, isWide, extensions.busyId, touch, actions, Modifier.padding(start = side, end = side, top = 16.dp))
+            val program = item.installed?.takeIf { it.hasProgram && it.isTrusted }?.let { runningNote(it.id, running, isConnected) }
+            Header(item, content?.details, program, isWide, extensions.busyId, touch, actions, Modifier.padding(start = side, end = side, top = 16.dp))
             val tabs = ExtensionTab.entries.filter {
                 when (it) {
                     ExtensionTab.DETAILS -> true
@@ -92,10 +99,10 @@ internal fun ExtensionPage(id: String, extensions: ExtensionsState, touch: Boole
                     Modifier.padding(side),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("No se pudo leer la ficha: ${page.reason}", color = colors.editorFg, fontSize = 13.sp)
-                    SmallButton("Reintentar", touch) { actions.reload(id) }
+                    Text(t("No se pudo leer la ficha: {0}", page.reason), color = colors.editorFg, fontSize = 13.sp)
+                    SmallButton(t("Reintentar"), touch) { actions.reload(id) }
                 }
-                content == null -> Text("Cargando...", color = colors.tabInactiveFg, fontSize = 13.sp, modifier = Modifier.padding(side))
+                content == null -> Text(t("Cargando..."), color = colors.tabInactiveFg, fontSize = 13.sp, modifier = Modifier.padding(side))
                 tab == ExtensionTab.DETAILS -> Row(Modifier.fillMaxSize()) {
                     Document(content.readme, item, content, Modifier.weight(1f).fillMaxHeight(), side) {
                         if (!isWide) item { AboutPanel(item, content, actions.search, Modifier.padding(top = 24.dp)) }
@@ -117,6 +124,7 @@ internal fun ExtensionPage(id: String, extensions: ExtensionsState, touch: Boole
 private fun Header(
     item: ExtensionItem,
     details: CoreExtensionDetails?,
+    program: ProgramNote?,
     isWide: Boolean,
     busyId: String?,
     touch: Boolean,
@@ -156,19 +164,27 @@ private fun Header(
             ) {
                 val installed = item.installed
                 when {
-                    busyId == item.id -> Text("Un momento...", color = colors.tabInactiveFg, fontSize = 13.sp)
+                    busyId == item.id -> Text(t("Un momento..."), color = colors.tabInactiveFg, fontSize = 13.sp)
                     installed != null -> {
-                        if (installed.themes.isNotEmpty()) SmallButton("Establecer tema de color", touch) { actions.pickTheme(installed) }
-                        if (installed.iconThemes.isNotEmpty()) SmallButton("Establecer tema de icono", touch) { actions.pickIconTheme(installed) }
-                        SmallButton("Desinstalar", touch, isEnabled = busyId == null) { actions.uninstall(installed) }
+                        if (installed.themes.isNotEmpty()) SmallButton(t("Establecer tema de color"), touch) { actions.pickTheme(installed) }
+                        if (installed.iconThemes.isNotEmpty()) SmallButton(t("Establecer tema de icono"), touch) { actions.pickIconTheme(installed) }
+                        if (installed.hasProgram && !installed.isTrusted) SmallButton(t("Confiar y ejecutar"), touch) { actions.trust(installed, true) }
+                        SmallButton(t("Desinstalar"), touch, isEnabled = busyId == null) { actions.uninstall(installed) }
                         InstalledMenu(installed, touch, actions)
                     }
-                    item.store != null -> SmallButton("Instalar", touch, isEnabled = busyId == null && details?.isUseful() != false) {
+                    item.store != null -> SmallButton(t("Instalar"), touch, isEnabled = busyId == null && details?.isUseful() != false) {
                         actions.install(item)
                     }
                 }
             }
-            details?.let(::supportNote)?.let { note ->
+            if (program != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val (glyph, tint) = if (program.isProblem) Codicons.ERROR to colors.errorFg else Codicons.CHECK to colors.gitUntrackedFg
+                    CodiconGlyph(glyph, tint, size = 14.sp)
+                    Text(program.text, color = colors.editorFg, fontSize = 12.5.sp, lineHeight = 17.sp)
+                }
+            }
+            details?.let(::supportNote)?.takeIf { program == null || details.contributions.any { !it.works } }?.let { note ->
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     CodiconGlyph(if (details.isUseful()) Codicons.INFO else Codicons.WARNING, if (details.isUseful()) colors.textLinkFg else colors.warningFg, size = 14.sp)
                     Text(note, color = colors.editorFg, fontSize = 12.5.sp, lineHeight = 17.sp)
@@ -207,7 +223,7 @@ private fun Document(
     val remote = content.store?.filesUrl
     LazyColumn(modifier.padding(horizontal = side)) {
         item { Spacer(Modifier.height(10.dp)) }
-        if (blocks.isEmpty()) item { Text("Sin README disponible.", color = ValCodeTheme.colors.tabInactiveFg, fontSize = 13.sp) }
+        if (blocks.isEmpty()) item { Text(t("Sin README disponible."), color = ValCodeTheme.colors.tabInactiveFg, fontSize = 13.sp) }
         items(blocks) { block -> MarkdownBlock(block) { resolveImage(it, local, remote) } }
         footer()
         item { Spacer(Modifier.height(24.dp)) }
@@ -232,17 +248,17 @@ private fun AboutPanel(item: ExtensionItem, content: ExtensionPageContent, onSea
     }
     Column(modifier) {
         val details = content.details
-        title(if (item.installed != null) "Instalación" else "Open VSX")
-        fact("Identificador", item.id)
-        fact("Versión", item.version)
+        title(if (item.installed != null) t("Instalación") else "Open VSX")
+        fact(t("Identificador"), item.id)
+        fact(t("Versión"), item.version)
         content.store?.let { store ->
-            if (item.installed != null && store.version != item.installed.version) fact("En la tienda", store.version)
-            fact("Actualizada", store.updatedAt.take(10))
-            fact("Tamaño", store.downloadSize?.let(::sizeText).orEmpty())
+            if (item.installed != null && store.version != item.installed.version) fact(t("En la tienda"), store.version)
+            fact(t("Actualizada"), store.updatedAt.take(10))
+            fact(t("Tamaño"), store.downloadSize?.let(::sizeText).orEmpty())
         }
-        fact("Licencia", details.license)
+        fact(t("Licencia"), details.license)
         if (details.categories.isNotEmpty()) {
-            title("Categorías")
+            title(t("Categorías"))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 details.categories.forEach { category ->
                     Text(
@@ -259,11 +275,11 @@ private fun AboutPanel(item: ExtensionItem, content: ExtensionPageContent, onSea
         }
         val links = listOf(
             "Open VSX" to content.store?.let { "https://open-vsx.org/extension/${it.namespace}/${it.name}" }.orEmpty(),
-            "Repositorio" to details.repository,
-            "Problemas" to details.bugs,
-            "Sitio web" to details.homepage,
+            t("Repositorio") to details.repository,
+            t("Problemas##incidencias") to details.bugs,
+            t("Sitio web") to details.homepage,
         ).filter { it.second.isNotEmpty() }
-        if (links.isNotEmpty()) title("Recursos")
+        if (links.isNotEmpty()) title(t("Recursos"))
         links.forEach { (label, url) ->
             Text(
                 label,
@@ -288,7 +304,7 @@ private fun Features(contributions: List<CoreContribution>, side: Dp) {
                 ) {
                     Text("${contributionTitle(contribution.point)} (${contribution.items.size})", color = colors.editorFg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (contribution.works) "Funciona en ValCode" else "Todavía no en ValCode",
+                        if (contribution.works) t("Funciona en ValCode") else t("Todavía no en ValCode"),
                         color = if (contribution.works) colors.gitUntrackedFg else colors.tabInactiveFg,
                         fontSize = 12.sp,
                     )
@@ -329,34 +345,50 @@ private fun FeatureRow(point: String, item: CoreContributionItem) {
 }
 
 private val CONTRIBUTION_TITLES = mapOf(
-    "themes" to "Temas de color",
-    "iconThemes" to "Temas de icono de archivo",
-    "productIconThemes" to "Temas de icono del producto",
-    "grammars" to "Gramáticas",
-    "languages" to "Lenguajes de programación",
-    "snippets" to "Fragmentos de código",
-    "commands" to "Comandos",
-    "configuration" to "Configuración",
-    "views" to "Vistas",
-    "debuggers" to "Depuradores",
-    "customEditors" to "Editores personalizados",
+    "themes" to tLater("Temas de color"),
+    "iconThemes" to tLater("Temas de icono de archivo"),
+    "productIconThemes" to tLater("Temas de icono del producto"),
+    "grammars" to tLater("Gramáticas"),
+    "languages" to tLater("Lenguajes de programación"),
+    "snippets" to tLater("Fragmentos de código"),
+    "commands" to tLater("Comandos"),
+    "configuration" to tLater("Configuración"),
+    "views" to tLater("Vistas"),
+    "debuggers" to tLater("Depuradores"),
+    "customEditors" to tLater("Editores personalizados"),
 )
 
-private fun contributionTitle(point: String): String = CONTRIBUTION_TITLES[point] ?: point
+private fun contributionTitle(point: String): String = CONTRIBUTION_TITLES[point]?.let { t(it) } ?: point
 
 /** Al menos una parte de la extensión sirve en ValCode. */
-internal fun CoreExtensionDetails.isUseful(): Boolean = contributions.any { it.works }
+internal fun CoreExtensionDetails.isUseful(): Boolean = hasCode || contributions.any { it.works }
 
 /** Qué esperar de ella aquí; nada que decir si funciona entera. */
 internal fun supportNote(details: CoreExtensionDetails): String? {
     fun names(works: Boolean) = details.contributions.filter { it.works == works }.joinToString(", ") { contributionTitle(it.point).lowercase() }
     val missing = names(works = false)
     return when {
-        !details.isUseful() && details.hasCode -> "Esta extensión es un programa en JavaScript y ValCode todavía no los ejecuta."
-        !details.isUseful() -> "ValCode todavía no usa nada de lo que aporta esta extensión."
-        details.hasCode && missing.isEmpty() -> "ValCode usa ${names(works = true)}. La parte en JavaScript no se ejecuta."
-        missing.isNotEmpty() -> "ValCode usa ${names(works = true)}. Todavía no: $missing."
+        details.hasCode && missing.isEmpty() -> t("Es un programa en JavaScript: se ejecuta en Termux, con Node.js, si confías en ella.")
+        details.hasCode -> t("Es un programa en JavaScript: se ejecuta en Termux, con Node.js, si confías en ella. Todavía no: {0}.", missing)
+        !details.isUseful() -> t("ValCode todavía no usa nada de lo que aporta esta extensión.")
+        missing.isNotEmpty() -> t("ValCode usa {0}. Todavía no: {1}.", names(works = true), missing)
         else -> null
+    }
+}
+
+/** Cómo le va al programa de una extensión. */
+internal data class ProgramNote(val text: String, val isProblem: Boolean = false)
+
+internal fun runningNote(id: String, board: CoreExtensionBoard, isConnected: Boolean): ProgramNote {
+    val program = board.extensions.find { it.id.equals(id, ignoreCase = true) }
+    val missing = program?.missing.orEmpty().joinToString(", ")
+    return when {
+        !isConnected -> ProgramNote(t("Se pondrá en marcha al conectar Termux."))
+        program == null -> ProgramNote(t("Todavía no está en marcha."))
+        program.error.isNotEmpty() -> ProgramNote(t("No arrancó: {0}", program.error), isProblem = true)
+        !program.isActive -> ProgramNote(t("Lista: se activará cuando haga falta."))
+        missing.isNotEmpty() -> ProgramNote(t("En marcha. Usa algo que ValCode no tiene todavía: {0}.", missing))
+        else -> ProgramNote(t("En marcha: se activó en {0} ms.", program.tookMs))
     }
 }
 

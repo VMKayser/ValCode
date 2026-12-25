@@ -219,6 +219,7 @@ pub struct Terminal {
     params: Vec<Param>,
     utf8_pending: Vec<u8>,
     responses: Vec<u8>,
+    theme: (u32, u32),
 }
 
 impl Terminal {
@@ -256,7 +257,13 @@ impl Terminal {
             params: Vec::new(),
             utf8_pending: Vec::with_capacity(4),
             responses: Vec::new(),
+            theme: (0xFFCC_CCCC, 0xFF18_1818),
         }
+    }
+
+    /// El texto y el fondo del tema en uso, en ARGB, para los programas que los preguntan.
+    pub fn set_theme(&mut self, fg: u32, bg: u32) {
+        self.theme = (fg, bg);
     }
 
     pub fn revision(&self) -> u64 {
@@ -648,8 +655,8 @@ impl Terminal {
                     self.title = value.trim().chars().filter(|c| !c.is_control()).collect();
                 }
                 // vim, bat o delta preguntan los colores para elegir un tema claro u oscuro.
-                "10" if value == "?" => self.respond_color(10, DEFAULT_FG),
-                "11" if value == "?" => self.respond_color(11, DEFAULT_BG),
+                "10" if value == "?" => self.respond_color(10, self.theme.0),
+                "11" if value == "?" => self.respond_color(11, self.theme.1),
                 _ => {}
             }
         }

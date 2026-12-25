@@ -104,6 +104,11 @@ impl LanguageConfiguration {
         Self::parse(&source)
     }
 
+    /// Lo que decía el archivo.
+    pub fn written(&self) -> &Map<String, Value> {
+        &self.source
+    }
+
     pub fn parse(json: &Map<String, Value>) -> Self {
         let list = |key: &str| json.get(key).and_then(Value::as_array);
         let pairs = |key: &str| list(key).map(|list| list.iter().filter_map(pair_of).map(|p| (p.open, p.close)).collect::<Vec<_>>());

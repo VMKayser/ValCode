@@ -1,13 +1,13 @@
 //! VS Code theme schema parser (`colors` + `tokenColors`) and scope style resolver.
 
-use crate::SyntaxError;
+use crate::{bundled, SyntaxError};
+use core_l10n::t;
 use serde::Deserialize;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-
-const DARK_MODERN_JSON: &str = include_str!("../../../../assets/themes/dark_modern.json");
-const LIGHT_MODERN_JSON: &str = include_str!("../../../../assets/themes/light_modern.json");
+use std::sync::Arc;
 
 pub const STYLE_BOLD: u8 = 1 << 0;
 pub const STYLE_ITALIC: u8 = 1 << 1;
@@ -59,6 +59,26 @@ fn token_colors<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec
         Source::Other(_) => Vec::new(),
     })
 }
+
+/// Los colores básicos de la terminal si el tema no los define: nombre, tema oscuro y tema claro.
+const ANSI_COLORS: [(&str, u32, u32); 16] = [
+    ("Black", 0xFF00_0000, 0xFF00_0000),
+    ("Red", 0xFFCD_3131, 0xFFCD_3131),
+    ("Green", 0xFF0D_BC79, 0xFF10_7C10),
+    ("Yellow", 0xFFE5_E510, 0xFF94_9800),
+    ("Blue", 0xFF24_72C8, 0xFF04_51A5),
+    ("Magenta", 0xFFBC_3FBC, 0xFFBC_05BC),
+    ("Cyan", 0xFF11_A8CD, 0xFF05_98BC),
+    ("White", 0xFFE5_E5E5, 0xFF55_5555),
+    ("BrightBlack", 0xFF66_6666, 0xFF66_6666),
+    ("BrightRed", 0xFFF1_4C4C, 0xFFF1_4C4C),
+    ("BrightGreen", 0xFF23_D18B, 0xFF14_CE14),
+    ("BrightYellow", 0xFFF5_F543, 0xFFB5_BA00),
+    ("BrightBlue", 0xFF3B_8EEA, 0xFF3B_8EEA),
+    ("BrightMagenta", 0xFFD6_70D6, 0xFFD6_70D6),
+    ("BrightCyan", 0xFF29_B8DB, 0xFF29_B8DB),
+    ("BrightWhite", 0xFFE5_E5E5, 0xFFA5_A5A5),
+];
 
 /// Un `include` puede llevar a otro; más allá de esto es un ciclo.
 const MAX_INCLUDES: usize = 8;
@@ -115,6 +135,12 @@ pub struct WorkbenchThemeColors {
     pub breadcrumb_fg: u32,
     pub panel_bg: u32,
     pub panel_border: u32,
+    pub terminal_bg: u32,
+    pub terminal_fg: u32,
+    pub terminal_cursor_bg: u32,
+    pub terminal_cursor_fg: u32,
+    /// Los 16 colores básicos, en su orden.
+    pub terminal_ansi: Vec<u32>,
     pub panel_title_active_border: u32,
     pub panel_title_active_fg: u32,
     pub panel_title_inactive_fg: u32,
@@ -139,6 +165,11 @@ pub struct WorkbenchThemeColors {
     pub git_deleted_fg: u32,
     pub git_untracked_fg: u32,
     pub git_ignored_fg: u32,
+    pub diff_inserted_line_bg: u32,
+    pub diff_removed_line_bg: u32,
+    pub diff_inserted_text_bg: u32,
+    pub diff_removed_text_bg: u32,
+    pub diff_diagonal_fill: u32,
     pub quick_input_bg: u32,
     pub list_highlight_fg: u32,
     pub text_link_fg: u32,
@@ -154,7 +185,28 @@ pub struct WorkbenchThemeColors {
     pub button_bg: u32,
     pub button_fg: u32,
     pub token_rules: Vec<TokenRule>,
+    /// Todos por su nombre de VS Code, que es como los piden las extensiones.
+    pub by_name: Arc<HashMap<String, u32>>,
 }
+
+/// Los que ValCode no usa pero las extensiones sí: en un tema oscuro y en uno claro.
+const OTHER_COLORS: [(&str, u32, u32); 15] = [
+    ("charts.blue", 0xFF37_94FF, 0xFF00_63D3),
+    ("charts.green", 0xFF89_D185, 0xFF38_8A34),
+    ("charts.orange", 0xFFD1_8616, 0xFFD1_8616),
+    ("charts.purple", 0xFFB1_80D7, 0xFF65_2D90),
+    ("charts.red", 0xFFF1_4C4C, 0xFFE5_1400),
+    ("charts.yellow", 0xFFCC_A700, 0xFFBF_8803),
+    ("descriptionForeground", 0xB3CC_CCCC, 0xFF71_7171),
+    ("editor.findMatchHighlightBackground", 0x55EA_5C00, 0x55EA_5C00),
+    ("editor.wordHighlightBackground", 0xB857_5757, 0x4057_5757),
+    ("editorCodeLens.foreground", 0xFF99_9999, 0xFF91_9191),
+    ("editorError.foreground", 0xFFF1_4C4C, 0xFFE5_1400),
+    ("editorHint.foreground", 0xB3EE_EEEE, 0xFF6C_6C6C),
+    ("editorInfo.foreground", 0xFF37_94FF, 0xFF1A_85FF),
+    ("editorWhitespace.foreground", 0x29E3_E4E2, 0x3333_3333),
+    ("gitDecoration.renamedResourceForeground", 0xFF73_C991, 0xFF00_7100),
+];
 
 impl WorkbenchThemeColors {
     /// Resolves `(fg_argb, style_flags)` for a TextMate scope (or space-separated scope stack)
@@ -268,6 +320,11 @@ fn hex_nibble(b: u8, original: &str) -> Result<u32, SyntaxError> {
     }
 }
 
+/// Si el `uiTheme` de un tema es oscuro.
+fn is_dark_base(base: &str) -> bool {
+    !matches!(base, "vs" | "hc-light")
+}
+
 fn faded(argb: u32, factor: f32) -> u32 {
     let alpha = ((argb >> 24) as f32 * factor).round() as u32;
     (alpha << 24) | (argb & 0x00FF_FFFF)
@@ -287,63 +344,45 @@ fn parse_font_style(style: &str) -> u8 {
     flags
 }
 
-/// Loader and registry for built-in and imported VS Code themes.
-#[derive(Clone, Debug)]
+/// Los temas que se pueden elegir: los de fábrica, que se leen al pedirlos, y los de las extensiones.
+#[derive(Clone, Debug, Default)]
 pub struct ThemeRegistry {
-    themes: HashMap<String, WorkbenchThemeColors>,
-}
-
-impl Default for ThemeRegistry {
-    fn default() -> Self {
-        Self::new_with_builtins()
-    }
+    added: HashMap<String, WorkbenchThemeColors>,
 }
 
 impl ThemeRegistry {
-    pub fn new_with_builtins() -> Self {
-        let mut themes = HashMap::new();
-        if let Ok(dark) = Self::from_json_str(DARK_MODERN_JSON) {
-            themes.insert(dark.name.clone(), dark);
-        }
-        if let Ok(light) = Self::from_json_str(LIGHT_MODERN_JSON) {
-            themes.insert(light.name.clone(), light);
-        }
-        Self { themes }
-    }
-
     pub fn list_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.themes.keys().cloned().collect();
-        names.sort();
+        let own = bundled::themes().map(|theme| theme.name.to_owned());
+        let mut names: Vec<String> = self.added.keys().cloned().chain(own).collect();
+        names.sort_by_cached_key(|name| name.to_lowercase());
+        names.dedup();
         names
     }
 
     pub fn register_theme(&mut self, theme: WorkbenchThemeColors) {
-        self.themes.insert(theme.name.clone(), theme);
+        self.added.insert(theme.name.clone(), theme);
     }
 
     pub fn get(&self, name: &str) -> Result<WorkbenchThemeColors, SyntaxError> {
-        if let Some(exact) = self.themes.get(name) {
-            return Ok(exact.clone());
+        let names = self.list_names();
+        // En un `settings.json` de VS Code algunos de fábrica se llaman «Default Dark Modern».
+        let wanted = name.trim().replace('_', " ");
+        let short = wanted.get(..8).filter(|start| start.eq_ignore_ascii_case("default ")).map_or(wanted.as_str(), |_| &wanted[8..]);
+        let same = |wanted: &str| names.iter().find(|known| known.eq_ignore_ascii_case(wanted));
+        let known = names.iter().find(|known| *known == name).or_else(|| same(&wanted)).or_else(|| same(short));
+        let known = known.ok_or_else(|| SyntaxError::UnknownTheme(name.to_owned()))?;
+        match self.added.get(known) {
+            Some(theme) => Ok(theme.clone()),
+            None => Self::load_builtin(known),
         }
-        let normalized = name.trim().to_ascii_lowercase().replace('_', " ");
-        // En un `settings.json` de VS Code los de fábrica se llaman «Default Dark Modern».
-        let normalized = normalized.strip_prefix("default ").unwrap_or(&normalized);
-        self.themes
-            .values()
-            .find(|t| t.name.to_ascii_lowercase() == normalized)
-            .cloned()
-            .ok_or_else(|| SyntaxError::UnknownTheme(name.to_owned()))
     }
 
-    /// Loads a built-in theme by name (`"Dark Modern"`, `"Light Modern"`, etc.).
+    /// Un tema de fábrica por su nombre exacto.
     pub fn load_builtin(name: &str) -> Result<WorkbenchThemeColors, SyntaxError> {
-        let normalized = name.trim().to_ascii_lowercase().replace('_', " ");
-        let raw_json = match normalized.as_str() {
-            "dark modern" | "dark" => DARK_MODERN_JSON,
-            "light modern" | "light" => LIGHT_MODERN_JSON,
-            _ => return Err(SyntaxError::UnknownTheme(name.to_owned())),
-        };
-        Self::from_json_str(raw_json)
+        let unknown = || SyntaxError::UnknownTheme(name.to_owned());
+        let theme = bundled::themes().find(|theme| theme.name == name).ok_or_else(unknown)?;
+        let raw = serde_json::from_slice(&theme.read().ok_or_else(unknown)?)?;
+        Self::resolve(raw, Some(name), Some(is_dark_base(theme.base)))
     }
 
     /// Lee el tema de una extensión, con los archivos que incluya sin salir de `root`. Manda la
@@ -355,7 +394,7 @@ impl ThemeRegistry {
         ui_theme: Option<&str>,
     ) -> Result<WorkbenchThemeColors, SyntaxError> {
         let raw = Self::read_with_includes(path, root, MAX_INCLUDES)?;
-        let is_dark = ui_theme.map(|base| !matches!(base, "vs" | "hc-light"));
+        let is_dark = ui_theme.map(is_dark_base);
         Self::resolve(raw, label, is_dark)
     }
 
@@ -363,7 +402,7 @@ impl ThemeRegistry {
         let io = |e: std::io::Error| SyntaxError::Io(e.to_string());
         let path = path.canonicalize().map_err(io)?;
         if depth == 0 || !path.starts_with(root.canonicalize().map_err(io)?) {
-            return Err(SyntaxError::VsixSecurity(format!("theme outside its extension: {}", path.display())));
+            return Err(SyntaxError::VsixSecurity(t!("el tema se sale de su extensión: {0}", path.display())));
         }
         let content = fs::read_to_string(&path).map_err(io)?;
         let raw: RawVsCodeTheme = serde_json::from_str(&strip_jsonc_comments(&content))?;
@@ -404,12 +443,14 @@ impl ThemeRegistry {
         };
         let bracket_colors = own_brackets.into_iter().enumerate().map(bracket_color).filter(|color| color >> 24 != 0).collect();
         let by_kind_f = |dark: f32, light: f32| if is_dark { dark } else { light };
+        let written = raw.colors.iter().filter_map(|(key, hex)| Some((key.clone(), parse_vscode_hex_to_argb(hex.as_ref()?).ok()?)));
+        let by_name: RefCell<HashMap<String, u32>> = RefCell::new(written.collect());
         let pick = |key: &str, fallback: u32| -> Result<u32, SyntaxError> {
-            match raw.colors.get(key) {
-                Some(Some(hex)) => Ok(parse_vscode_hex_to_argb(hex).unwrap_or(fallback)),
-                _ => Ok(fallback),
-            }
+            Ok(*by_name.borrow_mut().entry(key.to_owned()).or_insert(fallback))
         };
+        for (key, dark, light) in OTHER_COLORS {
+            pick(key, by_kind(dark, light))?;
+        }
 
         // Lo que el tema no dice vale lo que en el registro de colores de VS Code. Un borde que allí
         // no existe toma el color de su superficie.
@@ -473,7 +514,11 @@ impl ThemeRegistry {
             }
         }
 
-        Ok(WorkbenchThemeColors {
+        let panel_bg = pick("panel.background", editor_bg)?;
+        let terminal_bg = pick("terminal.background", panel_bg)?;
+        let terminal_fg = pick("terminal.foreground", by_kind(0xFFCC_CCCC, 0xFF33_3333))?;
+
+        let mut theme = WorkbenchThemeColors {
             name: theme_name,
             is_dark,
             title_bar_bg,
@@ -510,8 +555,16 @@ impl ThemeRegistry {
             tab_active_border_top: pick("tab.activeBorderTop", tab_active_bg)?,
             breadcrumb_bg: pick("breadcrumb.background", editor_bg)?,
             breadcrumb_fg: pick("breadcrumb.foreground", faded(foreground, 0.8))?,
-            panel_bg: pick("panel.background", editor_bg)?,
+            panel_bg,
             panel_border: pick("panel.border", 0x5980_8080)?,
+            terminal_bg,
+            terminal_fg,
+            terminal_cursor_bg: pick("terminalCursor.foreground", terminal_fg)?,
+            terminal_cursor_fg: pick("terminalCursor.background", terminal_bg)?,
+            terminal_ansi: ANSI_COLORS
+                .iter()
+                .map(|&(name, dark, light)| pick(&format!("terminal.ansi{name}"), by_kind(dark, light)))
+                .collect::<Result<_, _>>()?,
             panel_title_active_border: pick("panelTitle.activeBorder", panel_title_active_fg)?,
             panel_title_active_fg,
             panel_title_inactive_fg: pick("panelTitle.inactiveForeground", faded(panel_title_active_fg, by_kind_f(0.6, 0.75)))?,
@@ -536,6 +589,11 @@ impl ThemeRegistry {
             git_deleted_fg: pick("gitDecoration.deletedResourceForeground", by_kind(0xFFC7_4E39, 0xFFAD_0707))?,
             git_untracked_fg: pick("gitDecoration.untrackedResourceForeground", by_kind(0xFF73_C991, 0xFF00_7100))?,
             git_ignored_fg: pick("gitDecoration.ignoredResourceForeground", by_kind(0xFF8C_8C8C, 0xFF8E_8E90))?,
+            diff_inserted_line_bg: pick("diffEditor.insertedLineBackground", 0x339B_B955)?,
+            diff_removed_line_bg: pick("diffEditor.removedLineBackground", 0x33FF_0000)?,
+            diff_inserted_text_bg: pick("diffEditor.insertedTextBackground", by_kind(0x339C_CC2C, 0x409C_CC2C))?,
+            diff_removed_text_bg: pick("diffEditor.removedTextBackground", 0x33FF_0000)?,
+            diff_diagonal_fill: pick("diffEditor.diagonalFill", by_kind(0x33CC_CCCC, 0x3322_2222))?,
             quick_input_bg: pick("quickInput.background", by_kind(0xFF25_2526, 0xFFF3_F3F3))?,
             bracket_colors,
             unexpected_bracket_fg: pick("editorBracketHighlight.unexpectedBracket.foreground", 0xCCFF_1212)?,
@@ -549,7 +607,10 @@ impl ThemeRegistry {
             button_bg: pick("button.background", by_kind(0xFF0E_639C, 0xFF00_7ACC))?,
             button_fg: pick("button.foreground", 0xFFFF_FFFF)?,
             token_rules,
-        })
+            by_name: Arc::default(),
+        };
+        theme.by_name = Arc::new(by_name.take());
+        Ok(theme)
     }
 }
 

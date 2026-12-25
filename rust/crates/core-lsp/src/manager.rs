@@ -9,7 +9,7 @@ use core_languages::LanguageDefinition;
 use core_protocol::{ProcessSpawnSpec, RuntimeBackend};
 use tokio::sync::Mutex;
 
-use crate::client::{Diagnostics, LspClient, ServerSettings};
+use crate::client::{Diagnostics, Finder, LspClient, ServerSettings};
 use crate::types::{LspDiagnostic, LspError, LspServerStatus};
 
 struct ManagedServer {
@@ -176,7 +176,7 @@ impl LspManager {
         map.values()
             .map(|srv| {
                 let is_inside = |path: &str| path.starts_with(srv.root_path.as_str());
-                let diag_count = self.diagnostics.read(|all| all.iter().filter(|(path, _)| is_inside(path)).map(|(_, found)| found.len() as u32).sum());
+                let diag_count = self.diagnostics.read(Finder::Server, |all| all.iter().filter(|(path, _)| is_inside(path)).map(|(_, found)| found.len() as u32).sum());
                 LspServerStatus {
                     language_id: srv.language_id.clone(),
                     command: srv.command.clone(),

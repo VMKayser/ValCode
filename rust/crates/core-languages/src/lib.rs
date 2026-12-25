@@ -193,6 +193,16 @@ impl LanguageRegistry {
         contributed.iter().rev().chain(builtin).find(|l| matches(l))
     }
 
+    /// El lenguaje que alguien llama `name`, como en ```` ```js ```` : por su id, su nombre, una
+    /// extensión de sus archivos o el programa que lo ejecuta.
+    pub fn named(&self, name: &str) -> Option<&LanguageDefinition> {
+        let id = canonical_id(name);
+        self.find(|l| l.id.eq_ignore_ascii_case(id))
+            .or_else(|| self.find(|l| l.name.eq_ignore_ascii_case(name)))
+            .or_else(|| self.find(|l| has_extension(l, name)))
+            .or_else(|| self.find(|l| l.shebangs.iter().any(|program| program == name)))
+    }
+
     /// Detects a language id using deterministic precedence:
     /// exact filename > longest extension > first-line shebang > `"plaintext"`.
     pub fn detect(&self, filename: &str, first_line: Option<&str>) -> &str {

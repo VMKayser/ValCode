@@ -26,6 +26,8 @@ object Codicons {
     const val REMOTE = "\uEB3A"
     const val SPLIT_HORIZONTAL = "\uEB56"
     const val CHEVRON_RIGHT = "\uEAB6"
+    const val CHEVRON_LEFT = "\uEAB5"
+    const val LIGHTBULB = "\uEA61"
     const val CHEVRON_DOWN = "\uEAB4"
     const val CLOSE = "\uEA76"
     const val BELL = "\uEAA2"
@@ -50,6 +52,8 @@ object Codicons {
     const val CIRCLE_FILLED = "\uEA71"
     const val SETTINGS = "\uEB52"
     const val GO_TO_FILE = "\uEA94"
+    const val OPEN_PREVIEW = "\uEB28"
+    const val PREVIEW = "\uEB2F"
     const val SYMBOL_METHOD = "\uEA8C"
     const val SYMBOL_CLASS = "\uEB5B"
     const val SYMBOL_ENUM = "\uEA95"
@@ -91,6 +95,11 @@ object Codicons {
     const val KEYBOARD = "\uEA65"
     const val PASTE = "\uEAC0"
     const val COPY = "\uEBCC"
+    const val DISCARD = "\uEAE2"
+    const val REMOVE = "\uEB3B"
+    const val SYNC = "\uEA77"
+    const val CLOUD_UPLOAD = "\uEAC3"
+    const val DIFF = "\uEAE1"
 }
 
 @Composable

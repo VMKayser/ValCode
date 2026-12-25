@@ -1,6 +1,6 @@
 # Especificación Bloque C: Motor Universal Multilenguaje (3 Niveles), `settings.json` e Importador `.vsix`
 
-Esta especificación define cómo **ValCode** soporta la gran mayoría de los lenguajes de programación sin hardcodear lógica por lenguaje en la UI, cómo integra **LSP Semantic Tokens**, cómo gestiona el esquema de configuración compatible con VS Code y cómo importa temas, gramáticas e iconos `.vsix` de forma segura y sin Node.js.
+Esta especificación define cómo **ValCode** soporta la gran mayoría de los lenguajes de programación sin hardcodear lógica por lenguaje en la UI, cómo integra **LSP Semantic Tokens**, cómo gestiona el esquema de configuración compatible con VS Code y cómo importa temas, gramáticas e iconos `.vsix` de forma segura. Los programas de las extensiones se tratan en [04_extension_host.md](04_extension_host.md).
 
 ---
 
@@ -48,7 +48,7 @@ Para que **cualquier tema de VS Code** coloree los lenguajes de Nivel 1 de forma
 
 | Captura Tree-sitter | Scope TextMate Equivalente |
 | :--- | :--- |
-| `@keyword`, `@keyword.control`, `@keyword.return` | `keyword.control` |
+| `@keyword` | `keyword` |
 | `@keyword.function`, `@keyword.storage` | `storage.type` / `keyword.declaration` |
 | `@function`, `@function.method` | `entity.name.function` |
 | `@function.call`, `@method.call` | `entity.name.function.call` / `support.function` |
@@ -61,13 +61,15 @@ Para que **cualquier tema de VS Code** coloree los lenguajes de Nivel 1 de forma
 | `@comment`, `@comment.documentation` | `comment.line` / `comment.block.documentation` |
 | `@operator`, `@punctuation.bracket` | `keyword.operator` / `punctuation.definition` |
 
+Con esas capturas no basta: Tree-sitter llama `@keyword` igual a `if` que a `def`, y VS Code los pinta distinto. Cada lenguaje tiene detrás unas reglas propias, `core-syntax/src/queries/*.scm`, que mandan sobre las de su gramática y nombran los ámbitos TextMate directamente. La prueba `treesitter_paints_words_like_vscode` compara palabra por palabra con las gramáticas de VS Code. Las consultas de un lenguaje se preparan la primera vez que se pinta.
+
 ---
 
 ## 3. Nivel 2 — Motor TextMate (`core-syntax/src/textmate/`)
 
 - **Mismo recorrido que `vscode-textmate`:** reglas `begin`/`end`/`while`, capturas con sus propias reglas, nombres con `$1`, inyecciones (`injectTo`, `injectionSelector`), `$self`, `$base` y gramáticas que incluyen a otras. Da los mismos ámbitos en los mismos sitios.
 - **Expresiones de Oniguruma en Rust puro:** `pattern.rs` las traduce a `fancy-regex` (llamadas a grupos `\g<n>`, comprobaciones hacia atrás de largo variable, `\G`, `(?~…)`). Cada una se compila la primera vez que se usa. `cargo test -p core-syntax list_unsupported -- --ignored --nocapture` lista las que no se pueden escribir; una regla así se ignora.
-- **Gramáticas de fábrica:** `assets/grammars/vscode.zip` trae las de VS Code y sus `language-configuration.json`; las licencias están en `LICENSES.md`, al lado. Se actualizan con `scripts/update-grammars.py`.
+- **Gramáticas de fábrica:** `assets/vscode/vscode.zip` trae las de VS Code y sus `language-configuration.json`; las licencias están en `LICENSES.md`, al lado. Se actualizan con `scripts/update-vscode-assets.py`.
 - **Extensiones:** los lenguajes y gramáticas que declara un `.vsix` se usan en cuanto se instala, también en los archivos ya abiertos. Lo que diga `languages.toml` de un archivo conocido manda sobre las extensiones.
 - **Sin tirones:** se guarda con qué bloques abiertos empieza cada línea. Tras editar se analiza desde la línea cambiada hasta la primera que empieza igual que antes. Un fotograma dedica como mucho `HIGHLIGHT_BUDGET` a líneas sin ver; si no alcanza, colorea de forma aproximada y `ViewportFrame.is_highlight_pending` pide otro.
 - Las líneas de más de 20 000 bytes no se analizan, como en VS Code.
@@ -87,7 +89,7 @@ La lista la arma `uniffi-bridge/src/suggest.rs`; Kotlin solo la dibuja y le pasa
 - **La pregunta al servidor no bloquea:** mientras contesta se ven los snippets, y su respuesta se descarta si la lista ya es otra.
 - **Las plantillas** (`core-buffer/src/snippet.rs`) siguen la gramática de TextMate que usa VS Code. Un `Tab` sale del snippet al pasar el último hueco, y también se da por acabado si el cursor se va de todos.
 - **`$CLIPBOARD` queda vacío:** Android avisa cada vez que una app lee el portapapeles.
-- **Tras cambiar de versión de VS Code**, `scripts/update-grammars.py` trae también sus snippets.
+- **Tras cambiar de versión de VS Code**, `scripts/update-vscode-assets.py` trae también sus snippets y sus temas.
 
 ---
 
@@ -254,13 +256,13 @@ ValCode respeta la precedencia estándar de VS Code:
 
 ### 6.1 Pipeline de Seguridad para Paquetes `.vsix` (`R-10`)
 Un archivo `.vsix` es un paquete Open Packaging Conventions (`.zip`). `core-syntax::vsix` aplica este filtro estricto antes de extraer una sola entrada a `~/.local/share/valcode/imported/`:
-1. **Validación de contenedor:** Verificar firma mágica ZIP (`PK\x03\x04`) y rechazar archivos mayores a **25 MB** comprimidos.
+1. **Validación de contenedor:** Verificar firma mágica ZIP (`PK\x03\x04`) y rechazar archivos mayores a **100 MB** comprimidos.
 2. **Protección contra Zip Bomb y ZIP Slip:**
-   - Límite duro de **500 entradas** y **50 MB** totales descomprimidos en streaming.
+   - Límite duro de **20 000 entradas** y **50 MB** extraídos en total.
    - Rechazar cualquier ruta relativa que contenga `..`, rutas absolutas o enlaces simbólicos.
 3. **Allowlist estricta de recursos pasivos:**
    - **Permitido:** `extension/package.json`, `README.md`, `CHANGELOG.md`, `*.json` (temas, gramáticas, icon themes), `*.tmLanguage`, `*.plist`, `*.svg`, `*.ttf`, `*.woff`, `*.woff2`, `*.png`.
-   - **Descartado e ignorado estrictamente:** `*.js`, `*.mjs`, `*.cjs`, `*.ts`, `*.wasm`, `*.node`, ejecutables ELF/PE/Mach-O o scripts shell. Si el `.vsix` solo contiene código sin contribuciones pasivas (`themes`, `grammars`, `iconThemes`), se informa claramente al usuario que esa extensión requiere Node.js y no aporta recursos pasivos importables.
+   - **Nunca se extrae:** `*.js`, `*.mjs`, `*.cjs`, `*.ts`, `*.wasm`, `*.node`, ejecutables ELF/PE/Mach-O o scripts shell. Si la extensión tiene un programa, el paquete se guarda entero y sin abrir junto a lo extraído, por si la persona decide confiar en ella.
 
 #### Instalación y ficha
 
@@ -284,7 +286,8 @@ Todos los paneles del Workbench leen desde una única instancia inmutable `ValCo
 | `editor.selectionBackground` / `editorCursor.foreground` | Selecciones y cursores en el Canvas |
 | `editorGutter.addedBackground` / `modifiedBackground` / `deletedBackground` | Indicadores Git inline |
 | `panel.background` / `panelTitle.activeBorder` | Panel inferior (`Problems`, `Output`, `Debug Console`, `Terminal`) |
-| `terminal.ansiBlack` .. `terminal.ansiBrightWhite` | Paleta completa de 16 colores de la terminal integrada |
+| `terminal.ansiBlack` .. `terminal.ansiBrightWhite` | Paleta completa de 16 colores de la terminal integrada. Las celdas guardan el número del color, no el color: al cambiar de tema cambia lo ya escrito |
+| `terminal.background`, `terminal.foreground`, `terminalCursor.*` | Fondo, texto y cursor de la terminal. Todo texto llega a un contraste de 4,5 con su fondo (`minimumContrastRatio`) |
 | `statusBar.background` / `foreground` / `noFolderBackground` | Barra de estado inferior (24dp) |
 | `quickInput.background` / `list.activeSelectionBackground` | Command Palette (`Ctrl+Shift+P`) y Quick Open (`Ctrl+P`) |
 

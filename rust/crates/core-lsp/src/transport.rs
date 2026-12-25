@@ -1,5 +1,6 @@
 //! Framing incremental `Content-Length: N\r\n\r\n<JSON>` para LSP sobre `stdio`.
 
+use core_l10n::t;
 use serde_json::Value;
 
 use crate::types::LspError;
@@ -17,17 +18,20 @@ impl LspFramingBuffer {
         self.buf.extend_from_slice(data);
     }
 
+    /// Tras un error se puede seguir: lo que no se entendía ya no está.
     pub fn next_message(&mut self) -> Result<Option<Value>, LspError> {
         let Some(header_end) = find_header_end(&self.buf) else {
             if self.buf.len() > MAX_HEADER_BYTES {
                 self.buf.clear();
-                return Err(LspError::Protocol("Encabezado LSP excede límite de 8 KiB".into()));
+                return Err(LspError::Protocol(t!("Encabezado LSP excede límite de 8 KiB").into()));
             }
             return Ok(None);
         };
 
-        let header_str = std::str::from_utf8(&self.buf[..header_end])
-            .map_err(|_| LspError::Protocol("Encabezado LSP no es UTF-8".into()))?;
+        let Ok(header_str) = std::str::from_utf8(&self.buf[..header_end]) else {
+            self.buf.clear();
+            return Err(LspError::Protocol(t!("Encabezado LSP no es UTF-8").into()));
+        };
         let mut content_length: Option<usize> = None;
         for line in header_str.split("\r\n") {
             if let Some((name, val)) = line.split_once(':') {
@@ -37,14 +41,13 @@ impl LspFramingBuffer {
             }
         }
 
-        let body_len = content_length.ok_or_else(|| {
-            LspError::Protocol("Falta encabezado Content-Length en mensaje LSP".into())
-        })?;
+        let Some(body_len) = content_length else {
+            self.buf.drain(..header_end + 4);
+            return Err(LspError::Protocol(t!("Falta encabezado Content-Length en mensaje LSP").into()));
+        };
         if body_len > MAX_LSP_BODY_BYTES {
             self.buf.clear();
-            return Err(LspError::Protocol(format!(
-                "Cuerpo LSP demasiado grande ({body_len} bytes)"
-            )));
+            return Err(LspError::Protocol(t!("Cuerpo LSP demasiado grande ({0} bytes)", body_len)));
         }
 
         let body_start = header_end + 4;
@@ -53,11 +56,9 @@ impl LspFramingBuffer {
             return Ok(None);
         }
 
-        let body_slice = &self.buf[body_start..frame_end];
-        let parsed: Value = serde_json::from_slice(body_slice)
-            .map_err(|e| LspError::Protocol(format!("JSON LSP inválido: {e}")))?;
+        let parsed = serde_json::from_slice(&self.buf[body_start..frame_end]);
         self.buf.drain(..frame_end);
-        Ok(Some(parsed))
+        parsed.map(Some).map_err(|e| LspError::Protocol(t!("JSON LSP inválido: {0}", e)))
     }
 }
 
@@ -98,5 +99,12 @@ mod tests {
         let dec2 = framer.next_message().unwrap().unwrap();
         assert_eq!(dec2["method"], "textDocument/publishDiagnostics");
         assert!(framer.next_message().unwrap().is_none());
+
+        for broken in ["Content-Length: 3\r\n\r\n{x}", "Otra-Cosa: 1\r\n\r\n"] {
+            framer.push_bytes(broken.as_bytes());
+            framer.push_bytes(&m1);
+            assert!(framer.next_message().is_err());
+            assert_eq!(framer.next_message().unwrap().unwrap()["id"], 1);
+        }
     }
 }

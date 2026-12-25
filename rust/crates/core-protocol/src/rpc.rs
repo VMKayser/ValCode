@@ -114,6 +114,17 @@ pub struct GrepSearchReq {
     pub regex: bool,
     pub case_sensitive: bool,
     pub max_results: u32,
+    #[serde(default)]
+    pub exclude: Vec<ExcludeRule>,
+}
+
+/// Algo que no se enseña ni se busca.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExcludeRule {
+    /// Con rutas relativas a la raíz del proyecto.
+    pub glob: String,
+    /// Solo si al lado hay algo con este nombre, donde `$(basename)` es el suyo sin extensión.
+    pub when: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -253,6 +264,8 @@ pub enum RpcMethod {
     FsListFiles {
         root: String,
         max_files: u32,
+        #[serde(default)]
+        exclude: Vec<ExcludeRule>,
     },
 }
 

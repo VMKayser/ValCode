@@ -1,0 +1,333 @@
+package dev.valcode.ide
+
+import dev.valcode.ide.bridge.CoreExtensionAnswer
+import dev.valcode.ide.bridge.CoreExtensionBoard
+import dev.valcode.ide.bridge.CoreExtensionCall
+import dev.valcode.ide.bridge.CoreExtensionErrand
+import dev.valcode.ide.bridge.CoreExtensionHost
+import dev.valcode.ide.bridge.CoreExtensionFocus
+import dev.valcode.ide.bridge.CoreExtensionHostState
+import dev.valcode.ide.bridge.CoreExtensionIcon
+import dev.valcode.ide.bridge.CoreExtensionKeyAnswer
+import dev.valcode.ide.bridge.CoreExtensionMenuItem
+import dev.valcode.ide.bridge.CoreExtensionPick
+import dev.valcode.ide.bridge.CoreExtensionPickEvent
+import dev.valcode.ide.bridge.CoreExtensionPickItem
+import dev.valcode.ide.bridge.CoreExtensionPlace
+import dev.valcode.ide.bridge.CoreInstalledExtension
+import dev.valcode.ide.bridge.CoreRunningExtension
+import dev.valcode.ide.extensions.ExtensionRuntime
+import dev.valcode.ide.extensions.mergedMenu
+import dev.valcode.ide.extensions.titleButtons
+import dev.valcode.ide.theme.IconText
+import dev.valcode.ide.ui.editor.KeyCommand
+import dev.valcode.ide.ui.overlays.extensionItems
+import dev.valcode.ide.ui.workbench.OpenTab
+import dev.valcode.ide.ui.workbench.TopMenuEntry
+import dev.valcode.ide.ui.workbench.WorkbenchController
+import dev.valcode.ide.ui.workbench.WorkbenchOverlay
+import dev.valcode.ide.ui.workbench.WorkbenchUiState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ExtensionRuntimeTest {
+    private class FakeExtensions : CoreExtensionHost {
+        val errands = ArrayDeque<CoreExtensionErrand>()
+        var board = CoreExtensionBoard(isRunning = true)
+        var start: CoreExtensionHostState = CoreExtensionHostState.Running
+        val log = mutableListOf<Any>()
+
+        override fun trustExtension(storageDir: String, slug: String, isTrusted: Boolean): List<CoreInstalledExtension> = emptyList()
+        override fun extensionsStart(storageDir: String, project: String?) = start.also { log += "start $project" }
+        override fun extensionsStop() { log += "stop" }
+        override fun extensionsWatch(shown: List<Long>, focused: Long?) { log += "watch" }
+
+        /** No hay más que esperar: el hilo que atiende se acaba. */
+        override fun extensionsWait(seen: Long, timeoutMs: Int): Long = error("cerrado")
+        override fun extensionsTake() = errands.toList().also { errands.clear() }
+        override fun extensionsBoard() = board
+        override fun extensionOutput(channel: String) = "salida de $channel"
+        override fun extensionRun(call: CoreExtensionCall) { log += call }
+        override fun extensionAnswer(id: Long, answer: CoreExtensionAnswer) { log += id to answer }
+        override fun extensionPickEvent(id: Long, event: CoreExtensionPickEvent) { log += id to event }
+        override fun extensionCancel(taskId: Long) { log += "cancel $taskId" }
+        override fun extensionTerminalClosed(id: Long) { log += "closed $id" }
+
+        val menus = HashMap<String, List<CoreExtensionMenuItem>>()
+        var keys = emptyMap<String, CoreExtensionKeyAnswer>()
+        override fun extensionMenu(menu: String, place: CoreExtensionPlace) = menus[menu].orEmpty()
+        override fun extensionKeys() = keys.filterValues { it is CoreExtensionKeyAnswer.Runs }.keys.toList()
+        override fun extensionKey(keys: String, place: CoreExtensionPlace) = this.keys[keys].also { log += keys } ?: CoreExtensionKeyAnswer.Nothing
+    }
+
+    private class FakeHost(override var state: WorkbenchUiState?) : ExtensionRuntime.Host {
+        val done = mutableListOf<Any>()
+        var terminalReady: ((Int?) -> Unit)? = null
+        override fun documentsChanged(ids: List<Long>) = Unit
+        override fun repaintEditors() { done += "pintar" }
+        override fun documentSaved(id: Long) = Unit
+        override fun reveal(docId: Long, line: Int) = Unit
+        override fun openDocument(asked: CoreExtensionErrand.OpenDocument, then: (String?) -> Unit) = then(if (asked.path == "/no") "no existe" else null)
+        override fun readClipboard() = "copiado"
+        override fun writeClipboard(text: String) { done += text }
+        override fun openLink(uri: String) = uri.startsWith("https:")
+        override fun execute(command: KeyCommand) { done += command }
+        override fun openExtension(id: String) { done += "ficha $id" }
+        override fun installNode() { done += "node" }
+        override fun connectTermux() { done += "termux" }
+        override fun openTerminal(name: String, cwd: String?, then: (Int?) -> Unit) { terminalReady = then }
+        override fun writeToTerminal(channelId: Int, text: String) { done += "$channelId<$text" }
+        override fun showTerminal(channelId: Int) { done += "ver $channelId" }
+        override fun closeTerminal(channelId: Int) { done += "cerrar $channelId" }
+    }
+
+    private val core = FakeExtensions()
+    private val controller = WorkbenchController(WorkbenchStateTest.FakeCoreClient())
+    private val host = FakeHost(controller.initialState("/ws", null, openStarterFile = false).let { it.copy(agentStatus = it.agentStatus.copy(connected = true)) })
+    private val runtime = ExtensionRuntime(
+        core, controller, "/ext",
+        ExtensionRuntime.Threads(Runnable::run, Runnable::run, Runnable::run, Runnable::run) { it() },
+        host,
+    )
+    private val state get() = host.state!!
+
+    private fun ask(vararg errands: CoreExtensionErrand) {
+        core.errands += errands
+        runtime.attendOnce()
+        runtime.overlayChanged()
+    }
+
+    private fun close() {
+        host.state = state.copy(overlay = WorkbenchOverlay.None)
+        runtime.overlayChanged()
+    }
+
+    private fun answers() = core.log.filterIsInstance<Pair<*, *>>().also { core.log.clear() }
+
+    private fun list(id: Long, vararg labels: String, isLive: Boolean = false, many: Boolean = false, value: String = "") = CoreExtensionPick(
+        id, isLive, isList = true, picksMany = many, value = value, items = labels.map { CoreExtensionPickItem(it, isPicked = it.endsWith("*")) },
+    )
+
+    @Test
+    fun `without node it says how to get it, and a failure can be retried`() {
+        core.start = CoreExtensionHostState.NeedsNode
+        runtime.update()
+        val notice = state.running.notices.single()
+        assertTrue("Node.js" in notice.text)
+        runtime.closeNotice(notice.key, 0)
+        assertEquals(listOf<Any>("node"), host.done)
+
+        core.start = CoreExtensionHostState.Failed("se cayó")
+        runtime.update()
+        core.log.clear()
+        core.start = CoreExtensionHostState.Running
+        runtime.closeNotice(state.running.notices.single().key, 0)
+        assertEquals("start null", core.log.first())
+        assertTrue(state.running.notices.isEmpty())
+    }
+
+    @Test
+    fun `without Termux a command offers to connect it, and nothing runs`() {
+        host.state = state.copy(agentStatus = state.agentStatus.copy(connected = false))
+        runtime.run(CoreExtensionCall("sample.greet", "[]"))
+        runtime.closeNotice(state.running.notices.single().key, 0)
+        assertEquals(listOf<Any>("termux"), host.done)
+        assertTrue(core.log.none { it is CoreExtensionCall })
+    }
+
+    private fun item(title: String, group: String = "", icon: String? = null) =
+        CoreExtensionMenuItem(CoreExtensionCall(title), title, icon?.let { CoreExtensionIcon.Named(it) }, group)
+
+    @Test
+    fun `what extensions paint only needs the editors drawn again`() {
+        ask(CoreExtensionErrand.Repaint)
+        assertEquals(listOf<Any>("pintar"), host.done)
+    }
+
+    @Test
+    fun `what an extension adds to a menu goes to its place`() {
+        val own = mapOf("navigation" to listOf(TopMenuEntry.Action("Go") {}), "9_paste" to listOf(TopMenuEntry.Action("Paste") {}), "empty" to emptyList())
+        val ran = mutableListOf<String>()
+        val menu = mergedMenu(own, listOf(item("Run", "navigation"), item("Sort", "1_edit").copy(submenu = "More"), item("Last"))) { ran += it.command }
+        assertEquals(listOf("Go", "Run", "-", "More › Sort", "-", "Paste", "-", "Last"), menu.map { (it as? TopMenuEntry.Action)?.label ?: "-" })
+        (menu[1] as TopMenuEntry.Action).onClick()
+        assertEquals(listOf("Run"), ran)
+    }
+
+    @Test
+    fun `the buttons next to the tabs follow the document, and there is one to run it`() {
+        val doc = 7L
+        host.state = state.copy(primaryPane = state.primaryPane.copy(tabs = listOf(OpenTab(doc, "a.md", "/ws/a.md", "markdown", isDirty = false, lineEnding = "LF")), activeDocId = doc))
+        core.menus["editor/title/run"] = listOf(item("Run", "navigation", "play"), item("Run all", "navigation", "run-all"))
+        core.menus["editor/title"] = listOf(item("Preview", "navigation", "eye"), item("Split", "navigation", "x"), item("Export"))
+        runtime.attendOnce()
+        val titles = state.running.titles.getValue(doc)
+        fun names(limit: Int) = titleButtons(titles, limit).toList().map { part -> part.map { it.title } }
+        assertEquals(listOf(listOf("Run", "Preview", "Split"), listOf("Export", "Run all")), names(4))
+        assertEquals(listOf(listOf("Run"), listOf("Preview", "Split", "Export", "Run all")), names(1))
+
+        core.board = CoreExtensionBoard()
+        runtime.attendOnce()
+        assertTrue(state.running.titles.isEmpty())
+    }
+
+    @Test
+    fun `keys go to an extension only if it wants them and nothing is open on top`() {
+        val call = CoreExtensionCall("sample.run", "[1]")
+        core.keys = mapOf("alt+l" to CoreExtensionKeyAnswer.Waits, "alt+l o" to CoreExtensionKeyAnswer.Runs(call))
+        runtime.update()
+        core.log.clear()
+        fun press(keys: String) = runtime.press(keys, CoreExtensionFocus.EDITOR)
+        assertEquals(CoreExtensionKeyAnswer.Nothing, press("ctrl+s"))
+        assertEquals(CoreExtensionKeyAnswer.Waits, press("alt+l"))
+        assertEquals(CoreExtensionKeyAnswer.Runs(call), press("alt+l o"))
+        // Antes de la orden se le cuenta lo último que se escribió.
+        assertEquals(listOf("alt+l", "alt+l o", "watch", call), core.log)
+
+        host.state = state.copy(overlay = WorkbenchOverlay.AboutValCode)
+        assertEquals(CoreExtensionKeyAnswer.Nothing, press("alt+l"))
+    }
+
+    @Test
+    fun `a notice is answered once, by choosing or by closing it`() {
+        ask(
+            CoreExtensionErrand.Message(1, 3, "¿Sigo?", options = listOf("Sí", "No")),
+            CoreExtensionErrand.Message(2, 2, "Ojo"),
+        )
+        val (first, second) = state.running.notices
+        runtime.closeNotice(first.key, 1)
+        runtime.closeNotice(first.key)
+        runtime.closeNotice(second.key)
+        assertEquals(listOf(1L to CoreExtensionAnswer.Index(1), 2L to CoreExtensionAnswer.Nothing), answers())
+    }
+
+    @Test
+    fun `questions wait for their turn and closing one is an answer`() {
+        host.state = state.copy(overlay = WorkbenchOverlay.AboutValCode)
+        ask(CoreExtensionErrand.Pick(list(1, "a", "b")), CoreExtensionErrand.Message(2, 1, "Grave", isModal = true, options = listOf("Vale")))
+        assertEquals(WorkbenchOverlay.AboutValCode, state.overlay)
+        close()
+        runtime.pick(1)
+        runtime.overlayChanged()
+        val message = state.overlay as WorkbenchOverlay.ExtensionMessage
+        runtime.answer(message, 0)
+        assertEquals(listOf(1L to CoreExtensionAnswer.Picked(listOf(1)), 2L to CoreExtensionAnswer.Index(0)), answers())
+
+        ask(CoreExtensionErrand.Pick(CoreExtensionPick(3, isLive = false, isList = false, value = "main")))
+        host.state = controller.updateQuickInput(state, "otra")
+        runtime.accept()
+        ask(CoreExtensionErrand.Pick(list(4, "a")))
+        close()
+        assertEquals(listOf(3L to CoreExtensionAnswer.Text("otra"), 4L to CoreExtensionAnswer.Nothing), answers())
+    }
+
+    @Test
+    fun `several can be ticked`() {
+        ask(CoreExtensionErrand.Pick(list(1, "a", "b*", "c", many = true)))
+        runtime.pick(2)
+        runtime.pick(1)
+        runtime.pick(0)
+        val shown = extensionItems(state.overlay as WorkbenchOverlay.ExtensionPicker) {}
+        assertEquals(listOf(true, false, true), shown.map { it.isChecked })
+        runtime.accept()
+        assertEquals(listOf(1L to CoreExtensionAnswer.Picked(listOf(0, 2))), answers())
+    }
+
+    @Test
+    fun `a live list changes while one types and does not lose what was typed`() {
+        fun type(text: String) {
+            host.state = controller.updateQuickInput(state, text)
+            runtime.pickTyped(text)
+        }
+        fun input() = (state.overlay as WorkbenchOverlay.ExtensionPicker).input
+        ask(CoreExtensionErrand.Pick(list(1, "a", isLive = true)))
+        type("x")
+        type("xy")
+        ask(CoreExtensionErrand.Pick(list(1, "x1", isLive = true, value = "x")))
+        assertEquals("xy", input())
+        ask(CoreExtensionErrand.Pick(list(1, "x1", isLive = true, value = "puesto")))
+        assertEquals("puesto", input())
+        runtime.pick(0)
+        assertTrue(state.overlay is WorkbenchOverlay.ExtensionPicker)
+        // La cierra ella: no hay que contárselo.
+        ask(CoreExtensionErrand.PickClosed(1))
+        assertEquals(WorkbenchOverlay.None, state.overlay)
+        ask(CoreExtensionErrand.Pick(list(2, "a", isLive = true)))
+        close()
+        assertEquals(
+            listOf(
+                1L to CoreExtensionPickEvent.Typed("x"),
+                1L to CoreExtensionPickEvent.Typed("xy"),
+                1L to CoreExtensionPickEvent.Accepted(listOf(0)),
+                2L to CoreExtensionPickEvent.Hidden,
+            ),
+            answers(),
+        )
+    }
+
+    @Test
+    fun `what they ask for is done and answered`() {
+        ask(
+            CoreExtensionErrand.OpenDocument(1, "/a", null, "", null, 0),
+            CoreExtensionErrand.OpenDocument(2, "/no", null, "", null, 0),
+            CoreExtensionErrand.ReadClipboard(3),
+            CoreExtensionErrand.OpenLink(4, "https://a.b"),
+            CoreExtensionErrand.OpenLink(5, "intent:cualquiera"),
+            CoreExtensionErrand.Run(6, CoreExtensionCall("editor.action.formatDocument")),
+            CoreExtensionErrand.Run(7, CoreExtensionCall("no.existe")),
+        )
+        val expected = listOf(
+            1L to CoreExtensionAnswer.Done,
+            2L to CoreExtensionAnswer.Refused("no existe"),
+            3L to CoreExtensionAnswer.Text("copiado"),
+            4L to CoreExtensionAnswer.Done,
+            5L to CoreExtensionAnswer.Nothing,
+            6L to CoreExtensionAnswer.Nothing,
+            7L to CoreExtensionAnswer.Refused("command 'no.existe' not found"),
+        )
+        assertEquals(expected, answers())
+        assertEquals(listOf<Any>(KeyCommand.FORMAT_DOCUMENT), host.done)
+
+        runtime.run(CoreExtensionCall("extension.open", "[\"a.b\"]"))
+        runtime.run(CoreExtensionCall("a.saludar"))
+        assertEquals("ficha a.b", host.done.last())
+        assertEquals(CoreExtensionCall("a.saludar"), core.log.last())
+    }
+
+    @Test
+    fun `a terminal gets what was written before it was ready`() {
+        ask(
+            CoreExtensionErrand.TerminalOpened(1, "npm", null),
+            CoreExtensionErrand.TerminalText(1, "npm "),
+            CoreExtensionErrand.TerminalShown(1),
+            CoreExtensionErrand.TerminalText(1, "test\r"),
+        )
+        host.terminalReady!!(7)
+        assertEquals(listOf<Any>("7<npm test\r", "ver 7"), host.done)
+        core.log.clear()
+        runtime.terminalsChanged(setOf(7))
+        runtime.terminalsChanged(emptySet())
+        runtime.terminalsChanged(emptySet())
+        assertEquals(listOf<Any>("closed 1"), core.log)
+    }
+
+    @Test
+    fun `one that does not start says so once`() {
+        core.board = core.board.copy(extensions = listOf(CoreRunningExtension("a.b", isActive = false, error = "falta algo")))
+        ask()
+        ask()
+        assertTrue("falta algo" in state.running.notices.single().text)
+        host.state = state.copy(agentStatus = state.agentStatus.copy(connected = false))
+        runtime.update()
+        assertTrue(state.running.notices.isEmpty() && !state.running.board.isRunning)
+    }
+
+    @Test
+    fun `icons in a text become letters of the icon font`() {
+        val text = IconText.parse("$(check) Listo $(sync~spin) $(no-existe)")
+        assertEquals("\uEAB2 Listo \uEA77 $(no-existe)", text.text)
+        assertEquals(listOf(0..0, 8..8), text.icons)
+        assertEquals("Listo  $(no-existe)", text.plain)
+    }
+}

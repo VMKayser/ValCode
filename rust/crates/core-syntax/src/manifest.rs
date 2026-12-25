@@ -2,6 +2,7 @@
 
 use crate::textmate::{ContributedFile, GrammarSource};
 use crate::SnippetSource;
+use core_l10n::t;
 use core_languages::configuration::LanguageConfiguration;
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -38,6 +39,8 @@ pub struct ContributionItem {
 
 /// Lo declarativo que ValCode aplica de verdad.
 const WORKING_POINTS: [&str; 5] = ["themes", "iconThemes", "languages", "grammars", "snippets"];
+/// Lo que solo sirve si detrás hay un programa que lo atienda.
+const POINTS_OF_PROGRAMS: [&str; 2] = ["commands", "configuration"];
 const MAX_ITEMS: usize = 400;
 
 /// Cambia cada `%clave%` por su texto; `strings` va del idioma preferido al de reserva.
@@ -94,26 +97,41 @@ pub fn describe_extension(manifest: &str, strings: &[String]) -> Result<Extensio
         if url.starts_with("https://") || url.starts_with("http://") { url } else { String::new() }
     };
     let contributes = manifest.get("contributes").and_then(Value::as_object);
+    let has_code = has_program(&manifest);
     let mut contributions: Vec<Contribution> = contributes
         .into_iter()
         .flatten()
         .filter_map(|(point, value)| {
             let mut items = items_of(point, value, &manifest);
             items.truncate(MAX_ITEMS);
-            let works = WORKING_POINTS.contains(&point.as_str());
+            let works = WORKING_POINTS.contains(&point.as_str()) || (has_code && POINTS_OF_PROGRAMS.contains(&point.as_str()));
             (!items.is_empty()).then(|| Contribution { point: point.clone(), works, items })
         })
         .collect();
-    contributions.sort_by_key(|c| WORKING_POINTS.iter().position(|point| *point == c.point).unwrap_or(usize::MAX));
+    contributions.sort_by_key(|c| (!c.works, WORKING_POINTS.iter().position(|point| *point == c.point)));
     Ok(ExtensionDetails {
         license: text_of(&manifest, "license").unwrap_or_default(),
         repository: link("repository"),
         homepage: link("homepage"),
         bugs: link("bugs"),
         categories: list_of(&manifest, "categories").iter().filter_map(Value::as_str).map(str::to_owned).collect(),
-        has_code: ["main", "browser"].iter().any(|key| text_of(&manifest, key).is_some()),
+        has_code,
         contributions,
     })
+}
+
+/// Si, además de lo que declara, trae un programa en JavaScript.
+pub(crate) fn has_program(manifest: &Value) -> bool {
+    ["main", "browser"].iter().any(|key| text_of(manifest, key).is_some())
+}
+
+/// El nombre de un comando en la paleta: `Prettier: Format Document`.
+fn command_title(entry: &Value) -> String {
+    let title = text_of(entry, "title").or_else(|| text_of(entry.get("title")?, "value")).unwrap_or_default();
+    match text_of(entry, "category") {
+        Some(category) => format!("{category}: {title}"),
+        None => title,
+    }
 }
 
 /// Lo que se muestra de cada clase; de las que no tienen nada que contar, nada.
@@ -131,8 +149,8 @@ fn items_of(point: &str, value: &Value, manifest: &Value) -> Vec<ContributionIte
     };
     match point {
         "themes" => named(&["label", "id"], &|entry| match text_of(entry, "uiTheme").as_deref() {
-            Some("vs" | "hc-light") => "Claro".to_owned(),
-            _ => "Oscuro".to_owned(),
+            Some("vs" | "hc-light") => t!("Claro").to_owned(),
+            _ => t!("Oscuro").to_owned(),
         }),
         "iconThemes" | "productIconThemes" => named(&["label", "id"], &|_| String::new()),
         "grammars" => named(&["language", "scopeName"], &|entry| text_of(entry, "scopeName").unwrap_or_default()),
@@ -148,11 +166,9 @@ fn items_of(point: &str, value: &Value, manifest: &Value) -> Vec<ContributionIte
                 .iter()
                 .filter_map(|entry| {
                     let command = text_of(entry, "command")?;
-                    let title = text_of(entry, "title").unwrap_or_default();
-                    let title = text_of(entry, "category").map_or(title.clone(), |category| format!("{category}: {title}"));
                     let key = keybindings.iter().find(|binding| text_of(binding, "command").as_ref() == Some(&command));
                     let detail = key.and_then(|binding| text_of(binding, "key")).unwrap_or_default();
-                    Some(ContributionItem { name: command, description: title, detail })
+                    Some(ContributionItem { name: command, description: command_title(entry), detail })
                 })
                 .collect()
         }

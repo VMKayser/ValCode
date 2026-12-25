@@ -17,16 +17,23 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.OverScroller
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import dev.valcode.ide.R
 import dev.valcode.ide.bridge.CoreCellRect
+import dev.valcode.ide.bridge.CoreDecoration
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreExtensionKeyAnswer
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
+import dev.valcode.ide.bridge.CoreLineNote
 import dev.valcode.ide.bridge.CoreRenderedLine
 import dev.valcode.ide.bridge.CoreSelectionEnd
 import dev.valcode.ide.bridge.CoreSelectionEnds
 import dev.valcode.ide.bridge.CoreStickyLine
+import dev.valcode.ide.bridge.CoreStyledSpan
 import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
@@ -47,6 +54,9 @@ private const val FOLD_MARKER_CELLS = 4
 /** Sitio que se deja libre arriba al mostrar una coincidencia: ahí está el cuadro de búsqueda. */
 private const val FIND_WIDGET_CLEARANCE_DP = 96f
 
+/** Lo que se puede desplazar tras la línea más ancha, como en VS Code. */
+private const val COLS_PAST_THE_END = 4
+
 /** Lo que se veía de un documento: la posición arriba del todo y cuánto se había bajado de ella. */
 class EditorScrollPosition(
     val line: Int,
@@ -59,6 +69,12 @@ class EditorScrollPosition(
 class EditorScrollMemory {
     private val byPane = mutableMapOf<Pair<Int, Long>, EditorScrollPosition>()
 
+    /** El documento que se movió por última vez y su primera línea a la vista, desde 0. */
+    var shown by mutableStateOf<Pair<Long, Int>?>(null)
+
+    /** Por dónde va un documento, esté o no a la vista. */
+    fun topLine(docId: Long): Int? = shown?.takeIf { it.first == docId }?.second ?: find(0, docId)?.line
+
     fun save(paneId: Int, docId: Long, position: EditorScrollPosition) {
         byPane[paneId to docId] = position
     }
@@ -66,6 +82,11 @@ class EditorScrollMemory {
     /** Un archivo recién llegado a este panel empieza donde estaba en el otro. */
     fun find(paneId: Int, docId: Long): EditorScrollPosition? =
         byPane[paneId to docId] ?: byPane.entries.firstOrNull { it.key.second == docId }?.value
+
+    /** Lo que hay arriba del todo en cada panel y documento, para la próxima sesión. */
+    fun topLines(): Map<Pair<Int, Long>, Int> = byPane.mapValues { it.value.line }
+
+    fun returnTo(paneId: Int, docId: Long, topLine: Int) = save(paneId, docId, EditorScrollPosition(topLine, 0, 0f, 0f))
 
     /** Se cerró el panel [from] y sus pestañas pasan a [into]; lo que [into] ya recordaba manda. */
     fun mergePane(from: Int, into: Int) {
@@ -75,6 +96,9 @@ class EditorScrollMemory {
         }
     }
 }
+
+/** Lo que descansa el cursor antes de preguntar si su línea tiene arreglo. */
+private const val FIX_DELAY_MS = 500L
 
 /**
  * Hardware-accelerated 144Hz event-driven code editor view (Rules R-01 to R-04, R-07).
@@ -91,6 +115,7 @@ class EditorSurfaceView(
     private val paneId: Int,
     private val scrollMemory: EditorScrollMemory,
     val suggest: SuggestController,
+    val help: CodeHelpController,
 ) : View(context), EditorSurfaceHost {
 
     var onKeyCommandListener: ((KeyCommand) -> Unit)? = null
@@ -102,7 +127,8 @@ class EditorSurfaceView(
     var onFontZoomDelta: ((deltaSp: Int) -> Unit)? = null
     var onBreakpointToggleListener: ((line0Based: Int) -> Unit)? = null
 
-    private val desktopStrategy = DesktopInputStrategy(context, this)
+    private val keybindings = KeybindingEngine()
+    private val desktopStrategy = DesktopInputStrategy(context, this, keybindings)
     private val touchStrategy = TouchInputStrategy(context, this, desktopStrategy)
     private var currentInputMode: InputMode = InputMode.DESKTOP
     private var inputStrategy: EditorInputStrategy = desktopStrategy
@@ -115,9 +141,15 @@ class EditorSurfaceView(
             // El teclado cree que aún compone la palabra que se acaba de completar.
             if (keyboardSuggestions) imm?.restartInput(this)
         }
+        help.onChanged = ::invalidateFrameFromExternalMutation
+    }
+
+    fun askExtensions(ask: (keys: String) -> CoreExtensionKeyAnswer) {
+        keybindings.askExtensions = ask
     }
 
     private val restartKeyboard = Runnable { imm?.restartInput(this) }
+    private val lookForFix = Runnable { docId?.let(help::lookForFix) }
     private var docId: Long? = null
     private var docVersion: Long = -1L
     private var minimapEnabled: Boolean = true
@@ -132,6 +164,9 @@ class EditorSurfaceView(
     private var themeTokens: ValCodeThemeTokens? = null
 
     private var scrollXpx: Float = 0f
+
+    /** Las columnas de la línea más ancha vista desde el último cambio del texto. */
+    private var widestCols = 0
     private var scrollYpx: Float = 0f
 
     /** Dónde estaba el texto antes de que el editor encogiera y adónde lo llevó eso, o `NaN` si a ningún sitio. */
@@ -157,6 +192,8 @@ class EditorSurfaceView(
     private var findQuery: CoreFindQuery? = null
     private var lastReportedFind: CoreFindStatus = CoreFindStatus()
     private var lastStickyLines: List<CoreStickyLine> = emptyList()
+    private var lastReportedTop = -1
+    private var lastReportedTopOf = -1L
     private var lastReportedVersion: Long = -1L
     private var lastReportedLine: Int = -1
     private var lastReportedCol: Int = -1
@@ -248,6 +285,8 @@ class EditorSurfaceView(
         if (docChanged) {
             saveScrollPosition()
             suggest.close()
+            help.close()
+            help.forgetFix()
         }
         docId = newDocId
         docVersion = newDocVersion
@@ -271,6 +310,7 @@ class EditorSurfaceView(
             scrollYpx = 0f
             scrollAfterShrink = Float.NaN
             cachedFrame = null
+            widestCols = 0
             lastStickyLines = emptyList()
         }
         if (fontChanged) {
@@ -340,7 +380,7 @@ class EditorSurfaceView(
         invalidateFrameFromExternalMutation()
     }
 
-    private fun saveScrollPosition() {
+    fun saveScrollPosition() {
         val id = docId ?: return
         val top = cachedFrame?.lines?.firstOrNull() ?: return
         val rowsBelow = scrollYpx / lineHeightPx - top.row
@@ -395,6 +435,7 @@ class EditorSurfaceView(
             resetCursorBlink()
         } else {
             suggest.close()
+            help.close()
             pauseTimers()
             invalidate()
         }
@@ -402,6 +443,9 @@ class EditorSurfaceView(
 
     override fun onDetachedFromWindow() {
         suggest.close()
+        help.close()
+        help.forgetFix()
+        removeCallbacks(lookForFix)
         pauseTimers()
         removeCallbacks(restartKeyboard)
         saveScrollPosition()
@@ -597,7 +641,7 @@ class EditorSurfaceView(
     private fun maxScrollX(): Float {
         if (frameWrapCols > 0) return 0f
         val codeWidth = width - gutterWidthPx - minimapWidthPx
-        return max(0f, (cachedFrame?.maxLineCols ?: 80) * charAdvancePx - codeWidth * 0.7f)
+        return max(0f, (widestCols + COLS_PAST_THE_END) * charAdvancePx - codeWidth)
     }
 
     private fun maxScrollY(): Float =
@@ -627,9 +671,10 @@ class EditorSurfaceView(
 
     /** Aplica [action], salvo que sea para la lista de sugerencias, y pone esta al día. */
     private fun applyOrSuggest(id: Long, action: CoreEditorAction) {
-        if (suggest.takes(action)) return
+        if (suggest.takes(action) || help.takes(action)) return
         docVersion = coreClient.applyAction(id, action)
         suggest.afterAction(id, action)
+        help.afterAction(id, action)
     }
 
     /** Atiende las órdenes que, con la lista de sugerencias o un snippet a medias, significan otra cosa. */
@@ -645,6 +690,7 @@ class EditorSurfaceView(
             } else {
                 suggest.accept(suggest.selected)
             }
+            KeyCommand.TRIGGER_PARAMETER_HINTS -> help.invoke(id)
             KeyCommand.OUTDENT -> dispatchCoreAction(CoreEditorAction.Outdent(SystemClock.uptimeMillis()))
             else -> {
                 suggest.close()
@@ -742,6 +788,8 @@ class EditorSurfaceView(
                 find = findQuery,
             ),
         )
+        val isSameText = cachedFrame?.docVersion == frame.docVersion
+        widestCols = if (isSameText) max(widestCols, frame.maxLineCols) else frame.maxLineCols
         cachedFrame = frame
         frameDirty = frame.isHighlightPending
         if (frame.isHighlightPending) postInvalidateOnAnimation()
@@ -752,8 +800,11 @@ class EditorSurfaceView(
         isSuggestAnchorStale = true
         // Al dividir, el panel nuevo lee aquí por dónde iba este.
         saveScrollPosition()
-        val pastEnd = scrollYpx > maxScrollY()
-        if (pastEnd) scrollYpx = maxScrollY()
+        val pastEnd = scrollYpx > maxScrollY() || scrollXpx > maxScrollX()
+        if (pastEnd) {
+            scrollYpx = min(scrollYpx, maxScrollY())
+            scrollXpx = min(scrollXpx, maxScrollX())
+        }
         return if (pastEnd || (gutterChanged && wordWrap)) refreshFrame(id) else frame
     }
 
@@ -788,7 +839,7 @@ class EditorSurfaceView(
             if (cursorX < scrollXpx) {
                 scrollXpx = max(0f, cursorX - charAdvancePx * 4f)
             } else if (cursorX + charAdvancePx * 2f > scrollXpx + viewCodeWidth) {
-                scrollXpx = max(0f, cursorX + charAdvancePx * 6f - viewCodeWidth)
+                scrollXpx = (cursorX + charAdvancePx * 6f - viewCodeWidth).coerceIn(0f, maxScrollX())
             }
         }
         if (scrollYpx != oldScrollY || scrollXpx != oldScrollX) {
@@ -798,6 +849,12 @@ class EditorSurfaceView(
     }
 
     private fun reportStateIfNeeded(id: Long, frame: CoreViewportFrame) {
+        val top = frame.lines.firstOrNull()?.lineNumber
+        if (top != null && (top != lastReportedTop || id != lastReportedTopOf)) {
+            lastReportedTop = top
+            lastReportedTopOf = id
+            scrollMemory.shown = id to top
+        }
         if (frame.docVersion != lastReportedVersion ||
             frame.primaryLine != lastReportedLine ||
             frame.primaryVisualCol != lastReportedCol ||
@@ -807,6 +864,10 @@ class EditorSurfaceView(
             lastReportedVersion = frame.docVersion
             lastReportedLine = frame.primaryLine
             lastReportedCol = frame.primaryVisualCol
+            // Buscar arreglos cuesta una consulta al servidor: se espera a que el cursor descanse.
+            help.forgetFix()
+            removeCallbacks(lookForFix)
+            postDelayed(lookForFix, FIX_DELAY_MS)
             onViewportStateListener?.invoke(
                 id,
                 frame.docVersion,
@@ -844,6 +905,7 @@ class EditorSurfaceView(
             // Aquí y no en refreshFrame: antes de recolocar el texto, la línea puede quedar fuera un instante
             // (al abrirse el teclado, por ejemplo) y la lista se cerraría.
             isSuggestAnchorStale = false
+            if (help.isOpen || help.hasFix) help.follow(SuggestAnchor(cellX(frame.primaryCell), rowTop(frame.primaryRow), lineHeightPx), height)
             if (suggest.isOpen) {
                 suggest.follow(SuggestAnchor(cellX(frame.primaryCell - suggest.wordCells), rowTop(frame.primaryRow), lineHeightPx), height)
             }
@@ -914,6 +976,7 @@ class EditorSurfaceView(
             }
         }
         linePaint.alpha = 255
+        for (i in frame.decorations.indices) drawDecoration(canvas, frame.decorations[i], codeLeft, codeRight)
 
         // Layer 4: Styled Text Runs (Zero heap allocation)
         val defaultFg = theme.editorFg.toArgb()
@@ -925,6 +988,7 @@ class EditorSurfaceView(
             drawRenderedLine(canvas, rl, baseline, defaultFg)
             rl.foldMarkerCell?.let { drawFoldMarker(canvas, cellX(it), top + lineHeightPx * 0.55f) }
         }
+        for (i in frame.lineNotes.indices) drawLineNote(canvas, frame.lineNotes[i])
 
         // Layer 5: Snippet Tab Stops
         if (frame.snippetStops.isNotEmpty()) {
@@ -1126,18 +1190,8 @@ class EditorSurfaceView(
                 drawLineNumberNoAlloc(canvas, sl.lineNumber + 1, codeLeft - foldReserve, baseline)
                 canvas.save()
                 canvas.clipRect(codeLeft, top, codeRight, top + lineHeightPx)
-                textPaint.color = defaultFg
-                drawSliceExpandingTabs(
-                    canvas = canvas,
-                    text = sl.text,
-                    start = 0,
-                    end = sl.text.length.coerceAtMost(240),
-                    startX = codeLeft - scrollXpx,
-                    baselineY = baseline,
-                    paint = textPaint,
-                    lineOriginX = codeLeft - scrollXpx,
-                    complex = true,
-                )
+                val lineStartX = codeLeft - scrollXpx
+                drawStyledText(canvas, sl.text, sl.spans, sl.text.length.coerceAtMost(240), lineStartX, lineStartX, baseline, defaultFg, complex = true)
                 canvas.restore()
             }
             linePaint.color = theme.sideBarBorder.toArgb()
@@ -1149,6 +1203,44 @@ class EditorSurfaceView(
     private fun drawCells(canvas: Canvas, cells: CoreCellRect) {
         val top = rowTop(cells.row)
         canvas.drawRect(cellX(cells.startCell), top, cellX(cells.endCell), top + lineHeightPx, fillPaint)
+    }
+
+    private fun drawDecoration(canvas: Canvas, decoration: CoreDecoration, codeLeft: Float, codeRight: Float) {
+        val top = rowTop(decoration.rect.row)
+        val bottom = top + lineHeightPx
+        val left = if (decoration.isWholeLine) codeLeft else cellX(decoration.rect.startCell)
+        val right = if (decoration.isWholeLine) codeRight else cellX(decoration.rect.endCell)
+        fillPaint.color = decoration.backgroundArgb
+        canvas.drawRect(left, top, right, bottom, fillPaint)
+        val sides = decoration.borderSides
+        if (sides == 0) return
+        linePaint.color = decoration.borderArgb
+        val inset = linePaint.strokeWidth / 2f
+        if (sides and 1 != 0) canvas.drawLine(left, top + inset, right, top + inset, linePaint)
+        if (sides and 2 != 0) canvas.drawLine(right - inset, top, right - inset, bottom, linePaint)
+        if (sides and 4 != 0) canvas.drawLine(left, bottom - inset, right, bottom - inset, linePaint)
+        if (sides and 8 != 0) canvas.drawLine(left + inset, top, left + inset, bottom, linePaint)
+    }
+
+    private fun drawLineNote(canvas: Canvas, note: CoreLineNote) {
+        val top = rowTop(note.row)
+        val left = cellX(note.cell)
+        val paint = pickPaintForStyle(note.styleFlags)
+        val right = left + paint.measureText(note.text)
+        fillPaint.color = note.backgroundArgb
+        canvas.drawRect(left, top, right, top + lineHeightPx, fillPaint)
+        paint.color = note.fgArgb
+        canvas.drawText(note.text, left, top + baselineOffsetPx, paint)
+        drawTextLines(canvas, note.styleFlags, note.fgArgb, left, right, top + baselineOffsetPx)
+    }
+
+    /** El subrayado y el tachado. */
+    private fun drawTextLines(canvas: Canvas, styleFlags: Int, argb: Int, left: Float, right: Float, baselineY: Float) {
+        if (styleFlags and (4 or 8) == 0) return
+        linePaint.color = argb
+        if (styleFlags and 4 != 0) canvas.drawLine(left, baselineY + 3f, right, baselineY + 3f, linePaint)
+        val middle = baselineY + textPaint.ascent() * 0.3f
+        if (styleFlags and 8 != 0) canvas.drawLine(left, middle, right, middle, linePaint)
     }
 
     private fun drawFoldMarker(canvas: Canvas, startX: Float, centerY: Float) {
@@ -1170,30 +1262,38 @@ class EditorSurfaceView(
     }
 
     private fun drawRenderedLine(canvas: Canvas, line: CoreRenderedLine, baselineY: Float, defaultFg: Int) {
-        val text = line.text
-        val len = text.length
-        if (len == 0) return
-
         val lineStartX = cellX(line.originCell)
-        var x = cellX(line.textCell)
+        drawStyledText(canvas, line.text, line.spans, line.text.length, lineStartX, cellX(line.textCell), baselineY, defaultFg, line.hasComplexScripts)
+    }
+
+    /** Dibuja los primeros [len] caracteres con sus colores. Los tabuladores se cuentan desde [lineStartX]. */
+    private fun drawStyledText(
+        canvas: Canvas,
+        text: String,
+        spans: List<CoreStyledSpan>,
+        len: Int,
+        lineStartX: Float,
+        startX: Float,
+        baselineY: Float,
+        defaultFg: Int,
+        complex: Boolean,
+    ) {
+        var x = startX
         var pos = 0
 
-        for (i in line.spans.indices) {
-            val sp = line.spans[i]
+        for (i in spans.indices) {
+            val sp = spans[i]
             val s = sp.startColUtf16.coerceIn(pos, len)
             val e = sp.endColUtf16.coerceIn(s, len)
             if (s > pos) {
                 textPaint.color = defaultFg
-                x = drawSliceExpandingTabs(canvas, text, pos, s, x, baselineY, textPaint, lineStartX, line.hasComplexScripts)
+                x = drawSliceExpandingTabs(canvas, text, pos, s, x, baselineY, textPaint, lineStartX, complex)
             }
             if (e > s) {
                 val p = pickPaintForStyle(sp.styleFlags)
                 p.color = sp.fgArgb
-                val nextX = drawSliceExpandingTabs(canvas, text, s, e, x, baselineY, p, lineStartX, line.hasComplexScripts)
-                if ((sp.styleFlags and 4) != 0) {
-                    linePaint.color = sp.fgArgb
-                    canvas.drawLine(x, baselineY + 3f, nextX, baselineY + 3f, linePaint)
-                }
+                val nextX = drawSliceExpandingTabs(canvas, text, s, e, x, baselineY, p, lineStartX, complex)
+                drawTextLines(canvas, sp.styleFlags, sp.fgArgb, x, nextX, baselineY)
                 x = nextX
                 pos = e
             }
@@ -1201,7 +1301,7 @@ class EditorSurfaceView(
 
         if (pos < len) {
             textPaint.color = defaultFg
-            drawSliceExpandingTabs(canvas, text, pos, len, x, baselineY, textPaint, lineStartX, line.hasComplexScripts)
+            drawSliceExpandingTabs(canvas, text, pos, len, x, baselineY, textPaint, lineStartX, complex)
         }
     }
 

@@ -1,11 +1,14 @@
 //! Cliente LSP multiplexado y RAM/Battery Governor de ValCode.
 
+pub mod assist;
 pub mod client;
 pub mod manager;
+mod reading;
 pub mod transport;
 pub mod types;
 
-pub use client::{LspClient, ServerSettings};
+pub use assist::{parse_workspace_edit, LspCodeAction, LspFileEdits, LspRange, LspSignature, LspSignatureHelp, RenameTarget};
+pub use client::{ChangedFile, Diagnostics, Finder, Guest, LspClient, ServerSettings};
 pub use manager::{resolve_project_root, LspManager};
 pub use types::{
     file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,
@@ -27,7 +30,7 @@ mod tests {
     use tokio::sync::{mpsc, Mutex};
 
     use crate::transport::{encode_lsp_message, LspFramingBuffer};
-    use crate::{path_to_file_uri, LspClient, LspDiagnostic, LspManager, ServerSettings};
+    use crate::{path_to_file_uri, ChangedFile, Finder, LspClient, LspDiagnostic, LspManager, RenameTarget, ServerSettings};
 
     struct MockLspChannel {
         id: u32,
@@ -130,7 +133,7 @@ mod tests {
                         let id_val = msg.get("id").cloned();
                         match method {
                             "initialize" => {
-                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"capabilities":{"documentSymbolProvider":{},"completionProvider":{"resolveProvider":true,"triggerCharacters":["."]},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true}}});
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":{"capabilities":{"documentSymbolProvider":{},"completionProvider":{"resolveProvider":true,"triggerCharacters":["."]},"hoverProvider":true,"definitionProvider":true,"documentFormattingProvider":true,"referencesProvider":true,"renameProvider":{"prepareProvider":true},"codeActionProvider":{"resolveProvider":true},"signatureHelpProvider":{"triggerCharacters":["(",","]}}}});
                                 let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
                             }
                             "textDocument/didOpen" => {
@@ -193,6 +196,41 @@ mod tests {
                             }
                             "textDocument/definition" => {
                                 let res = json!({"jsonrpc":"2.0","id":id_val,"result":[{"uri": path_to_file_uri("/ws/lib.rs"), "range":{"start":{"line":4,"character":2},"end":{"line":4,"character":6}}}]});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/references" => {
+                                let at = |path: &str, line: u32| json!({"uri": path_to_file_uri(path), "range":{"start":{"line":line,"character":0},"end":{"line":line,"character":2}}});
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":[at("/ws/z.rs", 1), at("/ws/a.rs", 9), at("/ws/a.rs", 2), at("/ws/a.rs", 9)]});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/prepareRename" => {
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"error":{"code":-32602,"message":"No references found at position"}});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "textDocument/codeAction" => {
+                                let code = msg.pointer("/params/context/diagnostics/0/message").cloned();
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":[
+                                    {"title":code,"kind":"quickfix","isPreferred":true,"data":7},
+                                    {"title":"Ordenar","command":"mock.sort","arguments":[1]},
+                                    {"title":"Extraer","kind":"refactor.extract","disabled":{"reason":"nada elegido"}}
+                                ]});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "codeAction/resolve" => {
+                                let mut action = msg["params"].clone();
+                                action["edit"] = json!({"changes":{"file:///ws/a.rs":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"use z;\n"}]}});
+                                let res = json!({"jsonrpc":"2.0","id":id_val,"result":action});
+                                let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
+                            }
+                            "workspace/executeCommand" => {
+                                asking = msg["id"].clone();
+                                let edit = json!({"changes":{"file:///ws/b.rs":[{"range":{"start":{"line":3,"character":0},"end":{"line":4,"character":0}},"newText":""}]}});
+                                let ask = json!({"jsonrpc":"2.0","id":"cambio","method":"workspace/applyEdit","params":{"edit":edit}});
+                                let _ = out_tx.send(encode_lsp_message(&ask).unwrap()).await;
+                            }
+                            "" if id_val == Some(json!("cambio")) => {
+                                assert_eq!(msg["result"], json!({"applied": true}));
+                                let res = json!({"jsonrpc":"2.0","id":asking,"result":null});
                                 let _ = out_tx.send(encode_lsp_message(&res).unwrap()).await;
                             }
                             "textDocument/formatting" => {
@@ -289,6 +327,12 @@ mod tests {
         let shown: Vec<_> = symbols.iter().map(|s| (s.name.as_str(), s.kind, s.depth, s.start_line, s.name_line, s.is_deprecated)).collect();
         assert_eq!(shown, [("A", 23, 0, 1, 2, false), ("x", 8, 1, 2, 2, true), ("viejo", 12, 0, 9, 9, false)]);
 
+        // Lo que cambió en el disco se abre para que lo lea, y se cierra; lo que se está editando no se toca.
+        let changed = |path: &str| ChangedFile { path: path.to_owned(), language_id: "rust".into(), text: "fn a() {}".into() };
+        assert_eq!(client.read_again(vec![changed("/ws/main.rs"), changed("/ws/otro.rs")]).await, 1);
+        assert!(client.has_open("/ws/main.rs") && !client.has_open("/ws/otro.rs"));
+        assert!(manager.diagnostics_for_path("/ws/otro.rs").is_empty());
+
         let hover = client.hover("/ws/main.rs", 0, 1).await.unwrap().unwrap();
         assert!(hover.markdown.contains("fn main()"));
 
@@ -301,9 +345,9 @@ mod tests {
 
         // Lo que ValCode ve por su cuenta se suma a lo del servidor, y no lo pisa.
         let own = LspDiagnostic { message: "propio".into(), ..diags[0].clone() };
-        assert!(manager.diagnostics().set_own("/ws/main.rs", vec![own.clone()]) && !manager.diagnostics().set_own("/ws/main.rs", vec![own]));
+        assert!(manager.diagnostics().set(Finder::ValCode, "/ws/main.rs", vec![own.clone()]) && !manager.diagnostics().set(Finder::ValCode, "/ws/main.rs", vec![own]));
         assert_eq!(manager.diagnostics_for_path("/ws/main.rs").len(), 2);
-        assert!(manager.diagnostics().set_own("/ws/main.rs", Vec::new()) && manager.all_diagnostics().len() == 1);
+        assert!(manager.diagnostics().set(Finder::ValCode, "/ws/main.rs", Vec::new()) && manager.all_diagnostics().len() == 1);
 
         let def = client
             .goto_definition("/ws/main.rs", 0, 3)
@@ -315,6 +359,19 @@ mod tests {
 
         let edits = client.format_document("/ws/main.rs", 4, true).await.unwrap();
         assert_eq!(edits[0].new_text, "FN");
+
+        let used = client.references("/ws/main.rs", 0, 3).await.unwrap().unwrap();
+        assert_eq!(used.iter().map(|at| (at.path.as_str(), at.start_line)).collect::<Vec<_>>(), [("/ws/a.rs", 2), ("/ws/a.rs", 9), ("/ws/z.rs", 1)]);
+        assert_eq!(client.prepare_rename("/ws/main.rs", 0, 0).await.unwrap(), Some(RenameTarget::Nothing));
+
+        // La que no se puede aplicar no sale. Una corrección se completa al elegirla; una orden pide sus cambios mientras se cumple.
+        let actions = client.code_actions(&used[0], &diags).await.unwrap();
+        assert_eq!(actions.iter().map(|action| action.title.as_str()).collect::<Vec<_>>(), ["error sintáctico de prueba", "Ordenar"]);
+        assert!(actions[0].is_preferred);
+        let fixed = client.code_action_edits(&actions[0]).await.unwrap();
+        assert_eq!((fixed[0].path.as_str(), fixed[0].edits[0].new_text.as_str()), ("/ws/a.rs", "use z;\n"));
+        assert_eq!(client.code_action_edits(&actions[1]).await.unwrap()[0].path, "/ws/b.rs");
+        assert_eq!(client.signature_triggers(), ["(", ","]);
 
         // Abrir py y ts debe respetar el límite LRU max_active_servers=2.
         let py_lang = dummy_lang("python", "pyright-langserver");

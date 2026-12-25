@@ -28,10 +28,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.IntentCompat
+import dev.valcode.ide.bridge.CoreCompareSource
+import dev.valcode.ide.bridge.CoreExtensionCall
+import dev.valcode.ide.bridge.CoreExtensionErrand
+import dev.valcode.ide.bridge.CoreExtensionFocus
+import dev.valcode.ide.bridge.CoreExtensionPlace
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreAgentReconnect
 import dev.valcode.ide.bridge.CoreAgentStatus
@@ -42,8 +48,14 @@ import dev.valcode.ide.bridge.CorePtySession
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreMoveDir
 import dev.valcode.ide.bridge.CoreSettingsProblem
+import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.NativeValCodeCoreClient
 import dev.valcode.ide.bridge.reason
+import dev.valcode.ide.code.CodeHelp
+import dev.valcode.ide.extensions.ExtensionRuntime
+import dev.valcode.ide.git.SourceControl
+import dev.valcode.ide.l10n.L10n
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.marketplace.ExtensionPages
 import dev.valcode.ide.marketplace.OpenVsxClient
 import dev.valcode.ide.session.PendingTermuxSession
@@ -53,12 +65,13 @@ import dev.valcode.ide.termux.AgentLaunchOutcome
 import dev.valcode.ide.termux.AgentPulse
 import dev.valcode.ide.termux.TermuxBridgeManager
 import dev.valcode.ide.theme.ValCodeTheme
+import dev.valcode.ide.ui.editor.EditorScrollMemory
 import dev.valcode.ide.ui.editor.EditorSurfaceView
 import dev.valcode.ide.ui.editor.ExactTextInput
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.editor.KeyMatchResult
-import dev.valcode.ide.ui.editor.KeyStroke
 import dev.valcode.ide.ui.editor.KeybindingEngine
+import dev.valcode.ide.ui.editor.toStroke
 import dev.valcode.ide.ui.editor.buildMoveCursorAction
 import dev.valcode.ide.ui.icons.ProvideFileIcons
 import dev.valcode.ide.ui.icons.SvgIconCache
@@ -67,6 +80,7 @@ import dev.valcode.ide.ui.terminal.TerminalMirror
 import dev.valcode.ide.ui.terminal.TerminalSnapshot
 import dev.valcode.ide.ui.workbench.ActivitySection
 import dev.valcode.ide.ui.workbench.BottomPanelTab
+import dev.valcode.ide.ui.workbench.ComparisonActions
 import dev.valcode.ide.ui.workbench.ExplorerActions
 import dev.valcode.ide.ui.workbench.EditorPage
 import dev.valcode.ide.ui.workbench.FileTreeNode
@@ -76,13 +90,16 @@ import dev.valcode.ide.ui.workbench.ExtensionPageState
 import dev.valcode.ide.ui.workbench.ExtensionQuery
 import dev.valcode.ide.ui.workbench.ExtensionsState
 import dev.valcode.ide.ui.workbench.FocusTarget
+import dev.valcode.ide.ui.workbench.MarkdownPreviewActions
 import dev.valcode.ide.ui.workbench.OpenTab
+import dev.valcode.ide.ui.workbench.SourceControlActions
 import dev.valcode.ide.ui.workbench.TerminalTabState
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import dev.valcode.ide.ui.workbench.WorkbenchShell
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
 import dev.valcode.ide.ui.workbench.isUseful
+import dev.valcode.ide.ui.workbench.lineOfAnchor
 import dev.valcode.ide.ui.workbench.supportNote
 import dev.valcode.ide.workspace.SampleWorkspaceSeeder
 import dev.valcode.ide.workspace.documentRealPath
@@ -122,6 +139,7 @@ class MainActivity : ComponentActivity() {
         private val COMMAND_BYTES = setOf<Byte>(3, 4, 13)
         private const val LOCAL_WAIT_MS = 600_000L
         private val AGENT_RESUME_BACKOFF_MS = longArrayOf(0L, 250L, 750L, 1_500L)
+        private const val EXTENSION_WATCH_MS = 120L
         private const val SESSION_SAVE_INTERVAL_MS = 2_000L
 
         /** Cuánto puede esperar onStop a que la sesión llegue al disco. */
@@ -136,7 +154,10 @@ class MainActivity : ComponentActivity() {
 
     /** Se pidió el foco para un editor que aún no se ha dibujado. */
     private var editorWantsFocus = false
-    private val globalKeybindings = KeybindingEngine()
+
+    /** El idioma en que se leyeron los textos de los complementos WASM. */
+    private var pluginsLanguage = ""
+    private val globalKeybindings = KeybindingEngine().apply { askExtensions = { extensionRuntime.press(it, CoreExtensionFocus.ELSEWHERE) } }
 
     /** Carpeta que se abrirá en cuanto el usuario conceda acceso a los archivos. */
     private var pendingStorageRoot: String? = null
@@ -145,7 +166,18 @@ class MainActivity : ComponentActivity() {
 
     private val termuxRpcExecutor = Executors.newSingleThreadExecutor()
     private val marketplaceExecutor = Executors.newSingleThreadExecutor()
+
+    /** Lo de Git que pasa por la red: puede tardar minutos. */
+    private val gitExecutor = Executors.newSingleThreadExecutor()
     private var extensionSearch: Job? = null
+
+    /** Arrancar las extensiones, y contestarles. */
+    private val extensionStarter = Executors.newSingleThreadExecutor()
+    private val extensionWorker = Executors.newSingleThreadExecutor()
+    private val extensionCommands = Executors.newCachedThreadPool()
+
+    /** Lo que enseñan las extensiones y no es un archivo, por el nombre que le dan. */
+    private val extensionDocs = HashMap<String, Long>()
     private val ptyPollerExecutor = Executors.newSingleThreadScheduledExecutor()
 
     /** Entrada del usuario a la terminal: nunca espera detrás de RPC lentas (árbol, git, LSP). */
@@ -162,6 +194,7 @@ class MainActivity : ComponentActivity() {
     /** Archivos locales y sesión, siempre en orden: guardar primero y anotar la sesión después. */
     private val localFilesExecutor = Executors.newSingleThreadExecutor()
     private lateinit var sessionManager: SessionManager
+    private val scrollMemory = EditorScrollMemory()
     private var pendingTermuxSession: PendingTermuxSession? = null
 
     /** Documentos abiertos desde otra app: no tienen ruta, se guardan por su `content://`. */
@@ -214,9 +247,9 @@ class MainActivity : ComponentActivity() {
         val env = TermuxBridgeManager.inspectEnvironment(this)
         uiState?.let { st ->
             val msg = if (granted) {
-                "Permiso Termux RUN_COMMAND concedido"
+                t("Permiso Termux RUN_COMMAND concedido")
             } else {
-                "Permiso Termux RUN_COMMAND denegado"
+                t("Permiso Termux RUN_COMMAND denegado")
             }
             uiState = controller.updateTermuxEnv(st, env).copy(statusMessage = msg)
         }
@@ -230,7 +263,7 @@ class MainActivity : ComponentActivity() {
             openPendingStorageRoot()
         } else {
             pendingStorageRoot = null
-            showStatus("Sin permiso de almacenamiento no se pueden abrir carpetas del equipo")
+            showStatus(t("Sin permiso de almacenamiento no se pueden abrir carpetas del equipo"))
         }
     }
 
@@ -243,7 +276,7 @@ class MainActivity : ComponentActivity() {
     ) { uri: Uri? ->
         if (uri == null) return@registerForActivityResult
         installVsix(id = null, name = resolveDocumentDisplayName(uri, fallback = "extension.vsix")) { dest ->
-            val input = contentResolver.openInputStream(uri) ?: throw IOException("no se pudo abrir el archivo")
+            val input = contentResolver.openInputStream(uri) ?: throw IOException(t("no se pudo abrir el archivo"))
             input.use { from -> dest.outputStream().use { from.copyTo(it) } }
         }
     }
@@ -266,11 +299,11 @@ class MainActivity : ComponentActivity() {
             val installed = coreClient.installWasmPlugin(tempFile.absolutePath, wasmPluginsDir.absolutePath)
             val allPlugins = coreClient.loadWasmPlugins(wasmPluginsDir.absolutePath)
             uiState = controller.updateWasmPlugins(
-                controller.setStatusMessage(current, "Plugin WASM instalado: ${installed.name}"),
+                controller.setStatusMessage(current, t("Plugin WASM instalado: {0}", installed.name)),
                 allPlugins,
             )
         }.onFailure { err ->
-            uiState = controller.setStatusMessage(current, "Plugin WASM rechazado: ${err.reason}")
+            uiState = controller.setStatusMessage(current, t("Plugin WASM rechazado: {0}", err.reason))
         }
         tempFile.delete()
     }
@@ -279,7 +312,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         coreClient = NativeValCodeCoreClient()
-        controller = WorkbenchController(coreClient)
+        controller = WorkbenchController(coreClient) { resources.configuration.locales[0].toLanguageTag() }
+        // Las extensiones traen textos en varios idiomas y se leen antes que los ajustes.
+        controller.useDisplayLanguage(L10n.AUTO)
 
         // Iconos y capturas de extensiones: no se vuelven a bajar mientras el servidor diga que valen.
         runCatching { HttpResponseCache.install(File(cacheDir, "http"), 24L * 1024 * 1024) }
@@ -289,9 +324,7 @@ class MainActivity : ComponentActivity() {
             coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
         }.getOrDefault(emptyList())
         val restoredThemes = runCatching { coreClient.listThemes() }.getOrNull()
-        val restoredPlugins = runCatching {
-            coreClient.loadWasmPlugins(wasmPluginsDir.absolutePath)
-        }.getOrDefault(emptyList())
+        val restoredPlugins = loadWasmPlugins()
 
         sessionManager = SessionManager(coreClient, File(noBackupFilesDir, "session"))
         val savedSession = sessionManager.load()
@@ -322,6 +355,7 @@ class MainActivity : ComponentActivity() {
         val initial = if (savedSession != null) {
             val restored = sessionManager.restore(controller, withThemes, savedSession)
             pendingTermuxSession = restored.pendingTermux
+            restored.topLines.forEach { (place, line) -> scrollMemory.returnTo(place.first, place.second, line) }
             restored.state.copy(isSidebarVisible = savedSession.sidebarVisible)
         } else {
             withThemes
@@ -386,15 +420,34 @@ class MainActivity : ComponentActivity() {
             // Editar a mano un `settings.json` surte efecto al guardarlo.
             val unsavedSettings = state.allTabs().filter { controller.isSettingsFile(state, it.path) }.associate { it.docId to it.isDirty }
             LaunchedEffect(unsavedSettings) {
-                if (unsavedSettings.containsValue(false)) uiState = uiState?.let { withInputMode(controller.reloadSettings(it)) }
+                if (unsavedSettings.containsValue(false)) refreshFromDiskAsync()
             }
-            ValCodeTheme(tokens = state.theme) { ExactTextInput { ProvideFileIcons(coreClient, state.settings.iconTheme, state.iconThemesList) {
+            LaunchedEffect(L10n.language) {
+                if (pluginsLanguage != L10n.language) {
+                    uiState = uiState?.let { controller.updateWasmPlugins(it, loadWasmPlugins()) }
+                }
+            }
+            // Qué extensiones deben estar en marcha depende de todo esto.
+            LaunchedEffect(state.agentStatus.connected, state.workspaceRoot, state.extensions.installed, state.detectedToolPaths["node"]) {
+                extensionRuntime.update()
+            }
+            LaunchedEffect(state.overlay) { extensionRuntime.overlayChanged() }
+            LaunchedEffect(state.terminalTabs) {
+                extensionRuntime.terminalsChanged(state.terminalTabs.filter { it.exitCode == null }.map { it.channelId }.toSet())
+            }
+            LaunchedEffect(state.primaryPane.activeDocId, state.secondaryPane?.activeDocId, state.focusedPaneId, state.mutationTick) {
+                extensionRuntime.watchSoon()
+            }
+            // Con otro idioma se empieza de cero: hay textos que cada parte ya había preparado.
+            ValCodeTheme(tokens = state.theme) { ExactTextInput { ProvideFileIcons(coreClient, state.settings.iconTheme, state.iconThemesList) { key(L10n.language) {
                 WorkbenchShell(
                     state = state,
                     coreClient = coreClient,
                     languageWorker = termuxRpcExecutor,
+                    scrollMemory = scrollMemory,
                     onRegisterSurface = { paneId, view ->
                         activeSurfaces[paneId] = view
+                        view.askExtensions { extensionRuntime.press(it, CoreExtensionFocus.EDITOR) }
                         if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
                             editorWantsFocus = false
                             view.post { view.requestEditorFocus() }
@@ -446,6 +499,7 @@ class MainActivity : ComponentActivity() {
                                 scheduleDebouncedLspSync(docId)
                             }
                             if (autoSavableTabs(updated).isNotEmpty()) scheduleAutoSave()
+                            extensionRuntime.watchSoon()
                         }
                     },
                     onFindQueryChange = { paneId, q ->
@@ -468,6 +522,7 @@ class MainActivity : ComponentActivity() {
                     onQuickInputChange = { input ->
                         val next = controller.updateQuickInput(state, input)
                         uiState = next
+                        extensionRuntime.pickTyped(input)
                         val startsFiles = state.overlay !is WorkbenchOverlay.QuickOpen && next.overlay is WorkbenchOverlay.QuickOpen
                         if (startsFiles) loadQuickOpenAsync(next)
                     },
@@ -485,10 +540,7 @@ class MainActivity : ComponentActivity() {
                         // Puede estar abierto en otra pestaña.
                         refreshFromDiskAsync()
                     },
-                    onOpenSettingsFile = { inWorkspace ->
-                        uiState = controller.openSettingsFile(state, inWorkspace)
-                        focusEditor()
-                    },
+                    onOpenSettingsFile = { inWorkspace -> openSettingsFile(inWorkspace) },
                     settingsNotice = controller.settingsNotice(state),
                     onOpenSettingsProblem = ::openSettingsProblem,
                     onCloseSettingsNotice = { uiState = uiState?.copy(isSettingsNoticeClosed = true) },
@@ -508,14 +560,14 @@ class MainActivity : ComponentActivity() {
                                 st,
                                 connecting = false,
                                 setupCommand = cmd,
-                                statusMessage = "Comando copiado: ábrelo en Termux y pégalo",
+                                statusMessage = t("Comando copiado: ábrelo en Termux y pégalo"),
                             )
                         }
                     },
                     onOpenTermuxApp = {
                         if (!TermuxBridgeManager.openTermuxApp(this)) {
                             uiState?.let { st ->
-                                uiState = controller.setStatusMessage(st, "No se encontró Termux instalado")
+                                uiState = controller.setStatusMessage(st, t("No se encontró Termux instalado"))
                             }
                         }
                     },
@@ -536,20 +588,14 @@ class MainActivity : ComponentActivity() {
                     },
                     onRunGlobalSearch = { runGlobalSearchAsync() },
                     onJumpToLocation = { path, line0, col -> jumpToLocationAsync(path, line0, col) },
-                    onRefreshGit = { refreshGitStatusAsync() },
-                    onGitCommitMessageChange = { msg ->
-                        uiState?.let { uiState = controller.updateGitCommitMessage(it, msg) }
+                    sourceControl = sourceControlActions,
+                    codeHelp = codeHelp,
+                    runtime = extensionRuntime,
+                    comparisons = comparisonActions,
+                    previews = previewActions,
+                    onCompareWithDisk = { docId, title ->
+                        uiState = uiState?.let { controller.openPage(it, EditorPage.Comparison(title, CoreCompareSource.Disk(docId), it.workspaceRoot)) }
                     },
-                    onGitStageFile = { rel -> runGitActionAsync { coreClient.gitStage(it, rel) } },
-                    onGitUnstageFile = { rel -> runGitActionAsync { coreClient.gitUnstage(it, rel) } },
-                    onGitDiscardFile = { rel ->
-                        runGitActionAsync {
-                            coreClient.gitDiscard(it, rel)
-                            // El archivo descartado puede estar abierto.
-                            runOnUiThread { refreshFromDiskAsync() }
-                        }
-                    },
-                    onGitCommit = { commitGitAsync() },
                     onOpenLanguagePicker = {
                         uiState?.let { uiState = controller.setOverlay(it, WorkbenchOverlay.LanguagePicker("")) }
                     },
@@ -592,6 +638,7 @@ class MainActivity : ComponentActivity() {
                             uiState = controller.setIconThemeByName(st, name)
                         }
                     },
+                    onSelectDisplayLanguage = { id -> uiState = uiState?.let { controller.setDisplayLanguage(it, id) } },
                     onRunWasmPlugin = { pid, cmdId -> runWasmPluginAsync(pid, cmdId) },
                     onCycleInputMode = {
                         uiState?.let { st ->
@@ -631,7 +678,7 @@ class MainActivity : ComponentActivity() {
                     onCopyTerminalText = { txt ->
                         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("ValCode Terminal", txt))
-                        uiState?.let { cur -> uiState = controller.setStatusMessage(cur, "Salida de terminal copiada") }
+                        uiState?.let { cur -> uiState = controller.setStatusMessage(cur, t("Salida de terminal copiada")) }
                     },
                     onReadClipboardText = {
                         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -652,13 +699,20 @@ class MainActivity : ComponentActivity() {
                     },
                     onSaveAs = { dialog, name -> saveAsPossiblyRemote(dialog, name) },
                 )
-            } } }
+            } } } }
         }
+    }
+
+    /** Los que trae ValCode llevan sus textos en el idioma en uso. */
+    private fun loadWasmPlugins(): List<CoreWasmPlugin> {
+        pluginsLanguage = L10n.language
+        return runCatching { coreClient.loadWasmPlugins(wasmPluginsDir.absolutePath) }.getOrDefault(emptyList())
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         uiState?.let { st ->
+            controller.useDisplayLanguage(st.settings.displayLanguage)
             uiState = controller.applyHardwareKeyboardState(st, hasHardwareKeyboard(newConfig))
         }
     }
@@ -675,6 +729,7 @@ class MainActivity : ComponentActivity() {
         scheduleAutoSave()
         ensurePtyReader()
         ensureDiagnosticsWatcher()
+        if (st?.running?.board?.isRunning == true) extensionRuntime.attend()
         if (st != null && st.dapSnapshot.state in setOf("initializing", "running", "stopped")) {
             scheduleNextDapPoll(250L)
         }
@@ -699,7 +754,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }.onFailure { err ->
                     Log.w(TAG, "onResume ping failed: ${err.reason}")
-                    recoverAgentConnectionAsync("La conexión con Termux se perdió mientras ValCode estaba en segundo plano")
+                    recoverAgentConnectionAsync(t("La conexión con Termux se perdió mientras ValCode estaba en segundo plano"))
                 }
             }
         }
@@ -724,6 +779,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         // Rule R-05: pause cursor blink, PTY polling, DAP polling, LSP/auto-save debounce & evict idle LSP servers cleanly
         isActivityStarted = false
+        extensionRuntime.pause()
         stopPtyReader()
         cancelDapPoll()
         lspSyncDebounceTask?.cancel(false)
@@ -748,6 +804,10 @@ class MainActivity : ComponentActivity() {
         autoSaveDebounceTask?.cancel(false)
         termuxRpcExecutor.shutdownNow()
         marketplaceExecutor.shutdownNow()
+        gitExecutor.shutdownNow()
+        extensionStarter.shutdownNow()
+        extensionWorker.shutdownNow()
+        extensionCommands.shutdownNow()
         ptyPollerExecutor.shutdownNow()
         ptyInputExecutor.shutdownNow()
         ptyResizeExecutor.shutdownNow()
@@ -814,14 +874,8 @@ class MainActivity : ComponentActivity() {
                     event.keyCode == KeyEvent.KEYCODE_F3 ||
                     event.keyCode in KeyEvent.KEYCODE_F5..KeyEvent.KEYCODE_F12
             if (currentFocus !is EditorSurfaceView && (event.isCtrlPressed || event.isAltPressed || isDebugOrNavFunctionKey)) {
-                val stroke = KeyStroke(
-                    keyCode = event.keyCode,
-                    ctrl = event.isCtrlPressed,
-                    shift = event.isShiftPressed,
-                    alt = event.isAltPressed,
-                    meta = event.isMetaPressed,
-                )
-                when (val res = globalKeybindings.match(stroke, SystemClock.uptimeMillis())) {
+                when (val res = globalKeybindings.match(event.toStroke(), SystemClock.uptimeMillis())) {
+                    KeyMatchResult.OfExtension -> return true
                     is KeyMatchResult.Matched -> {
                         val isTextFieldEditCmd = res.command in setOf(
                             KeyCommand.COPY,
@@ -838,6 +892,8 @@ class MainActivity : ComponentActivity() {
                         if (isTextFieldEditCmd) {
                             return super.dispatchKeyEvent(event)
                         }
+                        // En la terminal es pegar.
+                        if (res.command == KeyCommand.MARKDOWN_PREVIEW && super.dispatchKeyEvent(event)) return true
                         dispatchCommand(res.command)
                         return true
                     }
@@ -860,7 +916,7 @@ class MainActivity : ComponentActivity() {
             // También se conecta sola al abrir la app: entonces el foco se queda donde estaba.
             state = controller.selectPanelTab(current, BottomPanelTab.TERMINAL).copy(pendingFocus = current.pendingFocus),
             connecting = true,
-            statusMessage = "Iniciando valcode-agent en Termux...",
+            statusMessage = t("Iniciando valcode-agent en Termux..."),
             errorMessage = null,
         )
         val cols = lastPtyCols
@@ -899,7 +955,7 @@ class MainActivity : ComponentActivity() {
     private fun launchFreshAgent(preferredCwd: String?, cols: Int, rows: Int): FreshAgentResult {
         val sessionHex = runCatching { coreClient.termuxGenerateSessionHex() }.getOrElse { err ->
             Log.e(TAG, "termuxGenerateSessionHex failed", err)
-            return FreshAgentResult.Problem("Error generando clave HMAC: ${err.reason}", null)
+            return FreshAgentResult.Problem(t("Error generando clave HMAC: {0}", err.reason), null)
         }
         var connectedStatus: CoreAgentStatus? = null
         val launch = TermuxBridgeManager.launchAgentViaRunCommand(this, sessionHex) { port ->
@@ -910,11 +966,11 @@ class MainActivity : ComponentActivity() {
         return when (launch) {
             is AgentLaunchOutcome.Ready -> {
                 val status = connectedStatus
-                    ?: return FreshAgentResult.Problem("valcode-agent arrancó pero no se pudo autenticar.", null)
+                    ?: return FreshAgentResult.Problem(t("valcode-agent arrancó pero no se pudo autenticar."), null)
                 runCatching { coreClient.ptySpawnShell(preferredCwd ?: status.home, cols, rows) }
                     .fold(
                         onSuccess = { FreshAgentResult.Connected(status, it) },
-                        onFailure = { FreshAgentResult.Problem("Error abriendo la shell: ${it.reason}", null) },
+                        onFailure = { FreshAgentResult.Problem(t("Error abriendo la shell: {0}", it.reason), null) },
                     )
             }
             is AgentLaunchOutcome.NeedsSetup -> {
@@ -931,6 +987,7 @@ class MainActivity : ComponentActivity() {
     private fun afterAgentConnected(previous: WorkbenchUiState) {
         ensurePtyReader()
         ensureDiagnosticsWatcher()
+        extensionRuntime.update()
         probeTermuxToolsAsync()
         refreshGitStatusAsync()
         previous.activeTab()?.docId?.let { syncDocLspSoon(it) }
@@ -941,13 +998,15 @@ class MainActivity : ComponentActivity() {
     /** Lo que quedó abierto en Termux la última vez y no se podía leer sin el agente. */
     private fun reopenPendingTermuxSession() {
         val pending = pendingTermuxSession ?: return
+        val settingsPath = uiState?.globalSettingsPath
         termuxRpcExecutor.execute {
             val expanded = pending.expandedDirs.toSet()
-            val tree = pending.workspaceRoot
+            val project = pending.workspaceRoot
                 ?.takeIf { root -> runCatching { coreClient.termuxListDirectory(root) }.isSuccess }
-                ?.let { controller.buildFileTree(it, expanded, useTermux = true) }
-            val metas = pending.tabs.mapNotNull { tab ->
-                tab.path?.let { path -> runCatching { coreClient.termuxOpenFile(path) }.getOrNull() }
+                ?.let { controller.readTermuxProject(settingsPath, it, expanded) }
+            val reopened = pending.tabs.mapNotNull { tab ->
+                val meta = tab.path?.let { path -> runCatching { coreClient.termuxOpenFile(path) }.getOrNull() }
+                meta?.let { tab to sessionManager.returnTo(tab, it) }
             }
             // Si el agente se cayó a mitad de camino, se reintenta en la próxima conexión.
             val stillConnected = runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)
@@ -956,20 +1015,23 @@ class MainActivity : ComponentActivity() {
                 var next = uiState ?: return@runOnUiThread
                 val current = pendingTermuxSession ?: return@runOnUiThread
                 pendingTermuxSession = null
-                val previouslyActive = next.activeTab()
-                metas.forEach { next = controller.showDocument(next, it) }
-                if (previouslyActive != null) {
-                    next = controller.selectTab(next, next.focusedPaneId, previouslyActive.docId)
+                val shown = next.activeTab()
+                val returning = reopened.find { (tab, _) -> tab.docKey == current.activeDocKey }?.second?.docId
+                val active = returning?.takeIf { sessionManager.isWaiting(current, shown) } ?: shown?.docId
+                reopened.forEach { (tab, meta) ->
+                    scrollMemory.returnTo(next.focusedPaneId, meta.docId, tab.topLine)
+                    next = controller.showDocument(next, meta)
                 }
+                if (active != null) next = controller.selectTab(next, next.focusedPaneId, active)
                 val root = current.workspaceRoot
-                if (root != null && tree != null) {
-                    next = controller.openTermuxWorkspace(next, preloadedTree = tree, root = root, expandedDirs = expanded)
+                if (root != null && project != null) {
+                    next = withInputMode(controller.openTermuxWorkspace(next, project, root, expanded))
                     if (next.sidebarIsDrawer) next = next.copy(isSidebarVisible = false)
                 }
-                val missing = pending.tabs.size - metas.size
+                val missing = pending.tabs.size - reopened.size
                 uiState = when {
-                    root != null && tree == null -> controller.setStatusMessage(next, "Ya no se puede abrir la carpeta de Termux ${root.substringAfterLast('/')}")
-                    missing > 0 -> controller.setStatusMessage(next, "$missing archivo(s) de Termux ya no se pudieron abrir")
+                    root != null && project == null -> controller.setStatusMessage(next, t("Ya no se puede abrir la carpeta de Termux {0}", root.substringAfterLast('/')))
+                    missing > 0 -> controller.setStatusMessage(next, t("{0} archivo(s) de Termux ya no se pudieron abrir", missing))
                     else -> next
                 }
                 refreshGitStatusAsync()
@@ -987,7 +1049,7 @@ class MainActivity : ComponentActivity() {
         // Primero el estado: así nadie toma este cierre por una caída e intenta reconectar.
         uiState?.let { st ->
             uiState = withActiveTerminal(
-                controller.onAgentDisconnected(st, reason = "Agente Termux apagado", errorReason = null),
+                controller.onAgentDisconnected(st, reason = t("Agente Termux apagado"), errorReason = null),
             )
         }
         agentLifecycleExecutor.execute {
@@ -1013,7 +1075,7 @@ class MainActivity : ComponentActivity() {
                     uiState = controller.setConnectingAgent(
                         st,
                         connecting = true,
-                        statusMessage = "Reconectando con Termux...",
+                        statusMessage = t("Reconectando con Termux..."),
                         errorMessage = null,
                     )
                 }
@@ -1029,7 +1091,7 @@ class MainActivity : ComponentActivity() {
                         runCatching {
                             coreClient.terminalPrint(
                                 channelId,
-                                "\r\n\u001b[33m[ValCode] Parte de la salida se perdió mientras no había conexión.\u001b[0m\r\n",
+                                t("\r\n\u001b[33m[ValCode] Parte de la salida se perdió mientras no había conexión.\u001b[0m\r\n"),
                             )
                         }
                     }
@@ -1056,7 +1118,7 @@ class MainActivity : ComponentActivity() {
                         if (hadTabs) {
                             coreClient.terminalPrint(
                                 fresh.pty.channelId,
-                                "\u001b[33m[ValCode] Termux había cerrado la sesión anterior; esta es una shell nueva.\u001b[0m\r\n",
+                                t("\u001b[33m[ValCode] Termux había cerrado la sesión anterior; esta es una shell nueva.\u001b[0m\r\n"),
                             )
                         }
                         runOnUiThread {
@@ -1071,7 +1133,7 @@ class MainActivity : ComponentActivity() {
                         runCatching { coreClient.termuxDisconnectAgent(shutdownRemote = false) }
                         runOnUiThread {
                             val cur = uiState ?: return@runOnUiThread
-                            val msg = "Se perdió la conexión con Termux y no se pudo reabrir: ${fresh.message}"
+                            val msg = t("Se perdió la conexión con Termux y no se pudo reabrir: {0}", fresh.message)
                             uiState = withActiveTerminal(
                                 controller.onAgentDisconnected(cur, reason = msg, errorReason = msg)
                                     .copy(termuxSetupCommand = fresh.setupCommand ?: cur.termuxSetupCommand),
@@ -1121,9 +1183,10 @@ class MainActivity : ComponentActivity() {
         if (uiState?.agentStatus?.connected == true) openTermuxTerminalTab() else openLocalTerminalTab()
     }
 
-    private fun openTermuxTerminalTab() {
-        val cwd = uiState?.agentStatus?.home?.ifBlank { null }
-        openTerminalTabOn(termuxRpcExecutor, isLocal = false) { cols, rows -> coreClient.ptySpawnShell(cwd, cols, rows) }
+    /** Con [command], lo escribe y lo ejecuta en cuanto la terminal está lista. */
+    private fun openTermuxTerminalTab(command: String? = null, folder: String? = null) {
+        val cwd = folder ?: uiState?.agentStatus?.home?.ifBlank { null }
+        openTerminalTabOn(termuxRpcExecutor, isLocal = false, command) { cols, rows -> coreClient.ptySpawnShell(cwd, cols, rows) }
     }
 
     /** Shell de Android como proceso de la propia app: funciona sin Termux. */
@@ -1136,7 +1199,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openTerminalTabOn(executor: Executor, isLocal: Boolean, open: (cols: Int, rows: Int) -> CorePtySession) {
+    private fun openTerminalTabOn(
+        executor: Executor,
+        isLocal: Boolean,
+        command: String? = null,
+        open: (cols: Int, rows: Int) -> CorePtySession,
+    ) {
         val cols = lastPtyCols
         val rows = lastPtyRows
         executor.execute {
@@ -1149,8 +1217,9 @@ class MainActivity : ComponentActivity() {
                     if (cols != lastPtyCols || rows != lastPtyRows) resizeTerminals(listOf(session.channelId to isLocal))
                     uiState = withActiveTerminal(controller.addTerminalTab(cur, session.channelId, isLocal))
                     ensurePtyReader()
+                    if (command != null) sendPtyBytesAsync("$command\r".toByteArray(Charsets.UTF_8))
                 }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, "No se pudo abrir la terminal: ${err.reason}")
+                    uiState = controller.setStatusMessage(cur, t("No se pudo abrir la terminal: {0}", err.reason))
                 }
             }
         }
@@ -1211,7 +1280,7 @@ class MainActivity : ComponentActivity() {
                     uiState = updated
                     return@runOnUiThread
                 }
-                uiState = controller.setStatusMessage(updated, "Listo: ${new.joinToString(", ")}")
+                uiState = controller.setStatusMessage(updated, t("Listo: {0}", new.joinToString(", ")))
                 listOfNotNull(st.primaryPane.activeDocId, st.secondaryPane?.activeDocId).distinct().forEach(::syncDocLspSoon)
             }
         }
@@ -1225,7 +1294,7 @@ class MainActivity : ComponentActivity() {
                     val map = list.associate { it.name to it.path }
                     val found = list.filter { it.path != null }
                     val summary = if (found.isEmpty()) {
-                        "Termux Tools: ninguna herramienta detectada en PATH"
+                        t("Termux Tools: ninguna herramienta detectada en PATH")
                     } else {
                         "Termux Tools (${found.size}): " + found.take(8).joinToString(", ") { it.name }
                     }
@@ -1238,7 +1307,7 @@ class MainActivity : ComponentActivity() {
                 .onFailure { err ->
                     runOnUiThread {
                         uiState?.let { cur ->
-                            uiState = controller.setStatusMessage(cur, "Error probando herramientas: ${err.reason}")
+                            uiState = controller.setStatusMessage(cur, t("Error probando herramientas: {0}", err.reason))
                         }
                     }
                 }
@@ -1251,16 +1320,37 @@ class MainActivity : ComponentActivity() {
         if (controller.isInTermux(st, path)) {
             openTermuxFolderAsync(path)
         } else {
-            uiState = controller.openWorkspaceRoot(st, path)
+            uiState = withInputMode(controller.openWorkspaceRoot(st, path))
             refreshGitStatusAsync()
         }
     }
 
-    private fun openSettingsProblem(problem: CoreSettingsProblem) {
+    private fun openSettingsProblem(problem: CoreSettingsProblem) =
+        openSettingsFile(problem.inWorkspace) { jumpToLineInActive(problem.line, problem.colUtf16 + 1) }
+
+    /** Abre un `settings.json`, que se crea si no existe. El del proyecto puede estar en Termux. */
+    private fun openSettingsFile(inWorkspace: Boolean, onOpened: () -> Unit = {}) {
         val st = uiState ?: return
-        uiState = controller.openSettingsFile(controller.recordNavigation(st), problem.inWorkspace)
-        jumpToLineInActive(problem.line, problem.colUtf16 + 1)
-        focusEditor()
+        if (!inWorkspace) {
+            uiState = controller.openUserSettingsFile(controller.recordNavigation(st))
+            onOpened()
+            focusEditor()
+            return
+        }
+        val inTermux = st.isTermuxWorkspace
+        (if (inTermux) termuxRpcExecutor else localFilesExecutor).execute {
+            val res = runCatching {
+                coreClient.createWorkspaceSettings().also { if (inTermux) coreClient.termuxOpenFile(it) }
+            }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                res.onSuccess { path ->
+                    uiState = controller.openFile(controller.recordNavigation(cur), path)
+                    onOpened()
+                    focusEditor()
+                }.onFailure { uiState = controller.setStatusMessage(cur, t("No se pudo abrir settings.json: {0}", it.reason)) }
+            }
+        }
     }
 
     private fun createSnippetFile(languageId: String, name: String, inWorkspace: Boolean) {
@@ -1284,11 +1374,12 @@ class MainActivity : ComponentActivity() {
 
     private fun openTermuxFolderAsync(root: String) {
         forgetPendingTermuxWorkspace()
+        val settingsPath = uiState?.globalSettingsPath
         termuxRpcExecutor.execute {
-            val tree = controller.buildFileTree(root, setOf(root), useTermux = true)
+            val project = controller.readTermuxProject(settingsPath, root, setOf(root))
             runOnUiThread {
                 uiState?.let { cur ->
-                    uiState = controller.openTermuxWorkspace(cur, preloadedTree = tree, root = root)
+                    uiState = withInputMode(controller.openTermuxWorkspace(cur, project, root))
                     refreshGitStatusAsync()
                 }
             }
@@ -1315,13 +1406,13 @@ class MainActivity : ComponentActivity() {
                     refreshGitMarkersAsync()
                     next.activeTab()?.docId?.let { syncDocLspSoon(it) }
                 }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, "Error abriendo en Termux: ${err.reason}")
+                    uiState = controller.setStatusMessage(cur, t("Error abriendo en Termux: {0}", err.reason))
                 }
             }
         }
     }
 
-    private val extensionActions = ExtensionActions(
+    private val extensionActions: ExtensionActions = ExtensionActions(
         search = ::searchExtensions,
         loadPopular = ::loadPopularExtensions,
         open = { id ->
@@ -1332,6 +1423,10 @@ class MainActivity : ComponentActivity() {
         uninstall = ::uninstallExtension,
         openSettings = { id -> uiState = uiState?.let { controller.openSettings(it, "@ext:$id ") } },
         importVsix = { vsixPickerLauncher.launch(arrayOf("*/*")) },
+        trust = { extension, isTrusted ->
+            if (isTrusted) uiState = uiState?.let { controller.setOverlay(it, WorkbenchOverlay.TrustExtension(extension)) } else extensionRuntime.trust(extension, false)
+        },
+        run = { extensionRuntime.run(it) },
         pickTheme = { extension -> uiState = uiState?.let { controller.pickTheme(it, extension.themes) } },
         pickIconTheme = { extension -> uiState = uiState?.let { controller.pickIconTheme(it, extension.iconThemes) } },
         installWasm = {
@@ -1364,6 +1459,215 @@ class MainActivity : ComponentActivity() {
         disconnectTermux = ::disconnectTermuxAsync,
     )
 
+    private val sourceControl by lazy {
+        SourceControl(
+            core = coreClient,
+            controller = controller,
+            quickWorker = termuxRpcExecutor,
+            slowWorker = gitExecutor,
+            mainThread = ::runOnUiThread,
+            host = object : SourceControl.Host {
+                override var state by this@MainActivity::uiState
+                override fun filesChanged() = refreshFromDiskAsync()
+                override fun repaintEditors() = activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+                override fun runInTerminal(command: String, folder: String) {
+                    uiState = uiState?.let { controller.selectPanelTab(it, BottomPanelTab.TERMINAL) }
+                    openTermuxTerminalTab(command, folder)
+                }
+                override fun openFolder(path: String) = openTermuxFolderAsync(path)
+                override fun openFile(path: String) = explorerActions.openFile(path, true)
+                override fun connectTermux() = showTermuxSetup(visible = true)
+            },
+        )
+    }
+
+    private val sourceControlActions by lazy {
+        SourceControlActions(
+            git = sourceControl,
+            openFile = { explorerActions.openFile(it, true) },
+            connectTermux = { showTermuxSetup(visible = true) },
+            installGit = { installLanguageToolInTerminal("pkg install -y git") },
+        )
+    }
+
+    private val codeHelp by lazy {
+        CodeHelp(
+            core = coreClient,
+            controller = controller,
+            worker = termuxRpcExecutor,
+            mainThread = ::runOnUiThread,
+            host = object : CodeHelp.Host {
+                override var state by this@MainActivity::uiState
+                override fun jumpTo(path: String, line: Int, colUtf16: Int) = jumpToLocationAsync(path, line, colUtf16)
+                override fun documentsChanged(ids: List<Long>) {
+                    showChangedDocuments(ids)
+                    refreshGitStatusAsync()
+                }
+                override fun run(call: CoreExtensionCall) = extensionRuntime.run(call)
+            },
+        )
+    }
+
+    private val extensionRuntime: ExtensionRuntime by lazy {
+        ExtensionRuntime(
+            core = coreClient,
+            controller = controller,
+            storageDir = extensionStorageDir.absolutePath,
+            threads = ExtensionRuntime.Threads(
+                starter = extensionStarter,
+                worker = extensionWorker,
+                commands = extensionCommands,
+                main = ::runOnUiThread,
+                soon = { action -> ptyPollerExecutor.schedule({ runOnUiThread(action) }, EXTENSION_WATCH_MS, TimeUnit.MILLISECONDS) },
+            ),
+            host = extensionHost,
+        )
+    }
+
+    private val extensionHost = object : ExtensionRuntime.Host {
+        override var state by this@MainActivity::uiState
+        override fun documentsChanged(ids: List<Long>) = showChangedDocuments(ids)
+        override fun repaintEditors() = activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+        override fun documentSaved(id: Long) {
+            showChangedDocuments(listOf(id))
+            refreshGitStatusAsync()
+        }
+        override fun reveal(docId: Long, line: Int) {
+            val st = uiState ?: return
+            val pane = listOfNotNull(st.focusedPane(), st.primaryPane, st.secondaryPane).find { it.activeDocId == docId } ?: return
+            activeSurfaces[pane.paneId]?.scrollToLine(line)
+        }
+        override fun openDocument(asked: CoreExtensionErrand.OpenDocument, then: (String?) -> Unit) = openForExtension(asked, then)
+        override fun readClipboard(): String = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(this@MainActivity)?.toString().orEmpty()
+        override fun writeClipboard(text: String) {
+            clipboard?.setPrimaryClip(ClipData.newPlainText("ValCode", text))
+        }
+        override fun openLink(uri: String): Boolean {
+            val link = Uri.parse(uri)
+            // Una extensión no debe poder lanzar cualquier otra app con lo que quiera.
+            return link.scheme in setOf("http", "https", "mailto") && runCatching { startActivity(Intent(Intent.ACTION_VIEW, link)) }.isSuccess
+        }
+        override fun execute(command: KeyCommand) = dispatchCommand(command)
+        override fun openExtension(id: String) = extensionActions.open(id)
+        override fun installNode() = installLanguageToolInTerminal("pkg install -y nodejs-lts")
+        override fun connectTermux() = showTermuxSetup(visible = true)
+        override fun openTerminal(name: String, cwd: String?, then: (Int?) -> Unit) {
+            val st = uiState ?: return then(null)
+            val folder = cwd ?: st.workspaceRoot.takeIf { st.isTermuxWorkspace } ?: st.agentStatus.home
+            termuxRpcExecutor.execute {
+                val session = runCatching { coreClient.ptySpawnShell(folder, lastPtyCols, lastPtyRows) }.getOrNull()
+                runOnUiThread {
+                    val cur = uiState
+                    if (cur == null || session == null) return@runOnUiThread then(null)
+                    uiState = withActiveTerminal(controller.addExtensionTerminal(cur, session.channelId, name))
+                    ensurePtyReader()
+                    then(session.channelId)
+                }
+            }
+        }
+        override fun writeToTerminal(channelId: Int, text: String) {
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            if (agentPulse.sent()) runCatching { coreClient.ptyWakeWaiters() }
+            ptyInputExecutor.execute { runCatching { coreClient.ptyWrite(channelId, bytes) } }
+        }
+        override fun showTerminal(channelId: Int) {
+            uiState = uiState?.let { controller.selectPanelTab(it, BottomPanelTab.TERMINAL) }
+            selectTerminalTab(channelId)
+        }
+        override fun closeTerminal(channelId: Int) = closeTerminalTabAsync(channelId)
+    }
+
+    private val clipboard get() = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+
+    /** Un archivo, o un texto que una extensión quiere enseñar. */
+    private fun openForExtension(asked: CoreExtensionErrand.OpenDocument, then: (problem: String?) -> Unit) {
+        val st = uiState ?: return then("")
+        val text = asked.text
+        val known = extensionDocs[asked.path]?.takeIf { id -> st.allTabs().any { it.docId == id } }
+        fun shown(result: Result<WorkbenchUiState>) {
+            result.onSuccess { uiState = it }
+            then(result.exceptionOrNull()?.reason)
+        }
+        if (text == null) {
+            termuxRpcExecutor.execute {
+                // Lo que está en Termux se lee aquí; al abrirlo ya está en el núcleo.
+                val read = if (controller.isInTermux(st, asked.path)) runCatching { coreClient.termuxOpenFile(asked.path) } else Result.success(Unit)
+                runOnUiThread {
+                    val cur = uiState ?: return@runOnUiThread then("")
+                    val next = read.map {
+                        if (asked.line != null) controller.jumpToFileLocation(cur, asked.path, asked.line, asked.colUtf16) else controller.openFile(cur, asked.path)
+                    }.mapCatching { opened ->
+                        check(opened.activeTab()?.path == asked.path) { opened.statusMessage.orEmpty() }
+                        opened
+                    }
+                    shown(next)
+                    if (next.isSuccess && asked.line != null) activeSurfaces[uiState?.focusedPaneId]?.scrollToLine(asked.line)
+                }
+            }
+            return
+        }
+        if (known != null) return shown(runCatching { controller.showDocument(st, coreClient.getDocumentMeta(known)) })
+        localFilesExecutor.execute {
+            val temp = File(cacheDir, "extension_${System.nanoTime()}.txt")
+            val name = asked.path.substringAfterLast('/').substringAfterLast(':').ifEmpty { t("Sin título") }
+            val meta = runCatching {
+                temp.writeText(text)
+                coreClient.restoreDocument(name, null, temp.absolutePath, asked.languageId.ifEmpty { null }, false, null)
+            }
+            temp.delete()
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread then("")
+                meta.onSuccess { extensionDocs[asked.path] = it.docId }
+                shown(meta.map { controller.showDocument(cur, it) })
+            }
+        }
+    }
+
+    /** El núcleo cambió el texto de esos documentos por su cuenta. */
+    private fun showChangedDocuments(ids: List<Long>) {
+        val cur = uiState ?: return
+        val metas = ids.mapNotNull { runCatching { coreClient.getDocumentMeta(it) }.getOrNull() }
+        uiState = metas.fold(cur, ::syncTabMetaSilently).let { it.copy(mutationTick = it.mutationTick + 1) }
+        activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+        ids.forEach(::syncDocLspSoon)
+    }
+
+    private val comparisonActions = ComparisonActions(
+        openAt = { path, line -> jumpToLocationAsync(path, line, 0) },
+        settle = { docId, keepMine ->
+            uiState = uiState?.let { controller.closeComparisonsWithDisk(it, docId) }
+            resolveConflictAsync(docId, keepMine)
+        },
+    )
+
+    private val previewActions = MarkdownPreviewActions(
+        showSource = { page, line ->
+            uiState?.let { showPreviewSource(it, page, line) }
+        },
+        openFile = { from, path, anchor ->
+            val isPreview = coreClient.hasPreview(path)
+            uiState = uiState?.let { controller.focusForLink(it, from, isPreview) }
+            if (isPreview) {
+                val page = EditorPage.MarkdownPreview(path, docId = null, name = path.substringAfterLast('/'), anchor = anchor)
+                uiState = uiState?.let { controller.openPage(it, page) }
+            } else {
+                jumpToLocationAsync(path, lineOfAnchor(anchor) ?: 0, 0)
+            }
+        },
+    )
+
+    private fun showPreviewSource(state: WorkbenchUiState, page: EditorPage.MarkdownPreview, line: Int) {
+        val shown = controller.showSource(state, page)
+        if (shown == null) {
+            page.path?.let { jumpToLocationAsync(it, line, 0) }
+            return
+        }
+        // Si el texto no estaba a la vista, su panel aún se está creando: empezará por ahí.
+        shown.activeTab()?.let { scrollMemory.returnTo(shown.focusedPaneId, it.docId, line) }
+        uiState = shown
+        activeSurfaces[shown.focusedPaneId]?.takeIf { it.isAttachedToWindow }?.scrollToLine(line)
+    }
+
     private val explorerActions = ExplorerActions(
         openFile = { path, focusEditor ->
             openFilePossiblyRemote(path)
@@ -1383,6 +1687,10 @@ class MainActivity : ComponentActivity() {
         openSdcard = ::handleOpenSdcard,
         openTermuxHome = ::openTermuxHomeAsync,
         openAsProject = ::openAsProject,
+        extensionMenu = { path, isFolder ->
+            extensionRuntime.menu("explorer/context", CoreExtensionPlace(CoreExtensionFocus.EXPLORER, path = path, isFolder = isFolder))
+        },
+        runExtension = { extensionRuntime.run(it) },
         jumpTo = { line, col, focusEditor ->
             jumpToLineInActive(line + 1, col + 1)
             if (focusEditor) {
@@ -1485,7 +1793,7 @@ class MainActivity : ComponentActivity() {
                 .onFailure { err ->
                     Log.w(TAG, "ptyWrite(cid=${tab.channelId}) failed: ${err.reason}")
                     if (!runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)) {
-                        recoverAgentConnectionAsync("Conexión con valcode-agent perdida al escribir en la terminal")
+                        recoverAgentConnectionAsync(t("Conexión con valcode-agent perdida al escribir en la terminal"))
                     }
                 }
         }
@@ -1589,7 +1897,7 @@ class MainActivity : ComponentActivity() {
             if (hasTermux) {
                 // Si falla se recupera aparte; el lector sigue con las terminales de la propia app.
                 if (!runCatching { coreClient.termuxGetStatus().connected }.getOrDefault(false)) {
-                    recoverAgentConnectionAsync("Se cerró la conexión con valcode-agent")
+                    recoverAgentConnectionAsync(t("Se cerró la conexión con valcode-agent"))
                     continue
                 }
                 if (agentPulse.msUntilCheck() == 0L) {
@@ -1597,7 +1905,7 @@ class MainActivity : ComponentActivity() {
                     agentPulse.heard()
                     // Un agente congelado mantiene el socket abierto pero no contesta.
                     if (!isAnswering) {
-                        recoverAgentConnectionAsync("valcode-agent no responde (¿Termux congelado?)")
+                        recoverAgentConnectionAsync(t("valcode-agent no responde (¿Termux congelado?)"))
                         continue
                     }
                 }
@@ -1685,7 +1993,7 @@ class MainActivity : ComponentActivity() {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             cm?.setPrimaryClip(ClipData.newPlainText("ValCode Install", installCmd))
             uiState = controller.selectPanelTab(
-                controller.setStatusMessage(st, "Comando copiado; conecta Termux y ejecútalo"),
+                controller.setStatusMessage(st, t("Comando copiado; conecta Termux y ejecútalo")),
                 BottomPanelTab.TERMINAL,
             )
             return
@@ -1698,7 +2006,7 @@ class MainActivity : ComponentActivity() {
             selectTerminalTab(tab.channelId)
             sendPtyBytesAsync("$installCmd\r".toByteArray(Charsets.UTF_8))
         } else {
-            openTermuxTerminalTab()
+            openTermuxTerminalTab(installCmd)
         }
     }
 
@@ -1726,7 +2034,7 @@ class MainActivity : ComponentActivity() {
                     uiState = controller.updateSearchState(cur, searching = false, results = list)
                 }.onFailure { err ->
                     uiState = controller.updateSearchState(cur, searching = false)
-                        .copy(statusMessage = "Error buscando: ${err.reason}")
+                        .copy(statusMessage = t("Error buscando: {0}", err.reason))
                 }
             }
         }
@@ -1752,28 +2060,13 @@ class MainActivity : ComponentActivity() {
                     uiState = next
                     activeSurfaces[next.focusedPaneId]?.scrollToLine(line0Based)
                 }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, "Error abriendo ubicación: ${err.reason}")
+                    uiState = controller.setStatusMessage(cur, t("Error abriendo ubicación: {0}", err.reason))
                 }
             }
         }
     }
 
-    private fun refreshGitStatusAsync() {
-        val ws = uiState?.workspaceRoot ?: return
-        val docId = uiState?.activeTab()?.docId
-        termuxRpcExecutor.execute {
-            val git = coreClient.gitStatus(ws)
-            if (docId != null) {
-                runCatching { coreClient.gitRefreshFileMarkers(docId, ws) }
-            }
-            runOnUiThread {
-                uiState?.let { cur ->
-                    uiState = controller.updateGitStatus(cur, git, busy = false)
-                }
-                activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-            }
-        }
-    }
+    private fun refreshGitStatusAsync() = sourceControl.refresh()
 
     private fun refreshGitMarkersAsync() {
         val st = uiState ?: return
@@ -1782,55 +2075,6 @@ class MainActivity : ComponentActivity() {
         termuxRpcExecutor.execute {
             runCatching { coreClient.gitRefreshFileMarkers(docId, ws) }
             runOnUiThread { activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() } }
-        }
-    }
-
-    private fun runGitActionAsync(action: (String) -> Unit) {
-        val st = uiState ?: return
-        val ws = st.workspaceRoot
-        uiState = controller.setGitBusy(st, true)
-        termuxRpcExecutor.execute {
-            val res = runCatching { action(ws) }
-            val updated = coreClient.gitStatus(ws)
-            st.activeTab()?.docId?.let { runCatching { coreClient.gitRefreshFileMarkers(it, ws) } }
-            runOnUiThread {
-                uiState?.let { cur ->
-                    var next = controller.updateGitStatus(cur, updated, busy = false)
-                    res.onFailure { err ->
-                        next = controller.setStatusMessage(next, "Git: ${err.reason}")
-                    }
-                    uiState = next
-                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-                }
-            }
-        }
-    }
-
-    private fun commitGitAsync() {
-        val st = uiState ?: return
-        val msg = st.gitCommitMessage.trim()
-        if (msg.isEmpty()) {
-            uiState = controller.setStatusMessage(st, "Escribe un mensaje para el commit")
-            return
-        }
-        val ws = st.workspaceRoot
-        uiState = controller.setGitBusy(st, true)
-        termuxRpcExecutor.execute {
-            val res = runCatching { coreClient.gitCommit(ws, msg) }
-            val updated = coreClient.gitStatus(ws)
-            st.activeTab()?.docId?.let { runCatching { coreClient.gitRefreshFileMarkers(it, ws) } }
-            runOnUiThread {
-                uiState?.let { cur ->
-                    var next = controller.updateGitStatus(cur, updated, busy = false)
-                    res.onSuccess { summary ->
-                        next = controller.updateGitCommitMessage(next, "").copy(statusMessage = summary)
-                    }.onFailure { err ->
-                        next = controller.setStatusMessage(next, "Git commit: ${err.reason}")
-                    }
-                    uiState = next
-                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-                }
-            }
         }
     }
 
@@ -1899,7 +2143,7 @@ class MainActivity : ComponentActivity() {
                     uiState = if (hover != null) {
                         controller.setOverlay(cur, WorkbenchOverlay.HoverCard(hover.markdown))
                     } else {
-                        controller.setStatusMessage(cur, "Sin información Hover en el cursor")
+                        controller.setStatusMessage(cur, t("Sin información Hover en el cursor"))
                     }
                 }.onFailure { err ->
                     uiState = controller.setStatusMessage(cur, err.message)
@@ -1921,7 +2165,7 @@ class MainActivity : ComponentActivity() {
                     if (loc != null) {
                         jumpToLocationAsync(loc.path, loc.line, loc.colUtf16)
                     } else {
-                        uiState = controller.setStatusMessage(cur, "Definición no encontrada")
+                        uiState = controller.setStatusMessage(cur, t("Definición no encontrada"))
                     }
                 }.onFailure { err ->
                     uiState = controller.setStatusMessage(cur, err.message)
@@ -1938,9 +2182,8 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 val cur = uiState ?: return@runOnUiThread
                 res.onSuccess { count ->
-                    uiState = controller.setStatusMessage(cur.copy(mutationTick = cur.mutationTick + 1), "Formateado ($count cambios LSP)")
-                    activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
-                    syncDocLspSoon(docId)
+                    uiState = controller.setStatusMessage(cur, if (count == 0) t("Ya tenía el formato correcto") else t("Documento formateado"))
+                    showChangedDocuments(listOf(docId))
                 }.onFailure { err ->
                     uiState = controller.setStatusMessage(cur, err.message)
                 }
@@ -1948,7 +2191,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun dispatchCommand(cmd: KeyCommand) {
+    private fun saveInTermuxAsync(docId: Long) {
+        termuxRpcExecutor.execute {
+            val res = runCatching { coreClient.saveDocument(docId) }
+            runOnUiThread {
+                val cur = uiState ?: return@runOnUiThread
+                res.onSuccess { meta ->
+                    uiState = syncTabMetaSilently(cur, meta).copy(statusMessage = t("Guardado {0}", meta.title))
+                    refreshGitStatusAsync()
+                    syncDocLspSoon(meta.docId)
+                }.onFailure { err ->
+                    Log.w(TAG, "Remote save failed doc=$docId: ${err.reason}")
+                    uiState = controller.saveFailed(cur, docId, err, t("No se pudo guardar en Termux: {0}", err.reason))
+                }
+            }
+        }
+    }
+
+    /** Con formato o, si el servidor no contesta, sin él: guardar no puede depender de eso. */
+    private fun formatAndSaveAsync(docId: Long) {
+        termuxRpcExecutor.execute {
+            val hasChanged = runCatching { coreClient.formatBeforeSaving(docId) }.getOrDefault(false)
+            runOnUiThread {
+                if (hasChanged) showChangedDocuments(listOf(docId))
+                // Mientras tanto se pudo pasar a otra pestaña.
+                if (uiState?.activeTab()?.docId == docId) dispatchCommand(KeyCommand.SAVE, isFormatted = true) else saveInTermuxAsync(docId)
+            }
+        }
+    }
+
+    private fun dispatchCommand(cmd: KeyCommand, isFormatted: Boolean = false) {
         val raw = uiState ?: return
         val current = if (raw.activeTopMenu != null) controller.setTopMenu(raw, null) else raw
         val surface = activeSurfaces[current.focusedPaneId]?.takeIf { it.isAttachedToWindow }
@@ -2016,6 +2288,15 @@ class MainActivity : ComponentActivity() {
                 triggerLspFormatAsync()
                 return
             }
+            KeyCommand.FIND_REFERENCES, KeyCommand.RENAME_SYMBOL, KeyCommand.QUICK_FIX -> {
+                uiState = current
+                when (cmd) {
+                    KeyCommand.FIND_REFERENCES -> codeHelp.findReferences()
+                    KeyCommand.RENAME_SYMBOL -> codeHelp.askNewName()
+                    else -> codeHelp.openFixes()
+                }
+                return
+            }
             KeyCommand.TOGGLE_BREAKPOINT -> {
                 uiState = current
                 val tab = current.activeTab() ?: return
@@ -2053,6 +2334,11 @@ class MainActivity : ComponentActivity() {
             }
             KeyCommand.SAVE -> {
                 val tab = current.activeTab()
+                if (tab != null && !isFormatted && coreClient.formatsOnSave(tab.docId)) {
+                    uiState = current
+                    formatAndSaveAsync(tab.docId)
+                    return
+                }
                 if (tab != null && externalDocs.containsKey(tab.docId)) {
                     uiState = current
                     saveExternalDocumentAsync(tab.docId)
@@ -2061,23 +2347,14 @@ class MainActivity : ComponentActivity() {
                 val isRemote = tab?.path != null && controller.isInTermux(current, tab.path)
                 if (isRemote && tab != null) {
                     uiState = current
-                    val docId = tab.docId
-                    termuxRpcExecutor.execute {
-                        val res = runCatching { coreClient.saveDocument(docId) }
-                        runOnUiThread {
-                            val cur = uiState ?: return@runOnUiThread
-                            res.onSuccess { meta ->
-                                uiState = syncTabMetaSilently(cur, meta).copy(statusMessage = "Guardado ${meta.title}")
-                                refreshGitStatusAsync()
-                                syncDocLspSoon(meta.docId)
-                            }.onFailure { err ->
-                                Log.w(TAG, "Remote save failed doc=$docId: ${err.reason}")
-                                uiState = controller.saveFailed(cur, docId, err, "No se pudo guardar en Termux: ${err.reason}")
-                            }
-                        }
-                    }
+                    saveInTermuxAsync(tab.docId)
                     return
                 }
+            }
+            KeyCommand.TOGGLE_TERMUX -> {
+                uiState = current
+                if (current.agentStatus.connected) disconnectTermuxAsync() else showTermuxSetup(visible = true)
+                return
             }
             KeyCommand.OPEN_LICENSES -> {
                 uiState = current
@@ -2150,7 +2427,7 @@ class MainActivity : ComponentActivity() {
         val pane = uiState?.focusedPane() ?: return false
         val surface = activeSurfaces[pane.paneId]?.takeIf { it.isAttachedToWindow }
         when {
-            surface?.suggest?.close() == true -> Unit
+            surface?.suggest?.close() == true || surface?.help?.close() == true -> Unit
             pane.findVisible -> closeFind(pane.paneId)
             surface?.isFocused == true -> surface.dispatchCoreAction(CoreEditorAction.Cancel)
             else -> return false
@@ -2229,11 +2506,13 @@ class MainActivity : ComponentActivity() {
             .filter { it.path != null && !externalDocs.containsKey(it.docId) }
             .partition { isTermuxPath(it.path) }
         val treeInTermux = st.isTermuxWorkspace
-        if (local.isNotEmpty() || !treeInTermux) {
-            localFilesExecutor.execute { refreshFromDiskOnWorker(st, local, withTree = !treeInTermux) }
+        // Quien lee los ajustes lee también el árbol, que depende de ellos.
+        val settingsInTermux = treeInTermux && connected
+        if (local.isNotEmpty() || !settingsInTermux) {
+            localFilesExecutor.execute { refreshFromDiskOnWorker(st, local, withTree = !treeInTermux, withSettings = !settingsInTermux) }
         }
         if (connected && (remote.isNotEmpty() || treeInTermux)) {
-            termuxRpcExecutor.execute { refreshFromDiskOnWorker(st, remote, withTree = treeInTermux) }
+            termuxRpcExecutor.execute { refreshFromDiskOnWorker(st, remote, withTree = treeInTermux, withSettings = settingsInTermux) }
         }
         // `git` corre en Termux: sin conexión no hay estado que actualizar.
         if (connected) {
@@ -2248,11 +2527,12 @@ class MainActivity : ComponentActivity() {
         val tree = controller.buildFileTree(root, expandedDirs, useTermux = inTermux, onUnreadable = { isIncomplete = true })
         if (!inTermux || !isIncomplete) return tree
         if (runCatching { coreClient.termuxPingAgentTimeout(AGENT_PING_MS) }.isSuccess) return tree
-        recoverAgentConnectionAsync("valcode-agent no contestó al leer la carpeta")
+        recoverAgentConnectionAsync(t("valcode-agent no contestó al leer la carpeta"))
         return null
     }
 
-    private fun refreshFromDiskOnWorker(state: WorkbenchUiState, tabs: List<OpenTab>, withTree: Boolean) {
+    private fun refreshFromDiskOnWorker(state: WorkbenchUiState, tabs: List<OpenTab>, withTree: Boolean, withSettings: Boolean) {
+        val settings = if (withSettings) coreClient.refreshSettings() else null
         val refreshes = tabs.mapNotNull { tab ->
             runCatching { coreClient.refreshDocument(tab.docId, discardChanges = false) }
                 .onFailure { Log.w(TAG, "No se pudo comprobar doc=${tab.docId}: ${it.reason}") }
@@ -2265,7 +2545,8 @@ class MainActivity : ComponentActivity() {
         }
         runOnUiThread {
             val cur = uiState ?: return@runOnUiThread
-            val next = controller.applyRefreshes(cur, refreshes)
+            val refreshed = controller.applyRefreshes(cur, refreshes)
+            val next = if (settings != null) withInputMode(controller.applySettings(refreshed, settings)) else refreshed
             // Si entretanto se abrió otra carpeta, este árbol ya no sirve.
             val treeIsCurrent = cur.workspaceRoot == state.workspaceRoot && cur.expandedDirs == state.expandedDirs
             uiState = if (tree != null && treeIsCurrent) next.copy(fileTree = tree) else next
@@ -2293,14 +2574,14 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 val cur = uiState ?: return@runOnUiThread
                 res.onSuccess { meta ->
-                    val message = if (keepMine) "Guardado ${meta.title}" else "Se cargó ${meta.title} del disco"
+                    val message = if (keepMine) t("Guardado {0}", meta.title) else t("Se cargó {0} del disco", meta.title)
                     uiState = controller.setStatusMessage(controller.conflictSettled(cur, docId), message)
                     activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
                     syncDocLspSoon(docId)
                     // Puede quedar otro archivo en conflicto por el que preguntar.
                     refreshFromDiskAsync()
                 }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, "No se pudo resolver ${tab.title}: ${err.reason}")
+                    uiState = controller.setStatusMessage(cur, t("No se pudo resolver {0}: {1}", tab.title, err.reason))
                 }
             }
         }
@@ -2361,7 +2642,7 @@ class MainActivity : ComponentActivity() {
             uiState?.let { cur ->
                 val synced = saved.fold(cur, ::syncTabMetaSilently)
                 uiState = problems.fold(synced) { st, (tab, err) ->
-                    controller.saveFailed(st, tab.docId, err, "No se pudo guardar ${tab.title}: ${err.reason}")
+                    controller.saveFailed(st, tab.docId, err, t("No se pudo guardar {0}: {1}", tab.title, err.reason))
                 }
                 refreshGitMarkersAsync()
             }
@@ -2386,11 +2667,17 @@ class MainActivity : ComponentActivity() {
         val state = uiState ?: return
         val pending = pendingTermuxSession
         if (localFilesExecutor.isShutdown) return
-        localFilesExecutor.execute { persistSessionOnWorker(state, pending) }
+        val topLines = topLinesNow()
+        localFilesExecutor.execute { persistSessionOnWorker(state, pending, topLines) }
     }
 
-    private fun persistSessionOnWorker(state: WorkbenchUiState, pending: PendingTermuxSession?) {
-        runCatching { sessionManager.persist(state, pending) }
+    private fun topLinesNow(): Map<Pair<Int, Long>, Int> {
+        activeSurfaces.values.forEach { it.saveScrollPosition() }
+        return scrollMemory.topLines()
+    }
+
+    private fun persistSessionOnWorker(state: WorkbenchUiState, pending: PendingTermuxSession?, topLines: Map<Pair<Int, Long>, Int>) {
+        runCatching { sessionManager.persist(state, pending, topLines) }
             .onFailure { err -> Log.w(TAG, "No se pudo anotar la sesión: ${err.reason}") }
     }
 
@@ -2402,9 +2689,10 @@ class MainActivity : ComponentActivity() {
         val state = uiState ?: return
         val pending = pendingTermuxSession
         val local = autoSavableTabs(state).filter { !isTermuxPath(it.path) }
+        val topLines = topLinesNow()
         val work = localFilesExecutor.submit {
             val saved = if (local.isEmpty()) emptyList() else autoSaveOnWorker(local)
-            persistSessionOnWorker(saved.fold(state, ::syncTabMetaSilently), pending)
+            persistSessionOnWorker(saved.fold(state, ::syncTabMetaSilently), pending, topLines)
         }
         runCatching { work.get(SESSION_FLUSH_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
             .onFailure { Log.w(TAG, "La sesión se sigue guardando en segundo plano") }
@@ -2452,7 +2740,7 @@ class MainActivity : ComponentActivity() {
                 releaseClosedDocuments(cur, closed)
                 uiState = when {
                     problems.isNotEmpty() -> problems.fold(closed) { st, (tab, err) ->
-                        controller.saveFailed(st, tab.docId, err, "No se pudo guardar ${tab.title}: ${err.reason}")
+                        controller.saveFailed(st, tab.docId, err, t("No se pudo guardar {0}: {1}", tab.title, err.reason))
                     }
                     untitled.isNotEmpty() ->
                         controller.openSaveAs(closed, untitled.first().docId, closeAfterSave = true)
@@ -2532,7 +2820,7 @@ class MainActivity : ComponentActivity() {
                     externalDocs[meta.docId] = uri
                     uiState = controller.showDocument(cur, meta)
                 }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, "No se pudo abrir el archivo: ${err.reason}")
+                    uiState = controller.setStatusMessage(cur, t("No se pudo abrir el archivo: {0}", err.reason))
                 }
             }
         }
@@ -2544,14 +2832,14 @@ class MainActivity : ComponentActivity() {
             val result = runCatching {
                 temp.writeText(text)
                 // Entra como "sin guardar": no existe en ningún archivo todavía.
-                coreClient.restoreDocument("Texto compartido", null, temp.absolutePath, "plaintext", false, null)
+                coreClient.restoreDocument(t("Texto compartido"), null, temp.absolutePath, "plaintext", false, null)
             }
             temp.delete()
             runOnUiThread {
                 val cur = uiState ?: return@runOnUiThread
                 uiState = result.fold(
                     onSuccess = { controller.showDocument(cur, it) },
-                    onFailure = { controller.setStatusMessage(cur, "No se pudo abrir el texto: ${it.reason}") },
+                    onFailure = { controller.setStatusMessage(cur, t("No se pudo abrir el texto: {0}", it.reason)) },
                 )
             }
         }
@@ -2559,19 +2847,19 @@ class MainActivity : ComponentActivity() {
 
     private fun openLicensesAsync() {
         localFilesExecutor.execute {
-            val result = runCatching { readDocument("Licencias de terceros", assets.open("licenses.txt")) }
+            val result = runCatching { readDocument(t("Licencias de terceros"), assets.open("licenses.txt")) }
             runOnUiThread {
                 val cur = uiState ?: return@runOnUiThread
                 uiState = result.fold(
                     onSuccess = { controller.showDocument(cur, it) },
-                    onFailure = { controller.setStatusMessage(cur, "No se pudieron abrir las licencias: ${it.reason}") },
+                    onFailure = { controller.setStatusMessage(cur, t("No se pudieron abrir las licencias: {0}", it.reason)) },
                 )
             }
         }
     }
 
     private fun readExternalDocument(uri: Uri): CoreDocumentMeta {
-        val input = contentResolver.openInputStream(uri) ?: error("la otra app no dio acceso")
+        val input = contentResolver.openInputStream(uri) ?: error(t("la otra app no dio acceso"))
         return readDocument(resolveDocumentDisplayName(uri, fallback = "archivo.txt"), input)
     }
 
@@ -2587,7 +2875,7 @@ class MainActivity : ComponentActivity() {
                         val n = source.read(chunk)
                         if (n < 0) break
                         total += n
-                        check(total <= MAX_EXTERNAL_FILE_BYTES) { "pesa más de 16 MB" }
+                        check(total <= MAX_EXTERNAL_FILE_BYTES) { t("pesa más de 16 MB") }
                         out.write(chunk, 0, n)
                     }
                 }
@@ -2596,7 +2884,7 @@ class MainActivity : ComponentActivity() {
                 coreClient.restoreDocument(name, null, temp.absolutePath, null, false, null)
             }.getOrElse { err ->
                 // Estricto a propósito: abrir un binario como texto y guardarlo lo destruiría.
-                throw if ("UTF-8" in err.reason) IllegalStateException("no es texto UTF-8") else err
+                throw if ("UTF-8" in err.reason) IllegalStateException(t("no es texto UTF-8")) else err
             }
             // Restaurar lo deja como modificado, pero todavía es igual al original.
             val revision = coreClient.backupDocument(meta.docId, temp.absolutePath).textRevision
@@ -2610,7 +2898,7 @@ class MainActivity : ComponentActivity() {
         val temp = File(cacheDir, "external_$docId.tmp")
         try {
             val backup = coreClient.backupDocument(docId, temp.absolutePath)
-            val out = contentResolver.openOutputStream(uri, "wt") ?: error("la otra app no deja escribir")
+            val out = contentResolver.openOutputStream(uri, "wt") ?: error(t("la otra app no deja escribir"))
             out.use { target -> temp.inputStream().use { it.copyTo(target) } }
             return coreClient.markDocumentSaved(docId, backup.textRevision)
         } finally {
@@ -2625,13 +2913,13 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 val cur = uiState ?: return@runOnUiThread
                 result.onSuccess { meta ->
-                    uiState = syncTabMetaSilently(cur, meta).copy(statusMessage = "Guardado ${meta.title}")
+                    uiState = syncTabMetaSilently(cur, meta).copy(statusMessage = t("Guardado {0}", meta.title))
                 }.onFailure { err ->
                     // Muchas apps comparten en solo lectura: se ofrece guardar una copia propia.
                     Log.w(TAG, "No se pudo escribir en $uri: ${err.reason}")
                     uiState = controller.openSaveAs(cur, docId).let { next ->
                         val dialog = next.overlay as? WorkbenchOverlay.SaveAsDialog ?: return@let next
-                        next.copy(overlay = dialog.copy(error = "El original es de solo lectura. Guarda una copia."))
+                        next.copy(overlay = dialog.copy(error = t("El original es de solo lectura. Guarda una copia.")))
                     }
                 }
             }
@@ -2707,7 +2995,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun storeError(result: Result<*>): String? =
-        result.exceptionOrNull()?.let { "No se pudo consultar Open VSX: ${it.reason}" }
+        result.exceptionOrNull()?.let { t("No se pudo consultar Open VSX: {0}", it.reason) }
 
     private fun loadExtensionPage(id: String) {
         fun show(page: ExtensionPageState) = updateExtensions { it.copy(pages = it.pages + (id to page)) }
@@ -2733,12 +3021,12 @@ class MainActivity : ComponentActivity() {
     private fun installVsix(id: String?, name: String, fetch: (File) -> Unit) {
         val current = uiState ?: return
         if (current.extensions.busyId != null) {
-            uiState = controller.setStatusMessage(current, "Espera a que termine la extensión anterior")
+            uiState = controller.setStatusMessage(current, t("Espera a que termine la extensión anterior"))
             return
         }
         uiState = controller.setStatusMessage(
             controller.updateExtensions(current) { it.copy(busyId = id.orEmpty()) },
-            "Instalando $name...",
+            t("Instalando {0}...", name),
         )
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -2746,21 +3034,21 @@ class MainActivity : ComponentActivity() {
                 try {
                     runCatching {
                         fetch(vsix)
-                        val summary = coreClient.importVsixFile(vsix.absolutePath, extensionStorageDir.absolutePath)
-                        summary to coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
+                        val extension = coreClient.importVsixFile(vsix.absolutePath, extensionStorageDir.absolutePath)
+                        extension to coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
                     }
                 } finally {
                     vsix.delete()
                 }
             }
             val before = uiState ?: return@launch
-            result.onSuccess { (summary, installed) ->
+            result.onSuccess { (extension, installed) ->
                 SvgIconCache.clear()
-                uiState = controller.extensionInstalled(before, summary, installed)
+                uiState = controller.extensionInstalled(before, extension, installed)
                 activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
             }.onFailure { error ->
                 updateExtensions { it.copy(busyId = null) }
-                uiState = uiState?.let { controller.setStatusMessage(it, "No se instaló $name: ${error.reason}") }
+                uiState = uiState?.let { controller.setStatusMessage(it, t("No se instaló {0}: {1}", name, error.reason)) }
                 // La ficha explica por qué no sirve.
                 if (error is NotUsefulException && id != null) extensionActions.open(id)
             }
@@ -2785,10 +3073,10 @@ class MainActivity : ComponentActivity() {
                 }
                 if (next.settings.iconTheme !in next.iconThemesList) next = controller.setIconThemeByName(next, "vs-seti")
                 SvgIconCache.clear()
-                uiState = controller.setStatusMessage(next, "${extension.name} desinstalada")
+                uiState = controller.setStatusMessage(next, t("{0} desinstalada", extension.name))
                 activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
             }.onFailure { error ->
-                uiState = controller.setStatusMessage(before, "No se pudo desinstalar ${extension.name}: ${error.reason}")
+                uiState = controller.setStatusMessage(before, t("No se pudo desinstalar {0}: {1}", extension.name, error.reason))
             }
         }
     }
@@ -2844,7 +3132,7 @@ class MainActivity : ComponentActivity() {
         val current = uiState ?: return
         val tab = current.activeTab() ?: return
         val programPath = tab.path ?: run {
-            uiState = controller.setStatusMessage(current, "Guarda el archivo en disco antes de depurar")
+            uiState = controller.setStatusMessage(current, t("Guarda el archivo en disco antes de depurar"))
             return
         }
         val args = current.dapArgsInput
@@ -2861,7 +3149,7 @@ class MainActivity : ComponentActivity() {
                 isPanelVisible = true,
                 activePanelTab = BottomPanelTab.DEBUG_CONSOLE,
             ),
-            "Iniciando sesión DAP para $langId...",
+            t("Iniciando sesión DAP para {0}...", langId),
         )
 
         termuxRpcExecutor.execute {
@@ -2871,10 +3159,10 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 val cur = uiState ?: return@runOnUiThread
                 res.onSuccess { snap ->
-                    applyDapSnapshotOnUi(cur, snap, statusMsg = "DAP activo (${snap.state})")
+                    applyDapSnapshotOnUi(cur, snap, statusMsg = t("DAP activo ({0})", snap.state))
                     scheduleNextDapPoll(180L)
                 }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, err.message ?: "Error iniciando DAP")
+                    uiState = controller.setStatusMessage(cur, err.message ?: t("Error iniciando DAP"))
                 }
             }
         }
@@ -2893,7 +3181,7 @@ class MainActivity : ComponentActivity() {
                         scheduleNextDapPoll(150L)
                     }
                 }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, err.message ?: "Error DAP")
+                    uiState = controller.setStatusMessage(cur, err.message ?: t("Error DAP"))
                 }
             }
         }
@@ -3008,11 +3296,11 @@ class MainActivity : ComponentActivity() {
                 val cur = uiState ?: return@runOnUiThread
                 res.onSuccess { list ->
                     uiState = controller.updateWasmPlugins(
-                        controller.setStatusMessage(cur, "Plugin WASM eliminado: $pluginId"),
+                        controller.setStatusMessage(cur, t("Plugin WASM eliminado: {0}", pluginId)),
                         list,
                     )
                 }.onFailure { err ->
-                    uiState = controller.setStatusMessage(cur, err.message ?: "Error eliminando plugin")
+                    uiState = controller.setStatusMessage(cur, err.message ?: t("Error eliminando plugin"))
                 }
             }
         }
@@ -3021,7 +3309,7 @@ class MainActivity : ComponentActivity() {
     private fun runWasmPluginAsync(pluginId: String, commandId: String) {
         val current = uiState ?: return
         val tab = current.activeTab() ?: run {
-            uiState = controller.setStatusMessage(current, "Abre un documento para ejecutar el plugin WASM")
+            uiState = controller.setStatusMessage(current, t("Abre un documento para ejecutar el plugin WASM"))
             return
         }
         val res = runCatching {
@@ -3052,7 +3340,7 @@ class MainActivity : ComponentActivity() {
             activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
             syncDocLspSoon(tab.docId)
         }.onFailure { err ->
-            uiState = controller.setStatusMessage(current, "Error WASM: ${err.reason}")
+            uiState = controller.setStatusMessage(current, t("Error WASM: {0}", err.reason))
         }
     }
 
@@ -3084,18 +3372,19 @@ class MainActivity : ComponentActivity() {
 
     private fun pickFolder() {
         runCatching { folderPickerLauncher.launch(null) }
-            .onFailure { showStatus("Este equipo no tiene selector de carpetas. Usa «Abrir todo /sdcard»") }
+            .onFailure { showStatus(t("Este equipo no tiene selector de carpetas. Usa «Abrir todo /sdcard»")) }
     }
 
     private fun openPickedFolder(uri: Uri) {
         val path = realPathOf(uri)
         when {
             path == null ->
-                showStatus("Esa carpeta no está en el equipo. Elige una del almacenamiento interno o la tarjeta SD")
+                showStatus(t("Esa carpeta no está en el equipo. Elige una del almacenamiento interno o la tarjeta SD"))
             !isTermuxPath(path) -> openLocalFolder(path)
             uiState?.agentStatus?.connected == true -> openTermuxFolderAsync(path)
             else -> {
-                pendingTermuxSession = PendingTermuxSession(path, listOf(path), pendingTermuxSession?.tabs.orEmpty())
+                val pending = pendingTermuxSession ?: PendingTermuxSession(path, listOf(path), emptyList())
+                pendingTermuxSession = pending.copy(workspaceRoot = path, expandedDirs = listOf(path))
                 connectTermuxAsync()
             }
         }
@@ -3115,7 +3404,7 @@ class MainActivity : ComponentActivity() {
                 .any { runCatching { startActivity(it) }.isSuccess }
             if (!opened) {
                 pendingStorageRoot = null
-                showStatus("Concede «Acceso a todos los archivos» a ValCode en los Ajustes de Android")
+                showStatus(t("Concede «Acceso a todos los archivos» a ValCode en los Ajustes de Android"))
             }
         } else {
             legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -3127,7 +3416,7 @@ class MainActivity : ComponentActivity() {
         pendingStorageRoot = null
         val state = uiState ?: return
         if (!File(root).canRead()) {
-            showStatus("Android no deja leer ${File(root).name}")
+            showStatus(t("Android no deja leer {0}", File(root).name))
             return
         }
         forgetPendingTermuxWorkspace()

@@ -293,11 +293,19 @@ name = "core-dap"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "core-l10n",
  "core-protocol",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "core-l10n"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -316,6 +324,7 @@ name = "core-lsp"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "core-l10n",
  "core-languages",
  "core-protocol",
  "serde",
@@ -328,6 +337,7 @@ dependencies = [
 name = "core-markdown"
 version = "0.1.0"
 dependencies = [
+ "core-l10n",
  "pulldown-cmark",
 ]
 
@@ -335,6 +345,7 @@ dependencies = [
 name = "core-plugins"
 version = "0.1.0"
 dependencies = [
+ "core-l10n",
  "serde",
  "serde_json",
  "tempfile",
@@ -347,6 +358,7 @@ name = "core-protocol"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "core-l10n",
  "hmac",
  "rmp-serde",
  "serde",
@@ -360,15 +372,27 @@ dependencies = [
 name = "core-pty"
 version = "0.1.0"
 dependencies = [
+ "core-l10n",
  "libc",
  "tempfile",
  "tokio",
 ]
 
 [[package]]
+name = "core-search"
+version = "0.1.0"
+dependencies = [
+ "core-protocol",
+ "globset",
+ "ignore",
+ "tempfile",
+]
+
+[[package]]
 name = "core-syntax"
 version = "0.1.0"
 dependencies = [
+ "core-l10n",
  "core-languages",
  "fancy-regex",
  "plist",
@@ -641,6 +665,16 @@ dependencies = [
  "same-file",
  "walkdir",
  "winapi-util",
+]
+
+[[package]]
+name = "imara-diff"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f01d462f766df78ab820dd06f5eb700233c51f0f4c2e846520eaf4ba6aa5c5c"
+dependencies = [
+ "hashbrown 0.15.5",
+ "memchr",
 ]
 
 [[package]]
@@ -1184,8 +1218,10 @@ dependencies = [
 name = "termux-agent"
 version = "0.1.0"
 dependencies = [
+ "core-l10n",
  "core-protocol",
  "core-pty",
+ "core-search",
  "ignore",
  "libc",
  "serde",
@@ -1579,18 +1615,21 @@ version = "0.1.0"
 dependencies = [
  "core-buffer",
  "core-dap",
+ "core-l10n",
  "core-languages",
  "core-lsp",
  "core-markdown",
  "core-plugins",
  "core-protocol",
  "core-pty",
+ "core-search",
  "core-syntax",
  "core-terminal",
- "ignore",
+ "imara-diff",
  "libc",
  "nucleo-matcher",
  "ropey",
+ "serde",
  "serde_json",
  "tempfile",
  "termux-agent",

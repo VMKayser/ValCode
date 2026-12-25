@@ -2,26 +2,33 @@
 //! VS Code theme loading, safe `.vsix` importer, and `settings.json` support.
 
 pub mod brackets;
+mod bundled;
 pub mod extension_settings;
 pub mod icons;
 pub mod json_check;
 pub mod jsonc;
 pub mod manifest;
+pub mod menus;
 pub mod outline;
+pub mod language_settings;
 pub mod settings;
 pub mod settings_check;
 pub mod snippets;
 pub mod textmate;
+pub mod css_color;
 pub mod theme;
 pub mod treesitter;
 pub mod vsix;
+pub mod when;
 
+use core_l10n::t;
 use thiserror::Error;
 
+pub use bundled::{bundled_languages, bundled_snippets};
 pub use icons::{FileIcon, IconThemeRegistry};
 pub use manifest::{describe_extension, ContributedLanguage, Contribution, ContributionItem, ExtensionDetails};
 pub use settings::EditorSettings;
-pub use textmate::{bundled_languages, bundled_snippets, ContributedFile, GrammarSource, HighlightRequest, Highlighted, TextMateDocCache, TextMateEngine};
+pub use textmate::{ContributedFile, GrammarSource, HighlightRequest, Highlighted, TextMateDocCache, TextMateEngine};
 pub use theme::{
     parse_vscode_hex_to_argb, ThemeRegistry, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC,
     STYLE_STRIKETHROUGH, STYLE_UNDERLINE,
@@ -31,20 +38,20 @@ pub use snippets::{CodeSnippet, SnippetLibrary, SnippetSource};
 pub use outline::{outline_of_markdown, OutlineSymbol};
 pub use treesitter::{TreeSitterDoc, TreeSitterRegistry};
 pub use vsix::{
-    import_vsix, import_vsix_file, scan_installed_extensions, uninstall_extension_dir,
-    InstalledExtensionInfo, VsixIconThemeRef, VsixImportReport,
+    import_vsix, import_vsix_file, scan_installed_extensions, trust_extension_dir, uninstall_extension_dir,
+    ContributedColor, InstalledExtensionInfo, VsixIconThemeRef,
 };
 
 /// Errors produced when loading themes, grammars, or `.vsix` packages.
 #[derive(Debug, Error)]
 pub enum SyntaxError {
-    #[error("unknown built-in theme: {0}")]
+    #[error("{}", t!("no hay ningún tema «{0}»", .0))]
     UnknownTheme(String),
-    #[error("failed to parse theme JSON: {0}")]
+    #[error("{}", t!("el JSON del tema no se entiende: {0}", .0))]
     InvalidJson(#[from] serde_json::Error),
-    #[error("invalid VS Code hex color '{0}'")]
+    #[error("{}", t!("«{0}» no es un color hexadecimal de VS Code", .0))]
     InvalidHexColor(String),
-    #[error("I/O error: {0}")]
+    #[error("{}", t!("Error de I/O: {0}", .0))]
     Io(String),
     /// Una extensión que no se instala, y por qué.
     #[error("{0}")]
@@ -60,51 +67,58 @@ pub struct ByteStyleSpan {
     pub style_flags: u8,
 }
 
-/// Resolves overlapping syntax spans into clean sorted, non-overlapping slices,
-/// giving priority to narrower (more specific) AST/scope spans.
+/// Reparte lo que se pisa en tramos seguidos y en orden. Manda el tramo de más adentro y, entre dos
+/// iguales, el último; al acabar, vuelve el color del que lo rodea.
 pub fn flatten_byte_spans(mut spans: Vec<ByteStyleSpan>) -> Vec<ByteStyleSpan> {
-    if spans.is_empty() {
-        return spans;
-    }
-    spans.sort_by_key(|s| (s.start_byte, std::cmp::Reverse(s.end_byte - s.start_byte)));
+    spans.retain(|span| span.start_byte < span.end_byte);
+    spans.sort_by_key(|span| (span.start_byte, std::cmp::Reverse(span.end_byte)));
     let mut out: Vec<ByteStyleSpan> = Vec::with_capacity(spans.len());
-
+    let mut paint = |range: std::ops::Range<usize>, span: &ByteStyleSpan| {
+        if range.start < range.end {
+            out.push(ByteStyleSpan { start_byte: range.start, end_byte: range.end, ..*span });
+        }
+    };
+    // Los que rodean al punto por el que se va, del de fuera al de dentro.
+    let mut open: Vec<ByteStyleSpan> = Vec::new();
+    let mut at = 0;
     for span in spans {
-        if span.start_byte >= span.end_byte {
-            continue;
+        while let Some(inner) = open.pop_if(|inner| inner.end_byte <= span.start_byte) {
+            paint(at..inner.end_byte, &inner);
+            at = at.max(inner.end_byte);
         }
-        if let Some(prev) = out.last_mut() {
-            if span.start_byte < prev.end_byte {
-                // Narrower inner span replaces overlapping tail of previous outer span.
-                if span.start_byte == prev.start_byte {
-                    *prev = span;
-                } else {
-                    let prev_end = prev.end_byte;
-                    let prev_fg = prev.fg_argb;
-                    let prev_flags = prev.style_flags;
-                    prev.end_byte = span.start_byte;
-                    out.push(span);
-                    if prev_end > span.end_byte {
-                        out.push(ByteStyleSpan {
-                            start_byte: span.end_byte,
-                            end_byte: prev_end,
-                            fg_argb: prev_fg,
-                            style_flags: prev_flags,
-                        });
-                    }
-                }
-                continue;
-            }
+        if let Some(inner) = open.last() {
+            paint(at..span.start_byte, inner);
         }
-        out.push(span);
+        at = span.start_byte;
+        open.push(span);
     }
-
+    while let Some(inner) = open.pop() {
+        paint(at..inner.end_byte, &inner);
+        at = at.max(inner.end_byte);
+    }
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_innermost_colour_wins_and_the_outer_one_comes_back() {
+        let span = |start_byte, end_byte, fg_argb| ByteStyleSpan { start_byte, end_byte, fg_argb, style_flags: 0 };
+        let flat = |spans: &[ByteStyleSpan]| -> Vec<(usize, usize, u32)> {
+            flatten_byte_spans(spans.to_vec()).iter().map(|s| (s.start_byte, s.end_byte, s.fg_argb)).collect()
+        };
+        // `f"a {b.c} d"`: una cadena, dentro una expresión y dentro un nombre.
+        let nested = [span(0, 20, 1), span(5, 15, 2), span(7, 9, 3), span(9, 10, 4), span(30, 31, 5)];
+        let expected = [(0, 5, 1), (5, 7, 2), (7, 9, 3), (9, 10, 4), (10, 15, 2), (15, 20, 1), (30, 31, 5)];
+        assert_eq!(flat(&nested), expected);
+        assert_eq!(flat(&flatten_byte_spans(nested.to_vec())), expected);
+        assert_eq!(flat(&[span(0, 9, 1), span(0, 2, 2)]), [(0, 2, 2), (2, 9, 1)]);
+        assert_eq!(flat(&[span(0, 4, 1), span(0, 4, 2), span(6, 6, 3)]), [(0, 4, 2)]);
+        assert_eq!(flat(&[span(0, 4, 1), span(2, 6, 2)]), [(0, 2, 1), (2, 6, 2)]);
+        assert!(flat(&[]).is_empty());
+    }
     use core_languages::configuration::TokenKind;
     use std::io::Write;
     use tempfile::tempdir;
@@ -121,15 +135,25 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_paints_the_terminal_and_the_rest_is_what_vs_code_would_use() {
+        let light = ThemeRegistry::load_builtin("Light Modern").unwrap();
+        assert_eq!((light.terminal_fg, light.terminal_bg), (0xFF3B_3B3B, light.panel_bg));
+        assert_eq!((light.terminal_ansi.len(), light.terminal_ansi[2], light.terminal_ansi[15]), (16, 0xFF10_7C10, 0xFFA5_A5A5));
+
+        let own = ThemeRegistry::from_json_str(r##"{"colors":{"terminal.background":"#101010","terminal.ansiRed":"#ff0000","terminalCursor.foreground":"#00ff00"}}"##).unwrap();
+        assert_eq!((own.terminal_bg, own.terminal_ansi[1], own.terminal_cursor_bg, own.terminal_cursor_fg), (0xFF10_1010, 0xFFFF_0000, 0xFF00_FF00, 0xFF10_1010));
+    }
+
+    #[test]
     fn loads_builtin_dark_and_light_modern_themes_with_token_colors() {
         let dark = ThemeRegistry::load_builtin("Dark Modern").unwrap();
         assert!(dark.is_dark);
         assert_eq!(dark.editor_bg, 0xFF1F_1F1F);
         let (comment_fg, comment_style) = dark.resolve_scope_style("comment.line");
         assert_eq!(comment_fg, 0xFF6A_9955);
-        assert_ne!(comment_style & STYLE_ITALIC, 0);
+        assert_eq!(comment_style & STYLE_ITALIC, 0);
 
-        let light = ThemeRegistry::load_builtin("light_modern").unwrap();
+        let light = ThemeRegistry::default().get("Default light_modern").unwrap();
         assert!(!light.is_dark);
         assert_eq!(light.editor_bg, 0xFFFF_FFFF);
 
@@ -149,6 +173,11 @@ mod tests {
         let parsed = ThemeRegistry::from_json_str(jsonc).expect("jsonc parses");
         assert_eq!(parsed.editor_bg, 0xFF28_2A36);
         assert_eq!(parsed.editor_fg, 0xFFBB_BBBB);
+    }
+
+    #[test]
+    fn every_treesitter_grammar_accepts_its_rules() {
+        assert_eq!(TreeSitterRegistry::new().without_colors(), Vec::<&str>::new());
     }
 
     #[test]
@@ -191,25 +220,27 @@ mod tests {
     }
 
     #[test]
-    fn vsix_importer_accepts_theme_drops_scripts_and_blocks_zip_slip() {
+    fn vsix_importer_accepts_theme_leaves_scripts_packed_and_blocks_zip_slip() {
         let dir = tempdir().unwrap();
 
-        // 1. Valid theme VSIX mixed with a JS file that must be ignored
+        // 1. Valid theme VSIX mixed with a JS file nobody declares as its program
         let mut buf = Vec::new();
         {
             let mut zw = ZipWriter::new(std::io::Cursor::new(&mut buf));
             let opts = SimpleFileOptions::default();
             zw.start_file("extension/package.json", opts).unwrap();
-            zw.write_all(br#"{"name":"cat-demo","displayName":"Cat Demo","contributes":{"themes":[{"label":"Cat Demo Dark","path":"./themes/cat.json"}]}}"#).unwrap();
+            zw.write_all(br#"{"name":"cat-demo","displayName":"Cat Demo","icon":"images/logo.png","contributes":{"themes":[{"label":"Cat Demo Dark","path":"./themes/cat.json"}]}}"#).unwrap();
             zw.start_file("extension/themes/cat.json", opts).unwrap();
             zw.write_all(br##"{"name":"Cat Demo Dark","type":"dark","colors":{"editor.background":"#1E1E2E","editor.foreground":"#CDD6F4"}}"##).unwrap();
+            zw.start_file("extension/images/logo.png", opts).unwrap();
             zw.start_file("extension/out/extension.js", opts).unwrap();
             zw.write_all(b"console.log('ignored');").unwrap();
             zw.finish().unwrap();
         }
-        let report = import_vsix(std::io::Cursor::new(&buf), dir.path()).unwrap();
-        assert_eq!(report.extension.themes[0].name, "Cat Demo Dark");
-        assert_eq!(report.ignored_scripts_count, 1);
+        let extension = import_vsix(std::io::Cursor::new(&buf), dir.path()).unwrap();
+        assert_eq!(extension.themes[0].name, "Cat Demo Dark");
+        assert_eq!((extension.program, extension.is_trusted), (None, false));
+        assert_eq!(extension.icon, Some(dir.path().join("cat-demo/extension/images/logo.png")));
         assert!(!dir.path().join("cat-demo/extension/out/extension.js").exists());
 
         // 2. ZIP Slip traversal must be rejected
@@ -265,10 +296,10 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("cat_themes/extension")).unwrap();
         std::fs::write(dir.path().join("cat_themes/extension/package.json"), manifest("0.9.0")).unwrap();
 
-        let report = import_vsix(std::io::Cursor::new(files(&manifest("1.0.0"))), dir.path()).unwrap();
-        let themes: Vec<_> = report.extension.themes.iter().map(|t| (t.name.as_str(), t.is_dark)).collect();
+        let extension = import_vsix(std::io::Cursor::new(files(&manifest("1.0.0"))), dir.path()).unwrap();
+        let themes: Vec<_> = extension.themes.iter().map(|t| (t.name.as_str(), t.is_dark)).collect();
         assert_eq!(themes, [("Cat Light", false)]);
-        let theme = &report.extension.themes[0];
+        let theme = &extension.themes[0];
         assert_eq!((theme.editor_bg, theme.side_bar_bg), (0xFFFA_FAFA, 0xFFDD_DDDD));
         assert_eq!(theme.token_rules.len(), 1);
 
@@ -283,6 +314,36 @@ mod tests {
     }
 
     #[test]
+    fn a_program_is_kept_whole_and_only_runs_once_trusted() {
+        let dir = tempdir().unwrap();
+        let package = |version: &str| {
+            let manifest = format!(
+                r#"{{"name":"x","publisher":"Acme","version":"{version}","main":"./main","contributes":{{
+                    "commands":[{{"command":"x.run","title":"%run%","category":"X"}},{{"command":"x.hidden","title":"No"}},{{"command":"x.untitled"}}],
+                    "menus":{{"commandPalette":[{{"command":"x.hidden","when":"false"}},{{"command":"x.run","when":"editorFocus"}}]}}}}}}"#
+            );
+            vsix_of(&[("package.json", &manifest), ("package.nls.json", r#"{"run":"Run"}"#), ("main.js", "exports.activate = () => {}")])
+        };
+        let first = package("1.0.0");
+        let extension = import_vsix(std::io::Cursor::new(&first), dir.path()).unwrap();
+        assert_eq!(std::fs::read(extension.program.unwrap()).unwrap(), first);
+        assert!(!extension.is_trusted && !dir.path().join("acme.x/extension/main.js").exists());
+        let palette = crate::menus::menu(&[extension.menus], crate::menus::PALETTE, &|_| Some(true.into()));
+        assert_eq!(palette.iter().map(|item| (item.command.as_str(), item.title.as_str())).collect::<Vec<_>>(), [("x.run", "X: Run")]);
+
+        // La confianza es en quien la hace: sigue al actualizarla y se va al quitarla.
+        trust_extension_dir(dir.path(), "acme.x", true).unwrap();
+        assert!(import_vsix(std::io::Cursor::new(package("2.0.0")), dir.path()).unwrap().is_trusted);
+        trust_extension_dir(dir.path(), "acme.x", false).unwrap();
+        trust_extension_dir(dir.path(), "acme.x", false).unwrap();
+        assert!(!scan_installed_extensions(dir.path())[0].is_trusted);
+        trust_extension_dir(dir.path(), "acme.x", true).unwrap();
+        uninstall_extension_dir(dir.path(), "acme.x").unwrap();
+        assert!(!import_vsix(std::io::Cursor::new(package("2.0.0")), dir.path()).unwrap().is_trusted);
+        assert!(trust_extension_dir(dir.path(), "../x", true).is_err());
+    }
+
+    #[test]
     fn a_manifest_describes_what_the_extension_contributes() {
         let manifest = r#"{"name":"x","main":"./out","categories":["Themes"],"repository":{"url":"git+https://g.h/x.git"},"bugs":"javascript:x",
             "contributes":{"commands":[{"command":"x.run","title":"%run%","category":"X"}],
@@ -292,8 +353,12 @@ mod tests {
         assert!(details.has_code);
         assert_eq!((details.repository.as_str(), details.bugs.as_str()), ("https://g.h/x.git", ""));
         let points: Vec<_> = details.contributions.iter().map(|c| (c.point.as_str(), c.works)).collect();
-        assert_eq!(points[0], ("themes", true));
         assert_eq!(points.len(), 4);
+        assert!(points.contains(&("commands", true)) && points.contains(&("configuration", true)));
+        let passive = describe_extension(&manifest.replace(r#""main":"./out","#, ""), &[]).unwrap();
+        // Lo que se aprovecha va primero.
+        assert_eq!(passive.contributions[0].point, "themes");
+        assert!(!passive.has_code && !passive.contributions.iter().any(|c| c.works && c.point == "commands"));
         let of = |point: &str| &details.contributions.iter().find(|c| c.point == point).unwrap().items[0];
         assert_eq!((of("commands").description.as_str(), of("commands").detail.as_str()), ("X: Ejecutar", "ctrl+r"));
         assert_eq!((of("configuration").name.as_str(), of("configuration").detail.as_str()), ("x.on", "true"));
