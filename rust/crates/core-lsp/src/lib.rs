@@ -7,8 +7,8 @@ mod reading;
 pub mod transport;
 pub mod types;
 
-pub use assist::{LspCodeAction, LspFileEdits, LspRange, LspSignature, LspSignatureHelp, RenameTarget};
-pub use client::{ChangedFile, LspClient, ServerSettings};
+pub use assist::{parse_workspace_edit, LspCodeAction, LspFileEdits, LspRange, LspSignature, LspSignatureHelp, RenameTarget};
+pub use client::{ChangedFile, Diagnostics, Finder, Guest, LspClient, ServerSettings};
 pub use manager::{resolve_project_root, LspManager};
 pub use types::{
     file_uri_to_path, path_to_file_uri, LspCompletionItem, LspCompletionList, LspDiagnostic, LspError, LspHoverInfo,
@@ -30,7 +30,7 @@ mod tests {
     use tokio::sync::{mpsc, Mutex};
 
     use crate::transport::{encode_lsp_message, LspFramingBuffer};
-    use crate::{path_to_file_uri, ChangedFile, LspClient, LspDiagnostic, LspManager, RenameTarget, ServerSettings};
+    use crate::{path_to_file_uri, ChangedFile, Finder, LspClient, LspDiagnostic, LspManager, RenameTarget, ServerSettings};
 
     struct MockLspChannel {
         id: u32,
@@ -345,9 +345,9 @@ mod tests {
 
         // Lo que ValCode ve por su cuenta se suma a lo del servidor, y no lo pisa.
         let own = LspDiagnostic { message: "propio".into(), ..diags[0].clone() };
-        assert!(manager.diagnostics().set_own("/ws/main.rs", vec![own.clone()]) && !manager.diagnostics().set_own("/ws/main.rs", vec![own]));
+        assert!(manager.diagnostics().set(Finder::ValCode, "/ws/main.rs", vec![own.clone()]) && !manager.diagnostics().set(Finder::ValCode, "/ws/main.rs", vec![own]));
         assert_eq!(manager.diagnostics_for_path("/ws/main.rs").len(), 2);
-        assert!(manager.diagnostics().set_own("/ws/main.rs", Vec::new()) && manager.all_diagnostics().len() == 1);
+        assert!(manager.diagnostics().set(Finder::ValCode, "/ws/main.rs", Vec::new()) && manager.all_diagnostics().len() == 1);
 
         let def = client
             .goto_definition("/ws/main.rs", 0, 3)

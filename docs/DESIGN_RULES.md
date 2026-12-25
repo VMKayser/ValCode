@@ -1,6 +1,6 @@
 # Reglas de Diseño e Ingeniería — ValCode
 
-Estas **12 reglas (`R-01` a `R-12`)** son contratos técnicos no negociables para todo el código de ValCode (Rust y Kotlin). Su cumplimiento garantiza bajo consumo de RAM, máxima duración de batería, latencia estable a 144Hz y seguridad al importar recursos de terceros.
+Estas **13 reglas (`R-01` a `R-13`)** son contratos técnicos no negociables para todo el código de ValCode (Rust y Kotlin). Su cumplimiento garantiza bajo consumo de RAM, máxima duración de batería, latencia estable a 144Hz y seguridad al importar recursos de terceros.
 
 ---
 
@@ -67,10 +67,11 @@ Estas **12 reglas (`R-01` a `R-12`)** son contratos técnicos no negociables par
 
 ---
 
-### `R-10` — Seguridad estricta en importación `.vsix`
-- **Regla:** El cargador `.vsix` trata los paquetes exclusivamente como archivos ZIP pasivos de recursos (temas JSON, gramáticas TextMate `.tmLanguage.json`/`.plist`, packs de iconos SVG/JSON). Rechaza *path traversal* (`..`), limita la descompresión (`50 MB` y `500` entradas máximo) y **descarta/ignora estrictamente cualquier archivo ejecutable o script** (`.js`, `.mjs`, `.cjs`, `.wasm`, `.node`, binarios).
-- **Justificación:** Mantiene la compatibilidad visual y sintáctica con el ecosistema VS Code con 0 MB de Node.js y sin superficie de ataque por ejecución de código arbitrario.
-- **Cómo se verifica:** Tests unitarios en `core-syntax` con archivos `.vsix` malformados (ZIP slip, zip bomb simulada y payloads con scripts JS) verificando rechazo seguro.
+### `R-10` — Una extensión solo ejecuta código si la persona confía en ella
+- **Regla:** El programa de una extensión **nunca corre dentro de la app**. De un `.vsix` se extrae solo lo pasivo (temas, gramáticas, iconos, snippets, textos): se rechaza *path traversal* (`..`) y se limita a `100 MB` de paquete, `50 MB` extraídos y `20 000` entradas. Si trae un programa, el paquete se guarda entero sin abrirlo y se ejecuta en Termux, con su Node.js y sus permisos, **únicamente después de que la persona diga que confía en su editor**. Puede retirar esa confianza cuando quiera.
+- **Lo que una extensión pide a la app** pasa por una lista cerrada de encargos (`extension_host::errands`). No puede abrir otras apps, salvo enlaces `http`, `https` y `mailto`.
+- **Justificación:** Quien quiere Prettier o ESLint los tiene, quien no confía en nadie sigue con la app de siempre, y la app no incluye Node.js. Android separa la app de Termux: una extensión no alcanza los datos privados de ValCode.
+- **Cómo se verifica:** Tests de `core-syntax` con paquetes malformados (ZIP slip, zip bomb) y con programas; `extension_host::tests::an_untrusted_program_never_runs` en `uniffi-bridge`.
 
 ---
 
@@ -85,3 +86,10 @@ Estas **12 reglas (`R-01` a `R-12`)** son contratos técnicos no negociables par
 - **Regla:** Ninguna función expuesta por FFI puede usar `.unwrap()` o `.expect()` sobre entradas externas/de usuario (todo error se propaga tipado vía `Result<T, ValCodeError>`). Cada cambio en el núcleo debe superar `cargo test --workspace`, el benchmark de viewport `< 2 ms` y la compilación Android `./gradlew :app:testDebugUnitTest :app:assembleDebug`.
 - **Justificación:** Un `panic!` no capturado en Rust a través de JNI aborta inmediatamente todo el proceso Android con pérdida de trabajo no guardado.
 - **Cómo se verifica:** Ejecución en local y en CI de GitHub Actions en cada Pull Request.
+
+---
+
+### `R-13` — Todo texto para personas se puede traducir
+- **Regla:** Un texto que se enseña se escribe en español dentro de `t("…")` en Kotlin o `t!("…")` en Rust, con huecos `{0}` en vez de interpolarlo, y su inglés va en `l10n/en.json`. Los textos fijos se marcan con `tLater` o `t_later!` y se traducen al enseñarlos. Los registros (`Log`) y lo que lee otro programa no se traducen.
+- **Justificación:** Quien no habla español también usa ValCode, y un texto montado a trozos no se puede traducir a una lengua con otro orden.
+- **Cómo se verifica:** `cargo test -p core-l10n` compara el código con la tabla y falla si falta o sobra alguno.

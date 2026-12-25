@@ -1,5 +1,7 @@
 package dev.valcode.ide.ui.workbench
 
+import dev.valcode.ide.l10n.t
+
 /** Lo que se está escribiendo dentro del árbol, como en VS Code: un nombre nuevo o uno que cambia. */
 sealed interface TreeEdit {
     data class Create(val parentDir: String, val isDir: Boolean) : TreeEdit
@@ -50,10 +52,10 @@ fun nameProblem(tree: List<FileTreeNode>, root: String, edit: TreeEdit, rawName:
     val original = (edit as? TreeEdit.Rename)?.node?.entry
     val parent = original?.path?.substringBeforeLast('/', root) ?: (edit as TreeEdit.Create).parentDir
     return when {
-        name.split('/').any { it == "." || it == ".." } -> "«$name» no es un nombre válido."
-        original != null && '/' in name -> "El nombre no puede llevar «/»."
+        name.split('/').any { it == "." || it == ".." } -> t("«{0}» no es un nombre válido.", name)
+        original != null && '/' in name -> t("El nombre no puede llevar «/».")
         name != original?.name && tree.any { it.entry.path == "$parent/$name" } ->
-            "Ya existe «$name» en esta ubicación. Elige otro nombre."
+            t("Ya existe «{0}» en esta ubicación. Elige otro nombre.", name)
         else -> null
     }
 }

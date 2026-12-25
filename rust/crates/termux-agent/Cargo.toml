@@ -9,6 +9,7 @@ name = "valcode-agent"
 path = "src/main.rs"
 
 [dependencies]
+core-l10n = { path = "../core-l10n" }
 core-protocol = { path = "../core-protocol" }
 core-pty = { path = "../core-pty" }
 core-search = { path = "../core-search" }

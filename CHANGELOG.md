@@ -4,6 +4,10 @@
 
 ### Nuevo
 
+- **Extensiones con JavaScript:** Prettier, ESLint, Code Runner y otras ya funcionan, no solo los temas y los snippets. Corren en Termux con Node.js, y solo si dices que confías en su editor; puedes retirar la confianza cuando quieras. Sus comandos salen en la paleta, y sus avisos, listas, barra de estado, terminales y panel de salida se ven como en VS Code. Aún no pueden mostrar vistas propias ni pintar sobre el texto; la ficha de cada una dice qué le falta.
+- **Los menús y atajos de las extensiones:** lo que añaden sale en el menú del editor, en el del explorador y junto a las pestañas, como el ▷ de Code Runner, y sus teclas funcionan (`Ctrl+Alt+N`, o `Ctrl+B` para negrita con Markdown All in One). La paleta y la lista de atajos los enseñan.
+- **Lo que las extensiones pintan en el código:** los mensajes de Error Lens al final de la línea, los comentarios de Better Comments, las sangrías de Indent Rainbow, y los colores de TODO Highlight y Color Highlight.
+- **ValCode en inglés:** la interfaz sigue el idioma del dispositivo, o el que elijas con «Preferencias: Configurar el idioma para mostrar» o el ajuste `valcode.displayLanguage`. Cambia al momento.
 - **Git con servidor:** subir, bajar y sincronizar cambios, publicar una rama y clonar un repositorio, desde el panel de control de código fuente, la barra de estado o la paleta de comandos. Si el servidor pide entrar, ValCode abre en la terminal el inicio de sesión de GitHub; tu contraseña no pasa por la app.
 - **Ramas:** cambiar, crear y traer las que solo están en el servidor, tocando la rama en la barra de estado.
 - **Comparar versiones:** tocar un cambio enseña el antes y el después, lado a lado o en una columna si la pantalla es angosta. También cuando un archivo abierto cambió fuera de ValCode, antes de elegir con cuál te quedas.
@@ -18,16 +22,28 @@
 - **Ocultar archivos** del explorador y de las búsquedas con `files.exclude` y `search.exclude`, también desde la configuración.
 - **Los proyectos de Termux tienen su propio `.vscode/settings.json`,** que se lee y se edita como los demás.
 - Al volver a ValCode, cada pestaña sigue con su cursor, su desplazamiento y su ajuste de línea.
+- **Los temas de VS Code, los de verdad:** Dark Modern y Light Modern eran una versión resumida. Ahora son los suyos, y vienen también Dark+, Light+, Monokai, Solarized, Abyss, Quiet Light y los demás. Los de alto contraste aún no.
+- **La terminal usa los colores del tema,** también en lo ya escrito. Con un tema claro el `$` de Termux no se veía; ahora un texto que no se leería sobre su fondo se oscurece o se aclara lo justo, como en VS Code.
 - El código de la ficha de las extensiones y de la ayuda de las sugerencias tiene sus colores.
 
 ### Cambia
 
+- Los menús del editor y del explorador van por grupos, en el orden de VS Code.
+- El botón azul de la barra de estado conecta Termux, y la paleta tiene «Termux: Conectar».
 - `Alt+Z` ajusta las líneas solo del archivo que se ve, como en VS Code. Para todos, el ajuste es `editor.wordWrap`.
 
 ### Arreglado
 
+- El texto que un tema tacha ahora sale tachado.
+- Buscar una extensión por su identificador (`editor.nombre`) la pone la primera.
+- Las extensiones instaladas enseñan su icono, también sin conexión.
+- Los avisos de que no se pudo leer, guardar o crear un archivo salían en inglés.
 - Descartar cambios pide siempre confirmación, y avisa si va a borrar un archivo nuevo.
 - Los colores de un nombre dentro de una expresión dentro de una cadena, como en `f"{a.b}"`, ya no cortan los de alrededor.
+- El código se colorea palabra por palabra como en VS Code: `if`, `return` o `import` van en morado, y los tipos, los números y las constantes con su color.
+- La vista previa de Markdown respeta la alineación de las columnas de las tablas.
+- Las líneas que se quedan fijas arriba al desplazar llevan sus colores.
+- La pantalla ya no se queda desplazada a la derecha cuando las líneas se acortan.
 - `Esc` cierra los menús que se abren con un botón o con el clic derecho.
 - Si `settings.json` cambia desde otro programa, ValCode lo aplica sin reabrir el proyecto.
 - Instalar un servidor de lenguaje sin una terminal de Termux abierta ya ejecuta la orden; antes solo abría la terminal.

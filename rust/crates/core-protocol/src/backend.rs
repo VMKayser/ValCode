@@ -1,5 +1,6 @@
 //! Abstracción `RuntimeBackend` unificada para almacenamiento local, agente Termux o futuro SSH.
 
+use core_l10n::t;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::{fs, io};
@@ -22,13 +23,13 @@ pub struct BackendCapabilities {
 
 #[derive(Debug, Error)]
 pub enum BackendError {
-    #[error("Operación no soportada por el backend: {0}")]
+    #[error("{}", t!("Operación no soportada por el backend: {0}", .0))]
     Unsupported(&'static str),
-    #[error("Error de protocolo: {0}")]
+    #[error("{}", t!("Error de protocolo: {0}", .0))]
     Protocol(#[from] ProtocolError),
-    #[error("Error de I/O: {0}")]
+    #[error("{}", t!("Error de I/O: {0}", .0))]
     Io(#[from] std::io::Error),
-    #[error("Error del backend: {0}")]
+    #[error("{}", t!("Error del backend: {0}", .0))]
     Other(String),
 }
 
@@ -79,7 +80,7 @@ pub fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
         let ours = fs::symlink_metadata(from)?;
         if (there.dev(), there.ino()) != (ours.dev(), ours.ino()) {
             let name = to.file_name().unwrap_or_default().to_string_lossy();
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("ya existe «{name}» en esa carpeta")));
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, t!("ya existe «{0}» en esa carpeta", name)));
         }
     }
     fs::rename(from, to)

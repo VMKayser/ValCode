@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreMoveDir
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.JetBrainsMonoFamily
 import dev.valcode.ide.theme.ValCodeTheme
 
@@ -46,8 +47,8 @@ fun TouchAccessoryBar(
         "↓" to { onMoveCursor(CoreMoveDir.DOWN) },
         "↑" to { onMoveCursor(CoreMoveDir.UP) },
         "→" to { onMoveCursor(CoreMoveDir.RIGHT) },
-        "Deshacer" to { onKeyCommand(KeyCommand.UNDO) },
-        "Rehacer" to { onKeyCommand(KeyCommand.REDO) },
+        t("Deshacer") to { onKeyCommand(KeyCommand.UNDO) },
+        t("Rehacer") to { onKeyCommand(KeyCommand.REDO) },
         "{" to { onInsertText("{") },
         "}" to { onInsertText("}") },
         "(" to { onInsertText("(") },
@@ -66,7 +67,7 @@ fun TouchAccessoryBar(
         "|" to { onInsertText("|") },
         "&" to { onInsertText("&") },
         "Esc" to onEscape,
-        "Teclado" to onToggleKeyboard,
+        t("Teclado") to onToggleKeyboard,
     )
 
     Row(

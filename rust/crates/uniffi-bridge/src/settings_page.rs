@@ -2,6 +2,7 @@
 //! lo que de ellos les llega a los servidores de lenguaje.
 
 use crate::{EditorSettingsDto, EngineState, ValCodeEngine, ValCodeError};
+use core_l10n::tr;
 use core_lsp::ServerSettings;
 use core_syntax::extension_settings::{nested, ExtensionSetting, ExtensionSettingKind};
 use core_syntax::settings::{EditorSettings, SettingKind, SettingsLayer, SETTINGS};
@@ -55,7 +56,7 @@ pub enum SettingValueDto {
 }
 
 impl SettingValueDto {
-    fn from_json(value: &Value) -> Self {
+    pub(crate) fn from_json(value: &Value) -> Self {
         match value {
             Value::Bool(on) => Self::Toggle { on: *on },
             Value::Number(n) if n.as_f64().is_some() => Self::Number { value: n.as_f64().unwrap_or_default() },
@@ -95,8 +96,9 @@ static SERVER_DEFAULTS: LazyLock<SettingsLayer> = LazyLock::new(|| {
     defaults.as_object().cloned().unwrap_or_default()
 });
 
-/// Lleva a los servidores de lenguaje los ajustes que valen ahora.
+/// Lleva a los servidores de lenguaje y a las extensiones los ajustes que valen ahora.
 pub(crate) fn share_with_servers(state: &EngineState) {
+    crate::extension_host::share_settings(state);
     let own = state.settings.general.to_layer();
     let written: Vec<(&String, &Value)> = state.settings_files.layers().into_iter().flatten().filter(|(key, _)| !own.contains_key(*key)).collect();
     let is_custom = !written.is_empty() || !state.extension_settings.is_empty();
@@ -142,17 +144,17 @@ impl ValCodeEngine {
         let defaults = EditorSettings::default().to_layer();
         let own = SETTINGS.iter().map(|def| SettingDto {
             key: def.key.to_owned(),
-            group: def.group.to_owned(),
+            group: tr(def.group).to_owned(),
             section: String::new(),
             extension_id: String::new(),
-            description: def.description.to_owned(),
+            description: tr(def.description).to_owned(),
             deprecation: String::new(),
             kind: match def.kind {
                 SettingKind::Toggle => SettingKindDto::Toggle,
                 SettingKind::Number { min, max } => SettingKindDto::Number { min: Some(min.into()), max: Some(max.into()), is_integer: true },
                 SettingKind::Patterns => SettingKindDto::Patterns,
                 SettingKind::Choice(options) => {
-                    SettingKindDto::Choice { options: options.iter().map(|(value, about)| option(value, about)).collect() }
+                    SettingKindDto::Choice { options: options.iter().map(|(value, about)| option(value, tr(about))).collect() }
                 }
                 SettingKind::ColorTheme => SettingKindDto::Choice { options: guard.themes.list_names().iter().map(|name| option(name, "")).collect() },
                 SettingKind::IconTheme => SettingKindDto::Choice { options: guard.icon_themes.list_names().iter().map(|name| option(name, "")).collect() },

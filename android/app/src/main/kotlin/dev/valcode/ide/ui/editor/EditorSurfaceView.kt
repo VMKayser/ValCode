@@ -23,13 +23,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import dev.valcode.ide.R
 import dev.valcode.ide.bridge.CoreCellRect
+import dev.valcode.ide.bridge.CoreDecoration
 import dev.valcode.ide.bridge.CoreEditorAction
+import dev.valcode.ide.bridge.CoreExtensionKeyAnswer
 import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
+import dev.valcode.ide.bridge.CoreLineNote
 import dev.valcode.ide.bridge.CoreRenderedLine
 import dev.valcode.ide.bridge.CoreSelectionEnd
 import dev.valcode.ide.bridge.CoreSelectionEnds
 import dev.valcode.ide.bridge.CoreStickyLine
+import dev.valcode.ide.bridge.CoreStyledSpan
 import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
@@ -123,7 +127,8 @@ class EditorSurfaceView(
     var onFontZoomDelta: ((deltaSp: Int) -> Unit)? = null
     var onBreakpointToggleListener: ((line0Based: Int) -> Unit)? = null
 
-    private val desktopStrategy = DesktopInputStrategy(context, this)
+    private val keybindings = KeybindingEngine()
+    private val desktopStrategy = DesktopInputStrategy(context, this, keybindings)
     private val touchStrategy = TouchInputStrategy(context, this, desktopStrategy)
     private var currentInputMode: InputMode = InputMode.DESKTOP
     private var inputStrategy: EditorInputStrategy = desktopStrategy
@@ -137,6 +142,10 @@ class EditorSurfaceView(
             if (keyboardSuggestions) imm?.restartInput(this)
         }
         help.onChanged = ::invalidateFrameFromExternalMutation
+    }
+
+    fun askExtensions(ask: (keys: String) -> CoreExtensionKeyAnswer) {
+        keybindings.askExtensions = ask
     }
 
     private val restartKeyboard = Runnable { imm?.restartInput(this) }
@@ -967,6 +976,7 @@ class EditorSurfaceView(
             }
         }
         linePaint.alpha = 255
+        for (i in frame.decorations.indices) drawDecoration(canvas, frame.decorations[i], codeLeft, codeRight)
 
         // Layer 4: Styled Text Runs (Zero heap allocation)
         val defaultFg = theme.editorFg.toArgb()
@@ -978,6 +988,7 @@ class EditorSurfaceView(
             drawRenderedLine(canvas, rl, baseline, defaultFg)
             rl.foldMarkerCell?.let { drawFoldMarker(canvas, cellX(it), top + lineHeightPx * 0.55f) }
         }
+        for (i in frame.lineNotes.indices) drawLineNote(canvas, frame.lineNotes[i])
 
         // Layer 5: Snippet Tab Stops
         if (frame.snippetStops.isNotEmpty()) {
@@ -1179,18 +1190,8 @@ class EditorSurfaceView(
                 drawLineNumberNoAlloc(canvas, sl.lineNumber + 1, codeLeft - foldReserve, baseline)
                 canvas.save()
                 canvas.clipRect(codeLeft, top, codeRight, top + lineHeightPx)
-                textPaint.color = defaultFg
-                drawSliceExpandingTabs(
-                    canvas = canvas,
-                    text = sl.text,
-                    start = 0,
-                    end = sl.text.length.coerceAtMost(240),
-                    startX = codeLeft - scrollXpx,
-                    baselineY = baseline,
-                    paint = textPaint,
-                    lineOriginX = codeLeft - scrollXpx,
-                    complex = true,
-                )
+                val lineStartX = codeLeft - scrollXpx
+                drawStyledText(canvas, sl.text, sl.spans, sl.text.length.coerceAtMost(240), lineStartX, lineStartX, baseline, defaultFg, complex = true)
                 canvas.restore()
             }
             linePaint.color = theme.sideBarBorder.toArgb()
@@ -1202,6 +1203,44 @@ class EditorSurfaceView(
     private fun drawCells(canvas: Canvas, cells: CoreCellRect) {
         val top = rowTop(cells.row)
         canvas.drawRect(cellX(cells.startCell), top, cellX(cells.endCell), top + lineHeightPx, fillPaint)
+    }
+
+    private fun drawDecoration(canvas: Canvas, decoration: CoreDecoration, codeLeft: Float, codeRight: Float) {
+        val top = rowTop(decoration.rect.row)
+        val bottom = top + lineHeightPx
+        val left = if (decoration.isWholeLine) codeLeft else cellX(decoration.rect.startCell)
+        val right = if (decoration.isWholeLine) codeRight else cellX(decoration.rect.endCell)
+        fillPaint.color = decoration.backgroundArgb
+        canvas.drawRect(left, top, right, bottom, fillPaint)
+        val sides = decoration.borderSides
+        if (sides == 0) return
+        linePaint.color = decoration.borderArgb
+        val inset = linePaint.strokeWidth / 2f
+        if (sides and 1 != 0) canvas.drawLine(left, top + inset, right, top + inset, linePaint)
+        if (sides and 2 != 0) canvas.drawLine(right - inset, top, right - inset, bottom, linePaint)
+        if (sides and 4 != 0) canvas.drawLine(left, bottom - inset, right, bottom - inset, linePaint)
+        if (sides and 8 != 0) canvas.drawLine(left + inset, top, left + inset, bottom, linePaint)
+    }
+
+    private fun drawLineNote(canvas: Canvas, note: CoreLineNote) {
+        val top = rowTop(note.row)
+        val left = cellX(note.cell)
+        val paint = pickPaintForStyle(note.styleFlags)
+        val right = left + paint.measureText(note.text)
+        fillPaint.color = note.backgroundArgb
+        canvas.drawRect(left, top, right, top + lineHeightPx, fillPaint)
+        paint.color = note.fgArgb
+        canvas.drawText(note.text, left, top + baselineOffsetPx, paint)
+        drawTextLines(canvas, note.styleFlags, note.fgArgb, left, right, top + baselineOffsetPx)
+    }
+
+    /** El subrayado y el tachado. */
+    private fun drawTextLines(canvas: Canvas, styleFlags: Int, argb: Int, left: Float, right: Float, baselineY: Float) {
+        if (styleFlags and (4 or 8) == 0) return
+        linePaint.color = argb
+        if (styleFlags and 4 != 0) canvas.drawLine(left, baselineY + 3f, right, baselineY + 3f, linePaint)
+        val middle = baselineY + textPaint.ascent() * 0.3f
+        if (styleFlags and 8 != 0) canvas.drawLine(left, middle, right, middle, linePaint)
     }
 
     private fun drawFoldMarker(canvas: Canvas, startX: Float, centerY: Float) {
@@ -1223,30 +1262,38 @@ class EditorSurfaceView(
     }
 
     private fun drawRenderedLine(canvas: Canvas, line: CoreRenderedLine, baselineY: Float, defaultFg: Int) {
-        val text = line.text
-        val len = text.length
-        if (len == 0) return
-
         val lineStartX = cellX(line.originCell)
-        var x = cellX(line.textCell)
+        drawStyledText(canvas, line.text, line.spans, line.text.length, lineStartX, cellX(line.textCell), baselineY, defaultFg, line.hasComplexScripts)
+    }
+
+    /** Dibuja los primeros [len] caracteres con sus colores. Los tabuladores se cuentan desde [lineStartX]. */
+    private fun drawStyledText(
+        canvas: Canvas,
+        text: String,
+        spans: List<CoreStyledSpan>,
+        len: Int,
+        lineStartX: Float,
+        startX: Float,
+        baselineY: Float,
+        defaultFg: Int,
+        complex: Boolean,
+    ) {
+        var x = startX
         var pos = 0
 
-        for (i in line.spans.indices) {
-            val sp = line.spans[i]
+        for (i in spans.indices) {
+            val sp = spans[i]
             val s = sp.startColUtf16.coerceIn(pos, len)
             val e = sp.endColUtf16.coerceIn(s, len)
             if (s > pos) {
                 textPaint.color = defaultFg
-                x = drawSliceExpandingTabs(canvas, text, pos, s, x, baselineY, textPaint, lineStartX, line.hasComplexScripts)
+                x = drawSliceExpandingTabs(canvas, text, pos, s, x, baselineY, textPaint, lineStartX, complex)
             }
             if (e > s) {
                 val p = pickPaintForStyle(sp.styleFlags)
                 p.color = sp.fgArgb
-                val nextX = drawSliceExpandingTabs(canvas, text, s, e, x, baselineY, p, lineStartX, line.hasComplexScripts)
-                if ((sp.styleFlags and 4) != 0) {
-                    linePaint.color = sp.fgArgb
-                    canvas.drawLine(x, baselineY + 3f, nextX, baselineY + 3f, linePaint)
-                }
+                val nextX = drawSliceExpandingTabs(canvas, text, s, e, x, baselineY, p, lineStartX, complex)
+                drawTextLines(canvas, sp.styleFlags, sp.fgArgb, x, nextX, baselineY)
                 x = nextX
                 pos = e
             }
@@ -1254,7 +1301,7 @@ class EditorSurfaceView(
 
         if (pos < len) {
             textPaint.color = defaultFg
-            drawSliceExpandingTabs(canvas, text, pos, len, x, baselineY, textPaint, lineStartX, line.hasComplexScripts)
+            drawSliceExpandingTabs(canvas, text, pos, len, x, baselineY, textPaint, lineStartX, complex)
         }
     }
 

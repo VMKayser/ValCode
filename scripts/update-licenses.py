@@ -76,7 +76,7 @@ def main():
     texts.setdefault(apache, []).extend(f"{name} ({license})\n    {url}" for name, license, url in ANDROID)
     texts[fetch(OFL).strip()] = ["JetBrains Mono (OFL-1.1)\n    https://github.com/JetBrains/JetBrainsMono"]
     texts[(ROOT / "assets/icons/seti/LICENSE.txt").read_text().strip()] = ["Iconos de archivo Seti (MIT)\n    https://github.com/jesseweed/seti-ui"]
-    texts[(ROOT / "assets/grammars/LICENSES.md").read_text().strip()] = ["Gramáticas y snippets de VS Code (MIT y otras, detalladas abajo)\n    https://github.com/microsoft/vscode"]
+    texts[(ROOT / "assets/vscode/LICENSES.md").read_text().strip()] = ["Gramáticas, snippets y temas de VS Code (MIT y otras, detalladas abajo)\n    https://github.com/microsoft/vscode"]
 
     parts = [
         "Licencias de terceros incluidas en ValCode",

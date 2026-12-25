@@ -1,8 +1,10 @@
 //! Terminales abiertas en la app: el emulador de cada pestaña y, en la terminal integrada, el
 //! proceso de la shell. Las de Termux reciben su salida por `valcode-agent`.
 
+use core_l10n::t;
 use core_protocol::OutputSignal;
 use core_pty::{read_pty_chunk, resize_pty, signal_pty, spawn_pty, wait_pty_exit, write_pty_all, PtyMasterFd};
+use core_syntax::WorkbenchThemeColors;
 use core_terminal::Terminal;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -82,10 +84,10 @@ impl TerminalSession {
 
     /// Escribe en la shell integrada sin esperar a que lea.
     pub fn write(&self, data: Vec<u8>) -> Result<(), &'static str> {
-        let shell = self.shell.as_ref().ok_or("la terminal no es local")?;
+        let shell = self.shell.as_ref().ok_or(t!("la terminal no es local"))?;
         shell.input.try_send(data).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => "el programa no está leyendo su entrada",
-            mpsc::error::TrySendError::Closed(_) => "la shell ya terminó",
+            mpsc::error::TrySendError::Full(_) => t!("el programa no está leyendo su entrada"),
+            mpsc::error::TrySendError::Closed(_) => t!("la shell ya terminó"),
         })
     }
 
@@ -100,11 +102,29 @@ pub(crate) struct TerminalHub {
     sessions: Mutex<HashMap<u32, Arc<TerminalSession>>>,
     next_local: AtomicU32,
     signal: Arc<OutputSignal>,
+    /// El texto y el fondo del tema en uso.
+    theme: Mutex<(u32, u32)>,
 }
 
 impl TerminalHub {
     pub fn new(signal: Arc<OutputSignal>) -> Self {
-        TerminalHub { sessions: Mutex::default(), next_local: AtomicU32::new(FIRST_LOCAL_CHANNEL), signal }
+        TerminalHub { sessions: Mutex::default(), next_local: AtomicU32::new(FIRST_LOCAL_CHANNEL), signal, theme: Mutex::default() }
+    }
+
+    /// Lo aplica a las terminales abiertas y a las que se abran.
+    pub fn set_theme(&self, colors: &WorkbenchThemeColors) {
+        let (fg, bg) = (colors.terminal_fg, colors.terminal_bg);
+        *self.theme.lock().unwrap_or_else(|p| p.into_inner()) = (fg, bg);
+        for session in self.sessions().values() {
+            session.screen().set_theme(fg, bg);
+        }
+    }
+
+    fn new_screen(&self, cols: u16, rows: u16) -> Mutex<Terminal> {
+        let mut screen = Terminal::new(cols.into(), rows.into(), HISTORY_LINES);
+        let (fg, bg) = *self.theme.lock().unwrap_or_else(|p| p.into_inner());
+        screen.set_theme(fg, bg);
+        Mutex::new(screen)
     }
 
     fn sessions(&self) -> MutexGuard<'_, HashMap<u32, Arc<TerminalSession>>> {
@@ -117,7 +137,7 @@ impl TerminalHub {
 
     /// Pantalla para un PTY que vive en Termux.
     pub fn add_remote(&self, channel_id: u32, cols: u16, rows: u16) {
-        let screen = Mutex::new(Terminal::new(cols.into(), rows.into(), HISTORY_LINES));
+        let screen = self.new_screen(cols, rows);
         self.sessions().insert(channel_id, Arc::new(TerminalSession { screen, shell: None }));
     }
 
@@ -132,7 +152,7 @@ impl TerminalHub {
         let program = [ANDROID_SHELL, "/bin/sh"]
             .into_iter()
             .find(|p| Path::new(p).exists())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "este equipo no tiene /system/bin/sh"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, t!("este equipo no tiene /system/bin/sh")))?;
         let mut env = BTreeMap::from(
             [
                 ("HOME", spec.home),
@@ -154,7 +174,7 @@ impl TerminalHub {
         let pty = spawn_pty(Some(program), &[], cwd, &env, spec.cols, spec.rows)?;
         let (input, input_rx) = mpsc::channel(INPUT_QUEUE);
         let session = Arc::new(TerminalSession {
-            screen: Mutex::new(Terminal::new(spec.cols.into(), spec.rows.into(), HISTORY_LINES)),
+            screen: self.new_screen(spec.cols, spec.rows),
             shell: Some(LocalShell {
                 pid: pty.pid,
                 master: Arc::clone(&pty.master),

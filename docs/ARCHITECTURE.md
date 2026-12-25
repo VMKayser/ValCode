@@ -33,6 +33,7 @@ flowchart TB
         Agent["valcode-agent (Binario Rust ~3 MB, auto-idle exit)"]
         PTY["PTY Shells (bash / zsh / fish vía openpty)"]
         LSPProcs["Servidores LSP y DAP bajo demanda"]
+        ExtHost["exthost: extensiones de confianza en Node.js"]
         FS["Proyectos POSIX en Termux HOME (UFS 4.0 nativo)"]
     end
 
@@ -55,6 +56,7 @@ flowchart TB
     RPCClient <== "TCP Loopback 127.0.0.1 + Bearer Token" ==> Agent
     Agent --> PTY
     Agent --> LSPProcs
+    Agent --> ExtHost
     Agent --> FS
 ```
 
@@ -82,22 +84,27 @@ ValCode/
 ├── rust-toolchain.toml                # Toolchain fijado + target aarch64-linux-android
 ├── LICENSE                            # Licencia MIT del código fuente
 ├── NOTICE                             # Atribución CC-BY-4.0 (vscode-codicons) y avisos legales
-├── README.md
+├── README.md                          # En inglés; README.es.md es el mismo en español
+├── fastlane/                          # Textos y capturas para las tiendas, como F-Droid
 ├── docs/
 │   ├── ARCHITECTURE.md                # Este documento
-│   ├── DESIGN_RULES.md                # Reglas de ingeniería R-01 a R-12
+│   ├── DESIGN_RULES.md                # Reglas de ingeniería R-01 a R-13
 │   ├── ROADMAP.md                     # Plan por fases (Fase 0 a Fase 4)
 │   └── specs/
 │       ├── 01_termux_agent_protocol.md
 │       ├── 02_editor_surface_viewport.md
-│       └── 03_languages_themes_vsix.md
+│       ├── 03_languages_themes_vsix.md
+│       └── 04_extension_host.md
+├── exthost/                           # Módulo `vscode` para las extensiones, en Node.js puro; viaja dentro del núcleo
+├── l10n/                              # Textos de la interfaz en cada idioma, menos el español del código
 ├── assets/
 │   ├── fonts/                         # JetBrainsMono-*.ttf + codicon.ttf
-│   ├── themes/                        # dark_modern.json, dark_plus.json, light_modern.json
+│   ├── vscode/                        # Gramáticas, snippets y temas de VS Code (vscode.zip)
 │   └── languages/                     # languages.toml (catálogo declarativo y presets LSP)
 ├── rust/
 │   └── crates/
 │       ├── core-buffer/               # ropey, undo/redo, multi-cursor, composing, UTF-8/UTF-16
+│       ├── core-l10n/                 # Elige el idioma y rellena los textos de l10n/
 │       ├── core-languages/            # Registro declarativo de lenguajes y presets LSP/Runners
 │       ├── core-syntax/               # Tree-sitter (18+) + motor TextMate propio + .vsix loader
 │       ├── core-search/               # ignore + globset: lista de archivos, búsqueda y files.exclude
@@ -222,7 +229,7 @@ Hay dos clases de pestaña y comparten emulador, teclado y panel:
    - Android prohíbe `execve()` o carga dinámica de binarios escribibles desde el directorio de datos de la app.
    - Por ello, ValCode **nunca descarga ni carga `.so` en tiempo de ejecución (`dlopen`)**:
      - Nivel 1 (`Tree-sitter`): enlazado estáticamente dentro de `libvalcode_core.so`.
-     - Nivel 2 (motor TextMate propio sobre `fancy-regex`): las gramáticas de VS Code (`assets/grammars/`) y las de las extensiones, en Rust puro.
+     - Nivel 2 (motor TextMate propio sobre `fancy-regex`): las gramáticas de VS Code (`assets/vscode/`) y las de las extensiones, en Rust puro.
      - Nivel 3 (LSP/compiladores): ejecutados nativamente dentro del contexto permitido de Termux vía `valcode-agent`.
      - La terminal integrada ejecuta `/system/bin/sh`, que ya viene en Android. Un programa copiado en `files/home` no se puede ejecutar; un script sí, con `sh script.sh`.
 2. **Acceso Rápido al Sistema de Archivos (Evitando cuellos de SAF):**

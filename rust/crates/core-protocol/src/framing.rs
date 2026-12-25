@@ -7,6 +7,7 @@
 //! - bytes `4..8`: `channel_id` (`u32`, `0` para control/RPC global, `>= 1` para streams)
 //! - bytes `8..12`: `payload_len` (`u32`, máximo estricto 16 MiB)
 
+use core_l10n::t;
 use serde::{de::DeserializeOwned, Serialize};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -102,27 +103,27 @@ impl Frame {
 
 #[derive(Debug, Error)]
 pub enum ProtocolError {
-    #[error("Magic inválido en encabezado de frame (se esperaba 0x5643 'VC')")]
+    #[error("{}", t!("Magic inválido en encabezado de frame (se esperaba 0x5643 'VC')"))]
     InvalidMagic,
-    #[error("Versión de protocolo no soportada: {0}")]
+    #[error("{}", t!("Versión de protocolo no soportada: {0}", .0))]
     UnsupportedVersion(u8),
     #[error("Tipo de frame desconocido: 0x{0:02x}")]
     InvalidFrameType(u8),
-    #[error("Payload excede límite máximo de 16 MiB ({0} bytes)")]
+    #[error("{}", t!("Payload excede límite máximo de 16 MiB ({0} bytes)", .0))]
     PayloadTooLarge(usize),
-    #[error("Conexión cerrada por el extremo remoto")]
+    #[error("{}", t!("Conexión cerrada por el extremo remoto"))]
     Closed,
-    #[error("Error de I/O: {0}")]
+    #[error("{}", t!("Error de I/O: {0}", .0))]
     Io(#[from] std::io::Error),
-    #[error("Error serializando MessagePack: {0}")]
+    #[error("{}", t!("Error serializando MessagePack: {0}", .0))]
     Encode(String),
-    #[error("Error deserializando MessagePack: {0}")]
+    #[error("{}", t!("Error deserializando MessagePack: {0}", .0))]
     Decode(String),
-    #[error("Autenticación HMAC fallida: {0}")]
+    #[error("{}", t!("Autenticación HMAC fallida: {0}", .0))]
     AuthFailed(String),
-    #[error("Timeout en operación de protocolo")]
+    #[error("{}", t!("Timeout en operación de protocolo"))]
     Timeout,
-    #[error("Error RPC remoto ({code}): {detail}")]
+    #[error("{}", t!("Error RPC remoto ({0}): {1}", .code, .detail))]
     RpcRemote { code: i32, detail: String },
 }
 

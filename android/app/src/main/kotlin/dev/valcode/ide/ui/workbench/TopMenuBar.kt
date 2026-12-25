@@ -42,6 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.valcode.ide.l10n.t
+import dev.valcode.ide.l10n.tLater
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.JetBrainsMonoFamily
@@ -49,15 +51,18 @@ import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.editor.KeyCommand
 import kotlin.math.roundToInt
 
-enum class TopMenuCategory(val label: String) {
-    FILE("Archivo"),
-    EDIT("Editar"),
-    SELECTION("Selección"),
-    VIEW("Ver"),
-    GO("Ir"),
-    RUN("Ejecutar"),
-    TERMINAL("Terminal"),
-    HELP("Ayuda"),
+enum class TopMenuCategory(private val text: String) {
+    FILE(tLater("Archivo")),
+    EDIT(tLater("Editar")),
+    SELECTION(tLater("Selección")),
+    VIEW(tLater("Ver")),
+    GO(tLater("Ir")),
+    RUN(tLater("Ejecutar")),
+    TERMINAL(tLater("Terminal")),
+    HELP(tLater("Ayuda")),
+    ;
+
+    val label get() = t(text)
 }
 
 sealed interface TopMenuEntry {
@@ -258,151 +263,151 @@ private fun buildMenuEntries(
 
     return when (category) {
         TopMenuCategory.FILE -> listOf(
-            cmd("Nuevo archivo sin título", "Ctrl+N", KeyCommand.NEW_UNTITLED_FILE),
-            cmd("Abrir archivo...", "Ctrl+P", KeyCommand.QUICK_OPEN),
-            TopMenuEntry.Action("Abrir carpeta...", onClick = onOpenFolder),
-            TopMenuEntry.Action("Abrir todo /sdcard", onClick = onOpenSdcard),
-            TopMenuEntry.Action("Abrir Termux \$HOME...", onClick = onOpenTermuxHome),
+            cmd(t("Nuevo archivo sin título"), "Ctrl+N", KeyCommand.NEW_UNTITLED_FILE),
+            cmd(t("Abrir archivo..."), "Ctrl+P", KeyCommand.QUICK_OPEN),
+            TopMenuEntry.Action(t("Abrir carpeta..."), onClick = onOpenFolder),
+            TopMenuEntry.Action(t("Abrir todo /sdcard"), onClick = onOpenSdcard),
+            TopMenuEntry.Action(t("Abrir Termux \$HOME..."), onClick = onOpenTermuxHome),
             TopMenuEntry.Divider,
-            cmd("Guardar", "Ctrl+S", KeyCommand.SAVE, enabled = hasDoc),
-            cmd("Guardar como...", "Ctrl+Shift+S", KeyCommand.SAVE_AS, enabled = hasDoc),
-            cmd("Guardar todo", "Ctrl+K S", KeyCommand.SAVE_ALL),
+            cmd(t("Guardar"), "Ctrl+S", KeyCommand.SAVE, enabled = hasDoc),
+            cmd(t("Guardar como..."), "Ctrl+Shift+S", KeyCommand.SAVE_AS, enabled = hasDoc),
+            cmd(t("Guardar todo"), "Ctrl+K S", KeyCommand.SAVE_ALL),
             TopMenuEntry.Action(
-                label = "Guardado automático",
+                label = t("Guardado automático"),
                 checked = state.settings.autoSave == "afterDelay",
                 onClick = onToggleAutoSave,
             ),
             TopMenuEntry.Divider,
-            cmd("Reabrir pestaña cerrada", "Ctrl+Shift+T", KeyCommand.REOPEN_CLOSED_TAB, enabled = state.closedTabPaths.isNotEmpty()),
-            cmd("Cerrar pestaña", "Ctrl+W", KeyCommand.CLOSE_TAB, enabled = state.focusedPane().selectedTab() != null),
-            cmd("Cerrar todas las pestañas", "Ctrl+K Ctrl+W", KeyCommand.CLOSE_ALL_TABS, enabled = state.focusedPane().tabs.isNotEmpty()),
+            cmd(t("Reabrir pestaña cerrada"), "Ctrl+Shift+T", KeyCommand.REOPEN_CLOSED_TAB, enabled = state.closedTabPaths.isNotEmpty()),
+            cmd(t("Cerrar pestaña"), "Ctrl+W", KeyCommand.CLOSE_TAB, enabled = state.focusedPane().selectedTab() != null),
+            cmd(t("Cerrar todas las pestañas"), "Ctrl+K Ctrl+W", KeyCommand.CLOSE_ALL_TABS, enabled = state.focusedPane().tabs.isNotEmpty()),
             TopMenuEntry.Divider,
-            cmd("Configuración", "Ctrl+,", KeyCommand.OPEN_SETTINGS),
-            cmd("Configurar fragmentos de código", "", KeyCommand.CONFIGURE_SNIPPETS),
+            cmd(t("Configuración"), "Ctrl+,", KeyCommand.OPEN_SETTINGS),
+            cmd(t("Configurar fragmentos de código"), "", KeyCommand.CONFIGURE_SNIPPETS),
         )
 
         TopMenuCategory.EDIT -> listOf(
-            cmd("Deshacer", "Ctrl+Z", KeyCommand.UNDO, enabled = hasDoc),
-            cmd("Rehacer", "Ctrl+Y", KeyCommand.REDO, enabled = hasDoc),
+            cmd(t("Deshacer"), "Ctrl+Z", KeyCommand.UNDO, enabled = hasDoc),
+            cmd(t("Rehacer"), "Ctrl+Y", KeyCommand.REDO, enabled = hasDoc),
             TopMenuEntry.Divider,
-            cmd("Cortar", "Ctrl+X", KeyCommand.CUT, enabled = hasDoc),
-            cmd("Copiar", "Ctrl+C", KeyCommand.COPY, enabled = hasDoc),
-            cmd("Pegar", "Ctrl+V", KeyCommand.PASTE, enabled = hasDoc),
+            cmd(t("Cortar"), "Ctrl+X", KeyCommand.CUT, enabled = hasDoc),
+            cmd(t("Copiar"), "Ctrl+C", KeyCommand.COPY, enabled = hasDoc),
+            cmd(t("Pegar"), "Ctrl+V", KeyCommand.PASTE, enabled = hasDoc),
             TopMenuEntry.Divider,
-            cmd("Buscar", "Ctrl+F", KeyCommand.FIND, enabled = hasDoc),
-            cmd("Coincidencia siguiente", "F3", KeyCommand.FIND_NEXT, enabled = hasDoc),
-            cmd("Coincidencia anterior", "Shift+F3", KeyCommand.FIND_PREVIOUS, enabled = hasDoc),
-            cmd("Reemplazar", "Ctrl+H", KeyCommand.REPLACE, enabled = hasDoc),
-            cmd("Buscar en archivos", "Ctrl+Shift+F", KeyCommand.GLOBAL_SEARCH),
+            cmd(t("Buscar"), "Ctrl+F", KeyCommand.FIND, enabled = hasDoc),
+            cmd(t("Coincidencia siguiente"), "F3", KeyCommand.FIND_NEXT, enabled = hasDoc),
+            cmd(t("Coincidencia anterior"), "Shift+F3", KeyCommand.FIND_PREVIOUS, enabled = hasDoc),
+            cmd(t("Reemplazar"), "Ctrl+H", KeyCommand.REPLACE, enabled = hasDoc),
+            cmd(t("Buscar en archivos"), "Ctrl+Shift+F", KeyCommand.GLOBAL_SEARCH),
             TopMenuEntry.Divider,
-            cmd("Alternar comentario de línea", "Ctrl+/", KeyCommand.TOGGLE_COMMENT, enabled = hasDoc),
-            cmd("Alternar comentario de bloque", "Shift+Alt+A", KeyCommand.TOGGLE_BLOCK_COMMENT, enabled = hasDoc),
-            cmd("Eliminar línea", "Ctrl+Shift+K", KeyCommand.DELETE_LINE, enabled = hasDoc),
-            cmd("Insertar línea debajo", "Ctrl+Enter", KeyCommand.INSERT_LINE_BELOW, enabled = hasDoc),
-            cmd("Insertar línea encima", "Ctrl+Shift+Enter", KeyCommand.INSERT_LINE_ABOVE, enabled = hasDoc),
-            cmd("Formatear documento (LSP)", "Alt+Shift+F", KeyCommand.FORMAT_DOCUMENT, enabled = hasDoc),
-            cmd("Cambiar el nombre del símbolo", "F2", KeyCommand.RENAME_SYMBOL, enabled = hasDoc),
-            cmd("Corrección rápida...", "Ctrl+.", KeyCommand.QUICK_FIX, enabled = hasDoc),
+            cmd(t("Alternar comentario de línea"), "Ctrl+/", KeyCommand.TOGGLE_COMMENT, enabled = hasDoc),
+            cmd(t("Alternar comentario de bloque"), "Shift+Alt+A", KeyCommand.TOGGLE_BLOCK_COMMENT, enabled = hasDoc),
+            cmd(t("Eliminar línea"), "Ctrl+Shift+K", KeyCommand.DELETE_LINE, enabled = hasDoc),
+            cmd(t("Insertar línea debajo"), "Ctrl+Enter", KeyCommand.INSERT_LINE_BELOW, enabled = hasDoc),
+            cmd(t("Insertar línea encima"), "Ctrl+Shift+Enter", KeyCommand.INSERT_LINE_ABOVE, enabled = hasDoc),
+            cmd(t("Formatear documento (LSP)"), "Alt+Shift+F", KeyCommand.FORMAT_DOCUMENT, enabled = hasDoc),
+            cmd(t("Cambiar el nombre del símbolo"), "F2", KeyCommand.RENAME_SYMBOL, enabled = hasDoc),
+            cmd(t("Corrección rápida..."), "Ctrl+.", KeyCommand.QUICK_FIX, enabled = hasDoc),
         )
 
         TopMenuCategory.SELECTION -> listOf(
-            cmd("Seleccionar todo", "Ctrl+A", KeyCommand.SELECT_ALL, enabled = hasDoc),
-            cmd("Expandir selección de línea", "Ctrl+L", KeyCommand.SELECT_LINE, enabled = hasDoc),
+            cmd(t("Seleccionar todo"), "Ctrl+A", KeyCommand.SELECT_ALL, enabled = hasDoc),
+            cmd(t("Expandir selección de línea"), "Ctrl+L", KeyCommand.SELECT_LINE, enabled = hasDoc),
             TopMenuEntry.Divider,
-            cmd("Mover línea hacia arriba", "Alt+↑", KeyCommand.MOVE_LINE_UP, enabled = hasDoc),
-            cmd("Mover línea hacia abajo", "Alt+↓", KeyCommand.MOVE_LINE_DOWN, enabled = hasDoc),
-            cmd("Duplicar línea hacia arriba", "Shift+Alt+↑", KeyCommand.DUPLICATE_LINE_UP, enabled = hasDoc),
-            cmd("Duplicar línea hacia abajo", "Shift+Alt+↓", KeyCommand.DUPLICATE_LINE_DOWN, enabled = hasDoc),
+            cmd(t("Mover línea hacia arriba"), "Alt+↑", KeyCommand.MOVE_LINE_UP, enabled = hasDoc),
+            cmd(t("Mover línea hacia abajo"), "Alt+↓", KeyCommand.MOVE_LINE_DOWN, enabled = hasDoc),
+            cmd(t("Duplicar línea hacia arriba"), "Shift+Alt+↑", KeyCommand.DUPLICATE_LINE_UP, enabled = hasDoc),
+            cmd(t("Duplicar línea hacia abajo"), "Shift+Alt+↓", KeyCommand.DUPLICATE_LINE_DOWN, enabled = hasDoc),
             TopMenuEntry.Divider,
-            cmd("Añadir cursor encima", "Ctrl+Alt+↑", KeyCommand.ADD_CURSOR_ABOVE, enabled = hasDoc),
-            cmd("Añadir cursor debajo", "Ctrl+Alt+↓", KeyCommand.ADD_CURSOR_BELOW, enabled = hasDoc),
-            cmd("Añadir siguiente ocurrencia", "Ctrl+D", KeyCommand.SELECT_NEXT_OCCURRENCE, enabled = hasDoc),
-            cmd("Seleccionar todas las ocurrencias", "Ctrl+Shift+L", KeyCommand.SELECT_ALL_OCCURRENCES, enabled = hasDoc),
+            cmd(t("Añadir cursor encima"), "Ctrl+Alt+↑", KeyCommand.ADD_CURSOR_ABOVE, enabled = hasDoc),
+            cmd(t("Añadir cursor debajo"), "Ctrl+Alt+↓", KeyCommand.ADD_CURSOR_BELOW, enabled = hasDoc),
+            cmd(t("Añadir siguiente ocurrencia"), "Ctrl+D", KeyCommand.SELECT_NEXT_OCCURRENCE, enabled = hasDoc),
+            cmd(t("Seleccionar todas las ocurrencias"), "Ctrl+Shift+L", KeyCommand.SELECT_ALL_OCCURRENCES, enabled = hasDoc),
             TopMenuEntry.Divider,
-            cmd("Aplicar sangría", "Ctrl+]", KeyCommand.INDENT_LINE, enabled = hasDoc),
-            cmd("Quitar sangría", "Ctrl+[", KeyCommand.OUTDENT, enabled = hasDoc),
+            cmd(t("Aplicar sangría"), "Ctrl+]", KeyCommand.INDENT_LINE, enabled = hasDoc),
+            cmd(t("Quitar sangría"), "Ctrl+[", KeyCommand.OUTDENT, enabled = hasDoc),
         )
 
         TopMenuCategory.VIEW -> listOf(
-            cmd("Paleta de comandos", "Ctrl+Shift+P", KeyCommand.COMMAND_PALETTE),
+            cmd(t("Paleta de comandos"), "Ctrl+Shift+P", KeyCommand.COMMAND_PALETTE),
             TopMenuEntry.Divider,
-            cmd("Explorador", "Ctrl+Shift+E", KeyCommand.SHOW_EXPLORER, checked = state.isSidebarVisible && state.activeActivity == ActivitySection.EXPLORER),
-            cmd("Buscar", "Ctrl+Shift+F", KeyCommand.GLOBAL_SEARCH, checked = state.isSidebarVisible && state.activeActivity == ActivitySection.SEARCH),
-            cmd("Control de código fuente", "Ctrl+Shift+G", KeyCommand.SHOW_SOURCE_CONTROL, checked = state.isSidebarVisible && state.activeActivity == ActivitySection.SOURCE_CONTROL),
-            cmd("Ejecutar y depurar", "Ctrl+Shift+D", KeyCommand.SHOW_RUN_DEBUG, checked = state.isSidebarVisible && state.activeActivity == ActivitySection.RUN_DEBUG),
-            cmd("Extensiones", "Ctrl+Shift+X", KeyCommand.SHOW_EXTENSIONS, checked = state.isSidebarVisible && state.activeActivity == ActivitySection.LANGUAGES),
+            cmd(t("Explorador"), "Ctrl+Shift+E", KeyCommand.SHOW_EXPLORER, checked = state.isSidebarVisible && state.activeActivity == ActivitySection.EXPLORER),
+            cmd(t("Buscar##vista"), "Ctrl+Shift+F", KeyCommand.GLOBAL_SEARCH, checked = state.isSidebarVisible && state.activeActivity == ActivitySection.SEARCH),
+            cmd(t("Control de código fuente"), "Ctrl+Shift+G", KeyCommand.SHOW_SOURCE_CONTROL, checked = state.isSidebarVisible && state.activeActivity == ActivitySection.SOURCE_CONTROL),
+            cmd(t("Ejecutar y depurar"), "Ctrl+Shift+D", KeyCommand.SHOW_RUN_DEBUG, checked = state.isSidebarVisible && state.activeActivity == ActivitySection.RUN_DEBUG),
+            cmd(t("Extensiones"), "Ctrl+Shift+X", KeyCommand.SHOW_EXTENSIONS, checked = state.isSidebarVisible && state.activeActivity == ActivitySection.LANGUAGES),
             TopMenuEntry.Divider,
-            cmd("Barra lateral primaria", "Ctrl+B", KeyCommand.TOGGLE_SIDEBAR, checked = state.isSidebarVisible),
-            cmd("Panel inferior", "Ctrl+J", KeyCommand.TOGGLE_PANEL, checked = state.isPanelVisible),
-            cmd("Problemas", "Ctrl+Shift+M", KeyCommand.SHOW_PROBLEMS),
-            cmd("Consola de depuración", "Ctrl+Shift+Y", KeyCommand.SHOW_DEBUG_CONSOLE),
-            cmd("Dividir editor", "Ctrl+\\", KeyCommand.SPLIT_EDITOR, checked = state.secondaryPane != null),
-            cmd("Vista previa de Markdown", "Ctrl+Shift+V", KeyCommand.MARKDOWN_PREVIEW),
+            cmd(t("Barra lateral primaria"), "Ctrl+B", KeyCommand.TOGGLE_SIDEBAR, checked = state.isSidebarVisible),
+            cmd(t("Panel inferior"), "Ctrl+J", KeyCommand.TOGGLE_PANEL, checked = state.isPanelVisible),
+            cmd(t("Problemas"), "Ctrl+Shift+M", KeyCommand.SHOW_PROBLEMS),
+            cmd(t("Consola de depuración"), "Ctrl+Shift+Y", KeyCommand.SHOW_DEBUG_CONSOLE),
+            cmd(t("Dividir editor"), "Ctrl+\\", KeyCommand.SPLIT_EDITOR, checked = state.secondaryPane != null),
+            cmd(t("Vista previa de Markdown"), "Ctrl+Shift+V", KeyCommand.MARKDOWN_PREVIEW),
             TopMenuEntry.Divider,
-            cmd("Modo Zen", "Ctrl+K Z", KeyCommand.TOGGLE_ZEN_MODE, checked = state.isZenMode),
-            TopMenuEntry.Action("Minimap", checked = state.settings.minimapEnabled, onClick = onToggleMinimap),
-            TopMenuEntry.Action("Sticky Scroll", checked = state.settings.stickyScrollEnabled, onClick = onToggleStickyScroll),
-            cmd("Ajuste de línea", "Alt+Z", KeyCommand.TOGGLE_WORD_WRAP, checked = state.activeTab()?.wordWrap == true),
+            cmd(t("Modo Zen"), "Ctrl+K Z", KeyCommand.TOGGLE_ZEN_MODE, checked = state.isZenMode),
+            TopMenuEntry.Action(t("Minimap"), checked = state.settings.minimapEnabled, onClick = onToggleMinimap),
+            TopMenuEntry.Action(t("Sticky Scroll"), checked = state.settings.stickyScrollEnabled, onClick = onToggleStickyScroll),
+            cmd(t("Ajuste de línea"), "Alt+Z", KeyCommand.TOGGLE_WORD_WRAP, checked = state.activeTab()?.wordWrap == true),
             TopMenuEntry.Divider,
-            cmd("Aumentar zoom", "Ctrl++", KeyCommand.ZOOM_IN),
-            cmd("Reducir zoom", "Ctrl+-", KeyCommand.ZOOM_OUT),
-            cmd("Restablecer zoom", "Ctrl+0", KeyCommand.ZOOM_RESET),
-            cmd("Tema de color", "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
-            cmd("Tema de icono de archivo", "", KeyCommand.OPEN_ICON_THEME_PICKER),
-            cmd("Cambiar modo de lenguaje", "Ctrl+K M", KeyCommand.CHANGE_LANGUAGE_MODE, enabled = hasDoc),
-            cmd("Cambiar la sangría del archivo", "", KeyCommand.CHANGE_INDENTATION, enabled = hasDoc),
+            cmd(t("Aumentar zoom"), "Ctrl++", KeyCommand.ZOOM_IN),
+            cmd(t("Reducir zoom"), "Ctrl+-", KeyCommand.ZOOM_OUT),
+            cmd(t("Restablecer zoom"), "Ctrl+0", KeyCommand.ZOOM_RESET),
+            cmd(t("Tema de color"), "Ctrl+K Ctrl+T", KeyCommand.OPEN_THEME_PICKER),
+            cmd(t("Tema de icono de archivo"), "", KeyCommand.OPEN_ICON_THEME_PICKER),
+            cmd(t("Cambiar modo de lenguaje"), "Ctrl+K M", KeyCommand.CHANGE_LANGUAGE_MODE, enabled = hasDoc),
+            cmd(t("Cambiar la sangría del archivo"), "", KeyCommand.CHANGE_INDENTATION, enabled = hasDoc),
         )
 
         TopMenuCategory.GO -> listOf(
-            cmd("Atrás", "Alt+←", KeyCommand.NAVIGATE_BACK, enabled = state.navBackStack.isNotEmpty()),
-            cmd("Adelante", "Alt+→", KeyCommand.NAVIGATE_FORWARD, enabled = state.navForwardStack.isNotEmpty()),
+            cmd(t("Atrás"), "Alt+←", KeyCommand.NAVIGATE_BACK, enabled = state.navBackStack.isNotEmpty()),
+            cmd(t("Adelante"), "Alt+→", KeyCommand.NAVIGATE_FORWARD, enabled = state.navForwardStack.isNotEmpty()),
             TopMenuEntry.Divider,
-            cmd("Siguiente pestaña", "Ctrl+AvPág", KeyCommand.NEXT_TAB, enabled = state.focusedPane().tabs.size > 1),
-            cmd("Pestaña anterior", "Ctrl+RePág", KeyCommand.PREV_TAB, enabled = state.focusedPane().tabs.size > 1),
-            cmd("Ir a archivo...", "Ctrl+P", KeyCommand.QUICK_OPEN),
-            cmd("Ir a símbolo en el editor...", "Ctrl+Shift+O", KeyCommand.GOTO_SYMBOL, enabled = hasDoc),
-            cmd("Ir a línea / columna...", "Ctrl+G", KeyCommand.GOTO_LINE, enabled = hasDoc),
-            cmd("Ir a definición (LSP)", "F12", KeyCommand.GOTO_DEFINITION, enabled = hasDoc),
-            cmd("Ir a referencias", "Shift+F12", KeyCommand.FIND_REFERENCES, enabled = hasDoc),
-            cmd("Ir al paréntesis pareja", "Ctrl+Shift+\\", KeyCommand.JUMP_TO_BRACKET, enabled = hasDoc),
+            cmd(t("Siguiente pestaña"), t("Ctrl+AvPág"), KeyCommand.NEXT_TAB, enabled = state.focusedPane().tabs.size > 1),
+            cmd(t("Pestaña anterior"), t("Ctrl+RePág"), KeyCommand.PREV_TAB, enabled = state.focusedPane().tabs.size > 1),
+            cmd(t("Ir a archivo..."), "Ctrl+P", KeyCommand.QUICK_OPEN),
+            cmd(t("Ir a símbolo en el editor..."), "Ctrl+Shift+O", KeyCommand.GOTO_SYMBOL, enabled = hasDoc),
+            cmd(t("Ir a línea / columna..."), "Ctrl+G", KeyCommand.GOTO_LINE, enabled = hasDoc),
+            cmd(t("Ir a definición (LSP)"), "F12", KeyCommand.GOTO_DEFINITION, enabled = hasDoc),
+            cmd(t("Ir a referencias"), "Shift+F12", KeyCommand.FIND_REFERENCES, enabled = hasDoc),
+            cmd(t("Ir al paréntesis pareja"), "Ctrl+Shift+\\", KeyCommand.JUMP_TO_BRACKET, enabled = hasDoc),
             TopMenuEntry.Divider,
-            cmd("Siguiente problema", "F8", KeyCommand.NEXT_PROBLEM, enabled = state.diagnostics.isNotEmpty()),
-            cmd("Problema anterior", "Shift+F8", KeyCommand.PREV_PROBLEM, enabled = state.diagnostics.isNotEmpty()),
+            cmd(t("Siguiente problema"), "F8", KeyCommand.NEXT_PROBLEM, enabled = state.diagnostics.isNotEmpty()),
+            cmd(t("Problema anterior"), "Shift+F8", KeyCommand.PREV_PROBLEM, enabled = state.diagnostics.isNotEmpty()),
         )
 
         TopMenuCategory.RUN -> {
             val isDebugging = state.dapSnapshot.state in setOf("initializing", "running", "stopped")
             listOf(
-                cmd("Iniciar / Continuar depuración", "F5", KeyCommand.DEBUG_START_OR_CONTINUE, enabled = hasPath),
-                cmd("Detener depuración", "Shift+F5", KeyCommand.DEBUG_STOP, enabled = isDebugging),
+                cmd(t("Iniciar / Continuar depuración"), "F5", KeyCommand.DEBUG_START_OR_CONTINUE, enabled = hasPath),
+                cmd(t("Detener depuración"), "Shift+F5", KeyCommand.DEBUG_STOP, enabled = isDebugging),
                 TopMenuEntry.Divider,
-                cmd("Paso por encima (Step Over)", "F10", KeyCommand.DEBUG_STEP_OVER, enabled = state.dapSnapshot.state == "stopped"),
-                cmd("Paso dentro (Step Into)", "F11", KeyCommand.DEBUG_STEP_INTO, enabled = state.dapSnapshot.state == "stopped"),
-                cmd("Salir de función (Step Out)", "Shift+F11", KeyCommand.DEBUG_STEP_OUT, enabled = state.dapSnapshot.state == "stopped"),
+                cmd(t("Paso por encima (Step Over)"), "F10", KeyCommand.DEBUG_STEP_OVER, enabled = state.dapSnapshot.state == "stopped"),
+                cmd(t("Paso dentro (Step Into)"), "F11", KeyCommand.DEBUG_STEP_INTO, enabled = state.dapSnapshot.state == "stopped"),
+                cmd(t("Salir de función (Step Out)"), "Shift+F11", KeyCommand.DEBUG_STEP_OUT, enabled = state.dapSnapshot.state == "stopped"),
                 TopMenuEntry.Divider,
-                cmd("Alternar punto de interrupción", "F9", KeyCommand.TOGGLE_BREAKPOINT, enabled = hasDoc),
+                cmd(t("Alternar punto de interrupción"), "F9", KeyCommand.TOGGLE_BREAKPOINT, enabled = hasDoc),
             )
         }
 
         TopMenuCategory.TERMINAL -> listOf(
-            cmd("Nueva terminal", "Ctrl+Shift+`", KeyCommand.NEW_TERMINAL),
-            cmd("Mostrar / Ocultar terminal", "Ctrl+J", KeyCommand.TOGGLE_PANEL),
-            TopMenuEntry.Action("Limpiar terminal activa", enabled = state.ptyChannelId != null, onClick = onClearTerminal),
+            cmd(t("Nueva terminal"), "Ctrl+Shift+`", KeyCommand.NEW_TERMINAL),
+            cmd(t("Mostrar / Ocultar terminal"), "Ctrl+J", KeyCommand.TOGGLE_PANEL),
+            TopMenuEntry.Action(t("Limpiar terminal activa"), enabled = state.ptyChannelId != null, onClick = onClearTerminal),
             TopMenuEntry.Divider,
             if (state.agentStatus.connected) {
-                TopMenuEntry.Action("Desconectar agente Termux", onClick = onDisconnectTermux)
+                TopMenuEntry.Action(t("Desconectar agente Termux"), onClick = onDisconnectTermux)
             } else {
-                TopMenuEntry.Action("Conectar agente Termux", onClick = onConnectTermux)
+                TopMenuEntry.Action(t("Conectar agente Termux"), onClick = onConnectTermux)
             },
-            TopMenuEntry.Action("Detectar compiladores y LSPs en Termux", enabled = state.agentStatus.connected, onClick = onProbeTermuxTools),
+            TopMenuEntry.Action(t("Detectar compiladores y LSPs en Termux"), enabled = state.agentStatus.connected, onClick = onProbeTermuxTools),
         )
 
         TopMenuCategory.HELP -> listOf(
-            cmd("Paleta de comandos", "F1", KeyCommand.COMMAND_PALETTE),
-            cmd("Métodos abreviados de teclado", "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
+            cmd(t("Paleta de comandos"), "F1", KeyCommand.COMMAND_PALETTE),
+            cmd(t("Métodos abreviados de teclado"), "Ctrl+K Ctrl+S", KeyCommand.OPEN_KEYBINDINGS),
             TopMenuEntry.Divider,
-            cmd("Licencias de terceros", "", KeyCommand.OPEN_LICENSES),
-            cmd("Acerca de ValCode", "", KeyCommand.OPEN_ABOUT),
+            cmd(t("Licencias de terceros"), "", KeyCommand.OPEN_LICENSES),
+            cmd(t("Acerca de ValCode"), "", KeyCommand.OPEN_ABOUT),
         )
     }
 }

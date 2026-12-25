@@ -1,7 +1,7 @@
 //! El esquema de un documento, para la vista «Esquema» y para «Ir a símbolo»: lo da el servidor de
 //! lenguaje si sabe hacerlo; si no, Tree-sitter o, en Markdown, los títulos.
 
-use crate::{DocumentServer, OpenDocumentEntry, ValCodeEngine};
+use crate::{ask_all, OpenDocumentEntry, ValCodeEngine};
 use core_lsp::LspSymbol;
 use core_syntax::outline_of_markdown;
 
@@ -101,9 +101,10 @@ impl ValCodeEngine {
         let is_connected = guard.agent.as_ref().is_some_and(|agent| agent.is_connected());
         let Some(entry) = guard.docs.get(&doc_id) else { return OutlineDto { items: Vec::new(), needs_server: false } };
         let is_fresh = entry.outline.as_ref().is_some_and(|known| known.revision == entry.doc.text_revision() || known.items.is_none());
-        let needs_server = entry.lsp_opened && is_connected && !is_fresh;
+        let has_server = is_connected && (entry.lsp_opened || guard.extensions_offer(entry, "documentSymbol"));
+        let needs_server = has_server && !is_fresh;
         // El del servidor vale aunque sea de hace unas letras: cambiar de uno a otro haría saltar la vista.
-        let known = entry.outline.as_ref().filter(|_| entry.lsp_opened && is_connected).and_then(|known| known.items.clone());
+        let known = entry.outline.as_ref().filter(|_| has_server).and_then(|known| known.items.clone());
         OutlineDto { items: known.unwrap_or_else(|| entry.own_outline()), needs_server }
     }
 
@@ -113,9 +114,10 @@ impl ValCodeEngine {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             guard.docs.get(&doc_id)?.doc.text_revision()
         };
-        let DocumentServer { path, client, runtime, .. } = self.language_server(doc_id, None).ok()?;
+        let helpers = self.helpers(doc_id, "documentSymbol").ok()?;
+        let answers = ask_all(&helpers, |client, path| async move { client.document_symbols(&path).await }).ok()?;
         // Recién arrancado puede no tener nada todavía: entonces vale más el propio.
-        let answer = runtime.block_on(client.document_symbols(&path)).ok()?;
+        let answer = answers.into_iter().flatten().max_by_key(|symbols| !symbols.is_empty());
         let items: Option<Vec<OutlineItemDto>> = answer.map(|symbols| symbols.into_iter().map(OutlineItemDto::from).collect());
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let entry = guard.docs.get_mut(&doc_id)?;

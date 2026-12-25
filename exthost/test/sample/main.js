@@ -1,0 +1,82 @@
+'use strict';
+const vscode = require('vscode');
+
+exports.activate = (context) => {
+  const problems = vscode.languages.createDiagnosticCollection('sample');
+  const output = vscode.window.createOutputChannel('Sample');
+  const look = (document) => {
+    const at = document.getText().indexOf('TODO');
+    problems.set(document.uri, at < 0 ? [] : [new vscode.Diagnostic(new vscode.Range(document.positionAt(at), document.positionAt(at + 4)), 'left to do', vscode.DiagnosticSeverity.Warning)]);
+  };
+  context.subscriptions.push(
+    problems,
+    output,
+    vscode.workspace.onDidChangeTextDocument(({ document }) => look(document)),
+    vscode.commands.registerCommand('sample.greet', async (extra) => {
+      const name = vscode.workspace.getConfiguration('sample').get('name');
+      const answer = await vscode.window.showInformationMessage(`Hello ${name}`, { title: 'Yes', value: 1 }, 'No');
+      output.appendLine(`answer: ${answer?.value ?? answer} ${extra ?? ''}`.trim());
+      await context.globalState.update('times', context.globalState.get('times', 0) + 1);
+      return context.globalState.get('times');
+    }),
+    vscode.commands.registerCommand('sample.name', () =>
+      vscode.window.showInputBox({ prompt: 'Name', value: 'a', validateInput: (text) => (text.includes(' ') ? 'no spaces' : text.length < 3 ? { message: 'short', severity: 1 } : undefined) }),
+    ),
+    vscode.commands.registerCommand('sample.mark', async (uri, all) => {
+      await vscode.commands.executeCommand('setContext', 'sample.marked', { [uri.toString()]: all?.length ?? 0 });
+      return uri.fsPath;
+    }),
+    vscode.commands.registerTextEditorCommand('sample.upper', (editor, edit) => {
+      edit.replace(editor.selection, editor.document.getText(editor.selection).toUpperCase());
+    }),
+    vscode.commands.registerCommand('sample.comment', async (id) => {
+      for (const { packageJSON, extensionPath } of vscode.extensions.all) {
+        const known = packageJSON.contributes?.languages?.find((language) => language.id === id);
+        if (known) return JSON.parse(Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.file(`${extensionPath}/${known.configuration}`))).toString()).comments;
+      }
+    }),
+    vscode.commands.registerTextEditorCommand('sample.paint', (editor) => {
+      const box = vscode.window.createTextEditorDecorationType({ backgroundColor: 'rgba(255, 0, 0, 0.5)', isWholeLine: false, fontWeight: 700 });
+      const note = vscode.window.createTextEditorDecorationType({ after: { margin: '0 0 0 1ch', color: new vscode.ThemeColor('sample.note') }, rangeBehavior: 1 });
+      const word = new vscode.Range(0, 4, 0, 7);
+      for (let time = 0; time < 2; time++) {
+        editor.setDecorations(box, [word]);
+        editor.setDecorations(note, [{ range: word, renderOptions: { after: { contentText: 'nota' } } }]);
+      }
+    }),
+    vscode.languages.registerCompletionItemProvider(
+      { language: 'plaintext', scheme: 'file' },
+      {
+        provideCompletionItems(document, position) {
+          const item = new vscode.CompletionItem('hello', vscode.CompletionItemKind.Snippet);
+          item.insertText = new vscode.SnippetString('hello ${1:you}');
+          item.command = { title: 'again', command: 'sample.greet', arguments: [new Map([['a', 1]])] };
+          return [item, new vscode.CompletionItem(`line ${position.line}`)];
+        },
+        resolveCompletionItem(item) {
+          item.documentation = new vscode.MarkdownString('**more**');
+          return item;
+        },
+      },
+      '.',
+    ),
+    vscode.languages.registerCompletionItemProvider('*', { provideCompletionItems: () => [new vscode.CompletionItem('anywhere')] }),
+    vscode.languages.registerHoverProvider('*', { provideHover: (document, position) => new vscode.Hover(document.getText(document.getWordRangeAtPosition(position))) }),
+    vscode.languages.registerHoverProvider('plaintext', {
+      provideHover() {
+        throw new Error('this one always fails');
+      },
+    }),
+    vscode.languages.registerDocumentFormattingEditProvider('plaintext', {
+      provideDocumentFormattingEdits: (document, { tabSize }) => [vscode.TextEdit.insert(new vscode.Position(0, 0), ' '.repeat(tabSize))],
+    }),
+    vscode.window.createTreeView('sample.tree', { treeDataProvider: {} }),
+  );
+  vscode.workspace.textDocuments.forEach(look);
+  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10);
+  item.text = '$(check) sample';
+  item.command = 'sample.greet';
+  item.show();
+  console.log('ready');
+  return { api: 1 };
+};

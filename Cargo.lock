@@ -293,11 +293,19 @@ name = "core-dap"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "core-l10n",
  "core-protocol",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "core-l10n"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -316,6 +324,7 @@ name = "core-lsp"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "core-l10n",
  "core-languages",
  "core-protocol",
  "serde",
@@ -328,6 +337,7 @@ dependencies = [
 name = "core-markdown"
 version = "0.1.0"
 dependencies = [
+ "core-l10n",
  "pulldown-cmark",
 ]
 
@@ -335,6 +345,7 @@ dependencies = [
 name = "core-plugins"
 version = "0.1.0"
 dependencies = [
+ "core-l10n",
  "serde",
  "serde_json",
  "tempfile",
@@ -347,6 +358,7 @@ name = "core-protocol"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "core-l10n",
  "hmac",
  "rmp-serde",
  "serde",
@@ -360,6 +372,7 @@ dependencies = [
 name = "core-pty"
 version = "0.1.0"
 dependencies = [
+ "core-l10n",
  "libc",
  "tempfile",
  "tokio",
@@ -379,6 +392,7 @@ dependencies = [
 name = "core-syntax"
 version = "0.1.0"
 dependencies = [
+ "core-l10n",
  "core-languages",
  "fancy-regex",
  "plist",
@@ -1204,6 +1218,7 @@ dependencies = [
 name = "termux-agent"
 version = "0.1.0"
 dependencies = [
+ "core-l10n",
  "core-protocol",
  "core-pty",
  "core-search",
@@ -1600,6 +1615,7 @@ version = "0.1.0"
 dependencies = [
  "core-buffer",
  "core-dap",
+ "core-l10n",
  "core-languages",
  "core-lsp",
  "core-markdown",
@@ -1613,6 +1629,7 @@ dependencies = [
  "libc",
  "nucleo-matcher",
  "ropey",
+ "serde",
  "serde_json",
  "tempfile",
  "termux-agent",

@@ -1,5 +1,6 @@
 //! Cliente JSON-RPC LSP asíncrono sobre `ByteDuplexChannel`.
 
+use core_l10n::t;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
@@ -34,49 +35,52 @@ const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
 
 type PendingMap = StdMutex<HashMap<u64, oneshot::Sender<Result<Value, LspError>>>>;
 
-/// Lo último que dijo cada servidor de cada archivo.
+/// Quién encontró un error. Lo que dice uno de un archivo no quita lo que dijeron los demás.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finder {
+    Server,
+    /// Sin servidor, por su cuenta.
+    ValCode,
+    Extensions,
+}
+
+type ByPath = HashMap<String, Vec<LspDiagnostic>>;
+
+/// Lo último que dijo cada uno de cada archivo.
 #[derive(Default)]
 pub struct Diagnostics {
-    by_path: StdMutex<HashMap<String, Vec<LspDiagnostic>>>,
-    /// Lo que ValCode encuentra por su cuenta, sin servidor.
-    own: StdMutex<HashMap<String, Vec<LspDiagnostic>>>,
+    found: StdMutex<[ByPath; 3]>,
     /// Avisa de cada cambio a quien duerma esperándolo.
     pub changed: OutputSignal,
 }
 
 impl Diagnostics {
-    pub fn read<T>(&self, look: impl FnOnce(&HashMap<String, Vec<LspDiagnostic>>) -> T) -> T {
-        look(&self.by_path.lock().unwrap_or_else(|p| p.into_inner()))
+    /// Lo que encontró uno solo, por archivo.
+    pub fn read<T>(&self, finder: Finder, look: impl FnOnce(&ByPath) -> T) -> T {
+        look(&self.lock()[finder as usize])
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, [ByPath; 3]> {
+        self.found.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     pub fn for_path(&self, path: &str) -> Vec<LspDiagnostic> {
-        let mut found = self.read(|all| all.get(path).cloned().unwrap_or_default());
-        found.extend(self.own.lock().unwrap_or_else(|p| p.into_inner()).get(path).into_iter().flatten().cloned());
-        found
+        self.lock().iter().filter_map(|by_path| by_path.get(path)).flatten().cloned().collect()
     }
 
     pub fn all(&self) -> Vec<LspDiagnostic> {
-        let mut found: Vec<LspDiagnostic> = self.read(|all| all.values().flatten().cloned().collect());
-        found.extend(self.own.lock().unwrap_or_else(|p| p.into_inner()).values().flatten().cloned());
-        found
+        self.lock().iter().flat_map(HashMap::values).flatten().cloned().collect()
     }
 
-    /// Lo que encontró ValCode en un archivo, en lugar de lo que hubiera. Devuelve si cambió algo.
-    pub fn set_own(&self, path: &str, found: Vec<LspDiagnostic>) -> bool {
-        Self::replace(&self.own, &self.changed, path.to_owned(), found)
-    }
-
-    fn set(&self, path: String, found: Vec<LspDiagnostic>) {
-        Self::replace(&self.by_path, &self.changed, path, found);
-    }
-
-    fn replace(into: &StdMutex<HashMap<String, Vec<LspDiagnostic>>>, changed: &OutputSignal, path: String, found: Vec<LspDiagnostic>) -> bool {
-        let mut by_path = into.lock().unwrap_or_else(|p| p.into_inner());
-        let before = if found.is_empty() { by_path.remove(&path) } else { by_path.insert(path.clone(), found) };
-        let is_same = by_path.get(&path) == before.as_ref();
-        drop(by_path);
+    /// Lo que encontró en un archivo, en lugar de lo que hubiera dicho antes. Devuelve si cambió algo.
+    pub fn set(&self, finder: Finder, path: &str, found: Vec<LspDiagnostic>) -> bool {
+        let mut all = self.lock();
+        let by_path = &mut all[finder as usize];
+        let before = if found.is_empty() { by_path.remove(path) } else { by_path.insert(path.to_owned(), found) };
+        let is_same = by_path.get(path) == before.as_ref();
+        drop(all);
         if !is_same {
-            changed.notify();
+            self.changed.notify();
         }
         !is_same
     }
@@ -105,7 +109,27 @@ pub(crate) struct AskedEdits {
     pub(crate) list: StdMutex<Vec<Value>>,
 }
 
+/// Quien atiende al anfitrión de extensiones, que pide mucho más que un servidor de lenguaje.
+pub trait Guest: Send + Sync {
+    fn notified(&self, method: &str, params: Value);
+    /// Se contesta cuando se sepa, con [`LspClient::reply`]: puede depender de la persona.
+    fn asked(&self, id: Value, method: &str, params: Value);
+}
+
+/// Lo que hace falta para atender lo que llega.
+struct Inbound {
+    outbound_tx: mpsc::Sender<Vec<u8>>,
+    pending: Arc<PendingMap>,
+    diagnostics: Arc<Diagnostics>,
+    finder: Finder,
+    owned_paths: Arc<StdMutex<Vec<String>>>,
+    settings: Arc<StdMutex<ServerSettings>>,
+    asked_edits: Arc<AskedEdits>,
+    guest: Option<Arc<dyn Guest>>,
+}
+
 pub struct LspClient {
+    finder: Finder,
     channel: Arc<Box<dyn ByteDuplexChannel>>,
     outbound_tx: mpsc::Sender<Vec<u8>>,
     next_id: AtomicU64,
@@ -139,6 +163,37 @@ impl LspClient {
         diagnostics: Arc<Diagnostics>,
         settings: Arc<StdMutex<ServerSettings>>,
     ) -> Result<Arc<Self>, LspError> {
+        let client = Self::connect(channel, diagnostics, Arc::clone(&settings), None);
+        client.initialize(server_introduction(root_path)).await?;
+        let custom = {
+            let settings = settings.lock().unwrap_or_else(|p| p.into_inner());
+            settings.is_custom.then(|| settings.all.clone())
+        };
+        if let Some(settings) = custom {
+            client.settings_changed(settings).await?;
+        }
+        Ok(client)
+    }
+
+    /// Habla con el anfitrión de extensiones, que recibe `options` al empezar.
+    pub async fn start_host(
+        channel: Box<dyn ByteDuplexChannel>,
+        options: Value,
+        diagnostics: Arc<Diagnostics>,
+        guest: Arc<dyn Guest>,
+    ) -> Result<Arc<Self>, LspError> {
+        let client = Self::connect(channel, diagnostics, Arc::default(), Some(guest));
+        client.initialize(json!({ "initializationOptions": options })).await?;
+        Ok(client)
+    }
+
+    fn connect(
+        channel: Box<dyn ByteDuplexChannel>,
+        diagnostics: Arc<Diagnostics>,
+        settings: Arc<StdMutex<ServerSettings>>,
+        guest: Option<Arc<dyn Guest>>,
+    ) -> Arc<Self> {
+        let finder = if guest.is_some() { Finder::Extensions } else { Finder::Server };
         let channel = Arc::new(channel);
         let (outbound_tx, mut outbound_rx) = mpsc::channel::<Vec<u8>>(64);
         let alive = Arc::new(AtomicBool::new(true));
@@ -157,46 +212,44 @@ impl LspClient {
         });
 
         let reader_ch = Arc::clone(&channel);
-        let reader_tx = outbound_tx.clone();
         let reader_alive = Arc::clone(&alive);
-        let reader_pending = Arc::clone(&pending);
-        let reader_diags = Arc::clone(&diagnostics);
-        let reader_paths = Arc::clone(&owned_paths);
-        let reader_settings = Arc::clone(&settings);
         let asked_edits = Arc::<AskedEdits>::default();
-        let reader_edits = Arc::clone(&asked_edits);
+        let inbound = Inbound {
+            outbound_tx: outbound_tx.clone(),
+            pending: Arc::clone(&pending),
+            diagnostics: Arc::clone(&diagnostics),
+            finder,
+            owned_paths: Arc::clone(&owned_paths),
+            settings,
+            asked_edits: Arc::clone(&asked_edits),
+            guest,
+        };
         let reading = Arc::<ProjectReading>::default();
         let reader_reading = Arc::clone(&reading);
         let reader_task = tokio::spawn(async move {
             let mut framer = LspFramingBuffer::default();
             while let Some(chunk) = reader_ch.recv().await {
                 framer.push_bytes(&chunk);
-                while let Ok(Some(msg)) = framer.next_message() {
+                while let Some(msg) = framer.next_message().transpose() {
+                    // Un mensaje que no se entiende no deja sordo a ValCode para los demás.
+                    let Ok(msg) = msg else { continue };
                     if msg["method"] == "$/progress" {
                         reader_reading.on_progress(&msg["params"]);
                         continue;
                     }
-                    handle_inbound_message(
-                        &msg,
-                        &reader_tx,
-                        &reader_pending,
-                        &reader_diags,
-                        &reader_paths,
-                        &reader_settings,
-                        &reader_edits,
-                    )
-                    .await;
+                    inbound.handle(msg).await;
                 }
             }
             reader_alive.store(false, Ordering::Release);
-            if let Ok(mut map) = reader_pending.lock() {
+            if let Ok(mut map) = inbound.pending.lock() {
                 for (_, tx) in map.drain() {
                     let _ = tx.send(Err(LspError::ChannelClosed));
                 }
             }
         });
 
-        let client = Arc::new(Self {
+        Arc::new(Self {
+            finder,
             channel,
             outbound_tx,
             next_id: AtomicU64::new(1),
@@ -210,17 +263,7 @@ impl LspClient {
             reading,
             reader_task,
             writer_task,
-        });
-
-        client.initialize(root_path).await?;
-        let custom = {
-            let settings = settings.lock().unwrap_or_else(|p| p.into_inner());
-            settings.is_custom.then(|| settings.all.clone())
-        };
-        if let Some(settings) = custom {
-            client.settings_changed(settings).await?;
-        }
-        Ok(client)
+        })
     }
 
     pub fn is_alive(&self) -> bool {
@@ -229,7 +272,9 @@ impl LspClient {
 
     pub fn clear_owned_diagnostics(&self) {
         let paths = std::mem::take(&mut *self.owned_paths.lock().unwrap_or_else(|p| p.into_inner()));
-        paths.into_iter().for_each(|path| self.diagnostics.set(path, Vec::new()));
+        for path in &paths {
+            self.diagnostics.set(self.finder, path, Vec::new());
+        }
     }
 
     fn open_docs(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
@@ -263,78 +308,7 @@ impl LspClient {
         Ok(true)
     }
 
-    async fn initialize(&self, root_path: &str) -> Result<(), LspError> {
-        let root_uri = path_to_file_uri(root_path);
-        let params = json!({
-            "processId": null,
-            "clientInfo": { "name": "ValCode", "version": "0.1.0" },
-            "rootUri": root_uri,
-            "workspaceFolders": [{ "uri": root_uri, "name": "workspace" }],
-            "capabilities": {
-                "workspace": {
-                    "configuration": true,
-                    "applyEdit": true,
-                    "workspaceEdit": { "documentChanges": true, "resourceOperations": [] },
-                    "executeCommand": {},
-                    "didChangeConfiguration": { "dynamicRegistration": false }
-                },
-                "window": { "workDoneProgress": true },
-                "general": {
-                    "positionEncodings": ["utf-16"]
-                },
-                "textDocument": {
-                    "synchronization": {
-                        "didSave": true,
-                        "willSave": false,
-                        "willSaveWaitUntil": false
-                    },
-                    "completion": {
-                        "contextSupport": true,
-                        "completionItem": {
-                            "snippetSupport": true,
-                            "deprecatedSupport": true,
-                            "preselectSupport": true,
-                            "labelDetailsSupport": true,
-                            "tagSupport": { "valueSet": [1] },
-                            "resolveSupport": { "properties": ["documentation", "detail", "additionalTextEdits"] },
-                            "documentationFormat": ["markdown", "plaintext"]
-                        },
-                        "completionItemKind": { "valueSet": (1..=25).collect::<Vec<u8>>() }
-                    },
-                    "hover": {
-                        "contentFormat": ["markdown", "plaintext"]
-                    },
-                    "definition": { "linkSupport": true },
-                    "documentSymbol": {
-                        "hierarchicalDocumentSymbolSupport": true,
-                        "symbolKind": { "valueSet": (1..=26).collect::<Vec<u8>>() },
-                        "tagSupport": { "valueSet": [1] }
-                    },
-                    "formatting": {},
-                    "references": {},
-                    "rename": { "prepareSupport": true },
-                    "codeAction": {
-                        "isPreferredSupport": true,
-                        "disabledSupport": true,
-                        "dataSupport": true,
-                        "resolveSupport": { "properties": ["edit"] },
-                        "codeActionLiteralSupport": {
-                            "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"] }
-                        }
-                    },
-                    "signatureHelp": {
-                        "contextSupport": false,
-                        "signatureInformation": {
-                            "documentationFormat": ["markdown", "plaintext"],
-                            "parameterInformation": { "labelOffsetSupport": true },
-                            "activeParameterSupport": true
-                        }
-                    },
-                    "publishDiagnostics": { "relatedInformation": false, "codeDescriptionSupport": false, "dataSupport": true }
-                }
-            }
-        });
-
+    async fn initialize(&self, params: Value) -> Result<(), LspError> {
         let mut result = self
             .send_request_with_timeout("initialize", params, INITIALIZE_TIMEOUT)
             .await?;
@@ -430,7 +404,10 @@ impl LspClient {
 
     pub async fn did_close(&self, path: &str) -> Result<(), LspError> {
         self.open_docs().remove(path);
-        self.diagnostics.set(path.to_owned(), Vec::new());
+        // Un corrector de estilo puede hablar de todo el proyecto, y sigue haciéndolo.
+        if self.finder == Finder::Server {
+            self.diagnostics.set(Finder::Server, path, Vec::new());
+        }
         self.send_notification(
             "textDocument/didClose",
             json!({
@@ -484,7 +461,7 @@ impl LspClient {
     /// Lo que faltaba saber de una sugerencia. `item` es su [`LspCompletionItem::unresolved`].
     pub async fn resolve_completion(&self, item: Value) -> Result<LspCompletionItem, LspError> {
         let result = self.send_request("completionItem/resolve", item).await?;
-        parse_completion_item(&result, 0, false).ok_or_else(|| LspError::Protocol("sugerencia sin nombre".into()))
+        parse_completion_item(&result, 0, false).ok_or_else(|| LspError::Protocol(t!("sugerencia sin nombre").into()))
     }
 
     /// El esquema del documento, o nada si este servidor no lo sabe.
@@ -494,6 +471,12 @@ impl LspClient {
         }
         let result = self.send_request("textDocument/documentSymbol", json!({ "textDocument": { "uri": path_to_file_uri(path) } })).await?;
         Ok(Some(parse_symbols(&result)))
+    }
+
+    /// Lo que quiere cambiar justo antes de que se guarde.
+    pub async fn edits_before_saving(&self, path: &str, wait: Duration) -> Result<Vec<LspTextEdit>, LspError> {
+        let params = json!({ "textDocument": { "uri": path_to_file_uri(path) }, "reason": 1 });
+        Ok(parse_text_edits(&self.send_request_with_timeout("textDocument/willSaveWaitUntil", params, wait).await?))
     }
 
     pub async fn hover(
@@ -566,7 +549,19 @@ impl LspClient {
         let _ = self.channel.close().await;
     }
 
-    async fn send_notification(&self, method: &str, params: Value) -> Result<(), LspError> {
+    pub async fn reply(&self, id: Value, result: Value) -> Result<(), LspError> {
+        let encoded = encode_lsp_message(&json!({ "jsonrpc": "2.0", "id": id, "result": result }))?;
+        self.outbound_tx.send(encoded).await.map_err(|_| LspError::ChannelClosed)
+    }
+
+    /// Contesta que no se pudo, y por qué.
+    pub async fn refuse(&self, id: Value, message: &str) -> Result<(), LspError> {
+        const FAILED: i32 = -32803;
+        let encoded = encode_lsp_message(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": FAILED, "message": message } }))?;
+        self.outbound_tx.send(encoded).await.map_err(|_| LspError::ChannelClosed)
+    }
+
+    pub async fn send_notification(&self, method: &str, params: Value) -> Result<(), LspError> {
         if !self.is_alive() {
             return Err(LspError::ChannelClosed);
         }
@@ -587,7 +582,7 @@ impl LspClient {
             .await
     }
 
-    async fn send_request_with_timeout(
+    pub async fn send_request_with_timeout(
         &self,
         method: &str,
         params: Value,
@@ -631,81 +626,144 @@ impl LspClient {
     }
 }
 
-async fn handle_inbound_message(
-    msg: &Value,
-    outbound_tx: &mpsc::Sender<Vec<u8>>,
-    pending: &PendingMap,
-    diagnostics: &Diagnostics,
-    owned_paths: &StdMutex<Vec<String>>,
-    settings: &StdMutex<ServerSettings>,
-    asked_edits: &AskedEdits,
-) {
-    let has_id = !msg.get("id").map(Value::is_null).unwrap_or(true);
-    let method = msg.get("method").and_then(Value::as_str);
-
-    // 1. Petición iniciada por el servidor LSP (requiere respuesta para no bloquear).
-    if has_id && method.is_some() {
-        let id = msg.get("id").cloned().unwrap_or(Value::Null);
-        let result = match method {
-            Some("workspace/configuration") => {
-                let items = msg.pointer("/params/items").and_then(Value::as_array);
-                let settings = settings.lock().unwrap_or_else(|p| p.into_inner());
-                items.into_iter().flatten().map(|item| settings.section(item.get("section").and_then(Value::as_str))).collect()
+/// Cómo se presenta ValCode a un servidor: quién es, qué proyecto hay abierto y qué sabe usar.
+fn server_introduction(root_path: &str) -> Value {
+    let root_uri = path_to_file_uri(root_path);
+    json!({
+        "processId": null,
+        "clientInfo": { "name": "ValCode", "version": "0.1.0" },
+        "rootUri": root_uri,
+        "workspaceFolders": [{ "uri": root_uri, "name": "workspace" }],
+        "capabilities": {
+            "workspace": {
+                "configuration": true,
+                "applyEdit": true,
+                "workspaceEdit": { "documentChanges": true, "resourceOperations": [] },
+                "executeCommand": {},
+                "didChangeConfiguration": { "dynamicRegistration": false }
+            },
+            "window": { "workDoneProgress": true },
+            "general": {
+                "positionEncodings": ["utf-16"]
+            },
+            "textDocument": {
+                "synchronization": {
+                    "didSave": true,
+                    "willSave": false,
+                    "willSaveWaitUntil": false
+                },
+                "completion": {
+                    "contextSupport": true,
+                    "completionItem": {
+                        "snippetSupport": true,
+                        "deprecatedSupport": true,
+                        "preselectSupport": true,
+                        "labelDetailsSupport": true,
+                        "tagSupport": { "valueSet": [1] },
+                        "resolveSupport": { "properties": ["documentation", "detail", "additionalTextEdits"] },
+                        "documentationFormat": ["markdown", "plaintext"]
+                    },
+                    "completionItemKind": { "valueSet": (1..=25).collect::<Vec<u8>>() }
+                },
+                "hover": {
+                    "contentFormat": ["markdown", "plaintext"]
+                },
+                "definition": { "linkSupport": true },
+                "documentSymbol": {
+                    "hierarchicalDocumentSymbolSupport": true,
+                    "symbolKind": { "valueSet": (1..=26).collect::<Vec<u8>>() },
+                    "tagSupport": { "valueSet": [1] }
+                },
+                "formatting": {},
+                "references": {},
+                "rename": { "prepareSupport": true },
+                "codeAction": {
+                    "isPreferredSupport": true,
+                    "disabledSupport": true,
+                    "dataSupport": true,
+                    "resolveSupport": { "properties": ["edit"] },
+                    "codeActionLiteralSupport": {
+                        "codeActionKind": { "valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"] }
+                    }
+                },
+                "signatureHelp": {
+                    "contextSupport": false,
+                    "signatureInformation": {
+                        "documentationFormat": ["markdown", "plaintext"],
+                        "parameterInformation": { "labelOffsetSupport": true },
+                        "activeParameterSupport": true
+                    }
+                },
+                "publishDiagnostics": { "relatedInformation": false, "codeDescriptionSupport": false, "dataSupport": true }
             }
-            Some("workspace/applyEdit") => {
-                let is_expected = asked_edits.is_expected.load(Ordering::Acquire);
-                if let Some(edit) = msg.pointer("/params/edit").filter(|_| is_expected) {
-                    asked_edits.list.lock().unwrap_or_else(|p| p.into_inner()).push(edit.clone());
+        }
+    })
+}
+
+impl Inbound {
+    async fn handle(&self, mut msg: Value) {
+        let id = msg.get_mut("id").map(Value::take).filter(|id| !id.is_null());
+        let method = msg.get("method").and_then(Value::as_str).map(str::to_owned);
+        let params = msg.get_mut("params").map(Value::take).unwrap_or_default();
+        match (id, method, &self.guest) {
+            (Some(id), Some(method), Some(guest)) => guest.asked(id, &method, params),
+            (Some(id), Some(method), None) => {
+                let reply = json!({ "jsonrpc": "2.0", "id": id, "result": self.answer(&method, &params) });
+                if let Ok(bytes) = encode_lsp_message(&reply) {
+                    let _ = self.outbound_tx.send(bytes).await;
+                }
+            }
+            (Some(id), None, _) => self.answered(id.as_u64(), &mut msg),
+            (None, Some(method), _) if method == "textDocument/publishDiagnostics" => self.found(&params),
+            (None, Some(method), Some(guest)) => guest.notified(&method, params),
+            _ => {}
+        }
+    }
+
+    /// Lo que pide un servidor no puede quedar sin respuesta: se quedaría esperando.
+    fn answer(&self, method: &str, params: &Value) -> Value {
+        match method {
+            "workspace/configuration" => {
+                let settings = self.settings.lock().unwrap_or_else(|p| p.into_inner());
+                let items = params.get("items").and_then(Value::as_array).into_iter().flatten();
+                items.map(|item| settings.section(item.get("section").and_then(Value::as_str))).collect()
+            }
+            "workspace/applyEdit" => {
+                let is_expected = self.asked_edits.is_expected.load(Ordering::Acquire);
+                if let Some(edit) = params.get("edit").filter(|_| is_expected) {
+                    self.asked_edits.list.lock().unwrap_or_else(|p| p.into_inner()).push(edit.clone());
                 }
                 json!({ "applied": is_expected })
             }
             _ => Value::Null,
-        };
-        let reply = json!({ "jsonrpc": "2.0", "id": id, "result": result });
-        if let Ok(bytes) = encode_lsp_message(&reply) {
-            let _ = outbound_tx.send(bytes).await;
         }
-        return;
     }
 
-    // 2. Respuesta JSON-RPC a una petición enviada por ValCode.
-    if has_id && method.is_none() {
-        if let Some(id) = msg.get("id").and_then(Value::as_u64) {
-            let tx = pending.lock().ok().and_then(|mut m| m.remove(&id));
-            if let Some(tx) = tx {
-                if let Some(err) = msg.get("error") {
-                    let code = err.get("code").and_then(Value::as_i64).unwrap_or(-1);
-                    let detail = err
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("error LSP desconocido")
-                        .to_string();
-                    let _ = tx.send(Err(LspError::Rpc { code, detail }));
-                } else {
-                    let result = msg.get("result").cloned().unwrap_or(Value::Null);
-                    let _ = tx.send(Ok(result));
-                }
+    /// Contestó a algo que le preguntó ValCode.
+    fn answered(&self, id: Option<u64>, msg: &mut Value) {
+        let waiting = id.and_then(|id| self.pending.lock().ok()?.remove(&id));
+        let Some(waiting) = waiting else { return };
+        let answer = match msg.get("error") {
+            Some(error) => {
+                let code = error.get("code").and_then(Value::as_i64).unwrap_or(-1);
+                let detail = error.get("message").and_then(Value::as_str).unwrap_or("error LSP desconocido").to_owned();
+                Err(LspError::Rpc { code, detail })
             }
-        }
-        return;
+            None => Ok(msg.get_mut("result").map(Value::take).unwrap_or_default()),
+        };
+        let _ = waiting.send(answer);
     }
 
-    // 3. Notificación del servidor (`textDocument/publishDiagnostics`).
-    if method == Some("textDocument/publishDiagnostics") {
-        let Some(params) = msg.get("params") else {
-            return;
-        };
-        let Some(uri) = params.get("uri").and_then(Value::as_str) else {
-            return;
-        };
+    fn found(&self, params: &Value) {
+        let Some(uri) = params.get("uri").and_then(Value::as_str) else { return };
         let path = file_uri_to_path(uri);
         let list = parse_diagnostics_list(&path, params.get("diagnostics"));
-        if let Ok(mut paths) = owned_paths.lock() {
+        if let Ok(mut paths) = self.owned_paths.lock() {
             if !paths.contains(&path) {
                 paths.push(path.clone());
             }
         }
-        diagnostics.set(path, list);
+        self.diagnostics.set(self.finder, &path, list);
     }
 }
 
@@ -779,6 +837,7 @@ fn parse_completion_item(item: &Value, line: u32, can_resolve: bool) -> Option<L
             .map(|edit| (edit.start_col_utf16, edit.end_col_utf16)),
         additional_edits: item.get("additionalTextEdits").and_then(Value::as_array).into_iter().flatten().filter_map(parse_text_edit).collect(),
         unresolved: can_resolve.then(|| item.clone()),
+        command: item.get("command").filter(|command| command.is_object()).cloned(),
         label,
     })
 }

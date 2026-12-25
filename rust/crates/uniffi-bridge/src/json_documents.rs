@@ -2,7 +2,7 @@
 
 use crate::{EngineState, ValCodeEngine};
 use core_buffer::encoding::line_byte_to_utf16;
-use core_lsp::LspDiagnostic;
+use core_lsp::{Finder, LspDiagnostic};
 use core_syntax::json_check::{check, JsonProblem};
 use core_syntax::jsonc::allows_comments;
 use core_syntax::settings_check::check_settings;
@@ -56,7 +56,7 @@ impl ValCodeEngine {
             let is_settings = guard.settings_files.is_settings_file(&path);
             let is_ours = entry.language_id == "json" && (is_settings || !entry.lsp_opened) && entry.doc.rope().len_bytes() <= MAX_CHECKED_BYTES;
             if !is_ours {
-                return guard.lsp_manager.diagnostics().set_own(&path, Vec::new());
+                return guard.lsp_manager.diagnostics().set(Finder::ValCode, &path, Vec::new());
             }
             let extensions = is_settings.then(|| Arc::clone(&guard.extension_settings));
             (path.clone(), entry.doc.rope().clone(), guard.is_lenient_json(&path), extensions, Arc::clone(&guard.lsp_manager))
@@ -67,7 +67,7 @@ impl ValCodeEngine {
             None => check(&text, is_lenient),
         };
         let found = found.problems.into_iter().map(|problem| diagnostic(&path, &rope, problem)).collect();
-        manager.diagnostics().set_own(&path, found)
+        manager.diagnostics().set(Finder::ValCode, &path, found)
     }
 }
 

@@ -6,6 +6,7 @@
 //! `ptsname`, `setsid`, `TIOCSCTTY`, `TIOCSWINSZ`, `dup2`, `fork`, `execve`) de modo
 //! que enlace estáticamente/bionic en `aarch64-linux-android` sin dependencias GNU.
 
+use core_l10n::t;
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsString};
 use std::io::Read;
@@ -49,7 +50,7 @@ pub fn resolve_executable(cmd: &str, path_env: Option<&str>) -> std::io::Result<
         }
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            format!("Ejecutable no encontrado: {cmd}"),
+            t!("Ejecutable no encontrado: {0}", cmd),
         ));
     }
 
@@ -69,7 +70,7 @@ pub fn resolve_executable(cmd: &str, path_env: Option<&str>) -> std::io::Result<
 
     Err(std::io::Error::new(
         std::io::ErrorKind::NotFound,
-        format!("No se encontró '{cmd}' en PATH"),
+        t!("No se encontró '{0}' en PATH", cmd),
     ))
 }
 
@@ -238,14 +239,14 @@ pub fn spawn_pty(
     };
 
     let c_prog = CString::new(resolved_prog.to_string_lossy().as_bytes()).map_err(|_| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Ruta de ejecutable inválida")
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, t!("Ruta de ejecutable inválida"))
     })?;
 
     let mut c_args = Vec::with_capacity(leading_args.len() + args.len() + 1);
     c_args.push(c_prog.clone());
     for arg in leading_args.iter().chain(args) {
         c_args.push(CString::new(arg.as_str()).map_err(|_| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "Argumento nulo inválido")
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, t!("Argumento nulo inválido"))
         })?);
     }
     let mut c_argv_ptrs: Vec<*const libc::c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
@@ -400,7 +401,7 @@ pub async fn write_pty_all(master: &AsyncFd<PtyMasterFd>, mut data: &[u8]) -> st
             Ok(Ok(0)) => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::WriteZero,
-                    "write devolvió 0 bytes hacia PTY",
+                    t!("write devolvió 0 bytes hacia PTY"),
                 ));
             }
             Ok(Ok(written)) => data = &data[written..],

@@ -1,6 +1,7 @@
 //! Lo que un servidor sabe hacer con el código, además de sugerir: dónde se usa un nombre, cambiarlo en
 //! todas partes, corregir un error y explicar los parámetros de una llamada.
 
+use core_l10n::t;
 use std::ops::Range;
 use std::sync::atomic::Ordering;
 
@@ -86,7 +87,7 @@ impl LspClient {
 
     /// `None` si este servidor no sabe cambiar nombres.
     pub async fn prepare_rename(&self, path: &str, line: u32, col_utf16: u32) -> Result<Option<RenameTarget>, LspError> {
-        if !self.provides("/renameProvider") {
+        if !self.has_rename() {
             return Ok(None);
         }
         if !self.provides("/renameProvider/prepareProvider") {
@@ -98,6 +99,10 @@ impl LspClient {
             Err(LspError::Rpc { .. }) => Ok(Some(RenameTarget::Nothing)),
             Err(e) => Err(e),
         }
+    }
+
+    pub fn has_rename(&self) -> bool {
+        self.provides("/renameProvider")
     }
 
     pub async fn rename(&self, path: &str, line: u32, col_utf16: u32, new_name: &str) -> Result<Vec<LspFileEdits>, LspError> {
@@ -131,18 +136,27 @@ impl LspClient {
         Ok(result.as_array().into_iter().flatten().filter_map(parse_code_action).collect())
     }
 
-    /// Lo que cambia `action`. Si la hace el servidor con una orden suya, espera a que diga qué cambiar.
-    pub async fn code_action_edits(&self, action: &LspCodeAction) -> Result<Vec<LspFileEdits>, LspError> {
+    /// Lo que cambia `action`, y la orden que hay que dar después, con lo que recibe.
+    pub async fn code_action_steps(&self, action: &LspCodeAction) -> Result<(Vec<LspFileEdits>, Option<(String, Value)>), LspError> {
         let is_command = action.raw.get("command").is_some_and(Value::is_string);
         let mut full = action.raw.clone();
         if !is_command && full.get("edit").is_none() && self.provides("/codeActionProvider/resolveProvider") {
             full = self.send_request("codeAction/resolve", full).await?;
         }
-        let mut edits = full.get("edit").map_or_else(|| Ok(Vec::new()), parse_workspace_edit)?;
+        let edits = full.get("edit").map_or_else(|| Ok(Vec::new()), parse_workspace_edit)?;
         // Una orden suelta es ella misma la acción.
         let command = if is_command { Some(&full) } else { full.get("command").filter(|command| command.is_object()) };
-        if let Some(name) = command.and_then(|command| command.get("command")?.as_str()) {
-            let arguments = command.and_then(|command| command.get("arguments")).cloned().unwrap_or_else(|| json!([]));
+        let command = command.and_then(|command| {
+            let arguments = command.get("arguments").cloned().unwrap_or_else(|| json!([]));
+            Some((command.get("command")?.as_str()?.to_owned(), arguments))
+        });
+        Ok((edits, command))
+    }
+
+    /// Lo que cambia `action`. Si la hace el servidor con una orden suya, espera a que diga qué cambiar.
+    pub async fn code_action_edits(&self, action: &LspCodeAction) -> Result<Vec<LspFileEdits>, LspError> {
+        let (mut edits, command) = self.code_action_steps(action).await?;
+        if let Some((name, arguments)) = command {
             self.asked_edits.is_expected.store(true, Ordering::Release);
             let done = self.send_request("workspace/executeCommand", json!({ "command": name, "arguments": arguments })).await;
             self.asked_edits.is_expected.store(false, Ordering::Release);
@@ -205,13 +219,13 @@ fn parse_rename_target(result: &Value) -> RenameTarget {
 
 /// Los cambios de cada archivo. Es un error que pida crear, mover o borrar alguno: a medias dejaría el
 /// proyecto roto.
-fn parse_workspace_edit(edit: &Value) -> Result<Vec<LspFileEdits>, LspError> {
+pub fn parse_workspace_edit(edit: &Value) -> Result<Vec<LspFileEdits>, LspError> {
     let mut files: Vec<LspFileEdits> = Vec::new();
     let mut add = |uri: &str, raw: &Value| -> Result<(), LspError> {
         let raw = raw.as_array().map_or(&[][..], Vec::as_slice);
         let edits: Vec<LspTextEdit> = raw.iter().filter_map(parse_text_edit).collect();
         if edits.len() != raw.len() {
-            return Err(LspError::Protocol("un cambio que no se entiende".into()));
+            return Err(LspError::Protocol(t!("un cambio que no se entiende").into()));
         }
         let path = file_uri_to_path(uri);
         match files.iter_mut().find(|file| file.path == path) {
@@ -225,7 +239,7 @@ fn parse_workspace_edit(edit: &Value) -> Result<Vec<LspFileEdits>, LspError> {
     if let Some(changes) = edit.get("documentChanges").and_then(Value::as_array) {
         for change in changes {
             let uri = change.pointer("/textDocument/uri").and_then(Value::as_str);
-            let uri = uri.ok_or_else(|| LspError::Protocol("el cambio crea, mueve o borra archivos, y eso aún no se puede".into()))?;
+            let uri = uri.ok_or_else(|| LspError::Protocol(t!("el cambio crea, mueve o borra archivos, y eso aún no se puede").into()))?;
             add(uri, &change["edits"])?;
         }
     } else if let Some(changes) = edit.get("changes").and_then(Value::as_object) {

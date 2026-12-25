@@ -29,15 +29,7 @@ class DesktopInputStrategy(
 
     override fun onKeyDown(event: KeyEvent): Boolean {
         val now = SystemClock.uptimeMillis()
-        val stroke = KeyStroke(
-            keyCode = event.keyCode,
-            ctrl = event.isCtrlPressed,
-            shift = event.isShiftPressed,
-            alt = event.isAltPressed,
-            meta = event.isMetaPressed,
-        )
-
-        when (val matched = keybindings.match(stroke, now)) {
+        when (val matched = keybindings.match(event.toStroke(), now)) {
             is KeyMatchResult.PendingChord -> {
                 host.onChordHint(matched.hint)
                 return true
@@ -45,6 +37,10 @@ class DesktopInputStrategy(
             is KeyMatchResult.Matched -> {
                 host.onChordHint(null)
                 host.dispatchKeyCommand(matched.command)
+                return true
+            }
+            KeyMatchResult.OfExtension -> {
+                host.onChordHint(null)
                 return true
             }
             KeyMatchResult.Unmatched -> {

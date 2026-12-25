@@ -1,5 +1,6 @@
 //! Servidor loopback TCP multiplexado de `valcode-agent`.
 
+use core_l10n::t;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::os::fd::AsRawFd;
@@ -454,7 +455,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AgentServerState>) 
                             req_id: 0,
                             outcome: RpcOutcome::Err {
                                 code: 400,
-                                detail: format!("RPC inválido: {e}"),
+                                detail: t!("RPC inválido: {0}", e),
                             },
                         };
                         if let Ok(payload) = encode_msgpack(&res) {
@@ -596,7 +597,7 @@ async fn dispatch_rpc(
                 Ok(()) => RpcOutcome::Ok(RpcResult::Ack),
                 Err(e) => RpcOutcome::Err {
                     code: 500,
-                    detail: format!("Error creando directorio '{path}': {e}"),
+                    detail: t!("Error creando directorio '{0}': {1}", path, e),
                 },
             }
         }
@@ -608,7 +609,7 @@ async fn dispatch_rpc(
             Ok(()) => RpcOutcome::Ok(RpcResult::Ack),
             Err(e) => RpcOutcome::Err {
                 code: 500,
-                detail: format!("Error renombrando '{from}' -> '{to}': {e}"),
+                detail: t!("Error renombrando '{0}' -> '{1}': {2}", from, to, e),
             },
         },
         RpcMethod::FsWatchStart { root_path } => {
@@ -623,12 +624,12 @@ async fn dispatch_rpc(
         }
         RpcMethod::FsSearchGrep(req) => match tokio::task::spawn_blocking(move || core_search::search(&req)).await {
             Ok(matches) => RpcOutcome::Ok(RpcResult::GrepMatches(matches)),
-            Err(e) => RpcOutcome::Err { code: 500, detail: format!("Error en tarea grep: {e}") },
+            Err(e) => RpcOutcome::Err { code: 500, detail: t!("Error en tarea grep: {0}", e) },
         },
         RpcMethod::FsListFiles { root, max_files, exclude } => {
             match tokio::task::spawn_blocking(move || core_search::list_files(&root, &exclude, max_files as usize)).await {
                 Ok(files) => RpcOutcome::Ok(RpcResult::FileList(files)),
-                Err(e) => RpcOutcome::Err { code: 500, detail: format!("Error listando archivos: {e}") },
+                Err(e) => RpcOutcome::Err { code: 500, detail: t!("Error listando archivos: {0}", e) },
             }
         }
         RpcMethod::PtySpawn(spec) => match handle_pty_spawn(state, conn_id, out_tx.clone(), spec).await {
@@ -645,13 +646,13 @@ async fn dispatch_rpc(
                     Ok(()) => RpcOutcome::Ok(RpcResult::Ack),
                     Err(e) => RpcOutcome::Err {
                         code: 500,
-                        detail: format!("Error en TIOCSWINSZ: {e}"),
+                        detail: t!("Error en TIOCSWINSZ: {0}", e),
                     },
                 }
             } else {
                 RpcOutcome::Err {
                     code: 404,
-                    detail: format!("PTY channel_id={channel_id} no encontrado"),
+                    detail: t!("PTY channel_id={0} no encontrado", channel_id),
                 }
             }
         }
@@ -661,13 +662,13 @@ async fn dispatch_rpc(
                     Ok(()) => RpcOutcome::Ok(RpcResult::Ack),
                     Err(e) => RpcOutcome::Err {
                         code: 500,
-                        detail: format!("Error enviando señal {signal}: {e}"),
+                        detail: t!("Error enviando señal {0}: {1}", signal, e),
                     },
                 }
             } else {
                 RpcOutcome::Err {
                     code: 404,
-                    detail: format!("PTY channel_id={channel_id} no encontrado"),
+                    detail: t!("PTY channel_id={0} no encontrado", channel_id),
                 }
             }
         }
@@ -729,7 +730,7 @@ async fn dispatch_rpc(
                 }
                 None => RpcOutcome::Err {
                     code: 404,
-                    detail: format!("PTY channel_id={channel_id} no encontrado"),
+                    detail: t!("PTY channel_id={0} no encontrado", channel_id),
                 },
             }
         }
@@ -788,7 +789,7 @@ fn modified_ns(meta: &std::fs::Metadata) -> u64 {
 async fn handle_list_dir(path: &str, show_hidden: bool) -> Result<Vec<DirEntryMeta>, (i32, String)> {
     let mut rd = fs::read_dir(path)
         .await
-        .map_err(|e| (404, format!("No se pudo leer '{path}': {e}")))?;
+        .map_err(|e| (404, t!("No se pudo leer '{0}': {1}", path, e)))?;
     let mut entries = Vec::new();
     while let Ok(Some(entry)) = rd.next_entry().await {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -827,7 +828,7 @@ async fn handle_list_dir(path: &str, show_hidden: bool) -> Result<Vec<DirEntryMe
 async fn handle_stat(path: &str) -> Result<FileStatInfo, (i32, String)> {
     let sym = fs::symlink_metadata(path)
         .await
-        .map_err(|e| (404, format!("stat falló para '{path}': {e}")))?;
+        .map_err(|e| (404, t!("stat falló para '{0}': {1}", path, e)))?;
     let target = fs::metadata(path).await.unwrap_or_else(|_| sym.clone());
     Ok(FileStatInfo {
         path: path.to_string(),
@@ -846,11 +847,11 @@ async fn handle_read_chunk(
 ) -> Result<FileChunk, (i32, String)> {
     let mut file = fs::File::open(path)
         .await
-        .map_err(|e| (404, format!("No se pudo abrir '{path}': {e}")))?;
+        .map_err(|e| (404, t!("No se pudo abrir '{0}': {1}", path, e)))?;
     let meta = file
         .metadata()
         .await
-        .map_err(|e| (500, format!("Error leyendo metadata de '{path}': {e}")))?;
+        .map_err(|e| (500, t!("Error leyendo metadata de '{0}': {1}", path, e)))?;
     let total_size = meta.len();
     let mtime_ns = modified_ns(&meta);
 
@@ -865,7 +866,7 @@ async fn handle_read_chunk(
 
     file.seek(std::io::SeekFrom::Start(offset))
         .await
-        .map_err(|e| (500, format!("seek falló en '{path}': {e}")))?;
+        .map_err(|e| (500, t!("seek falló en '{0}': {1}", path, e)))?;
 
     let to_read = (max_bytes as usize)
         .min(MAX_READ_CHUNK_BYTES)
@@ -874,7 +875,7 @@ async fn handle_read_chunk(
     let n = file
         .read(&mut buf)
         .await
-        .map_err(|e| (500, format!("Error leyendo '{path}': {e}")))?;
+        .map_err(|e| (500, t!("Error leyendo '{0}': {1}", path, e)))?;
     buf.truncate(n);
     let eof = offset + (n as u64) >= total_size;
 
@@ -898,9 +899,7 @@ async fn handle_write_atomic(
             if current != exp {
                 return Err((
                     409,
-                    format!(
-                        "Conflicto de mtime en '{path}': esperado {exp} ns, actual {current} ns"
-                    ),
+                    t!("Conflicto de mtime en '{0}': esperado {1} ns, actual {2} ns", path, exp, current),
                 ));
             }
         }
@@ -909,11 +908,11 @@ async fn handle_write_atomic(
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| (400, format!("Ruta inválida sin directorio padre: '{path}'")))?;
+        .ok_or_else(|| (400, t!("Ruta inválida sin directorio padre: '{0}'", path)))?;
     if !parent.exists() {
         fs::create_dir_all(parent)
             .await
-            .map_err(|e| (500, format!("No se pudo crear directorio padre: {e}")))?;
+            .map_err(|e| (500, t!("No se pudo crear directorio padre: {0}", e)))?;
     }
 
     let seq = TMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -929,32 +928,32 @@ async fn handle_write_atomic(
             .create_new(true)
             .open(&tmp_path)
             .await
-            .map_err(|e| (500, format!("Error abriendo archivo temporal: {e}")))?;
+            .map_err(|e| (500, t!("Error abriendo archivo temporal: {0}", e)))?;
         if let Err(e) = tmp_file.write_all(bytes).await {
             let _ = fs::remove_file(&tmp_path).await;
-            return Err((500, format!("Error escribiendo archivo temporal: {e}")));
+            return Err((500, t!("Error escribiendo archivo temporal: {0}", e)));
         }
         if let Err(e) = tmp_file.sync_all().await {
             let _ = fs::remove_file(&tmp_path).await;
-            return Err((500, format!("Error en fsync temporal: {e}")));
+            return Err((500, t!("Error en fsync temporal: {0}", e)));
         }
     }
 
     if let Err(e) = fs::rename(&tmp_path, &target).await {
         let _ = fs::remove_file(&tmp_path).await;
-        return Err((500, format!("Error en rename atómico hacia '{path}': {e}")));
+        return Err((500, t!("Error en rename atómico hacia '{0}': {1}", path, e)));
     }
 
     let meta = fs::metadata(&target)
         .await
-        .map_err(|e| (500, format!("Error leyendo nuevo mtime de '{path}': {e}")))?;
+        .map_err(|e| (500, t!("Error leyendo nuevo mtime de '{0}': {1}", path, e)))?;
     Ok(modified_ns(&meta))
 }
 
 async fn handle_delete(path: &str, recursive: bool) -> Result<(), (i32, String)> {
     let meta = fs::symlink_metadata(path)
         .await
-        .map_err(|e| (404, format!("No existe '{path}': {e}")))?;
+        .map_err(|e| (404, t!("No existe '{0}': {1}", path, e)))?;
     let res = if meta.is_dir() {
         if recursive {
             fs::remove_dir_all(path).await
@@ -964,7 +963,7 @@ async fn handle_delete(path: &str, recursive: bool) -> Result<(), (i32, String)>
     } else {
         fs::remove_file(path).await
     };
-    res.map_err(|e| (500, format!("Error eliminando '{path}': {e}")))
+    res.map_err(|e| (500, t!("Error eliminando '{0}': {1}", path, e)))
 }
 
 async fn handle_watch_start(
@@ -1084,7 +1083,7 @@ async fn handle_pty_spawn(
         spec.cols,
         spec.rows,
     )
-    .map_err(|e| (500, format!("Error iniciando PTY: {e}")))?;
+    .map_err(|e| (500, t!("Error iniciando PTY: {0}", e)))?;
 
     let pid = spawned.pid;
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -1249,13 +1248,13 @@ async fn handle_lsp_spawn(
 
     let mut child = cmd
         .spawn()
-        .map_err(|e| (500, format!("Error lanzando LSP '{}': {e}", spec.cmd)))?;
+        .map_err(|e| (500, t!("Error lanzando LSP '{0}': {1}", spec.cmd, e)))?;
     let pid = child.id().unwrap_or(0);
     let mut stdin = child.stdin.take();
     let mut stdout = child
         .stdout
         .take()
-        .ok_or_else(|| (500, "No se pudo capturar stdout del servidor LSP".into()))?;
+        .ok_or_else(|| (500, t!("No se pudo capturar stdout del servidor LSP").into()))?;
 
     let (kill_tx, mut kill_rx) = watch::channel(false);
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -1362,7 +1361,7 @@ async fn handle_exec_oneshot(
                 stderr,
             })
         }
-        Ok(Err(e)) => Err((500, format!("Error esperando comando: {e}"))),
+        Ok(Err(e)) => Err((500, t!("Error esperando comando: {0}", e))),
         Err(_) => {
             // Con SIGTERM le da tiempo a quitar sus archivos de bloqueo, como el `index.lock` de Git.
             if let Some(pid) = pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {

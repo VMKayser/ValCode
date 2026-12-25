@@ -14,6 +14,8 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
+import dev.valcode.ide.l10n.L10n
+import dev.valcode.ide.l10n.t
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
@@ -57,7 +59,7 @@ object TermuxBridgeManager {
         val bundled = context.assets.list("bin").orEmpty().toList()
         val path = agentAssetPath(bundledAbis = bundled)
             ?: throw FileNotFoundException(
-                "Este APK no trae valcode-agent para ${Build.SUPPORTED_ABIS.joinToString()}",
+                t("Este APK no trae valcode-agent para {0}", Build.SUPPORTED_ABIS.joinToString()),
             )
         return context.assets.open(path)
     }
@@ -231,21 +233,21 @@ object TermuxBridgeManager {
     ): AgentLaunchOutcome {
         if (!SESSION_HEX_REGEX.matches(sessionHex)) {
             Log.e(TAG, "launchAgentViaRunCommand rechazado: sessionHex inválido")
-            return AgentLaunchOutcome.Failed("Clave de sesión inválida generada localmente.")
+            return AgentLaunchOutcome.Failed(t("Clave de sesión inválida generada localmente."))
         }
 
         val env = inspectEnvironment(context)
         if (!env.termuxInstalled) {
-            return AgentLaunchOutcome.Failed("Termux (com.termux) no está instalado en este dispositivo.")
+            return AgentLaunchOutcome.Failed(t("Termux (com.termux) no está instalado en este dispositivo."))
         }
         if (!env.hasRunCommandPermission) {
-            return AgentLaunchOutcome.Failed("Falta el permiso com.termux.permission.RUN_COMMAND.")
+            return AgentLaunchOutcome.Failed(t("Falta el permiso com.termux.permission.RUN_COMMAND."))
         }
 
-        var lastFailure: AgentLaunchOutcome = AgentLaunchOutcome.Failed("No se pudo iniciar valcode-agent.")
+        var lastFailure: AgentLaunchOutcome = AgentLaunchOutcome.Failed(t("No se pudo iniciar valcode-agent."))
         repeat(2) { attempt ->
             val outcome = launchOnce(context, sessionHex, tryConnect)
-            if (outcome !is AgentLaunchOutcome.Failed || !outcome.reason.contains(PORT_IN_USE_HINT)) {
+            if (outcome !is AgentLaunchOutcome.Failed || !outcome.reason.contains(portInUseHint)) {
                 return outcome
             }
             Log.w(TAG, "launchAgentViaRunCommand puerto ocupado (intento ${attempt + 1}); se elige otro")
@@ -275,7 +277,8 @@ object TermuxBridgeManager {
         }.onFailure { Log.w(TAG, "No se pudo despertar a Termux: ${it.message}") }
     }
 
-    private const val PORT_IN_USE_HINT = "No se pudo enlazar"
+    /** Como empieza el mensaje del agente cuando otro programa tiene el puerto. Habla el idioma de la app. */
+    private val portInUseHint get() = t("No se pudo enlazar 127.0.0.1:{0}: {1}").substringBefore('{')
 
     private fun launchOnce(
         context: Context,
@@ -285,7 +288,7 @@ object TermuxBridgeManager {
         val port = runCatching {
             ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
         }.getOrElse { err ->
-            return AgentLaunchOutcome.Failed("No hay puertos libres en 127.0.0.1: ${err.message}")
+            return AgentLaunchOutcome.Failed(t("No hay puertos libres en 127.0.0.1: {0}", err.message))
         }
         val updateSource = runCatching { prepareAgentUpdateSource(context) }
             .onFailure { Log.w(TAG, "Sin fuente de actualización del agente: ${it.message}") }
@@ -308,7 +311,7 @@ object TermuxBridgeManager {
             putExtra("com.termux.RUN_COMMAND_WORKDIR", TERMUX_HOME)
             putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
             putExtra("com.termux.RUN_COMMAND_COMMAND_LABEL", "ValCode Agent")
-            putExtra("com.termux.RUN_COMMAND_COMMAND_DESCRIPTION", "Terminal, archivos y LSP para ValCode")
+            putExtra("com.termux.RUN_COMMAND_COMMAND_DESCRIPTION", t("Terminal, archivos y LSP para ValCode"))
             putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent)
         }
 
@@ -323,12 +326,12 @@ object TermuxBridgeManager {
             TermuxResultReceiver.cancelPending(execId)
             Log.e(TAG, "launchAgentViaRunCommand SecurityException: ${se.message}")
             return AgentLaunchOutcome.Failed(
-                "Android rechazó el servicio Termux (${se.message ?: "SecurityException"}). Verifica el permiso RUN_COMMAND.",
+                t("Android rechazó el servicio Termux ({0}). Verifica el permiso RUN_COMMAND.", se.message ?: "SecurityException"),
             )
         } catch (t: Throwable) {
             TermuxResultReceiver.cancelPending(execId)
             Log.e(TAG, "launchAgentViaRunCommand Throwable: ${t.message}")
-            return AgentLaunchOutcome.Failed("No se pudo iniciar RunCommandService: ${t.message}")
+            return AgentLaunchOutcome.Failed(t("No se pudo iniciar RunCommandService: {0}", t.message))
         }
 
         val deadline = SystemClock.elapsedRealtime() + LAUNCH_TIMEOUT_MS
@@ -351,7 +354,7 @@ object TermuxBridgeManager {
         TermuxResultReceiver.cancelPending(execId)
         Log.w(TAG, "launchAgentViaRunCommand execId=$execId sin respuesta en ${LAUNCH_TIMEOUT_MS}ms")
         return AgentLaunchOutcome.NeedsSetup(
-            reason = "Termux no respondió a tiempo. Abre Termux, pega el comando de abajo (activa allow-external-apps=true e instala valcode-agent), y luego pulsa Conectar.",
+            reason = t("Termux no respondió a tiempo. Abre Termux, pega el comando de abajo (activa allow-external-apps=true e instala valcode-agent), y luego pulsa Conectar."),
             installCommand = prepareOneShotInstallCommand(context),
         )
     }
@@ -362,18 +365,18 @@ object TermuxBridgeManager {
         result: TermuxCommandResult?,
     ): AgentLaunchOutcome {
         if (result == null) {
-            return AgentLaunchOutcome.Failed("Termux canceló el arranque de valcode-agent.")
+            return AgentLaunchOutcome.Failed(t("Termux canceló el arranque de valcode-agent."))
         }
         Log.w(TAG, "launch execId=$execId terminó antes de conectar exit=${result.exitCode} err=${result.errorMessage} stderr=${result.stderr.take(300)}")
         if (result.exitCode == 127 || result.stderr.contains("VALCODE_MISSING_AGENT")) {
             return AgentLaunchOutcome.NeedsSetup(
-                reason = "valcode-agent aún no está instalado dentro de Termux (~/.local/bin/valcode-agent).",
+                reason = t("valcode-agent aún no está instalado dentro de Termux (~/.local/bin/valcode-agent)."),
                 installCommand = prepareOneShotInstallCommand(context),
             )
         }
         if (!result.errorMessage.isNullOrBlank()) {
             return AgentLaunchOutcome.NeedsSetup(
-                reason = "Termux devolvió: ${result.errorMessage}",
+                reason = t("Termux devolvió: {0}", result.errorMessage),
                 installCommand = prepareOneShotInstallCommand(context),
             )
         }
@@ -382,7 +385,7 @@ object TermuxBridgeManager {
             .filter { it.isNotEmpty() && !it.startsWith("VALCODE_AGENT_UPDATED") }
             .joinToString(" · ")
             .ifBlank { result.stdout.trim() }
-        return AgentLaunchOutcome.Failed("valcode-agent terminó al arrancar (exit=${result.exitCode}): $detail")
+        return AgentLaunchOutcome.Failed(t("valcode-agent terminó al arrancar (exit={0}): {1}", result.exitCode, detail))
     }
 
     private data class AgentUpdateSource(
@@ -440,7 +443,7 @@ object TermuxBridgeManager {
             // `exec` reemplaza a bash por el agente (mismo PID que sigue Termux), así el token,
             // que viaja en los argumentos de bash, no queda en /proc/<pid>/cmdline mientras el
             // agente vive. La here-string llega por una tubería (bash ≥ 5.1), no por disco.
-            append("exec \"\$A\" --stdin-auth --port $port --idle-timeout $AGENT_IDLE_TIMEOUT_SECS <<< '$sessionHex'")
+            append("VALCODE_LANG=${L10n.language} exec \"\$A\" --stdin-auth --port $port --idle-timeout $AGENT_IDLE_TIMEOUT_SECS <<< '$sessionHex'")
         }
 
     private fun stageAgentBinary(context: Context): File {

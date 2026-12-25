@@ -1,5 +1,6 @@
 package dev.valcode.ide.bridge
 
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.rust.AgentStatusDto
 import dev.valcode.ide.rust.BufferProbeResult
 import dev.valcode.ide.rust.CellRect
@@ -35,6 +36,7 @@ import dev.valcode.ide.rust.LspDiagnosticDto
 import dev.valcode.ide.rust.LspHoverDto
 import dev.valcode.ide.rust.LspLocationDto
 import dev.valcode.ide.rust.LspServerStatusDto
+import dev.valcode.ide.rust.MarkdownAlignDto
 import dev.valcode.ide.rust.MarkdownBlockDto
 import dev.valcode.ide.rust.MarkdownKindDto
 import dev.valcode.ide.rust.MarkdownSpanDto
@@ -63,7 +65,6 @@ import dev.valcode.ide.rust.ThemeTokens
 import dev.valcode.ide.rust.ValCodeEngine
 import dev.valcode.ide.rust.ViewportFrame
 import dev.valcode.ide.rust.ViewportQuery
-import dev.valcode.ide.rust.VsixImportSummary
 import dev.valcode.ide.rust.WasmExecResultDto
 import dev.valcode.ide.rust.WasmPluginCommandDto
 import dev.valcode.ide.rust.WasmPluginDto
@@ -236,6 +237,27 @@ data class CoreDiagnosticSpan(
 data class CoreStickyLine(
     val lineNumber: Int,
     val text: String,
+    val spans: List<CoreStyledSpan> = emptyList(),
+)
+
+/** Lo que pinta una extensión en una fila. [borderSides]: 1 arriba, 2 derecha, 4 abajo, 8 izquierda. */
+data class CoreDecoration(
+    val rect: CoreCellRect,
+    /** De lado a lado del editor, y no solo bajo el texto. */
+    val isWholeLine: Boolean,
+    val backgroundArgb: Int,
+    val borderArgb: Int,
+    val borderSides: Int,
+)
+
+/** Un texto que se enseña detrás de una línea sin ser parte de ella. */
+data class CoreLineNote(
+    val row: Int,
+    val cell: Int,
+    val text: String,
+    val fgArgb: Int,
+    val backgroundArgb: Int,
+    val styleFlags: Int,
 )
 
 /** Un elemento del esquema. Van en el orden del texto, con cada uno detrás del que lo contiene. */
@@ -286,6 +308,8 @@ data class CoreViewportFrame(
     /** Los huecos del snippet que se está rellenando. */
     val snippetStops: List<CoreCellRect> = emptyList(),
     val stickyLines: List<CoreStickyLine> = emptyList(),
+    val decorations: List<CoreDecoration> = emptyList(),
+    val lineNotes: List<CoreLineNote> = emptyList(),
 )
 
 data class CoreLspDiagnostic(
@@ -366,7 +390,13 @@ data class CoreReference(
 )
 
 /** Lo que cambió en varios archivos a la vez; [documents] son los que están abiertos. */
-data class CoreWorkspaceChange(val files: Int, val changes: Int, val documents: List<Long>)
+data class CoreWorkspaceChange(
+    val files: Int,
+    val changes: Int,
+    val documents: List<Long>,
+    /** Lo que falta por hacer, si lo ofreció una extensión. */
+    val then: CoreExtensionCall? = null,
+)
 
 data class CoreCodeAction(
     val title: String,
@@ -434,7 +464,7 @@ data class CoreGitFileChange(
     val isConflict: Boolean get() = statusCode == "U"
 }
 
-/** Una extensión instalada. [filesDir] es donde están su `package.json`, su README y su icono. */
+/** Una extensión instalada. [filesDir] es donde están su `package.json` y su README. */
 data class CoreInstalledExtension(
     val slug: String,
     val id: String,
@@ -447,6 +477,11 @@ data class CoreInstalledExtension(
     val grammars: List<String>,
     val iconThemes: List<String> = emptyList(),
     val hasSettings: Boolean = false,
+    /** Trae un programa, que solo se ejecuta si se confía en ella. */
+    val hasProgram: Boolean = false,
+    val isTrusted: Boolean = false,
+    /** El archivo de su imagen, si trae una. */
+    val icon: String? = null,
 )
 
 data class CoreDapBreakpoint(
@@ -751,11 +786,6 @@ data class CoreTextAroundCursor(
     val selected: String = "",
 )
 
-data class CoreVsixImportSummary(
-    val extension: CoreInstalledExtension,
-    val ignoredScriptsCount: Int,
-)
-
 /** Lo que dice de sí misma una extensión en su `package.json`. */
 data class CoreExtensionDetails(
     val license: String,
@@ -790,9 +820,12 @@ sealed interface CoreMarkdownContent {
     data class Code(val language: String, val text: String, val colors: List<CoreStyledSpan> = emptyList()) : CoreMarkdownContent
 
     /** Filas de celdas; la primera es la cabecera. */
-    data class Table(val rows: List<List<List<CoreMarkdownSpan>>>) : CoreMarkdownContent
+    data class Table(val rows: List<List<List<CoreMarkdownSpan>>>, val aligns: List<CoreMarkdownAlign> = emptyList()) : CoreMarkdownContent
     data object Rule : CoreMarkdownContent
 }
+
+/** Hacia dónde va el texto de una columna. */
+enum class CoreMarkdownAlign { Start, Center, End }
 
 /** Una vista previa abierta en el motor. */
 data class CoreMarkdownPreview(
@@ -930,6 +963,8 @@ data class CoreEditorSettings(
     val autoSave: String = "afterDelay",
     val inputMode: String = "auto",
     val keyboardSuggestions: Boolean = false,
+    /** «auto» o el código de un idioma. */
+    val displayLanguage: String = "auto",
 )
 
 /** Un ajuste de `settings.json` y lo que vale en cada sitio donde puede estar escrito. */
@@ -1040,6 +1075,11 @@ data class CoreTheme(
     val breadcrumbFg: UInt,
     val panelBg: UInt,
     val panelBorder: UInt,
+    val terminalBg: UInt,
+    val terminalFg: UInt,
+    val terminalCursorBg: UInt,
+    val terminalCursorFg: UInt,
+    val terminalAnsi: List<UInt>,
     val panelTitleActiveBorder: UInt,
     val panelTitleActiveFg: UInt,
     val panelTitleInactiveFg: UInt,
@@ -1085,13 +1125,19 @@ data class CoreTheme(
  * Abstraction layer isolating UniFFI bindings from UI/ViewModel code so `:app` unit
  * tests execute directly on the JVM without loading the ARM64 `.so` library.
  */
+/** Un idioma de la interfaz, con su nombre en esa misma lengua. */
+data class CoreDisplayLanguage(val id: String, val name: String)
+
+/** El idioma en uso y sus textos; ninguno si es el del código. */
+data class CoreDisplayTexts(val id: String, val texts: Map<String, String>)
+
 interface ValCodeCoreClient {
     fun engineInfo(): CoreEngineInfo
     fun loadTheme(name: String): CoreTheme
     fun listThemes(): List<String>
     /** Pinta con otro tema. Para elegirlo hay que guardarlo con [updateSettings]. */
     fun setTheme(name: String): CoreTheme
-    fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary
+    fun importVsixFile(vsixPath: String, storageDir: String): CoreInstalledExtension
     fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension>
     fun uninstallExtension(storageDir: String, slug: String): List<CoreInstalledExtension>
 
@@ -1134,11 +1180,11 @@ interface ValCodeCoreClient {
 
     /** "Guardar como" dentro de Termux; falla si [remotePath] ya existe. */
     fun termuxSaveDocumentAs(docId: Long, remotePath: String): CoreDocumentMeta =
-        throw UnsupportedOperationException("Guardar en Termux no disponible")
+        throw UnsupportedOperationException(t("Guardar en Termux no disponible"))
 
     /** Escribe el texto actual en [targetPath] sin marcar el documento como guardado. */
     fun backupDocument(docId: Long, targetPath: String): CoreDocumentBackup =
-        throw UnsupportedOperationException("Copias de seguridad no disponibles")
+        throw UnsupportedOperationException(t("Copias de seguridad no disponibles"))
 
     /** Reabre con los cambios sin guardar de [backupPath]; el documento queda modificado. */
     fun restoreDocument(
@@ -1148,7 +1194,7 @@ interface ValCodeCoreClient {
         languageId: String?,
         isRemote: Boolean,
         diskMtimeNs: Long?,
-    ): CoreDocumentMeta = throw UnsupportedOperationException("Copias de seguridad no disponibles")
+    ): CoreDocumentMeta = throw UnsupportedOperationException(t("Copias de seguridad no disponibles"))
 
     /** Marca como guardada una revisión escrita por fuera del núcleo. */
     fun markDocumentSaved(docId: Long, textRevision: Long): CoreDocumentMeta = getDocumentMeta(docId)
@@ -1236,7 +1282,7 @@ interface ValCodeCoreClient {
 
     /** Reconecta al mismo agente (puerto y clave en memoria) y reengancha sus PTYs. */
     fun termuxReconnectAgent(): CoreAgentReconnect =
-        throw UnsupportedOperationException("Reconexión no disponible")
+        throw UnsupportedOperationException(t("Reconexión no disponible"))
 
     fun termuxHasResumableSession(): Boolean = false
     fun termuxListDirectory(path: String, showHidden: Boolean = false): List<CoreDirEntry>
@@ -1319,6 +1365,9 @@ interface ValCodeCoreClient {
 
     /** Pone el `import` de la que se acaba de aceptar, esperando al servidor. `true` si cambió algo. */
     fun finishSuggestion(docId: Long): Boolean
+
+    /** Lo que pide hacer la última que se aceptó, una sola vez. */
+    fun takeSuggestionCall(docId: Long): CoreExtensionCall? = null
     fun closeSuggestions(docId: Long)
     fun suggestionDetails(docId: Long, index: Int): CoreSuggestionDetails?
 
@@ -1369,6 +1418,12 @@ interface ValCodeCoreClient {
     fun dapEvaluate(expression: String): String
 
     fun listIconThemes(): List<String>
+
+    /** Los idiomas en los que se puede ver ValCode. */
+    fun displayLanguages(): List<CoreDisplayLanguage>
+
+    /** Pone los textos del núcleo en ese idioma, o en inglés si no lo hay, y devuelve los de la interfaz. */
+    fun setDisplayLanguage(tag: String): CoreDisplayTexts
     fun setIconTheme(name: String): String
     /** Con [languageId] vacío lo deduce del nombre. */
     fun resolveFileIcon(name: String, isDir: Boolean, isExpanded: Boolean, languageId: String): CoreFileIcon?
@@ -1381,14 +1436,49 @@ interface ValCodeCoreClient {
 
 class NativeValCodeCoreClient(
     private val engine: ValCodeEngine = ValCodeEngine(),
-) : ValCodeCoreClient {
+) : ValCodeCoreClient, CoreExtensionHost {
+
+    override fun trustExtension(storageDir: String, slug: String, isTrusted: Boolean): List<CoreInstalledExtension> =
+        engine.trustExtension(storageDir, slug, isTrusted).map { it.toCore() }
+
+    override fun extensionsStart(storageDir: String, project: String?): CoreExtensionHostState = engine.extensionsStart(storageDir, project).toCore()
+
+    override fun extensionsStop() = engine.extensionsStop()
+
+    override fun extensionsWatch(shown: List<Long>, focused: Long?) = engine.extensionsWatch(shown.map { it.toULong() }, focused?.toULong())
+
+    override fun extensionsWait(seen: Long, timeoutMs: Int): Long = engine.extensionsWait(seen.toULong(), timeoutMs.toUInt()).toLong()
+
+    override fun extensionsTake(): List<CoreExtensionErrand> = engine.extensionsTake().map { it.toCore() }
+
+    override fun extensionsBoard(): CoreExtensionBoard = engine.extensionsBoard().toCore()
+
+    override fun extensionOutput(channel: String): String = engine.extensionOutput(channel)
+
+    override fun extensionRun(call: CoreExtensionCall) = engine.extensionRun(call.toDto())
+
+    override fun extensionAnswer(id: Long, answer: CoreExtensionAnswer) = engine.extensionAnswer(id.toULong(), answer.toDto())
+
+    override fun extensionPickEvent(id: Long, event: CoreExtensionPickEvent) = engine.extensionPickEvent(id.toULong(), event.toDto())
+
+    override fun extensionCancel(taskId: Long) = engine.extensionCancel(taskId.toULong())
+
+    override fun extensionTerminalClosed(id: Long) = engine.extensionTerminalClosed(id.toULong())
+
+    override fun extensionMenu(menu: String, place: CoreExtensionPlace): List<CoreExtensionMenuItem> =
+        engine.extensionMenu(menu, place.toDto()).map { it.toCore() }
+
+    override fun extensionKeys(): List<String> = engine.extensionKeys()
+
+    override fun extensionKey(keys: String, place: CoreExtensionPlace): CoreExtensionKeyAnswer =
+        engine.extensionKey(keys, place.toDto()).toCore()
 
     override fun engineInfo(): CoreEngineInfo = engine.engineInfo().toCore()
     override fun loadTheme(name: String): CoreTheme = engine.loadBuiltinTheme(name).toCore()
     override fun listThemes(): List<String> = engine.listThemes()
     override fun setTheme(name: String): CoreTheme = engine.setTheme(name).toCore()
 
-    override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary =
+    override fun importVsixFile(vsixPath: String, storageDir: String): CoreInstalledExtension =
         engine.importVsixFile(vsixPath, storageDir).toCore()
 
     override fun loadInstalledExtensions(storageDir: String): List<CoreInstalledExtension> =
@@ -1741,6 +1831,8 @@ class NativeValCodeCoreClient(
 
     override fun finishSuggestion(docId: Long): Boolean = engine.finishSuggestion(docId.toULong())
 
+    override fun takeSuggestionCall(docId: Long): CoreExtensionCall? = engine.takeSuggestionCall(docId.toULong())?.toCore()
+
     override fun closeSuggestions(docId: Long) = engine.closeSuggestions(docId.toULong())
 
     override fun suggestionDetails(docId: Long, index: Int): CoreSuggestionDetails? =
@@ -1841,6 +1933,10 @@ class NativeValCodeCoreClient(
         engine.dapEvaluate(expression)
 
     override fun listIconThemes(): List<String> = engine.listIconThemes()
+
+    override fun displayLanguages(): List<CoreDisplayLanguage> = engine.displayLanguages().map { CoreDisplayLanguage(it.id, it.name) }
+
+    override fun setDisplayLanguage(tag: String): CoreDisplayTexts = engine.setDisplayLanguage(tag).let { CoreDisplayTexts(it.id, it.texts) }
 
     override fun setIconTheme(name: String): String = engine.setIconTheme(name)
 
@@ -2091,7 +2187,7 @@ private fun SuggestionsDto.toCore(): CoreSuggestions = CoreSuggestions(
 
 private fun LspHoverDto.toCore(): CoreLspHover = CoreLspHover(markdown = markdown)
 
-private fun WorkspaceChangeDto.toCore() = CoreWorkspaceChange(files.toInt(), changes.toInt(), documents.map { it.toLong() })
+private fun WorkspaceChangeDto.toCore() = CoreWorkspaceChange(files.toInt(), changes.toInt(), documents.map { it.toLong() }, then?.toCore())
 
 private fun LspLocationDto.toCore(): CoreLspLocation = CoreLspLocation(
     path = path,
@@ -2215,6 +2311,7 @@ private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
 private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
     lineNumber = lineNumber.toInt(),
     text = text,
+    spans = spans.map { it.toCore() },
 )
 
 private fun OutlineItemDto.toCore(): CoreOutlineItem = CoreOutlineItem(
@@ -2252,6 +2349,8 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     matchingBrackets = matchingBrackets.map { it.toCore() },
     snippetStops = snippetStops.map { it.toCore() },
     stickyLines = stickyLines.map { it.toCore() },
+    decorations = decorations.map { CoreDecoration(it.rect.toCore(), it.isWholeLine, it.backgroundArgb.toInt(), it.borderArgb.toInt(), it.borderSides.toInt()) },
+    lineNotes = lineNotes.map { CoreLineNote(it.row.toInt(), it.cell.toInt(), it.text, it.fgArgb.toInt(), it.backgroundArgb.toInt(), it.styleFlags.toInt()) },
 )
 
 private fun CoreMoveDir.toRust(): MoveDir = when (this) {
@@ -2344,9 +2443,6 @@ private fun TextAroundCursor.toCore(): CoreTextAroundCursor = CoreTextAroundCurs
     selected = selected,
 )
 
-private fun VsixImportSummary.toCore(): CoreVsixImportSummary =
-    CoreVsixImportSummary(extension.toCore(), ignoredScriptsCount.toInt())
-
 private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstalledExtension(
     slug = slug,
     id = id,
@@ -2355,10 +2451,13 @@ private fun InstalledExtensionDto.toCore(): CoreInstalledExtension = CoreInstall
     version = version,
     description = description,
     filesDir = filesDir,
+    icon = icon,
     themes = themes,
     grammars = grammars,
     iconThemes = iconThemes,
     hasSettings = hasSettings,
+    hasProgram = hasProgram,
+    isTrusted = isTrusted,
 )
 
 private fun MarkdownBlockDto.toCore(): CoreMarkdownBlock = CoreMarkdownBlock(
@@ -2366,7 +2465,16 @@ private fun MarkdownBlockDto.toCore(): CoreMarkdownBlock = CoreMarkdownBlock(
         is MarkdownKindDto.Paragraph -> CoreMarkdownContent.Paragraph(kind.spans.map { it.toCore() })
         is MarkdownKindDto.Heading -> CoreMarkdownContent.Heading(kind.level.toInt(), kind.spans.map { it.toCore() })
         is MarkdownKindDto.Code -> CoreMarkdownContent.Code(kind.language, kind.text, kind.colors.map { it.toCore() })
-        is MarkdownKindDto.Table -> CoreMarkdownContent.Table(kind.rows.map { row -> row.map { cell -> cell.map { it.toCore() } } })
+        is MarkdownKindDto.Table -> CoreMarkdownContent.Table(
+            rows = kind.rows.map { row -> row.map { cell -> cell.map { it.toCore() } } },
+            aligns = kind.aligns.map {
+                when (it) {
+                    MarkdownAlignDto.START -> CoreMarkdownAlign.Start
+                    MarkdownAlignDto.CENTER -> CoreMarkdownAlign.Center
+                    MarkdownAlignDto.END -> CoreMarkdownAlign.End
+                }
+            },
+        )
         MarkdownKindDto.Rule -> CoreMarkdownContent.Rule
     },
     indent = indent.toInt(),
@@ -2444,7 +2552,7 @@ private fun WasmExecResultDto.toCore(): CoreWasmExecResult = CoreWasmExecResult(
     message = message,
 )
 
-private fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
+internal fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
     colorTheme = colorTheme,
     iconTheme = iconTheme,
     fontSize = fontSize.toInt(),
@@ -2457,6 +2565,7 @@ private fun EditorSettingsDto.toCore(): CoreEditorSettings = CoreEditorSettings(
     autoSave = autoSave,
     inputMode = inputMode,
     keyboardSuggestions = keyboardSuggestions,
+    displayLanguage = displayLanguage,
 )
 
 private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
@@ -2472,6 +2581,7 @@ private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
     autoSave = autoSave,
     inputMode = inputMode,
     keyboardSuggestions = keyboardSuggestions,
+    displayLanguage = displayLanguage,
 )
 
 private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
@@ -2513,6 +2623,11 @@ private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     breadcrumbFg = breadcrumbFg,
     panelBg = panelBg,
     panelBorder = panelBorder,
+    terminalBg = terminalBg,
+    terminalFg = terminalFg,
+    terminalCursorBg = terminalCursorBg,
+    terminalCursorFg = terminalCursorFg,
+    terminalAnsi = terminalAnsi,
     panelTitleActiveBorder = panelTitleActiveBorder,
     panelTitleActiveFg = panelTitleActiveFg,
     panelTitleInactiveFg = panelTitleInactiveFg,

@@ -61,5 +61,8 @@ class OpenVsxClientTest {
         val second = parsed[1]
         assertEquals("cat-syntax", second.displayName)
         assertNull(second.averageRating)
+
+        assertEquals(listOf(second, dracula), OpenVsxClient.exactFirst(parsed, second))
+        assertEquals(parsed, OpenVsxClient.exactFirst(parsed, null))
     }
 }

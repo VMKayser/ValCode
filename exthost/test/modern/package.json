@@ -1,0 +1,1 @@
+{ "name": "modern", "publisher": "test", "version": "1.0.0", "type": "module", "main": "./main.js", "activationEvents": ["*"] }

@@ -68,7 +68,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.valcode.ide.bridge.CoreExtensionCall
+import dev.valcode.ide.bridge.CoreExtensionMenuItem
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.extensions.NAVIGATION
+import dev.valcode.ide.extensions.mergedMenu
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
@@ -91,6 +96,9 @@ class ExplorerActions(
     val openTermuxHome: () -> Unit,
     /** Hace de una carpeta del árbol el proyecto abierto. */
     val openAsProject: (path: String) -> Unit,
+    /** Lo que añaden las extensiones al menú de un archivo o carpeta. */
+    val extensionMenu: (path: String, isFolder: Boolean) -> List<CoreExtensionMenuItem>,
+    val runExtension: (CoreExtensionCall) -> Unit,
     /** Va a esa línea y columna del documento a la vista, desde 0. */
     val jumpTo: (line: Int, colUtf16: Int, focusEditor: Boolean) -> Unit,
 )
@@ -202,29 +210,28 @@ private fun ExplorerView(
         return true
     }
 
-    fun menuFor(node: FileTreeNode?): List<TopMenuEntry> = buildList {
+    fun menuFor(node: FileTreeNode?): List<TopMenuEntry> {
         val entry = node?.entry
         val dir = targetDir(tree, root, entry?.path)
         val path = entry?.path ?: root
-        if (entry != null && !entry.isDir) {
-            add(TopMenuEntry.Action("Abrir") { actions.openFile(entry.path, true) })
-            add(TopMenuEntry.Divider)
-        }
-        add(TopMenuEntry.Action("Nuevo archivo...") { startCreating(dir, isDir = false) })
-        add(TopMenuEntry.Action("Nueva carpeta...") { startCreating(dir, isDir = true) })
-        if (entry != null && entry.isDir) add(TopMenuEntry.Action("Abrir como proyecto") { actions.openAsProject(entry.path) })
-        add(TopMenuEntry.Divider)
-        add(TopMenuEntry.Action("Copiar ruta de acceso") { clipboard.setText(AnnotatedString(path)) })
-        if (entry != null) {
-            add(
-                TopMenuEntry.Action("Copiar ruta de acceso relativa") {
-                    clipboard.setText(AnnotatedString(path.removePrefix("$root/")))
-                },
-            )
-            add(TopMenuEntry.Divider)
-            add(TopMenuEntry.Action("Cambiar nombre...", "F2") { edit = TreeEdit.Rename(node) })
-            add(TopMenuEntry.Action("Eliminar", "Supr") { actions.askDelete(entry.path, entry.name, entry.isDir) })
-        }
+        val navigation = listOfNotNull(
+            TopMenuEntry.Action(t("Abrir")) { actions.openFile(path, true) }.takeIf { entry?.isDir == false },
+            TopMenuEntry.Action(t("Nuevo archivo...")) { startCreating(dir, isDir = false) },
+            TopMenuEntry.Action(t("Nueva carpeta...")) { startCreating(dir, isDir = true) },
+            TopMenuEntry.Action(t("Abrir como proyecto")) { actions.openAsProject(path) }.takeIf { entry?.isDir == true },
+        )
+        val copyPath = listOfNotNull(
+            TopMenuEntry.Action(t("Copiar ruta de acceso")) { clipboard.setText(AnnotatedString(path)) },
+            TopMenuEntry.Action(t("Copiar ruta de acceso relativa")) {
+                clipboard.setText(AnnotatedString(path.removePrefix("$root/")))
+            }.takeIf { entry != null },
+        )
+        val change = if (entry == null) emptyList() else listOf(
+            TopMenuEntry.Action(t("Cambiar nombre..."), "F2") { edit = TreeEdit.Rename(node) },
+            TopMenuEntry.Action(t("Eliminar"), t("Supr")) { actions.askDelete(entry.path, entry.name, entry.isDir) },
+        )
+        val own = mapOf(NAVIGATION to navigation, "6_copypath" to copyPath, "7_modification" to change)
+        return mergedMenu(own, actions.extensionMenu(path, entry?.isDir ?: true), actions.runExtension)
     }
 
     Column(modifier) {
@@ -235,14 +242,14 @@ private fun ExplorerView(
             onToggle = { onOpen(!isOpen) },
         ) {
             val buttonSize = if (touch) 34.dp else 22.dp
-            IconAction(Codicons.NEW_FILE, "Nuevo archivo...", buttonSize) {
+            IconAction(Codicons.NEW_FILE, t("Nuevo archivo..."), buttonSize) {
                 startCreating(targetDir(tree, root, selected), isDir = false)
             }
-            IconAction(Codicons.NEW_FOLDER, "Nueva carpeta...", buttonSize) {
+            IconAction(Codicons.NEW_FOLDER, t("Nueva carpeta..."), buttonSize) {
                 startCreating(targetDir(tree, root, selected), isDir = true)
             }
-            IconAction(Codicons.REFRESH, "Actualizar explorador", buttonSize, onClick = actions.refresh)
-            IconAction(Codicons.COLLAPSE_ALL, "Contraer carpetas en el explorador", buttonSize, onClick = actions.collapseAll)
+            IconAction(Codicons.REFRESH, t("Actualizar explorador"), buttonSize, onClick = actions.refresh)
+            IconAction(Codicons.COLLAPSE_ALL, t("Contraer carpetas en el explorador"), buttonSize, onClick = actions.collapseAll)
         }
         if (!isOpen) return@Column
 
@@ -303,17 +310,17 @@ private fun ExplorerView(
                                     onMenu = { menu = TreeMenu(node, it) },
                                 )
                                 menu?.takeIf { it.node?.entry?.path == path }?.let {
-                                    PointerMenu(it.at, menuFor(node), touch) { menu = null }
+                                    PointerMenu(it.at, remember(it) { menuFor(node) }, touch) { menu = null }
                                 }
                             }
                         }
                     }
                 }
             }
-            menu?.takeIf { it.node == null }?.let { PointerMenu(it.at, menuFor(null), touch) { menu = null } }
+            menu?.takeIf { it.node == null }?.let { PointerMenu(it.at, remember(it) { menuFor(null) }, touch) { menu = null } }
             if (rows.isEmpty()) {
                 Text(
-                    "Esta carpeta está vacía.",
+                    t("Esta carpeta está vacía."),
                     color = colors.tabInactiveFg,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
@@ -328,12 +335,12 @@ private fun ExplorerView(
 internal fun ExplorerMoreButton(touch: Boolean, actions: ExplorerActions) {
     var isOpen by remember { mutableStateOf(false) }
     Box {
-        IconAction(Codicons.ELLIPSIS, "Más acciones del explorador", if (touch) 34.dp else 22.dp) { isOpen = true }
+        IconAction(Codicons.ELLIPSIS, t("Más acciones del explorador"), if (touch) 34.dp else 22.dp) { isOpen = true }
         if (isOpen) {
             val entries = listOf(
-                TopMenuEntry.Action("Abrir carpeta...", onClick = actions.openFolder),
-                TopMenuEntry.Action("Abrir todo /sdcard", onClick = actions.openSdcard),
-                TopMenuEntry.Action("Abrir Termux \$HOME", onClick = actions.openTermuxHome),
+                TopMenuEntry.Action(t("Abrir carpeta..."), onClick = actions.openFolder),
+                TopMenuEntry.Action(t("Abrir todo /sdcard"), onClick = actions.openSdcard),
+                TopMenuEntry.Action(t("Abrir Termux \$HOME"), onClick = actions.openTermuxHome),
             )
             PointerMenu(Offset.Zero, entries, touch) { isOpen = false }
         }
@@ -433,7 +440,7 @@ private fun TreeRow(
             .combinedClickable(
                 interactionSource = interactions,
                 indication = null,
-                onLongClickLabel = "Más acciones",
+                onLongClickLabel = t("Más acciones"),
                 onLongClick = { onMenu(pressedAt) },
                 onClick = onClick,
             )
@@ -559,7 +566,7 @@ private fun TreeNameField(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = if (isDir) "Nombre de la carpeta" else "Nombre del archivo" }
+                        .semantics { contentDescription = if (isDir) t("Nombre de la carpeta") else t("Nombre del archivo") }
                         .focusRequester(focus)
                         .onPreviewKeyEvent {
                             val isEscape = it.key == Key.Escape && it.type == KeyEventType.KeyDown

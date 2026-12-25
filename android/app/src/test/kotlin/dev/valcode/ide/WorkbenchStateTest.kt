@@ -24,6 +24,8 @@ import dev.valcode.ide.bridge.CoreSignatureHelp
 import dev.valcode.ide.bridge.CoreSuggestionOutcome
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEditorSettings
+import dev.valcode.ide.bridge.CoreDisplayLanguage
+import dev.valcode.ide.bridge.CoreDisplayTexts
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreExtensionDetails
 import dev.valcode.ide.bridge.CoreFileIcon
@@ -55,7 +57,6 @@ import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.CoreTheme
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
-import dev.valcode.ide.bridge.CoreVsixImportSummary
 import dev.valcode.ide.bridge.CoreWasmExecResult
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.CoreWasmPluginCommand
@@ -122,6 +123,7 @@ class WorkbenchStateTest {
                 tabsBg = chrome, tabsBorder = border, tabActiveBg = bg, tabActiveFg = fg,
                 tabInactiveBg = chrome, tabInactiveFg = 0xFF9D9D9Du, tabBorder = border, tabActiveBorderTop = accent,
                 breadcrumbBg = bg, breadcrumbFg = 0xFFA9A9A9u, panelBg = chrome, panelBorder = border,
+                terminalBg = chrome, terminalFg = fg, terminalCursorBg = fg, terminalCursorFg = chrome, terminalAnsi = List(16) { fg },
                 panelTitleActiveBorder = accent, panelTitleActiveFg = fg, panelTitleInactiveFg = 0xFF9D9D9Du,
                 statusBarBg = chrome, statusBarFg = fg, statusBarBorder = border,
                 statusBarRemoteBg = accent, statusBarRemoteFg = 0xFFFFFFFFu,
@@ -144,9 +146,9 @@ class WorkbenchStateTest {
             return loadTheme(name)
         }
 
-        override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary {
+        override fun importVsixFile(vsixPath: String, storageDir: String): CoreInstalledExtension {
             themes.add("Cat Demo")
-            return CoreVsixImportSummary(installedExtension("acme.cat", "Cat Demo", listOf("Cat Demo")), 1)
+            return installedExtension("acme.cat", "Cat Demo", listOf("Cat Demo"))
         }
 
         private val installedExts = mutableListOf<CoreInstalledExtension>()
@@ -473,6 +475,9 @@ class WorkbenchStateTest {
         override fun dapSelectFrame(frameId: Long): CoreDapSnapshot = CoreDapSnapshot.IDLE
         override fun dapEvaluate(expression: String): String = "42"
         override fun listIconThemes(): List<String> = iconThemes.toList()
+        override fun displayLanguages() = listOf(CoreDisplayLanguage("es", "Español"), CoreDisplayLanguage("en", "English"))
+        override fun setDisplayLanguage(tag: String): CoreDisplayTexts =
+            if (tag.startsWith("es")) CoreDisplayTexts("es", emptyMap()) else CoreDisplayTexts("en", mapOf("Modo de entrada: {0}" to "Input mode: {0}", "táctil" to "touch"))
         override fun setIconTheme(name: String): String {
             currentIconTheme = name
             return name
@@ -690,7 +695,7 @@ class WorkbenchStateTest {
         val found = controller.updateExtensions(controller.initialState("/ws", null)) {
             it.copy(results = listOf(storeExtension("acme.cat", "Cat"), storeExtension("acme.dog", "Dog")))
         }
-        val installed = controller.extensionInstalled(found, CoreVsixImportSummary(cat, 0), listOf(cat))
+        val installed = controller.extensionInstalled(found, cat, listOf(cat))
         assertEquals(listOf("Cat Demo"), (installed.overlay as WorkbenchOverlay.ThemePicker).themes.map { it.name })
 
         val (known, unknown) = installed.extensions.storeItems(installed.extensions.results)

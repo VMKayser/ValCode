@@ -4,6 +4,7 @@
 //! El servidor tarda y mientras tanto se puede seguir escribiendo. Sus cambios van por posición, así que
 //! solo se aplican si el texto sigue siendo aquel por el que se le preguntó.
 
+use core_l10n::t;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +17,8 @@ use core_protocol::AgentClient;
 
 use crate::extension_page::{Links, MarkdownBlockDto};
 use crate::suggest::{caret, edits_of, word_start};
-use crate::{agent_error, now_unix_ms, strip_root_prefix, sync_syntax_incremental, DocumentServer, EngineState, Indentation, ValCodeEngine, ValCodeError};
+use crate::extension_host::{ExtensionCallDto, FileChange};
+use crate::{agent_error, ask_all, now_unix_ms, strip_root_prefix, sync_syntax_incremental, DocumentServer, EngineState, Indentation, ValCodeEngine, ValCodeError};
 
 /// Al guardar no se espera más por el formato.
 const FORMAT_ON_SAVE_WAIT: Duration = Duration::from_secs(3);
@@ -46,6 +48,8 @@ pub struct WorkspaceChangeDto {
     pub changes: u32,
     /// Los abiertos: hay que volver a dibujarlos.
     pub documents: Vec<u64>,
+    /// Lo que falta por hacer, con [`ValCodeEngine::extension_run`].
+    pub then: Option<ExtensionCallDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -76,8 +80,8 @@ pub struct SignatureHelpDto {
 pub(crate) struct OfferedActions {
     doc_id: u64,
     revision: u64,
-    client: Arc<LspClient>,
-    actions: Vec<LspCodeAction>,
+    /// Cada una con quien la ofrece, y si es una extensión.
+    actions: Vec<(Arc<LspClient>, bool, LspCodeAction)>,
 }
 
 /// Los archivos del proyecto que no están abiertos.
@@ -95,19 +99,19 @@ struct TermuxFiles {
 
 impl ClosedFiles for TermuxFiles {
     fn read(&self, path: &str) -> Result<(String, u64), ValCodeError> {
-        let found = self.runtime.block_on(self.agent.fs_read_all(path)).map_err(|e| agent_error(format!("No se pudo leer '{path}': {e}")))?;
-        let text = String::from_utf8(found.bytes).map_err(|_| agent_error(format!("'{path}' no es texto UTF-8")))?;
+        let found = self.runtime.block_on(self.agent.fs_read_all(path)).map_err(|e| agent_error(t!("No se pudo leer '{0}': {1}", path, e)))?;
+        let text = String::from_utf8(found.bytes).map_err(|_| agent_error(t!("'{0}' no es texto UTF-8", path)))?;
         Ok((text, found.mtime_ns))
     }
 
     fn write(&self, path: &str, mtime_ns: u64, text: String) -> Result<(), ValCodeError> {
         let done = self.runtime.block_on(self.agent.fs_write_atomic(path, Some(mtime_ns), text.into_bytes()));
-        done.map(|_| ()).map_err(|e| agent_error(format!("No se pudo guardar '{path}': {e}")))
+        done.map(|_| ()).map_err(|e| agent_error(t!("No se pudo guardar '{0}': {1}", path, e)))
     }
 }
 
 fn unsupported(what: &str) -> ValCodeError {
-    agent_error(format!("El servidor de este lenguaje no sabe {what}"))
+    agent_error(t!("El servidor de este lenguaje no sabe {0}", what))
 }
 
 fn failed(e: core_lsp::LspError) -> ValCodeError {
@@ -115,7 +119,7 @@ fn failed(e: core_lsp::LspError) -> ValCodeError {
 }
 
 fn text_moved_on() -> ValCodeError {
-    agent_error("El texto cambió mientras tanto; inténtalo de nuevo".into())
+    agent_error(t!("El texto cambió mientras tanto; inténtalo de nuevo").into())
 }
 
 fn utf16_len(text: &str) -> u32 {
@@ -171,14 +175,15 @@ impl From<LspSignatureHelp> for SignatureHelpDto {
 }
 
 impl EngineState {
-    fn doc_at(&self, path: &str) -> Option<u64> {
+    pub(crate) fn doc_at(&self, path: &str) -> Option<u64> {
         self.docs.iter().find(|(_, entry)| entry.doc.file_path() == Some(path)).map(|(id, _)| *id)
     }
 }
 
 /// Dónde está el cursor de un documento y qué texto tenía al preguntar.
 struct Asked {
-    server: DocumentServer,
+    /// Quienes pueden contestar: al menos uno.
+    helpers: Vec<DocumentServer>,
     line: u32,
     col_utf16: u32,
     /// La línea entera y el cursor en bytes.
@@ -191,17 +196,23 @@ struct Asked {
 impl ValCodeEngine {
     /// Dónde se usa el nombre que hay en el cursor, su definición incluida.
     pub fn lsp_references(&self, doc_id: u64) -> Result<Vec<ReferenceDto>, ValCodeError> {
-        let Asked { server, line, col_utf16, .. } = self.ask_at_cursor(doc_id, true)?;
-        let found = server.runtime.block_on(server.client.references(&server.path, line, col_utf16)).map_err(failed)?;
-        let found = found.ok_or_else(|| unsupported("buscar dónde se usa un nombre"))?;
+        let Asked { helpers, line, col_utf16, .. } = self.ask_at_cursor(doc_id, true, "references")?;
+        let found = ask_all(&helpers, |client, path| async move { client.references(&path, line, col_utf16).await })?;
+        if found.iter().all(Option::is_none) {
+            return Err(unsupported(t!("buscar dónde se usa un nombre")));
+        }
+        let mut found: Vec<LspRange> = found.into_iter().flatten().flatten().collect();
+        found.sort_by(|a, b| (&a.path, a.start_line, a.start_col_utf16).cmp(&(&b.path, b.start_line, b.start_col_utf16)));
+        found.dedup();
         Ok(self.with_previews(found, &self.closed_files()?))
     }
 
     /// El nombre que se cambiaría en el cursor.
     pub fn lsp_rename_target(&self, doc_id: u64) -> Result<String, ValCodeError> {
-        let Asked { server, line, col_utf16, text, col, .. } = self.ask_at_cursor(doc_id, false)?;
+        let Asked { helpers, line, col_utf16, text, col, .. } = self.ask_at_cursor(doc_id, false, "rename")?;
+        let server = renamer(&helpers)?;
         let target = server.runtime.block_on(server.client.prepare_rename(&server.path, line, col_utf16)).map_err(failed)?;
-        let name = match target.ok_or_else(|| unsupported("cambiar nombres"))? {
+        let name = match target.ok_or_else(|| unsupported(t!("cambiar nombres")))? {
             RenameTarget::Range { placeholder: Some(name), .. } => Some(name),
             RenameTarget::Range { start_line, start_col_utf16, end_line, end_col_utf16, .. } if start_line == line && end_line == line => {
                 let units: Vec<u16> = text.encode_utf16().collect();
@@ -210,16 +221,17 @@ impl ValCodeEngine {
             RenameTarget::Nothing => None,
             RenameTarget::Range { .. } | RenameTarget::Unknown => word_at(&text, col).map(str::to_owned),
         };
-        name.filter(|name| !name.is_empty()).ok_or_else(|| agent_error("Aquí no hay ningún nombre que se pueda cambiar".into()))
+        name.filter(|name| !name.is_empty()).ok_or_else(|| agent_error(t!("Aquí no hay ningún nombre que se pueda cambiar").into()))
     }
 
     /// Cambia el nombre del cursor en todo el proyecto. Los archivos sin abrir se guardan ya cambiados, y
     /// los abiertos que no tenían cambios sin guardar, también.
     pub fn lsp_rename(&self, doc_id: u64, new_name: String) -> Result<WorkspaceChangeDto, ValCodeError> {
-        let Asked { server, line, col_utf16, .. } = self.ask_at_cursor(doc_id, true)?;
+        let Asked { helpers, line, col_utf16, .. } = self.ask_at_cursor(doc_id, true, "rename")?;
+        let server = renamer(&helpers)?;
         let known = self.revisions();
         let files = server.runtime.block_on(server.client.rename(&server.path, line, col_utf16, new_name.trim())).map_err(failed)?;
-        self.apply_everywhere(files, &known, &self.closed_files()?, Some(&server))
+        self.apply_everywhere(files, &known, &self.closed_files()?, Some(server), Afterwards::Save)
     }
 
     /// Lo que el servidor ofrece hacer donde está el cursor o con lo seleccionado. Si nadie lo pidió
@@ -262,54 +274,79 @@ impl ValCodeEngine {
         if near.is_empty() && !by_hand {
             return Ok(Vec::new());
         }
-        let Asked { server, revision, .. } = self.ask_at_cursor(doc_id, false)?;
-        if by_hand && !server.client.has_code_actions() {
-            return Err(unsupported("corregir ni reorganizar código"));
+        let Asked { helpers, revision, .. } = self.ask_at_cursor(doc_id, false, "codeAction")?;
+        if by_hand && !helpers.iter().any(|helper| helper.client.has_code_actions()) {
+            return Err(unsupported(t!("corregir ni reorganizar código")));
         }
-        let mut actions = server.runtime.block_on(server.client.code_actions(&range, &near)).map_err(failed)?;
+        let is_extensions: Vec<_> = helpers.iter().map(|helper| (Arc::clone(&helper.client), helper.is_extensions)).collect();
+        let offered = ask_all(&helpers, |client, _| {
+            let (range, near) = (range.clone(), near.clone());
+            async move {
+                let actions = client.code_actions(&range, &near).await?;
+                Ok((client, actions))
+            }
+        })?;
+        let from = |client: &Arc<LspClient>| is_extensions.iter().any(|(other, is_extensions)| *is_extensions && Arc::ptr_eq(other, client));
+        let mut actions: Vec<_> = offered
+            .into_iter()
+            .flat_map(|(client, actions)| {
+                let is_extension = from(&client);
+                actions.into_iter().map(move |action| (Arc::clone(&client), is_extension, action))
+            })
+            .collect();
         // Como en VS Code: primero las correcciones, y entre ellas la recomendada.
-        actions.sort_by_key(|action| (!action.kind.starts_with("quickfix"), action.kind.starts_with("source"), !action.is_preferred));
-        let shown = actions.iter().map(|action| CodeActionDto {
+        actions.sort_by_key(|(_, _, action)| (!action.kind.starts_with("quickfix"), action.kind.starts_with("source"), !action.is_preferred));
+        let shown = actions.iter().map(|(_, _, action)| CodeActionDto {
             title: action.title.clone(),
             kind: action.kind.clone(),
             is_preferred: action.is_preferred,
         });
         let shown = shown.collect();
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.offered_actions = Some(OfferedActions { doc_id, revision, client: server.client, actions });
+        guard.offered_actions = Some(OfferedActions { doc_id, revision, actions });
         Ok(shown)
     }
 
     /// Hace la que está en ese puesto de las últimas que se ofrecieron.
     pub fn lsp_apply_code_action(&self, doc_id: u64, index: u32) -> Result<WorkspaceChangeDto, ValCodeError> {
         // También los demás documentos: puede cambiar varios.
-        let Asked { server, .. } = self.ask_at_cursor(doc_id, true)?;
+        let Asked { helpers, .. } = self.ask_at_cursor(doc_id, true, "codeAction")?;
         let known = self.revisions();
-        let (client, action) = {
+        let (client, is_extension, action) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let is_same = |offered: &&OfferedActions| {
                 offered.doc_id == doc_id && guard.docs.get(&doc_id).is_some_and(|entry| entry.doc.text_revision() == offered.revision)
             };
             let offered = guard.offered_actions.as_ref().filter(is_same).ok_or_else(text_moved_on)?;
-            let action = offered.actions.get(index as usize).cloned().ok_or_else(text_moved_on)?;
-            (Arc::clone(&offered.client), action)
+            offered.actions.get(index as usize).cloned().ok_or_else(text_moved_on)?
         };
-        let files = server.runtime.block_on(client.code_action_edits(&action)).map_err(failed)?;
-        self.apply_everywhere(files, &known, &self.closed_files()?, Some(&server))
+        let runtime = &helpers[0].runtime;
+        // Un servidor cumple su orden y dice qué hay que cambiar. Una extensión cuenta con que sus cambios
+        // ya estén hechos cuando le llega la suya, y ahí puede pedir cualquier cosa.
+        let (files, command) = if is_extension {
+            runtime.block_on(client.code_action_steps(&action)).map_err(failed)?
+        } else {
+            (runtime.block_on(client.code_action_edits(&action)).map_err(failed)?, None)
+        };
+        let mut change = self.apply_everywhere(files, &known, &self.closed_files()?, helpers.first(), Afterwards::Save)?;
+        change.then = command.map(|(command, arguments)| ExtensionCallDto { command, arguments: arguments.to_string() });
+        Ok(change)
     }
 
     /// Si lo que se acaba de teclear pide enseñar los parámetros de una llamada.
     pub fn signature_opens(&self, doc_id: u64, typed: String) -> bool {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = guard.docs.get(&doc_id).filter(|entry| guard.settings.of(&entry.language_id).parameter_hints);
-        entry.is_some_and(|entry| !typed.is_empty() && entry.signature_triggers.iter().any(|trigger| typed.ends_with(trigger.as_str())))
+        let Some(entry) = guard.docs.get(&doc_id).filter(|entry| guard.settings.of(&entry.language_id).parameter_hints) else { return false };
+        let opens = |triggers: &[String]| !typed.is_empty() && triggers.iter().any(|trigger| typed.ends_with(trigger.as_str()));
+        let of_extensions = guard.live_host().zip(entry.doc.file_path()).map(|(host, path)| host.signature_triggers(path));
+        opens(&entry.signature_triggers) || opens(&of_extensions.unwrap_or_default())
     }
 
     /// Los parámetros de la llamada que hay en el cursor, o nada si no está dentro de ninguna.
     pub fn lsp_signature_help(&self, doc_id: u64) -> Option<SignatureHelpDto> {
-        let Asked { server, line, col_utf16, .. } = self.ask_at_cursor(doc_id, false).ok()?;
-        let help = server.runtime.block_on(server.client.signature_help(&server.path, line, col_utf16)).ok()??;
-        Some(help.into())
+        let Asked { helpers, line, col_utf16, .. } = self.ask_at_cursor(doc_id, false, "signatureHelp").ok()?;
+        let found = ask_all(&helpers, |client, path| async move { client.signature_help(&path, line, col_utf16).await }).ok()?;
+        found.into_iter().flatten().next().map(SignatureHelpDto::from)
     }
 
     /// Da formato al documento. Devuelve cuántos cambios hizo.
@@ -317,22 +354,48 @@ impl ValCodeEngine {
         self.format(doc_id, None)
     }
 
-    /// Si a ese documento hay que darle formato al guardarlo, y alguien sabe.
+    /// Si ese documento puede cambiar justo antes de guardarse, porque hay que darle formato y alguien
+    /// sabe, o porque alguna extensión quiere retocarlo.
     pub fn formats_on_save(&self, doc_id: u64) -> bool {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.docs.get(&doc_id).is_some_and(|entry| entry.lsp_opened && guard.settings.of(&entry.language_id).format_on_save)
+        self.wants_format(doc_id) || self.has_save_listeners()
     }
 
-    /// Da formato antes de guardar. Un servidor lento o que falta no impide guardar.
+    /// Da formato antes de guardar y deja que las extensiones lo retoquen. Quien tarde o falle no impide
+    /// guardar. Devuelve si cambió algo.
     pub fn format_before_saving(&self, doc_id: u64) -> bool {
-        self.formats_on_save(doc_id) && self.format(doc_id, Some(FORMAT_ON_SAVE_WAIT)).is_ok_and(|changes| changes > 0)
+        let is_formatted = self.wants_format(doc_id) && self.format(doc_id, Some(FORMAT_ON_SAVE_WAIT)).is_ok_and(|changes| changes > 0);
+        self.let_extensions_edit_before_saving(doc_id) || is_formatted
     }
 }
 
+/// Quien sabe cambiar nombres.
+fn renamer(helpers: &[DocumentServer]) -> Result<&DocumentServer, ValCodeError> {
+    helpers.iter().find(|helper| helper.client.has_rename()).ok_or_else(|| unsupported(t!("cambiar nombres")))
+}
+
+/// Qué se hace con un documento sin cambios pendientes después de cambiarlo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Afterwards {
+    /// Se guarda: si no, el proyecto quedaría a medias en el disco.
+    Save,
+    Leave,
+}
+
 impl ValCodeEngine {
-    /// Pone al día al servidor y le señala el cursor. Con `everything`, también con los demás documentos
-    /// abiertos: lo que responda habla de todos.
-    fn ask_at_cursor(&self, doc_id: u64, everything: bool) -> Result<Asked, ValCodeError> {
+    fn wants_format(&self, doc_id: u64) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = guard.docs.get(&doc_id).filter(|entry| guard.settings.of(&entry.language_id).format_on_save);
+        entry.is_some_and(|entry| entry.lsp_opened || guard.extensions_offer(entry, "formatting"))
+    }
+
+    /// Los cambios que pide una extensión por su cuenta. Lo abierto queda sin guardar.
+    pub(crate) fn apply_for_extensions(&self, files: Vec<LspFileEdits>, known: &HashMap<u64, u64>) -> Result<WorkspaceChangeDto, ValCodeError> {
+        self.apply_everywhere(files, known, &self.closed_files()?, None, Afterwards::Leave)
+    }
+
+    /// Pone al día a quienes atienden `feature` y les señala el cursor. Con `everything`, también con los
+    /// demás documentos abiertos: lo que respondan habla de todos.
+    fn ask_at_cursor(&self, doc_id: u64, everything: bool, feature: &str) -> Result<Asked, ValCodeError> {
         if everything {
             let others: Vec<u64> = {
                 let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -342,14 +405,14 @@ impl ValCodeEngine {
                 self.language_server(other, None)?;
             }
         }
-        let server = self.language_server(doc_id, None)?;
+        let helpers = self.helpers(doc_id, feature)?;
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound { detail: doc_id.to_string() })?;
         let (line, col, text) = caret(&entry.doc);
-        Ok(Asked { server, line: line as u32, col_utf16: utf16_len(&text[..col]), text, col, revision: entry.doc.text_revision() })
+        Ok(Asked { helpers, line: line as u32, col_utf16: utf16_len(&text[..col]), text, col, revision: entry.doc.text_revision() })
     }
 
-    fn revisions(&self) -> HashMap<u64, u64> {
+    pub(crate) fn revisions(&self) -> HashMap<u64, u64> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.docs.iter().map(|(id, entry)| (*id, entry.doc.text_revision())).collect()
     }
@@ -396,12 +459,14 @@ impl ValCodeEngine {
         known: &HashMap<u64, u64>,
         closed: &dyn ClosedFiles,
         server: Option<&DocumentServer>,
+        afterwards: Afterwards,
     ) -> Result<WorkspaceChangeDto, ValCodeError> {
         files.retain(|file| !file.edits.is_empty());
         let mut change = WorkspaceChangeDto {
             files: files.len() as u32,
             changes: files.iter().map(|file| file.edits.len() as u32).sum(),
             documents: Vec::new(),
+            then: None,
         };
         let is_open = |path: &str| self.state.lock().unwrap_or_else(|p| p.into_inner()).doc_at(path).is_some();
         // Primero se prepara todo: si uno no se puede leer, no se ha tocado nada.
@@ -424,7 +489,7 @@ impl ValCodeEngine {
             let EngineState { ref ts_registry, ref mut docs, .. } = *guard;
             for (id, file) in open {
                 let Some(entry) = docs.get_mut(&id) else { continue };
-                if !entry.doc.is_dirty() {
+                if afterwards == Afterwards::Save && !entry.doc.is_dirty() {
                     were_saved.push(id);
                 }
                 entry.doc.finish_composing_text();
@@ -437,18 +502,20 @@ impl ValCodeEngine {
         let mut written = Vec::new();
         for (path, mtime_ns, text) in ready {
             if let Err(e) = closed.write(&path, mtime_ns, text.clone()) {
-                let detail = format!("{e}. Los demás archivos sí cambiaron: deshaz en los abiertos o repite el cambio.");
+                let detail = t!("{0}. Los demás archivos sí cambiaron: deshaz en los abiertos o repite el cambio.", e);
                 return Err(agent_error(detail));
             }
             written.push((path, text));
         }
-        // Lo que ya estaba guardado se guarda: si no, el proyecto quedaría a medias en el disco. Si no se
-        // puede, sigue abierto con su punto de «sin guardar».
+        // Si no se puede, sigue abierto con su punto de «sin guardar».
         for id in were_saved {
             let _ = self.save_document(id);
         }
-        if let Some(server) = server.filter(|_| !written.is_empty()) {
-            let paths: Vec<String> = written.iter().map(|(path, _)| path.clone()).collect();
+        let paths: Vec<String> = written.iter().map(|(path, _)| path.clone()).collect();
+        if !paths.is_empty() {
+            self.tell_files(&paths, FileChange::Changed);
+        }
+        if let Some(server) = server.filter(|server| !written.is_empty() && !server.is_extensions) {
             let _ = server.runtime.block_on(server.client.files_changed(&paths));
             let (client, files) = (Arc::clone(&server.client), self.read_by(server, written));
             server.runtime.spawn(async move { client.read_again(files).await });
@@ -473,11 +540,16 @@ impl ValCodeEngine {
     }
 
     fn format(&self, doc_id: u64, wait: Option<Duration>) -> Result<u32, ValCodeError> {
-        let Asked { server, revision, .. } = self.ask_at_cursor(doc_id, false)?;
         let not_found = || ValCodeError::DocumentNotFound { detail: doc_id.to_string() };
-        let Indentation { tab_size, insert_spaces } = {
+        // Quien instala un formateador quiere el suyo antes que el del servidor de lenguaje.
+        let server = match self.extensions_for(doc_id, "formatting") {
+            Some(extensions) => extensions,
+            None => self.language_server(doc_id, None)?,
+        };
+        let (Indentation { tab_size, insert_spaces }, revision) = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.docs.get(&doc_id).ok_or_else(not_found)?.indentation
+            let entry = guard.docs.get(&doc_id).ok_or_else(not_found)?;
+            (entry.indentation, entry.doc.text_revision())
         };
         let asked = server.client.format_document(&server.path, tab_size.into(), insert_spaces);
         let edits = server.runtime.block_on(async {
@@ -502,7 +574,7 @@ impl ValCodeEngine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
@@ -549,19 +621,19 @@ mod tests {
         let change = |other: &str| vec![file(&path, vec![edit(0, 4, 9, "suma"), edit(1, 4, 9, "suma")]), file(other, vec![edit(0, 3, 8, "suma")])];
 
         // Uno que no se puede leer: no cambia nada.
-        assert!(engine.apply_everywhere(change("/ws/no.rs"), &engine.revisions(), &disk, None).is_err());
+        assert!(engine.apply_everywhere(change("/ws/no.rs"), &engine.revisions(), &disk, None, Afterwards::Save).is_err());
         assert!(text_of(&engine, id).starts_with("let total"));
 
         // Se escribió algo mientras el servidor pensaba: tampoco.
         let old = engine.revisions();
         engine.apply_action(id, crate::EditorAction::TypeText { text: "\n".into(), timestamp_ms: 1 }).unwrap();
-        assert!(engine.apply_everywhere(change("/ws/b.rs"), &old, &disk, None).is_err());
+        assert!(engine.apply_everywhere(change("/ws/b.rs"), &old, &disk, None, Afterwards::Save).is_err());
         assert_eq!(disk.0.borrow()["/ws/b.rs"], "a::total;\r\n");
         engine.apply_action(id, crate::EditorAction::Undo).unwrap();
 
         engine.save_document(id).unwrap();
-        let done = engine.apply_everywhere(change("/ws/b.rs"), &engine.revisions(), &disk, None).unwrap();
-        assert_eq!(done, WorkspaceChangeDto { files: 2, changes: 3, documents: vec![id] });
+        let done = engine.apply_everywhere(change("/ws/b.rs"), &engine.revisions(), &disk, None, Afterwards::Save).unwrap();
+        assert_eq!(done, WorkspaceChangeDto { files: 2, changes: 3, documents: vec![id], then: None });
         assert_eq!(text_of(&engine, id), "let suma = 1;\nuse(suma);\n");
         assert_eq!(disk.0.borrow()["/ws/b.rs"], "a::suma;\r\n");
         // No tenía cambios pendientes, así que queda guardado; y se deshace de una vez.
@@ -579,7 +651,7 @@ mod tests {
         let id = engine.open_file(path.clone()).unwrap().doc_id;
         engine.apply_action(id, crate::EditorAction::TypeText { text: "x ".into(), timestamp_ms: 1 }).unwrap();
         let change = vec![file(&path, vec![edit(0, 2, 7, "suma")])];
-        engine.apply_everywhere(change, &engine.revisions(), &FakeDisk::default(), None).unwrap();
+        engine.apply_everywhere(change, &engine.revisions(), &FakeDisk::default(), None, Afterwards::Save).unwrap();
         assert_eq!(text_of(&engine, id), "x suma\n");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "total\n");
         assert!(engine.get_document_meta(id).unwrap().is_dirty);
@@ -626,7 +698,7 @@ mod tests {
     }
 
     /// Con un agente como el de Termux, en este mismo equipo.
-    fn engine_with_agent() -> Arc<ValCodeEngine> {
+    pub(crate) fn engine_with_agent() -> Arc<ValCodeEngine> {
         let engine = ValCodeEngine::new().unwrap();
         let key_hex = engine.termux_generate_session_hex().unwrap();
         let key = core_protocol::decode_hex(&key_hex).unwrap();

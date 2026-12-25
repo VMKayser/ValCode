@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.sp
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
 import dev.valcode.ide.bridge.CoreWasmPlugin
+import dev.valcode.ide.l10n.t
+import dev.valcode.ide.l10n.tLater
 import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
@@ -65,10 +67,10 @@ import dev.valcode.ide.ui.icons.rememberRemoteImage
 import java.util.Locale
 
 private val FILTERS = listOf(
-    "Instaladas" to "@installed ",
-    "Temas" to "@category:themes ",
-    "Lenguajes de programación" to "@category:\"programming languages\" ",
-    "Fragmentos de código" to "@category:snippets ",
+    tLater("Instaladas") to "@installed ",
+    tLater("Temas") to "@category:themes ",
+    tLater("Lenguajes de programación") to "@category:\"programming languages\" ",
+    tLater("Fragmentos de código") to "@category:snippets ",
 )
 
 /** Buscador arriba y, sin buscar nada, lo instalado y lo popular en secciones que se pliegan. */
@@ -83,7 +85,7 @@ internal fun ExtensionsView(state: WorkbenchUiState, touch: Boolean, actions: Ex
     fun LazyListScope.section(title: String, count: Int?, content: LazyListScope.() -> Unit) {
         val isOpen = title !in closed
         item(key = title) {
-            SideBarSectionHeader(title, isOpen, touch, onToggle = { closed = if (isOpen) closed + title else closed - title }) {
+            SideBarSectionHeader(t(title), isOpen, touch, onToggle = { closed = if (isOpen) closed + title else closed - title }) {
                 if (count != null) CountBadge(count)
             }
         }
@@ -94,17 +96,17 @@ internal fun ExtensionsView(state: WorkbenchUiState, touch: Boolean, actions: Ex
         ExtensionSearchField(extensions.query, touch, state.pendingFocus == FocusTarget.EXTENSION_SEARCH, onFocusTaken, actions.search)
         LazyColumn(Modifier.fillMaxSize()) {
             if (extensions.query.isBlank()) {
-                section("Instalado", extensions.installed.size) {
-                    if (extensions.installed.isEmpty()) note("Todavía no hay extensiones instaladas.")
+                section(tLater("Instalado"), extensions.installed.size) {
+                    if (extensions.installed.isEmpty()) note(t("Todavía no hay extensiones instaladas."))
                     extensionRows("installed", extensions.installedItems(), extensions, touch, actions)
                 }
                 val recommended = extensions.storeItems(extensions.recommended).filter { it.installed == null }
                 if (recommended.isNotEmpty()) {
-                    section("Recomendado", null) {
+                    section(tLater("Recomendado"), null) {
                         extensionRows("recommended", recommended, extensions, touch, actions)
                     }
                 }
-                section("Popular", null) {
+                section(tLater("Popular"), null) {
                     storeStatus(extensions, extensions.popular, actions.loadPopular)
                     extensionRows("popular", extensions.storeItems(extensions.popular), extensions, touch, actions)
                 }
@@ -119,7 +121,7 @@ internal fun ExtensionsView(state: WorkbenchUiState, touch: Boolean, actions: Ex
                 }
             } else if (query.onlyInstalled) {
                 val found = extensions.installedItems(query.words)
-                if (found.isEmpty()) note("No se encontraron extensiones.")
+                if (found.isEmpty()) note(t("No se encontraron extensiones."))
                 extensionRows("installed", found, extensions, touch, actions)
             } else {
                 storeStatus(extensions, extensions.results) { actions.search(extensions.query) }
@@ -129,8 +131,8 @@ internal fun ExtensionsView(state: WorkbenchUiState, touch: Boolean, actions: Ex
     }
 }
 
-private const val WASM = "Complementos WASM"
-private const val SERVERS = "Servidores de lenguaje"
+private val WASM = tLater("Complementos WASM")
+private val SERVERS = tLater("Servidores de lenguaje")
 
 private fun LazyListScope.note(text: String) = item {
     Text(text, color = ValCodeTheme.colors.tabInactiveFg, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
@@ -138,14 +140,14 @@ private fun LazyListScope.note(text: String) = item {
 
 private fun LazyListScope.storeStatus(extensions: ExtensionsState, shown: List<*>, onRetry: () -> Unit) {
     when {
-        extensions.isLoading && shown.isEmpty() -> note("Consultando Open VSX...")
+        extensions.isLoading && shown.isEmpty() -> note(t("Consultando Open VSX..."))
         extensions.error != null && !extensions.isLoading -> item {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(extensions.error, color = ValCodeTheme.colors.sideBarFg, fontSize = 13.sp)
-                SmallButton("Reintentar", touch = false, onClick = onRetry)
+                SmallButton(t("Reintentar"), touch = false, onClick = onRetry)
             }
         }
-        shown.isEmpty() && !extensions.isLoading -> note("No se encontraron extensiones.")
+        shown.isEmpty() && !extensions.isLoading -> note(t("No se encontraron extensiones."))
     }
 }
 
@@ -181,7 +183,7 @@ private fun ExtensionSearchField(query: String, touch: Boolean, takeFocus: Boole
     ) {
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
-                Text("Buscar extensiones en Open VSX", color = colors.tabInactiveFg, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(t("Buscar extensiones en Open VSX"), color = colors.tabInactiveFg, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = query,
@@ -190,13 +192,13 @@ private fun ExtensionSearchField(query: String, touch: Boolean, takeFocus: Boole
                 textStyle = TextStyle(color = colors.inputFg, fontSize = 13.sp),
                 cursorBrush = SolidColor(colors.editorCursorFg),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Buscar extensiones" },
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = t("Buscar extensiones") },
             )
         }
         val size = if (touch) 34.dp else 22.dp
-        if (query.isNotEmpty()) IconAction(Codicons.CLOSE, "Borrar búsqueda", size) { onChange("") }
-        MenuButton(Codicons.FILTER, "Filtrar extensiones...", size, touch) {
-            FILTERS.map { (label, filter) -> TopMenuEntry.Action(label) { onChange(filter) } }
+        if (query.isNotEmpty()) IconAction(Codicons.CLOSE, t("Borrar búsqueda"), size) { onChange("") }
+        MenuButton(Codicons.FILTER, t("Filtrar extensiones..."), size, touch) {
+            FILTERS.map { (label, filter) -> TopMenuEntry.Action(t(label)) { onChange(filter) } }
         }
     }
 }
@@ -213,14 +215,14 @@ internal fun MenuButton(glyph: String, description: String, size: Dp, touch: Boo
 
 @Composable
 internal fun ExtensionsMoreButton(touch: Boolean, actions: ExtensionActions) {
-    MenuButton(Codicons.ELLIPSIS, "Vistas y más acciones...", if (touch) 34.dp else 22.dp, touch) {
+    MenuButton(Codicons.ELLIPSIS, t("Vistas y más acciones..."), if (touch) 34.dp else 22.dp, touch) {
         listOf(
-            TopMenuEntry.Action("Actualizar", onClick = actions.loadPopular),
+            TopMenuEntry.Action(t("Actualizar"), onClick = actions.loadPopular),
             TopMenuEntry.Divider,
-            TopMenuEntry.Action("Instalar desde VSIX...", onClick = actions.importVsix),
-            TopMenuEntry.Action("Instalar complemento WASM...", onClick = actions.installWasm),
+            TopMenuEntry.Action(t("Instalar desde VSIX..."), onClick = actions.importVsix),
+            TopMenuEntry.Action(t("Instalar complemento WASM..."), onClick = actions.installWasm),
             TopMenuEntry.Divider,
-            TopMenuEntry.Action("Detectar servidores de lenguaje en Termux", onClick = actions.probeTools),
+            TopMenuEntry.Action(t("Detectar servidores de lenguaje en Termux"), onClick = actions.probeTools),
         )
     }
 }
@@ -265,9 +267,9 @@ private fun ExtensionRow(item: ExtensionItem, isBusy: Boolean, canInstall: Boole
                     }
                 }
                 when {
-                    isBusy -> Text("Un momento...", color = colors.tabInactiveFg, fontSize = 12.sp)
+                    isBusy -> Text(t("Un momento..."), color = colors.tabInactiveFg, fontSize = 12.sp)
                     item.installed != null -> InstalledMenu(item.installed, touch, actions)
-                    else -> SmallButton("Instalar", touch, isEnabled = canInstall) { actions.install(item) }
+                    else -> SmallButton(t("Instalar"), touch, isEnabled = canInstall) { actions.install(item) }
                 }
             }
         }
@@ -277,17 +279,21 @@ private fun ExtensionRow(item: ExtensionItem, isBusy: Boolean, canInstall: Boole
 @Composable
 internal fun InstalledMenu(installed: CoreInstalledExtension, touch: Boolean, actions: ExtensionActions) {
     val clipboard = LocalClipboardManager.current
-    MenuButton(Codicons.SETTINGS_GEAR, "Administrar ${installed.name}", if (touch) 34.dp else 22.dp, touch) {
+    MenuButton(Codicons.SETTINGS_GEAR, t("Administrar {0}", installed.name), if (touch) 34.dp else 22.dp, touch) {
         buildList {
-            if (installed.themes.isNotEmpty()) add(TopMenuEntry.Action("Establecer tema de color") { actions.pickTheme(installed) })
+            if (installed.themes.isNotEmpty()) add(TopMenuEntry.Action(t("Establecer tema de color")) { actions.pickTheme(installed) })
             if (installed.iconThemes.isNotEmpty()) {
-                add(TopMenuEntry.Action("Establecer tema de icono de archivo") { actions.pickIconTheme(installed) })
+                add(TopMenuEntry.Action(t("Establecer tema de icono de archivo")) { actions.pickIconTheme(installed) })
             }
             if (isNotEmpty()) add(TopMenuEntry.Divider)
-            add(TopMenuEntry.Action("Desinstalar") { actions.uninstall(installed) })
+            if (installed.hasProgram) {
+                val label = if (installed.isTrusted) t("Dejar de ejecutar") else t("Confiar y ejecutar")
+                add(TopMenuEntry.Action(label) { actions.trust(installed, !installed.isTrusted) })
+            }
+            add(TopMenuEntry.Action(t("Desinstalar")) { actions.uninstall(installed) })
             add(TopMenuEntry.Divider)
-            if (installed.hasSettings) add(TopMenuEntry.Action("Configuración de la extensión") { actions.openSettings(installed.id) })
-            add(TopMenuEntry.Action("Copiar id. de la extensión") { clipboard.setText(AnnotatedString(installed.id)) })
+            if (installed.hasSettings) add(TopMenuEntry.Action(t("Configuración de la extensión")) { actions.openSettings(installed.id) })
+            add(TopMenuEntry.Action(t("Copiar id. de la extensión")) { clipboard.setText(AnnotatedString(installed.id)) })
         }
     }
 }
@@ -343,8 +349,8 @@ private fun WasmRow(plugin: CoreWasmPlugin, touch: Boolean, actions: ExtensionAc
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(plugin.name, color = colors.sideBarFg, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (!plugin.isBuiltin) {
-                MenuButton(Codicons.SETTINGS_GEAR, "Administrar ${plugin.name}", if (touch) 34.dp else 22.dp, touch) {
-                    listOf(TopMenuEntry.Action("Desinstalar") { actions.uninstallWasm(plugin.id) })
+                MenuButton(Codicons.SETTINGS_GEAR, t("Administrar {0}", plugin.name), if (touch) 34.dp else 22.dp, touch) {
+                    listOf(TopMenuEntry.Action(t("Desinstalar")) { actions.uninstallWasm(plugin.id) })
                 }
             }
         }
@@ -371,9 +377,9 @@ private fun ServerRow(language: CoreLanguage, isFound: Boolean, touch: Boolean, 
         Spacer(Modifier.width(8.dp))
         val install = language.termuxInstall
         if (isFound) {
-            CodiconGlyph(Codicons.CHECK, colors.editorGutterAddedBg, Modifier.semantics { contentDescription = "Encontrado" }, size = 14.sp)
+            CodiconGlyph(Codicons.CHECK, colors.editorGutterAddedBg, Modifier.semantics { contentDescription = t("Encontrado") }, size = 14.sp)
         } else if (!install.isNullOrBlank()) {
-            SmallButton("Instalar", touch) { actions.installTool(install) }
+            SmallButton(t("Instalar"), touch) { actions.installTool(install) }
         }
     }
 }

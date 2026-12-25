@@ -1,9 +1,11 @@
 package dev.valcode.ide.code
 
+import dev.valcode.ide.bridge.CoreExtensionCall
 import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreWorkspaceChange
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.bridge.reason
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
@@ -28,14 +30,17 @@ class CodeHelp(
 
         /** Cambió el texto de esos documentos, y quizá también archivos que no están abiertos. */
         fun documentsChanged(ids: List<Long>)
+
+        /** Lo que quedó por hacer, si lo pide quien ofreció el cambio. */
+        fun run(call: CoreExtensionCall)
     }
 
     /** El último encargo: lo que conteste el anterior ya no interesa. */
     private var lastRequest = 0
 
-    fun findReferences() = ask("Buscando dónde se usa…", { core.lspReferences(it) }) { _, found ->
+    fun findReferences() = ask(t("Buscando dónde se usa…"), { core.lspReferences(it) }) { _, found ->
         when (found.size) {
-            0 -> say("No se usa en ningún sitio")
+            0 -> say(t("No se usa en ningún sitio"))
             1 -> goTo(found.single())
             else -> open(WorkbenchOverlay.References(places = found))
         }
@@ -46,7 +51,7 @@ class CodeHelp(
         host.jumpTo(place.path, place.line, place.colUtf16)
     }
 
-    fun askNewName() = ask("Mirando el nombre…", { core.lspRenameTarget(it) }) { docId, name ->
+    fun askNewName() = ask(t("Mirando el nombre…"), { core.lspRenameTarget(it) }) { docId, name ->
         open(WorkbenchOverlay.RenameSymbol(docId, name))
     }
 
@@ -54,25 +59,28 @@ class CodeHelp(
         val name = asked.name.trim()
         open(WorkbenchOverlay.None)
         if (name.isEmpty() || name == asked.oldName) return
-        ask("Cambiando el nombre…", { core.lspRename(it, name) }) { _, change ->
-            changed(change, "«${asked.oldName}» ahora es «$name»")
+        ask(t("Cambiando el nombre…"), { core.lspRename(it, name) }) { _, change ->
+            changed(change, t("«{0}» ahora es «{1}»", asked.oldName, name))
         }
     }
 
-    fun openFixes() = ask("Buscando correcciones…", { core.lspCodeActions(it, byHand = true) }) { docId, found ->
-        if (found.isEmpty()) say("No hay correcciones ni cambios para este sitio") else open(WorkbenchOverlay.CodeActions(docId, found))
+    fun openFixes() = ask(t("Buscando correcciones…"), { core.lspCodeActions(it, byHand = true) }) { docId, found ->
+        if (found.isEmpty()) say(t("No hay correcciones ni cambios para este sitio")) else open(WorkbenchOverlay.CodeActions(docId, found))
     }
 
     fun apply(asked: WorkbenchOverlay.CodeActions, index: Int) {
         val action = asked.actions.getOrNull(index) ?: return
         open(WorkbenchOverlay.None)
-        ask("Aplicando…", { core.lspApplyCodeAction(asked.docId, index) }) { _, change -> changed(change, action.title) }
+        ask(t("Aplicando…"), { core.lspApplyCodeAction(asked.docId, index) }) { _, change -> changed(change, action.title) }
     }
 
     private fun changed(change: CoreWorkspaceChange, what: String) {
         host.documentsChanged(change.documents)
-        val where = if (change.files == 1) "1 archivo" else "${change.files} archivos"
-        say(if (change.changes == 0) "No hizo falta cambiar nada" else "$what: ${change.changes} cambios en $where")
+        change.then?.let(host::run)
+        // Una acción puede ser solo un comando, y él contará lo que hizo.
+        if (change.then != null && change.changes == 0) return
+        val where = if (change.files == 1) t("1 archivo") else t("{0} archivos", change.files)
+        say(if (change.changes == 0) t("No hizo falta cambiar nada") else t("{0}: {1} cambios en {2}", what, change.changes, where))
     }
 
     private fun <T> ask(doing: String, request: (docId: Long) -> T, onAnswer: (docId: Long, T) -> Unit) {

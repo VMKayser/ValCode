@@ -3,6 +3,7 @@
 //! Git corre en Termux. Sin agente se usa el del sistema, que en Android no existe y en un PC sirve
 //! para las pruebas.
 
+use core_l10n::t;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -268,25 +269,25 @@ impl ValCodeEngine {
                 // Como VS Code: «main», salvo que la persona haya elegido otro nombre.
                 let has_choice = self.run_git(root, &["config", "init.defaultBranch"], QUICK_MS).is_ok_and(|out| out.exit_code == 0);
                 quick(if has_choice { &["init"] } else { &["init", "-b", "main"] })?;
-                done("Repositorio creado")
+                done(t!("Repositorio creado"))
             }
             GitActionDto::TrustFolder => {
                 let answer = self.run_git(root, &["status"], QUICK_MS).map_err(failed)?;
                 if let Some(folder) = untrusted_folder(&String::from_utf8_lossy(&answer.stderr)) {
                     quick(&["config", "--global", "--add", "safe.directory", folder])?;
                 }
-                done("Git ya confía en esta carpeta")
+                done(t!("Git ya confía en esta carpeta"))
             }
             GitActionDto::Clone { url } => {
                 let url = url.trim();
                 let folder = clone_folder(url)
                     .filter(|_| !url.starts_with('-'))
-                    .ok_or_else(|| GitOutcomeDto::new(GitOutcomeKindDto::Failed, "Esa dirección no es de un repositorio."))?;
+                    .ok_or_else(|| GitOutcomeDto::new(GitOutcomeKindDto::Failed, t!("Esa dirección no es de un repositorio.")))?;
                 let retry = format!("git clone {}", shell_word(url));
                 self.git_step(root, &["clone", "--", url, folder], CLONE_MS, Some(&retry))?;
                 GitOutcomeDto {
                     folder: Some(format!("{}/{folder}", root.trim_end_matches('/'))),
-                    ..done(&format!("Se clonó «{folder}»"))
+                    ..done(&t!("Se clonó «{0}»", folder))
                 }
             }
             GitActionDto::Stage { paths } => {
@@ -308,18 +309,18 @@ impl ValCodeEngine {
             }
             GitActionDto::Discard { paths } => {
                 on_paths(&["restore"], &paths)?;
-                done("Cambios descartados")
+                done(t!("Cambios descartados"))
             }
             GitActionDto::DeleteNew { paths } => {
                 on_paths(&["clean", "-f", "-d"], &paths)?;
-                done("Archivos borrados")
+                done(t!("Archivos borrados"))
             }
             GitActionDto::Commit { message, everything } => {
                 if everything {
                     quick(&["add", "-A", "--", ":/"])?;
                 }
                 let out = self.git_step(root, &["commit", "-m", message.trim()], COMMIT_MS, None)?;
-                done(out.lines().next().unwrap_or("Commit creado"))
+                done(out.lines().next().unwrap_or(t!("Commit creado")))
             }
             GitActionDto::SetIdentity { name, email } => {
                 quick(&["config", "--global", "user.name", name.trim()])?;
@@ -329,19 +330,19 @@ impl ValCodeEngine {
             GitActionDto::AddRemote { url } => {
                 let url = url.trim();
                 if clone_folder(url).is_none() || url.starts_with('-') {
-                    return Err(GitOutcomeDto::new(GitOutcomeKindDto::Failed, "Esa dirección no es de un repositorio."));
+                    return Err(GitOutcomeDto::new(GitOutcomeKindDto::Failed, t!("Esa dirección no es de un repositorio.")));
                 }
                 quick(&["remote", "add", "origin", url])?;
                 done("")
             }
             GitActionDto::Fetch => {
                 self.git_step(root, &["fetch", "--all"], NETWORK_MS, Some("git fetch"))?;
-                done("Se miró si hay cambios en el servidor")
+                done(t!("Se miró si hay cambios en el servidor"))
             }
             GitActionDto::Pull => done(&self.pull(root)?),
             GitActionDto::Push => {
                 self.push(root)?;
-                done("Cambios subidos")
+                done(t!("Cambios subidos"))
             }
             GitActionDto::Sync => {
                 let pulled = self.pull(root)?;
@@ -349,7 +350,7 @@ impl ValCodeEngine {
                     done(&pulled)
                 } else {
                     self.push(root)?;
-                    done("Cambios sincronizados")
+                    done(t!("Cambios sincronizados"))
                 }
             }
             GitActionDto::Publish => {
@@ -358,12 +359,12 @@ impl ValCodeEngine {
                 let Some(remote) = names().find(|name| *name == "origin").or_else(|| names().next()) else {
                     return Err(GitOutcomeDto::new(
                         GitOutcomeKindDto::NeedsRemote,
-                        "Este repositorio aún no está unido a ninguno en internet.",
+                        t!("Este repositorio aún no está unido a ninguno en internet."),
                     ));
                 };
                 let retry = format!("git push -u {} HEAD", shell_word(remote));
                 self.git_step(root, &["push", "-u", remote, "HEAD"], NETWORK_MS, Some(&retry))?;
-                done("Rama publicada")
+                done(t!("Rama publicada"))
             }
             GitActionDto::Switch { branch, is_remote } => {
                 if is_remote {
@@ -372,12 +373,12 @@ impl ValCodeEngine {
                     quick(&["switch", &branch])?;
                 }
                 let name = branch.split_once('/').filter(|_| is_remote).map_or(&*branch, |(_, name)| name);
-                done(&format!("Ahora estás en «{name}»"))
+                done(&t!("Ahora estás en «{0}»", name))
             }
             GitActionDto::CreateBranch { name } => {
                 let name = branch_name(&name);
                 quick(&["switch", "-c", &name])?;
-                done(&format!("Se creó la rama «{name}»"))
+                done(&t!("Se creó la rama «{0}»", name))
             }
         })
     }
@@ -388,7 +389,7 @@ impl ValCodeEngine {
         let is_undecided = String::from_utf8_lossy(&first.stderr).contains("Need to specify how to reconcile divergent branches");
         let out = if is_undecided { self.run_git(root, &["pull", "--no-rebase"], NETWORK_MS).map_err(failed)? } else { first };
         let said = outcome_of(out, Some("git pull"))?;
-        Ok(if said.contains("Already up to date") { "Ya estaba al día" } else { "Cambios bajados" }.to_owned())
+        Ok(if said.contains("Already up to date") { t!("Ya estaba al día") } else { t!("Cambios bajados") }.to_owned())
     }
 
     fn push(&self, root: &str) -> Step {
@@ -451,11 +452,11 @@ impl ValCodeEngine {
 fn failed(error: ValCodeError) -> GitOutcomeDto {
     let detail = error.to_string();
     let message = if detail.contains("Timeout") {
-        "Git tardó demasiado y se canceló.".to_owned()
+        t!("Git tardó demasiado y se canceló.").to_owned()
     } else if detail.contains("Error ejecutando") || detail.contains("git local no disponible") {
-        "Falta Git en Termux. Instálalo con «pkg install git».".to_owned()
+        t!("Falta Git en Termux. Instálalo con «pkg install git».").to_owned()
     } else {
-        format!("Termux no contestó: {detail}")
+        t!("Termux no contestó: {0}", detail)
     };
     GitOutcomeDto::new(GitOutcomeKindDto::Failed, message)
 }
@@ -471,27 +472,26 @@ fn outcome_of(out: OneshotOutput, retry: Option<&str>) -> Step {
             command: Some(GITHUB_LOGIN.to_owned()),
             ..GitOutcomeDto::new(
                 GitOutcomeKindDto::NeedsLogin,
-                "GitHub necesita saber quién eres. En la terminal saldrá un código para escribirlo en el navegador; \
-                 después, repite lo que estabas haciendo.",
+                t!("GitHub necesita saber quién eres. En la terminal saldrá un código para escribirlo en el navegador; después, repite lo que estabas haciendo."),
             )
         },
         GitFailure::NeedsLogin { is_github: false } => GitOutcomeDto {
             command: retry.map(str::to_owned),
             ..GitOutcomeDto::new(
                 GitOutcomeKindDto::NeedsLogin,
-                "El servidor pide tu contraseña o tu clave. Puedes hacerlo desde la terminal, donde Git te la preguntará.",
+                t!("El servidor pide tu contraseña o tu clave. Puedes hacerlo desde la terminal, donde Git te la preguntará."),
             )
         },
         GitFailure::NeedsIdentity => {
-            GitOutcomeDto::new(GitOutcomeKindDto::NeedsIdentity, "Falta decir quién firma los commits.")
+            GitOutcomeDto::new(GitOutcomeKindDto::NeedsIdentity, t!("Falta decir quién firma los commits."))
         }
         GitFailure::NeedsRemote => GitOutcomeDto::new(
             GitOutcomeKindDto::NeedsRemote,
-            "Este repositorio aún no está unido a ninguno en internet.",
+            t!("Este repositorio aún no está unido a ninguno en internet."),
         ),
         GitFailure::Conflicts => GitOutcomeDto::new(
             GitOutcomeKindDto::Conflicts,
-            "Hay conflictos: abre cada archivo, deja lo que quieras conservar y prepáralo con «+».",
+            t!("Hay conflictos: abre cada archivo, deja lo que quieras conservar y prepáralo con «+»."),
         ),
         GitFailure::Other(text) => GitOutcomeDto::new(GitOutcomeKindDto::Failed, text),
     })

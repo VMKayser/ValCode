@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import dev.valcode.ide.bridge.ValCodeCoreClient
+import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.editor.EditorScrollMemory
 import dev.valcode.ide.ui.icons.LocalFileReader
@@ -158,7 +159,7 @@ internal fun MarkdownPreviewPage(
                 }
             }
             error != null -> Text(
-                "No se pudo mostrar la vista previa: $error",
+                t("No se pudo mostrar la vista previa: {0}", error),
                 color = colors.tabInactiveFg,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(16.dp),

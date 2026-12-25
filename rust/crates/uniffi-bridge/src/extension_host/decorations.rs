@@ -1,0 +1,633 @@
+//! Lo que las extensiones pintan sobre el texto: fondos, colores de letra, bordes y notas al final de
+//! una línea.
+
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
+
+use core_buffer::encoding::{line_content_char_len, utf16_to_line_byte, Utf16Col};
+use core_lsp::file_uri_to_path;
+use core_syntax::css_color::parse_css_color;
+use core_syntax::{ByteStyleSpan, ContributedColor, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC, STYLE_STRIKETHROUGH, STYLE_UNDERLINE};
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::desk::text_of;
+use crate::{CellRect, EngineState, OpenDocumentEntry, VisibleLine, VisibleRows};
+
+/// Una nota más larga no cabe en ninguna pantalla.
+const MAX_NOTE_CHARS: usize = 400;
+/// Lo que ocupan los tres puntos de un bloque plegado.
+const FOLD_MARK_CELLS: u32 = 3;
+
+/// Un tramo pintado de una fila de la pantalla.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DecorationDto {
+    pub rect: CellRect,
+    /// Va de lado a lado del editor, y no solo bajo el texto.
+    pub is_whole_line: bool,
+    pub background_argb: u32,
+    pub border_argb: u32,
+    /// Qué lados lleva: 1 arriba, 2 derecha, 4 abajo, 8 izquierda.
+    pub border_sides: u8,
+}
+
+/// Un texto que se enseña detrás de una línea sin ser parte de ella.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct LineNoteDto {
+    pub row: u32,
+    pub cell: u32,
+    pub text: String,
+    pub fg_argb: u32,
+    pub background_argb: u32,
+    pub style_flags: u8,
+}
+
+/// Cómo se ve algo, con las palabras de CSS. Lo que no se dice no cambia.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Look {
+    background: Option<String>,
+    foreground: Option<String>,
+    border: Option<String>,
+    border_color: Option<String>,
+    border_width: Option<String>,
+    text_decoration: Option<String>,
+    font_style: Option<String>,
+    font_weight: Option<String>,
+    opacity: Option<String>,
+    /// Lo que se escribe detrás, y a qué distancia.
+    text: Option<String>,
+    margin: Option<String>,
+    after: Option<Box<Look>>,
+}
+
+impl Look {
+    /// Con lo que `over` diga por encima.
+    fn with(&self, over: &Look) -> Look {
+        let pick = |over: &Option<String>, own: &Option<String>| over.as_ref().or(own.as_ref()).cloned();
+        Look {
+            background: pick(&over.background, &self.background),
+            foreground: pick(&over.foreground, &self.foreground),
+            border: pick(&over.border, &self.border),
+            border_color: pick(&over.border_color, &self.border_color),
+            border_width: pick(&over.border_width, &self.border_width),
+            text_decoration: pick(&over.text_decoration, &self.text_decoration),
+            font_style: pick(&over.font_style, &self.font_style),
+            font_weight: pick(&over.font_weight, &self.font_weight),
+            opacity: pick(&over.opacity, &self.opacity),
+            text: pick(&over.text, &self.text),
+            margin: pick(&over.margin, &self.margin),
+            after: match (&self.after, &over.after) {
+                (Some(own), Some(over)) => Some(Box::new(own.with(over))),
+                (own, over) => over.as_ref().or(own.as_ref()).cloned(),
+            },
+        }
+    }
+
+    fn style_flags(&self) -> u8 {
+        // Tras un «;» se cuelan otras propiedades de CSS.
+        let says = |text: &Option<String>, word: &str| text.as_ref().is_some_and(|text| text.split(';').next().is_some_and(|text| text.contains(word)));
+        let is_heavy = |weight: &String| weight.trim().parse().is_ok_and(|weight: u32| weight >= 600);
+        let flags = [
+            (says(&self.font_weight, "bold") || self.font_weight.as_ref().is_some_and(is_heavy), STYLE_BOLD),
+            (says(&self.font_style, "italic") || says(&self.font_style, "oblique"), STYLE_ITALIC),
+            (says(&self.text_decoration, "underline"), STYLE_UNDERLINE),
+            (says(&self.text_decoration, "line-through"), STYLE_STRIKETHROUGH),
+        ];
+        flags.into_iter().filter(|(is_on, _)| *is_on).fold(0, |all, (_, flag)| all | flag)
+    }
+
+    /// El color del borde y sus lados.
+    fn border(&self, colors: &Colors) -> (u32, u8) {
+        let border = self.border.as_deref().unwrap_or_default().trim();
+        if border.contains("none") || (border.is_empty() && self.border_width.is_none()) {
+            return (0, 0);
+        }
+        // «1px solid rgba(1, 2, 3)»: lo que queda tras el grosor y el trazo es el color.
+        let is_size = |word: &str| word.starts_with(|c: char| c.is_ascii_digit());
+        let is_stroke = |word: &str| matches!(word, "solid" | "dashed" | "dotted" | "double" | "inset" | "outset" | "groove" | "ridge");
+        let mut rest = border;
+        while let Some(word) = rest.split_whitespace().next().filter(|word| is_size(word) || is_stroke(word)) {
+            rest = rest[word.len()..].trim_start();
+        }
+        let color = self.border_color.as_deref().or((!rest.is_empty()).then_some(rest)).or(self.foreground.as_deref());
+        let widths: Vec<bool> = self.border_width.iter().flat_map(|widths| widths.split_whitespace()).map(|width| !width.starts_with('0')).collect();
+        // En el orden de CSS: arriba, derecha, abajo, izquierda. Lo que falta vale como su lado opuesto.
+        let has_side = |side: usize| match (widths.get(side), side) {
+            (Some(is_on), _) => *is_on,
+            (None, 0) => true,
+            (None, 3) => widths.get(1).or(widths.first()).copied().unwrap_or(true),
+            (None, _) => widths.first().copied().unwrap_or(true),
+        };
+        let sides = (0..4).filter(|side| has_side(*side)).fold(0, |all, side| all | 1 << side);
+        (color.and_then(|color| colors.find(color)).unwrap_or(colors.theme.editor_fg), sides)
+    }
+
+    fn paint(&self, colors: &Colors) -> Paint {
+        let color = |name: &Option<String>| name.as_deref().and_then(|name| colors.find(name));
+        let (border_argb, border_sides) = self.border(colors);
+        let note = |after: &Look| {
+            let text = after.text.as_deref().filter(|text| !text.trim().is_empty())?;
+            Some(Note {
+                text: text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_NOTE_CHARS).collect(),
+                gap: after.margin.as_deref().map_or(0, left_margin),
+                fg_argb: color(&after.foreground).unwrap_or(colors.theme.editor_fg),
+                background_argb: color(&after.background).unwrap_or_default(),
+                style_flags: after.style_flags(),
+            })
+        };
+        Paint {
+            background_argb: color(&self.background).unwrap_or_default(),
+            border_argb,
+            border_sides,
+            foreground: color(&self.foreground),
+            opacity: self.opacity.as_deref().and_then(|opacity| opacity.trim().parse().ok()).unwrap_or(1.0f32).clamp(0.0, 1.0),
+            style_flags: self.style_flags(),
+            note: self.after.as_deref().and_then(note),
+        }
+    }
+}
+
+/// Un aspecto con los colores del tema actual ya resueltos.
+struct Paint {
+    background_argb: u32,
+    border_argb: u32,
+    border_sides: u8,
+    foreground: Option<u32>,
+    opacity: f32,
+    style_flags: u8,
+    note: Option<Note>,
+}
+
+struct Note {
+    text: String,
+    /// Las celdas que deja antes.
+    gap: u32,
+    fg_argb: u32,
+    background_argb: u32,
+    style_flags: u8,
+}
+
+/// Un tipo de decoración, tal como lo describió la extensión, o lo que cambia de él en un sitio.
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct DecorationStyle {
+    #[serde(flatten)]
+    common: Look,
+    dark: Look,
+    light: Look,
+    whole_line: bool,
+    /// Qué pasa al escribir pegado a un extremo: 0 entra por los dos, 1 por ninguno, 2 solo por el
+    /// principio y 3 solo por el final.
+    range_behavior: u8,
+}
+
+impl DecorationStyle {
+    fn look(&self, is_dark: bool) -> Look {
+        self.common.with(if is_dark { &self.dark } else { &self.light })
+    }
+}
+
+/// Dónde va una decoración, en bytes del documento.
+struct Mark {
+    range: Range<usize>,
+    grows_at_start: bool,
+    grows_at_end: bool,
+    /// Lo que cambia en este sitio, casi siempre el texto de la nota.
+    own: Option<DecorationStyle>,
+}
+
+/// Las de un documento, por el orden en que se crearon sus tipos: las últimas van encima.
+#[derive(Default)]
+pub(crate) struct Decorations(BTreeMap<u64, Vec<Mark>>);
+
+impl Decorations {
+    /// Las lleva con el texto.
+    pub(crate) fn follow_edit(&mut self, start: usize, old_end: usize, new_end: usize) {
+        let moved = |at: usize| if at >= old_end { at - old_end + new_end } else { at.min(new_end) };
+        for mark in self.0.values_mut().flatten() {
+            let Range { start: from, end: to } = mark.range;
+            let from = if from > start || (from == old_end && !mark.grows_at_start) { moved(from) } else { from };
+            let to = if to > start || (to == start && mark.grows_at_end) { moved(to) } else { to };
+            mark.range = from..to.max(from);
+        }
+    }
+}
+
+/// Lo que han mandado pintar y aún no se ha recogido.
+#[derive(Default)]
+pub(super) struct PaintOrders {
+    /// En orden; sin aspecto, se ha quitado.
+    styles: Vec<(u64, Option<DecorationStyle>)>,
+    /// Solo cuenta lo último de cada tipo en cada archivo.
+    marks: HashMap<(String, u64), Placed>,
+}
+
+struct Placed {
+    /// Línea y columna del principio, y línea y columna del final.
+    ranges: Vec<[u32; 4]>,
+    own: HashMap<usize, DecorationStyle>,
+}
+
+impl PaintOrders {
+    pub(super) fn is_empty(&self) -> bool {
+        self.styles.is_empty() && self.marks.is_empty()
+    }
+
+    pub(super) fn describe(&mut self, params: &Value) {
+        let style = params.get("options").map(|options| DecorationStyle::deserialize(options).unwrap_or_default());
+        self.styles.push((key_of(params), style));
+    }
+
+    pub(super) fn place(&mut self, params: &Value) {
+        // Una sola lista de números, de cuatro en cuatro: puede haber miles.
+        let numbers = params.get("ranges").and_then(Value::as_array).into_iter().flatten().map(|n| n.as_u64().unwrap_or_default() as u32);
+        let numbers: Vec<u32> = numbers.collect();
+        let own = params.get("own").and_then(Value::as_object).into_iter().flatten();
+        let own = own.filter_map(|(index, style)| Some((index.parse().ok()?, DecorationStyle::deserialize(style).ok()?)));
+        let placed = Placed { ranges: numbers.chunks_exact(4).map(|at| [at[0], at[1], at[2], at[3]]).collect(), own: own.collect() };
+        self.marks.insert((file_uri_to_path(&text_of(params, "uri")), key_of(params)), placed);
+    }
+}
+
+fn key_of(params: &Value) -> u64 {
+    params.get("type").and_then(Value::as_u64).unwrap_or_default()
+}
+
+/// Los colores del tema y los que añaden las extensiones.
+struct Colors<'a> {
+    theme: &'a WorkbenchThemeColors,
+    contributed: &'a HashMap<String, ContributedColor>,
+}
+
+impl Colors<'_> {
+    /// Un color escrito a mano o el nombre de uno.
+    fn find(&self, name: &str) -> Option<u32> {
+        let mut name = name;
+        // El de fábrica de una extensión puede ser a su vez otro nombre.
+        for _ in 0..4 {
+            if let Some(color) = self.theme.by_name.get(name).copied().or_else(|| parse_css_color(name)) {
+                return Some(color);
+            }
+            let color = self.contributed.get(name)?;
+            name = if self.theme.is_dark { &color.dark } else { &color.light };
+        }
+        None
+    }
+}
+
+/// Un cambio en la letra de unos bytes de una línea.
+pub(crate) struct Tint {
+    range: Range<usize>,
+    foreground: Option<u32>,
+    opacity: f32,
+    style_flags: u8,
+}
+
+/// Lo que hay que pintar en las líneas a la vista.
+#[derive(Default)]
+pub(crate) struct Painting {
+    pub(crate) rects: Vec<DecorationDto>,
+    pub(crate) notes: Vec<LineNoteDto>,
+    pub(crate) tints: HashMap<usize, Vec<Tint>>,
+}
+
+impl EngineState {
+    /// Pone en cada documento abierto lo que se ha pedido pintar.
+    pub(super) fn obey(&mut self, orders: PaintOrders) {
+        for (key, style) in orders.styles {
+            if let Some(style) = style {
+                self.decoration_styles.insert(key, style);
+                continue;
+            }
+            self.decoration_styles.remove(&key);
+            for entry in self.docs.values_mut() {
+                entry.decorations.0.remove(&key);
+            }
+        }
+        for ((path, key), placed) in orders.marks {
+            let Some(entry) = self.doc_at(&path).and_then(|id| self.docs.get_mut(&id)) else { continue };
+            match self.decoration_styles.get(&key).filter(|_| !placed.ranges.is_empty()) {
+                Some(style) => drop(entry.decorations.0.insert(key, marks_of(placed, style.range_behavior, entry.doc.rope()))),
+                None => drop(entry.decorations.0.remove(&key)),
+            }
+        }
+    }
+
+    /// Ya no hay quien las cambie ni las quite.
+    pub(super) fn forget_decorations(&mut self) {
+        self.decoration_styles.clear();
+        self.docs.values_mut().for_each(|entry| entry.decorations.0.clear());
+    }
+
+    /// Lo que hay en `bytes`, que son los de las líneas a la vista.
+    pub(crate) fn painting(&self, entry: &OpenDocumentEntry, visible: &VisibleRows, bytes: Range<usize>) -> Painting {
+        let mut painting = Painting::default();
+        let colors = Colors { theme: &self.active_theme, contributed: &self.extension_colors };
+        for (key, marks) in &entry.decorations.0 {
+            let Some(style) = self.decoration_styles.get(key) else { continue };
+            let look = style.look(colors.theme.is_dark);
+            let common = look.paint(&colors);
+            for mark in marks.iter().filter(|mark| mark.range.start <= bytes.end && mark.range.end >= bytes.start) {
+                let own = mark.own.as_ref().map(|own| look.with(&own.look(colors.theme.is_dark)).paint(&colors));
+                painting.add(entry, visible, mark.range.clone(), style.whole_line, own.as_ref().unwrap_or(&common));
+            }
+        }
+        painting
+    }
+}
+
+impl Painting {
+    fn add(&mut self, entry: &OpenDocumentEntry, visible: &VisibleRows, range: Range<usize>, is_whole_line: bool, paint: &Paint) {
+        let (first_line, first_byte) = entry.doc.byte_to_line_col(range.start);
+        let (last_line, last_byte) = entry.doc.byte_to_line_col(range.end);
+        let has_box = paint.background_argb >> 24 != 0 || paint.border_sides != 0;
+        let has_tint = paint.foreground.is_some() || paint.opacity < 1.0 || paint.style_flags != 0;
+        let from = visible.lines.partition_point(|vl| vl.line < first_line);
+        for vl in visible.lines[from..].iter().take_while(|vl| vl.line <= last_line) {
+            let start = if vl.line == first_line && !is_whole_line { first_byte } else { 0 };
+            let end = if vl.line == last_line && !is_whole_line { last_byte.min(vl.content_len) } else { vl.content_len };
+            if has_box {
+                let mut rects = Vec::new();
+                if is_whole_line {
+                    rects.extend(vl.shown.clone().map(|row| CellRect { row: vl.first_row + row as u32, start_cell: 0, end_cell: 0 }));
+                } else {
+                    visible.push_rects(vl, start..end, &mut rects);
+                }
+                let (background_argb, border_argb, border_sides) = (paint.background_argb, paint.border_argb, paint.border_sides);
+                self.rects.extend(rects.into_iter().map(|rect| DecorationDto { rect, is_whole_line, background_argb, border_argb, border_sides }));
+            }
+            if has_tint && start < end {
+                let tint = Tint { range: start..end, foreground: paint.foreground, opacity: paint.opacity, style_flags: paint.style_flags };
+                self.tints.entry(vl.line).or_default().push(tint);
+            }
+        }
+        if let (Some(note), Some(vl)) = (&paint.note, visible.line(last_line)) {
+            // En medio de la línea habría que apartar el texto: ahí no se enseña.
+            let is_last = |text: String| text.get(last_byte.min(vl.content_len)..).is_some_and(|rest| rest.trim().is_empty());
+            let row = vl.rows.starts.len() - 1;
+            if vl.shown.contains(&row) && (is_whole_line || entry.doc.line_text(last_line).is_some_and(is_last)) {
+                self.write(entry, visible, vl, row, note);
+            }
+        }
+    }
+
+    /// Detrás de lo que ya haya en esa fila.
+    fn write(&mut self, entry: &OpenDocumentEntry, visible: &VisibleRows, vl: &VisibleLine, row: usize, note: &Note) {
+        let shown_row = vl.first_row + row as u32;
+        let end_of_text = || {
+            let fold_mark = if entry.doc.is_folded(vl.line as u32) { FOLD_MARK_CELLS } else { 0 };
+            visible.layout.cell_at_byte(vl.line, &vl.rows, row, vl.content_len) + fold_mark
+        };
+        let end = self.notes.iter().rev().find(|other| other.row == shown_row).map_or_else(end_of_text, LineNoteDto::end_cell);
+        self.notes.push(LineNoteDto {
+            row: shown_row,
+            cell: end + note.gap,
+            text: note.text.clone(),
+            fg_argb: note.fg_argb,
+            background_argb: note.background_argb,
+            style_flags: note.style_flags,
+        });
+    }
+}
+
+impl LineNoteDto {
+    pub(crate) fn end_cell(&self) -> u32 {
+        self.cell + self.text.chars().count() as u32
+    }
+}
+
+fn marks_of(placed: Placed, range_behavior: u8, rope: &ropey::Rope) -> Vec<Mark> {
+    let byte = |line: u32, col: u32| {
+        if line as usize >= rope.len_lines() {
+            return rope.len_bytes();
+        }
+        let slice = rope.line(line as usize);
+        let content = slice.char_to_byte(line_content_char_len(slice));
+        rope.line_to_byte(line as usize) + utf16_to_line_byte(slice, Utf16Col(col)).map_or(content, |byte| byte.min(content))
+    };
+    let Placed { ranges, mut own } = placed;
+    let mark = |(index, [line, col, end_line, end_col]): (usize, [u32; 4])| {
+        let start = byte(line, col);
+        Mark {
+            range: start..byte(end_line, end_col).max(start),
+            grows_at_start: matches!(range_behavior, 0 | 2),
+            grows_at_end: matches!(range_behavior, 0 | 3),
+            own: own.remove(&index),
+        }
+    };
+    ranges.into_iter().enumerate().map(mark).collect()
+}
+
+/// Las celdas que deja a la izquierda un `margin` de CSS.
+fn left_margin(margin: &str) -> u32 {
+    let sizes: Vec<&str> = margin.split_whitespace().collect();
+    // Arriba, derecha, abajo, izquierda; si faltan, vale la de la derecha.
+    let Some(left) = sizes.get(3).or(sizes.get(1)).or(sizes.first()) else { return 0 };
+    let unit_at = left.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(left.len());
+    let (number, unit) = left.split_at(unit_at);
+    let cells = match unit {
+        "em" | "rem" => 1.8,
+        "px" => 0.12,
+        _ => 1.0,
+    };
+    number.parse::<f32>().map_or(0, |number| (number * cells).round().clamp(0.0, 40.0) as u32)
+}
+
+/// `spans` con cada cambio por encima. Donde no había color, el de siempre.
+pub(crate) fn tinted(spans: Vec<ByteStyleSpan>, tints: &[Tint], fg_argb: u32) -> Vec<ByteStyleSpan> {
+    tints.iter().fold(spans, |spans, tint| {
+        let Range { start, end } = tint.range;
+        let painted = |start_byte: usize, end_byte: usize, span: ByteStyleSpan| {
+            let color = tint.foreground.unwrap_or(span.fg_argb);
+            let alpha = ((color >> 24) as f32 * tint.opacity).round() as u32;
+            ByteStyleSpan { start_byte, end_byte, fg_argb: alpha << 24 | color & 0xFF_FFFF, style_flags: span.style_flags | tint.style_flags }
+        };
+        let plain = ByteStyleSpan { start_byte: start, end_byte: end, fg_argb, style_flags: 0 };
+        let mut out = Vec::with_capacity(spans.len() + 2);
+        let mut done = start;
+        for span in spans {
+            if span.start_byte < start {
+                out.push(ByteStyleSpan { end_byte: span.end_byte.min(start), ..span });
+            }
+            let inside = span.start_byte.max(start)..span.end_byte.min(end);
+            if inside.start < inside.end {
+                if done < inside.start {
+                    out.push(painted(done, inside.start, plain));
+                }
+                done = inside.end;
+                out.push(painted(inside.start, inside.end, span));
+            }
+            if span.end_byte > end {
+                if done < end {
+                    out.push(painted(done, end, plain));
+                    done = end;
+                }
+                out.push(ByteStyleSpan { start_byte: span.start_byte.max(end), ..span });
+            }
+        }
+        if done < end {
+            out.push(painted(done, end, plain));
+        }
+        out
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::{EditorAction, ValCodeEngine, ViewportFrame, ViewportQuery};
+
+    struct Play {
+        engine: std::sync::Arc<ValCodeEngine>,
+        folder: tempfile::TempDir,
+        doc: u64,
+    }
+
+    impl Play {
+        fn new(text: &str) -> Self {
+            let engine = ValCodeEngine::new().unwrap();
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("a.txt");
+            std::fs::write(&path, text).unwrap();
+            let doc = engine.open_file(path.to_string_lossy().into_owned()).unwrap().doc_id;
+            Self { engine, folder, doc }
+        }
+
+        /// Un tipo y dónde va, como lo cuenta el anfitrión.
+        fn paints(&self, key: u64, options: Value, ranges: Value, own: Value) {
+            let uri = core_lsp::path_to_file_uri(&self.folder.path().join("a.txt").to_string_lossy());
+            let mut orders = PaintOrders::default();
+            orders.describe(&json!({ "type": key, "options": options }));
+            orders.place(&json!({ "uri": uri, "type": key, "ranges": ranges, "own": own }));
+            self.engine.state.lock().unwrap().obey(orders);
+        }
+
+        fn shows(&self) -> ViewportFrame {
+            let query = ViewportQuery {
+                doc_id: self.doc,
+                first_row: 0,
+                visible_rows: 20,
+                first_visual_col: 0,
+                max_visual_cols: 80,
+                wrap_cols: 0,
+                include_minimap: false,
+                find: None,
+            };
+            self.engine.get_viewport_frame(query).unwrap()
+        }
+
+        /// Fila, principio y final de cada recuadro.
+        fn boxes(&self) -> Vec<(u32, u32, u32)> {
+            self.shows().decorations.iter().map(|it| (it.rect.row, it.rect.start_cell, it.rect.end_cell)).collect()
+        }
+
+        fn types(&self, line: u32, visual_col: u32, text: &str) {
+            let click = EditorAction::ClickAt { line, visual_col, extend: false, add_cursor: false, click_count: 1 };
+            self.engine.apply_action(self.doc, click).unwrap();
+            self.engine.apply_action(self.doc, EditorAction::InsertText { text: text.into(), timestamp_ms: 1 }).unwrap();
+        }
+    }
+
+    #[test]
+    fn backgrounds_borders_and_colors_follow_the_theme() {
+        let play = Play::new("uno dos\n\n  tres\n");
+        let options = json!({
+            "background": "editorError.foreground", "border": "1px solid", "borderColor": "#00ff00", "borderWidth": "0 0 2px 0",
+            "foreground": "gold", "fontWeight": "bold", "light": { "background": "rgba(0, 0, 255, 0.5)" }
+        });
+        play.paints(1, options, json!([0, 4, 2, 4]), json!({}));
+        let frame = play.shows();
+        // La línea vacía no tiene qué pintar.
+        assert_eq!(play.boxes(), [(0, 4, 7), (2, 0, 4)]);
+        let first = &frame.decorations[0];
+        assert_eq!((first.background_argb, first.border_argb, first.border_sides, first.is_whole_line), (0xFFF1_4C4C, 0xFF00_FF00, 4, false));
+        let span = &frame.lines[0].spans[0];
+        assert_eq!((span.start_col_utf16, span.end_col_utf16, span.fg_argb, span.style_flags), (4, 7, 0xFFFF_D700, STYLE_BOLD));
+        play.engine.set_theme("Light Modern".into()).unwrap();
+        assert_eq!(play.shows().decorations[0].background_argb, 0x8000_00FF);
+
+        play.paints(1, json!({ "background": "red", "wholeLine": true }), json!([1, 0, 1, 0]), json!({}));
+        assert!(play.shows().decorations[0].is_whole_line && play.boxes() == [(1, 0, 0)]);
+        // Señalan un punto de la línea, pero es para toda ella: así escribe Error Lens.
+        play.paints(1, json!({ "foreground": "red", "wholeLine": true }), json!([0, 4, 0, 4]), json!({ "0": { "after": { "text": "fallo" } } }));
+        let frame = play.shows();
+        assert_eq!((frame.line_notes[0].cell, frame.lines[0].spans[0].end_col_utf16), (7, 7));
+        play.paints(1, json!({ "background": "red" }), json!([]), json!({}));
+        assert!(play.boxes().is_empty());
+    }
+
+    #[test]
+    fn notes_go_behind_the_line_one_after_another() {
+        let play = Play::new("año = 1\nx\n");
+        let note = json!({ "after": { "margin": "0 0 0 4ch", "foreground": "#123456", "fontStyle": "italic", "textDecoration": "none;x:underline" } });
+        let own = json!({ "0": { "after": { "text": "un\nfallo" } }, "1": { "after": { "text": "aquí no" } }, "2": { "dark": { "after": { "text": "otro", "background": "#fff" } } } });
+        play.paints(3, note, json!([0, 0, 0, 7, 0, 0, 0, 3, 1, 1, 1, 1]), own);
+        play.paints(2, json!({ "after": { "text": "antes" } }), json!([0, 7, 0, 7, 9, 0, 9, 4]), json!({}));
+        let frame = play.shows();
+        let shown: Vec<_> = frame.line_notes.iter().map(|note| (note.row, note.cell, note.text.as_str(), note.style_flags)).collect();
+        assert_eq!(shown, [(0, 7, "antes", 0), (2, 0, "antes", 0), (0, 16, "un fallo", STYLE_ITALIC), (1, 5, "otro", STYLE_ITALIC)]);
+        assert_eq!((frame.line_notes[2].fg_argb, frame.line_notes[3].background_argb), (0xFF12_3456, 0xFFFF_FFFF));
+        // Se puede llegar hasta el final de la nota.
+        assert_eq!(frame.max_line_cols, 24);
+    }
+
+    #[test]
+    fn decorations_move_with_the_text() {
+        let play = Play::new("uno dos\ntres\n");
+        for behavior in 0..4 {
+            play.paints(behavior, json!({ "background": "red", "rangeBehavior": behavior }), json!([0, 4, 0, 7]), json!({}));
+        }
+        play.types(0, 7, "!");
+        play.types(0, 4, "¡");
+        assert_eq!(play.boxes(), [(0, 4, 9), (0, 5, 8), (0, 4, 8), (0, 5, 9)]);
+        play.types(0, 0, "á\n");
+        assert_eq!(play.boxes()[1], (1, 5, 8));
+
+        play.engine.apply_action(play.doc, EditorAction::SelectAll).unwrap();
+        play.types(0, 0, "ñ");
+        play.engine.apply_action(play.doc, EditorAction::SelectAll).unwrap();
+        play.engine.apply_action(play.doc, EditorAction::InsertText { text: "ñ".into(), timestamp_ms: 2 }).unwrap();
+        assert!(play.boxes().iter().all(|(row, start, end)| (*row, *start) == (0, 0) && *end <= 1));
+
+        let mut orders = PaintOrders::default();
+        (0..4).for_each(|key| orders.describe(&json!({ "type": key })));
+        play.engine.state.lock().unwrap().obey(orders);
+        assert!(play.boxes().is_empty());
+    }
+
+    #[test]
+    fn a_tint_paints_over_the_syntax_and_between_it() {
+        let span = |start_byte, end_byte, fg_argb| ByteStyleSpan { start_byte, end_byte, fg_argb, style_flags: 0 };
+        let tint = |range, foreground, opacity| Tint { range, foreground, opacity, style_flags: 0 };
+        let spans = vec![span(0, 3, 0xFF00_0001), span(5, 9, 0xFF00_0002)];
+        let shown = |tints: &[Tint]| tinted(spans.clone(), tints, 0xFF00_0009).iter().map(|s| (s.start_byte, s.end_byte, s.fg_argb)).collect::<Vec<_>>();
+        assert_eq!(
+            shown(&[tint(2..7, None, 0.5)]),
+            [(0, 2, 0xFF00_0001), (2, 3, 0x8000_0001), (3, 5, 0x8000_0009), (5, 7, 0x8000_0002), (7, 9, 0xFF00_0002)]
+        );
+        assert_eq!(shown(&[tint(3..5, Some(0xFF00_0007), 1.0), tint(8..12, Some(0xFF00_0008), 1.0)])[1..], [
+            (3, 5, 0xFF00_0007),
+            (5, 8, 0xFF00_0002),
+            (8, 9, 0xFF00_0008),
+            (9, 12, 0xFF00_0008)
+        ]);
+        assert_eq!(tinted(Vec::new(), &[tint(1..2, None, 1.0)], 7).len(), 1);
+    }
+
+    #[test]
+    fn css_sizes_are_understood() {
+        for (margin, cells) in [("0 0 0 4ch", 4), ("3em", 5), ("0 0 0 16px", 2), ("1ch 2ch", 2), ("", 0), ("auto", 0), ("0 0 0 9999ch", 40)] {
+            assert_eq!(left_margin(margin), cells, "{margin}");
+        }
+        let play = Play::new("");
+        let state = play.engine.state.lock().unwrap();
+        let colors = Colors { theme: &state.active_theme, contributed: &state.extension_colors };
+        let sides = |border: &str, width: Option<&str>| Look { border: Some(border.into()), border_width: width.map(str::to_owned), ..Look::default() }.border(&colors);
+        assert_eq!(sides("1px solid rgba(255, 0, 0, 0.5)", None), (0x80FF_0000, 15));
+        assert_eq!(sides("solid", Some("0 1px")).1, 10);
+        assert_eq!(sides("none", None), (0, 0));
+    }
+}

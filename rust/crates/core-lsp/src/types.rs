@@ -1,5 +1,6 @@
 //! Tipos compartidos y utilidades URI para `core-lsp`.
 
+use core_l10n::t;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -42,6 +43,8 @@ pub struct LspCompletionItem {
     pub additional_edits: Vec<LspTextEdit>,
     /// Tal como la mandó el servidor, si todavía puede contar más de ella: su documentación o su `import`.
     pub unresolved: Option<Value>,
+    /// Lo que pide hacer después de escribirla: `command` y `arguments`.
+    pub command: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -102,19 +105,19 @@ pub struct LspServerStatus {
 
 #[derive(Debug, Error)]
 pub enum LspError {
-    #[error("el lenguaje '{0}' no tiene servidor LSP configurado en languages.toml")]
+    #[error("{}", t!("el lenguaje '{0}' no tiene servidor LSP configurado en languages.toml", .0))]
     UnsupportedLanguage(String),
-    #[error("error del backend de procesos LSP: {0}")]
+    #[error("{}", t!("error del backend de procesos LSP: {0}", .0))]
     Backend(String),
-    #[error("canal LSP cerrado")]
+    #[error("{}", t!("canal LSP cerrado"))]
     ChannelClosed,
-    #[error("timeout esperando respuesta del servidor LSP")]
+    #[error("{}", t!("timeout esperando respuesta del servidor LSP"))]
     Timeout,
-    #[error("error JSON-RPC ({code}): {detail}")]
+    #[error("{}", t!("error JSON-RPC ({0}): {1}", .code, .detail))]
     Rpc { code: i64, detail: String },
-    #[error("El servidor aún está leyendo el proyecto. Vuelve a intentarlo en un momento.")]
+    #[error("{}", t!("El servidor aún está leyendo el proyecto. Vuelve a intentarlo en un momento."))]
     StillReading,
-    #[error("error parseando mensaje LSP: {0}")]
+    #[error("{}", t!("error parseando mensaje LSP: {0}", .0))]
     Protocol(String),
 }
 
