@@ -286,6 +286,10 @@ internal fun InstalledMenu(installed: CoreInstalledExtension, touch: Boolean, ac
                 add(TopMenuEntry.Action(t("Establecer tema de icono de archivo")) { actions.pickIconTheme(installed) })
             }
             if (isNotEmpty()) add(TopMenuEntry.Divider)
+            if (installed.hasProgram) {
+                val label = if (installed.isTrusted) t("Dejar de ejecutar") else t("Confiar y ejecutar")
+                add(TopMenuEntry.Action(label) { actions.trust(installed, !installed.isTrusted) })
+            }
             add(TopMenuEntry.Action(t("Desinstalar")) { actions.uninstall(installed) })
             add(TopMenuEntry.Divider)
             if (installed.hasSettings) add(TopMenuEntry.Action(t("Configuración de la extensión")) { actions.openSettings(installed.id) })

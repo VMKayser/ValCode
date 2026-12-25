@@ -1,0 +1,63 @@
+'use strict';
+const vscode = require('vscode');
+
+exports.activate = (context) => {
+  const problems = vscode.languages.createDiagnosticCollection('sample');
+  const output = vscode.window.createOutputChannel('Sample');
+  const look = (document) => {
+    const at = document.getText().indexOf('TODO');
+    problems.set(document.uri, at < 0 ? [] : [new vscode.Diagnostic(new vscode.Range(document.positionAt(at), document.positionAt(at + 4)), 'left to do', vscode.DiagnosticSeverity.Warning)]);
+  };
+  context.subscriptions.push(
+    problems,
+    output,
+    vscode.workspace.onDidChangeTextDocument(({ document }) => look(document)),
+    vscode.commands.registerCommand('sample.greet', async (extra) => {
+      const name = vscode.workspace.getConfiguration('sample').get('name');
+      const answer = await vscode.window.showInformationMessage(`Hello ${name}`, { title: 'Yes', value: 1 }, 'No');
+      output.appendLine(`answer: ${answer?.value ?? answer} ${extra ?? ''}`.trim());
+      await context.globalState.update('times', context.globalState.get('times', 0) + 1);
+      return context.globalState.get('times');
+    }),
+    vscode.commands.registerCommand('sample.name', () =>
+      vscode.window.showInputBox({ prompt: 'Name', value: 'a', validateInput: (text) => (text.includes(' ') ? 'no spaces' : text.length < 3 ? { message: 'short', severity: 1 } : undefined) }),
+    ),
+    vscode.commands.registerTextEditorCommand('sample.upper', (editor, edit) => {
+      edit.replace(editor.selection, editor.document.getText(editor.selection).toUpperCase());
+    }),
+    vscode.languages.registerCompletionItemProvider(
+      { language: 'plaintext', scheme: 'file' },
+      {
+        provideCompletionItems(document, position) {
+          const item = new vscode.CompletionItem('hello', vscode.CompletionItemKind.Snippet);
+          item.insertText = new vscode.SnippetString('hello ${1:you}');
+          item.command = { title: 'again', command: 'sample.greet', arguments: [new Map([['a', 1]])] };
+          return [item, new vscode.CompletionItem(`line ${position.line}`)];
+        },
+        resolveCompletionItem(item) {
+          item.documentation = new vscode.MarkdownString('**more**');
+          return item;
+        },
+      },
+      '.',
+    ),
+    vscode.languages.registerCompletionItemProvider('*', { provideCompletionItems: () => [new vscode.CompletionItem('anywhere')] }),
+    vscode.languages.registerHoverProvider('*', { provideHover: (document, position) => new vscode.Hover(document.getText(document.getWordRangeAtPosition(position))) }),
+    vscode.languages.registerHoverProvider('plaintext', {
+      provideHover() {
+        throw new Error('this one always fails');
+      },
+    }),
+    vscode.languages.registerDocumentFormattingEditProvider('plaintext', {
+      provideDocumentFormattingEdits: (document, { tabSize }) => [vscode.TextEdit.insert(new vscode.Position(0, 0), ' '.repeat(tabSize))],
+    }),
+    vscode.window.createTreeView('sample.tree', { treeDataProvider: {} }),
+  );
+  vscode.workspace.textDocuments.forEach(look);
+  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10);
+  item.text = '$(check) sample';
+  item.command = 'sample.greet';
+  item.show();
+  console.log('ready');
+  return { api: 1 };
+};

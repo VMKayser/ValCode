@@ -29,6 +29,16 @@ jobs:
       - name: Run cargo test --workspace
         run: cargo test --workspace
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test the extension host with Node
+        run: node --test exthost/test/*.test.js
+
+      - name: Test the core together with the extension host
+        run: cargo test -p uniffi-bridge --lib -- --include-ignored extension_host
+
   android-other-abis:
     name: Android ARMv7 & x86_64 Check
     runs-on: ubuntu-latest

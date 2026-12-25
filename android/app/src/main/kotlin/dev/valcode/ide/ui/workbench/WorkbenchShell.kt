@@ -101,6 +101,7 @@ import dev.valcode.ide.bridge.CoreSettingValue
 import dev.valcode.ide.bridge.CoreSettingsProblem
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.code.CodeHelp
+import dev.valcode.ide.extensions.ExtensionRuntime
 import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.l10n.t
 import dev.valcode.ide.theme.CodiconGlyph
@@ -192,6 +193,7 @@ fun WorkbenchShell(
     onJumpToLocation: (path: String, line0Based: Int, colUtf16: Int) -> Unit,
     sourceControl: SourceControlActions,
     codeHelp: CodeHelp,
+    runtime: ExtensionRuntime,
     comparisons: ComparisonActions,
     previews: MarkdownPreviewActions,
     onCompareWithDisk: (docId: Long, title: String) -> Unit,
@@ -461,6 +463,7 @@ fun WorkbenchShell(
                                 )
                             }
                             BottomPanel(
+                                runtime = runtime,
                                 state = state,
                                 layout = layout,
                                 onFocusChanged = { panelHasFocus = it },
@@ -497,6 +500,7 @@ fun WorkbenchShell(
                     )
                 }
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    if (!state.isZenMode) ExtensionNotices(state.running, touch, runtime)
                     if (settingsNotice != null) SettingsNotice(settingsNotice, touch, onOpenSettingsProblem, onCloseSettingsNotice)
                     StatusToast(
                         message = state.statusMessage,
@@ -524,9 +528,10 @@ fun WorkbenchShell(
                 HorizontalDividerLine(colors.statusBarBorder)
                 StatusBar(
                     state = state,
+                    runtime = runtime,
                     git = sourceControl.git,
                     compact = layout.compactChrome,
-                    onOpenTerminal = { onSelectPanelTab(BottomPanelTab.TERMINAL) },
+                    onRemote = { if (state.agentStatus.connected) onSelectPanelTab(BottomPanelTab.TERMINAL) else onKeyCommand(KeyCommand.TOGGLE_TERMUX) },
                     onOpenProblems = { onSelectPanelTab(BottomPanelTab.PROBLEMS) },
                     onOpenSourceControl = { onSelectActivity(ActivitySection.SOURCE_CONTROL) },
                     onOpenRunDebug = { onSelectActivity(ActivitySection.RUN_DEBUG) },
@@ -578,7 +583,9 @@ fun WorkbenchShell(
             wasmPlugins = state.wasmPlugins,
             engineInfo = state.engineInfo,
             themesCount = state.themesList.size,
-            installedExtensionsCount = state.extensions.installed.size,
+            installedExtensions = state.extensions.installed,
+            isConnected = state.agentStatus.connected,
+            runtime = runtime,
             onDismiss = onDismissOverlay,
             onQuickInputChange = onQuickInputChange,
             onOpenFile = { explorer.openFile(it, true) },
@@ -670,32 +677,14 @@ private fun StatusToast(message: String?, enabled: Boolean, modifier: Modifier) 
 /** Un `settings.json` que no se entiende del todo: qué dice y dónde. Se queda hasta arreglarlo o cerrarlo. */
 @Composable
 private fun SettingsNotice(problem: CoreSettingsProblem, touch: Boolean, onOpen: (CoreSettingsProblem) -> Unit, onClose: () -> Unit) {
-    val colors = ValCodeTheme.colors
     val file = if (problem.inWorkspace) t("La configuración del proyecto") else t("Tu configuración")
-    Column(
-        modifier = Modifier
-            .padding(12.dp)
-            .widthIn(max = 440.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(colors.quickInputBg)
-            .border(1.dp, colors.widgetBorder, RoundedCornerShape(6.dp))
-            .semantics { liveRegion = LiveRegionMode.Polite },
-    ) {
-        Row(Modifier.padding(start = 12.dp, top = if (touch) 2.dp else 6.dp, end = 2.dp)) {
-            CodiconGlyph(Codicons.WARNING, colors.warningFg, size = 16.sp, modifier = Modifier.padding(top = if (touch) 10.dp else 3.dp))
-            Text(
-                t("{0} (settings.json) tiene un error en la línea {1}: {2} Se aplica solo lo que se entiende.", file, problem.line, problem.message),
-                color = colors.editorFg,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                modifier = Modifier.weight(1f).padding(start = 10.dp, top = if (touch) 9.dp else 2.dp),
-            )
-            IconAction(Codicons.CLOSE, t("Cerrar aviso"), if (touch) 38.dp else 24.dp, colors.editorFg, onClose)
-        }
-        Box(Modifier.align(Alignment.End).padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 10.dp)) {
-            SmallButton(t("Abrir settings.json"), touch) { onOpen(problem) }
-        }
-    }
+    NoticeCard(
+        severity = 2,
+        text = t("{0} (settings.json) tiene un error en la línea {1}: {2} Se aplica solo lo que se entiende.", file, problem.line, problem.message),
+        touch = touch,
+        onClose = onClose,
+        actions = listOf(t("Abrir settings.json") to { onOpen(problem) }),
+    )
 }
 
 /** Barra lateral por encima del editor; tocar fuera la cierra. */
@@ -1279,6 +1268,7 @@ private fun EditorPaneColumn(
                             when (page) {
                                 EditorPage.Settings -> SettingsPage(
                                     settings = remember(state.settings, state.mutationTick) { coreClient.listSettings() },
+                                    isStopped = { id -> state.extensions.installedById(id)?.let { it.hasProgram && !it.isTrusted } == true },
                                     touch = touch,
                                     takeFocus = isFocused && state.pendingFocus == FocusTarget.FIND,
                                     onFocusTaken = onFocusTaken,
@@ -1287,7 +1277,7 @@ private fun EditorPaneColumn(
                                     onChange = onChangeSetting,
                                     onOpenJson = onOpenSettingsFile,
                                 )
-                                is EditorPage.Extension -> ExtensionPage(page.id, state.extensions, touch, extensions)
+                                is EditorPage.Extension -> ExtensionPage(page.id, state.extensions, state.running.board, state.agentStatus.connected, touch, extensions)
                                 is EditorPage.Comparison -> ComparisonPage(page, state, coreClient, languageWorker, touch, comparisons)
                                 is EditorPage.MarkdownPreview -> {
                                     val other = if (pane.paneId == 1) state.secondaryPane else state.primaryPane
@@ -1323,6 +1313,7 @@ private fun EditorPaneColumn(
                                     }
                                 },
                                 update = { view ->
+                                    suggest.onCall = extensions.run
                                     view.onKeyCommandListener = { cmd ->
                                         onFocusPane()
                                         onKeyCommand(cmd)
@@ -1684,6 +1675,7 @@ private fun SearchField(
 
 @Composable
 private fun BottomPanel(
+    runtime: ExtensionRuntime,
     state: WorkbenchUiState,
     layout: WorkbenchLayout,
     onFocusChanged: (Boolean) -> Unit,
@@ -1888,7 +1880,7 @@ private fun BottomPanel(
                 )
             }
             else -> {
-                Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                run {
                     val lspNote = if (state.lspServers.isNotEmpty()) {
                         t(" · LSP activos: ") + state.lspServers.joinToString { it.command }
                     } else ""
@@ -1902,12 +1894,7 @@ private fun BottomPanel(
                             state.engineInfo.textmateCount,
                         )
                     }
-                    Text(
-                        text = outputLine,
-                        color = colors.sideBarFg,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 12.sp,
-                    )
+                    OutputPanel(state, outputLine, touch, runtime)
                 }
             }
         }
@@ -2410,9 +2397,10 @@ private fun DebugConsolePanel(
 @Composable
 private fun StatusBar(
     state: WorkbenchUiState,
+    runtime: ExtensionRuntime,
     git: SourceControl,
     compact: Boolean,
-    onOpenTerminal: () -> Unit,
+    onRemote: () -> Unit,
     onOpenProblems: () -> Unit,
     onOpenSourceControl: () -> Unit,
     onOpenRunDebug: () -> Unit,
@@ -2442,7 +2430,7 @@ private fun StatusBar(
             modifier = Modifier
                 .fillMaxHeight()
                 .background(colors.statusBarRemoteBg)
-                .clickable(onClickLabel = t("Abrir la terminal"), onClick = onOpenTerminal)
+                .clickable(onClickLabel = if (state.agentStatus.connected) t("Abrir la terminal") else t("Conectar Termux"), onClick = onRemote)
                 .padding(horizontal = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -2481,6 +2469,8 @@ private fun StatusBar(
             Text("$warnCount", color = colors.statusBarFg, fontSize = 12.sp)
         }
 
+        ExtensionStatusItems(state.running, isRight = false, compact, runtime)
+
         // El aviso ocupa lo que sobra: así nada se corre de sitio cuando aparece. En compacto no
         // cabe y lo muestra StatusToast.
         Text(
@@ -2492,6 +2482,7 @@ private fun StatusBar(
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
         )
 
+        ExtensionStatusItems(state.running, isRight = true, compact, runtime)
         if (!compact && state.dapSnapshot.state != "idle") {
             StatusItem("DAP: ${state.dapSnapshot.state}", glyph = Codicons.DEBUG_ALT, onClick = onOpenRunDebug)
         }

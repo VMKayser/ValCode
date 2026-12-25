@@ -1,0 +1,184 @@
+//! Con un anfitrión de verdad: `cargo test -p uniffi-bridge -- --include-ignored extension_host`.
+
+use std::io::Write;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use super::errands::{ExtensionAnswer, ExtensionErrand};
+use super::*;
+use crate::code_help::tests::engine_with_agent;
+use crate::suggest::SuggestTrigger;
+use crate::EditorAction;
+
+struct Play {
+    engine: Arc<ValCodeEngine>,
+    folder: tempfile::TempDir,
+}
+
+impl Play {
+    fn new() -> Self {
+        let engine = engine_with_agent();
+        let folder = tempfile::tempdir().unwrap();
+        // Nada de esto puede acabar en la carpeta personal de quien ejecuta las pruebas.
+        engine.state.lock().unwrap().agent_env.as_mut().unwrap().home = folder.path().join("home").to_string_lossy().into_owned();
+        std::fs::create_dir(folder.path().join("home")).unwrap();
+        Self { engine, folder }
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.folder.path().join(name).to_string_lossy().into_owned()
+    }
+
+    fn installs(&self, sample: &str) -> InstalledExtensionDto {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../exthost/test").join(sample);
+        let package = self.path(&format!("{sample}.vsix"));
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&package).unwrap());
+        for file in std::fs::read_dir(source).unwrap() {
+            let file = file.unwrap();
+            writer.start_file(format!("extension/{}", file.file_name().to_string_lossy()), zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(&std::fs::read(file.path()).unwrap()).unwrap();
+        }
+        writer.finish().unwrap();
+        self.engine.import_vsix_file(package, self.path("storage")).unwrap()
+    }
+
+    fn starts(&self) -> ExtensionHostState {
+        self.engine.extensions_start(self.path("storage"), Some(self.folder.path().to_string_lossy().into_owned()))
+    }
+
+    fn opens(&self, name: &str, text: &str) -> u64 {
+        std::fs::write(self.path(name), text).unwrap();
+        let doc = self.engine.termux_open_file(self.path(name)).unwrap().doc_id;
+        self.engine.extensions_watch(vec![doc], Some(doc));
+        doc
+    }
+
+    fn text(&self, doc: u64) -> String {
+        self.engine.state.lock().unwrap().docs[&doc].doc.full_text()
+    }
+
+    /// Espera a que las extensiones hagan algo, atendiendo lo que pidan.
+    fn waits<T>(&self, mut look: impl FnMut(&[ExtensionErrand]) -> Option<T>) -> T {
+        let start = Instant::now();
+        let mut seen = 0;
+        while start.elapsed() < Duration::from_secs(20) {
+            if let Some(found) = look(&self.engine.extensions_take()) {
+                return found;
+            }
+            seen = self.engine.extensions_wait(seen, 200);
+        }
+        panic!("no llegó lo que se esperaba; todo está así: {:?}", self.engine.extensions_board());
+    }
+}
+
+#[test]
+#[ignore = "necesita node en el PATH"]
+fn an_untrusted_program_never_runs() {
+    let play = Play::new();
+    let installed = play.installs("sample");
+    assert!(installed.has_program && !installed.is_trusted);
+    assert_eq!(play.starts(), ExtensionHostState::Unneeded);
+    assert!(!play.engine.extensions_board().is_running && !Path::new(&play.path("home/.valcode")).exists());
+
+    let installed = play.engine.trust_extension(play.path("storage"), installed.slug, true).unwrap();
+    assert!(installed[0].is_trusted);
+    assert_eq!(play.starts(), ExtensionHostState::Running);
+    let doc = play.opens("a.txt", "x\n");
+    play.waits(|_| play.engine.extensions_board().extensions.first().is_some_and(|extension| extension.is_active).then_some(()));
+
+    // Al dejar de confiar en ella se para, y lo suyo desaparece también de Termux al quitarla.
+    play.engine.trust_extension(play.path("storage"), "test.sample".into(), false).unwrap();
+    assert_eq!(play.starts(), ExtensionHostState::Unneeded);
+    assert_eq!(play.engine.extensions_board(), ExtensionBoardDto::default());
+    assert!(play.engine.lsp_hover(doc, 0, 0).is_err());
+    assert!(Path::new(&play.path("home/.valcode/extensions/test.sample")).exists());
+    play.engine.uninstall_extension(play.path("storage"), "test.sample".into()).unwrap();
+    play.starts();
+    assert!(!Path::new(&play.path("home/.valcode/extensions/test.sample")).exists());
+}
+
+#[test]
+#[ignore = "necesita node en el PATH"]
+fn an_extension_helps_with_a_document() {
+    let play = Play::new();
+    let slug = play.installs("sample").slug;
+    play.engine.trust_extension(play.path("storage"), slug, true).unwrap();
+    let doc = play.opens("a.txt", "one TODO two\n");
+    assert_eq!(play.starts(), ExtensionHostState::Running);
+    let engine = &play.engine;
+
+    let found = play.waits(|_| engine.lsp_get_diagnostics().pop());
+    assert_eq!((found.message.as_str(), found.start_col_utf16, found.end_col_utf16, found.severity), ("left to do", 4, 8, 2));
+    let board = play.waits(|_| Some(engine.extensions_board()).filter(|board| !board.status.is_empty()));
+    assert_eq!((board.status[0].text.as_str(), board.status[0].is_right), ("$(check) sample", true));
+    assert_eq!(board.extensions[0].missing, ["window.createTreeView"]);
+    play.waits(|_| engine.state.lock().unwrap().live_host().unwrap().offers(&play.path("a.txt"), "hover").then_some(()));
+
+    assert_eq!(engine.lsp_hover(doc, 0, 1).unwrap().unwrap().markdown, "one");
+    engine.suggest(doc, SuggestTrigger::Invoked).unwrap();
+    let shown = engine.suggest_from_server(doc).unwrap();
+    let hello = shown.items.iter().position(|item| item.label == "hello").unwrap();
+    assert!(shown.items.iter().any(|item| item.label == "line 0"));
+    engine.accept_suggestion(doc, hello as u32, false, 1);
+    assert!(play.text(doc).starts_with("hello you"), "{}", play.text(doc));
+    assert_eq!(engine.take_suggestion_call(doc).map(|call| call.command.is_empty()), Some(false));
+    assert_eq!(engine.take_suggestion_call(doc), None);
+
+    assert_eq!(engine.lsp_format_document(doc).unwrap(), 1);
+    assert!(play.text(doc).starts_with("    hello you"));
+    // Lo que se escribe llega solo: ya no queda nada por hacer.
+    engine.apply_action(doc, EditorAction::SelectAll).unwrap();
+    engine.apply_action(doc, EditorAction::InsertText { text: "nada".into(), timestamp_ms: 2 }).unwrap();
+    engine.extensions_watch(vec![doc], Some(doc));
+    play.waits(|_| engine.lsp_get_diagnostics().is_empty().then_some(()));
+}
+
+#[test]
+#[ignore = "necesita node en el PATH"]
+fn a_command_can_ask_and_change_the_text() {
+    let play = Play::new();
+    let slug = play.installs("sample").slug;
+    play.engine.trust_extension(play.path("storage"), slug, true).unwrap();
+    let doc = play.opens("a.txt", "año nuevo\n");
+    play.starts();
+    let run = |command: &str| {
+        let (engine, command) = (Arc::clone(&play.engine), command.to_owned());
+        std::thread::spawn(move || engine.extension_run(ExtensionCallDto { command, arguments: "[]".into() }))
+    };
+
+    let greeting = run("sample.greet");
+    let (id, text, options) = play.waits(|errands| {
+        errands.iter().find_map(|errand| match errand {
+            ExtensionErrand::Message { id, text, options, .. } => Some((*id, text.clone(), options.clone())),
+            _ => None,
+        })
+    });
+    assert_eq!((text.as_str(), options), ("Hello world", vec!["Yes".to_owned(), "No".to_owned()]));
+    play.engine.extension_answer(id, ExtensionAnswer::Index { index: 0 });
+    greeting.join().unwrap().unwrap();
+    assert_eq!(play.waits(|_| Some(play.engine.extension_output("Sample".into())).filter(|text| !text.is_empty())), "answer: 1\n");
+
+    play.engine.apply_action(doc, EditorAction::ClickAt { line: 0, visual_col: 1, extend: false, add_cursor: false, click_count: 2 }).unwrap();
+    let upper = run("sample.upper");
+    let changed = play.waits(|errands| {
+        errands.iter().find_map(|errand| match errand {
+            ExtensionErrand::DocumentsChanged { doc_ids } => Some(doc_ids.clone()),
+            _ => None,
+        })
+    });
+    upper.join().unwrap().unwrap();
+    assert_eq!((changed, play.text(doc).as_str()), (vec![doc], "AÑO nuevo\n"));
+    assert!(play.engine.get_document_meta(doc).unwrap().is_dirty);
+
+    // Uno que no es de ninguna: se le pregunta a la interfaz, que tampoco lo conoce.
+    let nothing = run("sample.nothing");
+    play.waits(|errands| {
+        for errand in errands {
+            if let ExtensionErrand::Run { id, .. } = errand {
+                play.engine.extension_answer(*id, ExtensionAnswer::Refused { reason: "no existe".into() });
+            }
+        }
+        nothing.is_finished().then_some(())
+    });
+    assert!(nothing.join().unwrap().unwrap_err().to_string().contains("no existe"));
+}

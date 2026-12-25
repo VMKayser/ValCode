@@ -14,7 +14,7 @@ use core_buffer::{
 };
 use core_dap::{DapClient, DapSnapshot};
 use core_languages::{canonical_id, vscode_id, LanguageDefinition, LanguageRegistry, LanguageTier};
-use core_lsp::LspManager;
+use core_lsp::{Finder, LspManager};
 use core_plugins::{PluginRegistry, WasmPluginInfo};
 use core_protocol::{
     decode_hex, generate_session_token, rename_without_replacing, AgentClient, GrepFileMatch, GrepLineMatch, GrepSearchReq, OutputSignal,
@@ -59,6 +59,7 @@ static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 mod code_help;
 mod compare;
 mod display_language;
+mod extension_host;
 mod extension_page;
 mod git;
 mod json_documents;
@@ -71,6 +72,7 @@ mod source_control;
 mod suggest;
 mod terminals;
 mod user_snippets;
+use extension_host::FileChange;
 use extension_page::{ExtensionDetailsDto, Links, MarkdownBlockDto};
 use settings_files::{ActiveSettings, Disk, SettingsFiles};
 use terminals::{LocalShellSpec, TerminalHub, TerminalSession};
@@ -708,12 +710,6 @@ pub struct TextAroundCursor {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
-pub struct VsixImportSummary {
-    pub extension: InstalledExtensionDto,
-    pub ignored_scripts_count: u32,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
 pub struct InstalledExtensionDto {
     pub slug: String,
     pub id: String,
@@ -722,10 +718,22 @@ pub struct InstalledExtensionDto {
     pub version: String,
     pub description: String,
     pub files_dir: String,
+    pub icon: Option<String>,
     pub themes: Vec<String>,
     pub grammars: Vec<String>,
     pub icon_themes: Vec<String>,
     pub has_settings: bool,
+    /// Trae un programa, que solo se ejecuta si se confía en ella.
+    pub has_program: bool,
+    pub is_trusted: bool,
+    pub commands: Vec<ExtensionCommandDto>,
+}
+
+/// Un comando de una extensión, para la paleta.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ExtensionCommandDto {
+    pub id: String,
+    pub title: String,
 }
 
 impl From<&InstalledExtensionInfo> for InstalledExtensionDto {
@@ -738,10 +746,14 @@ impl From<&InstalledExtensionInfo> for InstalledExtensionDto {
             version: info.version.clone(),
             description: info.description.clone(),
             files_dir: info.files_dir.to_string_lossy().into_owned(),
+            icon: info.icon.as_ref().map(|path| path.to_string_lossy().into_owned()),
             themes: info.themes.iter().map(|theme| theme.name.clone()).collect(),
             grammars: info.grammars.iter().map(|g| g.language.clone().unwrap_or_else(|| g.scope.clone())).collect(),
             icon_themes: info.icon_themes.iter().map(|theme| theme.label.clone()).collect(),
             has_settings: !info.settings.is_empty(),
+            has_program: info.program.is_some(),
+            is_trusted: info.is_trusted,
+            commands: info.commands.iter().map(|command| ExtensionCommandDto { id: command.id.clone(), title: command.title.clone() }).collect(),
         }
     }
 }
@@ -927,10 +939,11 @@ impl From<&EditorSettings> for EditorSettingsDto {
     }
 }
 
-/// El servidor de lenguaje que se ocupa de un documento.
+/// Quien sabe de un documento: su servidor de lenguaje, o las extensiones.
 struct DocumentServer {
     path: String,
     client: Arc<core_lsp::LspClient>,
+    is_extensions: bool,
     runtime: Arc<tokio::runtime::Runtime>,
     /// El documento había cambiado desde la última vez.
     is_news: bool,
@@ -973,6 +986,10 @@ struct OpenDocumentEntry {
     is_word_wrap_chosen: bool,
     /// Sus palabras y la revisión de la que salen.
     words: (u64, Vec<String>),
+    /// La primera línea que se ve y la última.
+    shown_lines: (u32, u32),
+    /// Lo que quiere hacer después la sugerencia que se acaba de aceptar.
+    after_accept: Option<extension_host::ExtensionCallDto>,
 }
 
 struct EngineState {
@@ -1016,6 +1033,11 @@ struct EngineState {
     offered_actions: Option<code_help::OfferedActions>,
     /// Archivos ya cerrados de los que falta avisar a su servidor de lenguaje.
     left_servers: Vec<String>,
+    /// Donde corren las extensiones que son un programa.
+    extension_host: Option<Arc<extension_host::ExtensionHost>>,
+    /// Los documentos que se ven, y el que tiene el foco.
+    shown_docs: Vec<u64>,
+    focused_doc: Option<u64>,
     /// El proyecto abierto y la carpeta desde la que arrancan sus servidores de lenguaje.
     server_root: Option<(String, String)>,
     breakpoints: HashMap<String, BTreeSet<u32>>,
@@ -1088,6 +1110,9 @@ pub struct ValCodeEngine {
     state: Mutex<EngineState>,
     /// Quien lee o escribe los `settings.json`, de uno en uno: en Termux tarda, y no puede ser con `state`.
     settings_turn: Mutex<()>,
+    /// Quien arranca o para las extensiones, también de uno en uno.
+    host_turn: Mutex<()>,
+    extension_news: Arc<OutputSignal>,
 }
 
 #[uniffi::export]
@@ -1112,6 +1137,8 @@ impl ValCodeEngine {
         let pty_output_signal = OutputSignal::new();
         Ok(Arc::new(Self {
             settings_turn: Mutex::default(),
+            host_turn: Mutex::default(),
+            extension_news: OutputSignal::new(),
             state: Mutex::new(EngineState {
                 next_doc_id: 1,
                 comparisons: HashMap::new(),
@@ -1145,6 +1172,9 @@ impl ValCodeEngine {
                 missing_lsp_commands: HashSet::new(),
                 offered_actions: None,
                 left_servers: Vec::new(),
+                extension_host: None,
+                shown_docs: Vec::new(),
+                focused_doc: None,
                 server_root: None,
                 breakpoints: HashMap::new(),
                 dap_client: None,
@@ -1200,18 +1230,15 @@ impl ValCodeEngine {
         &self,
         vsix_path: String,
         storage_dir: String,
-    ) -> Result<VsixImportSummary, ValCodeError> {
+    ) -> Result<InstalledExtensionDto, ValCodeError> {
         let dest = Path::new(&storage_dir);
-        let report =
+        let extension =
             import_vsix_file(Path::new(&vsix_path), dest).map_err(|e| ValCodeError::VsixError {
                 detail: e.to_string(),
             })?;
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.use_extensions(&scan_installed_extensions(dest));
-        Ok(VsixImportSummary {
-            extension: InstalledExtensionDto::from(&report.extension),
-            ignored_scripts_count: report.ignored_scripts_count,
-        })
+        Ok(InstalledExtensionDto::from(&extension))
     }
 
     pub fn load_installed_extensions(&self, storage_dir: String) -> Vec<InstalledExtensionDto> {
@@ -1534,6 +1561,8 @@ impl ValCodeEngine {
         if guard.is_snippet_file(&path) {
             guard.reload_user_snippets();
         }
+        drop(guard);
+        self.tell_saved(path);
         Ok(meta)
     }
 
@@ -2379,8 +2408,13 @@ impl ValCodeEngine {
         };
         let sticky_lines = sticky_headers.into_iter().filter_map(sticky_line).collect();
 
+        let doc_version = entry.doc.version();
+        if let Some(entry) = guard.docs.get_mut(&query.doc_id) {
+            entry.shown_lines = (first_line, end_line.saturating_sub(1));
+        }
+
         Ok(ViewportFrame {
-            doc_version: entry.doc.version(),
+            doc_version,
             total_lines,
             total_rows,
             max_line_cols,
@@ -2567,13 +2601,16 @@ impl ValCodeEngine {
             .map_err(|e| ValCodeError::IoError {
                 detail: t!("no se pudo crear el archivo '{0}': {1}", path, e),
             })?;
+        self.tell_files(&[path], FileChange::Created);
         Ok(())
     }
 
     pub fn create_dir(&self, path: String) -> Result<(), ValCodeError> {
         fs::create_dir_all(&path).map_err(|e| ValCodeError::IoError {
             detail: t!("no se pudo crear la carpeta '{0}': {1}", path, e),
-        })
+        })?;
+        self.tell_files(&[path], FileChange::Created);
+        Ok(())
     }
 
     /// Renombra en disco y muda lo que haya abierto de ahí, sin perder sus cambios ni su historial.
@@ -2594,7 +2631,9 @@ impl ValCodeEngine {
         }
         .map_err(|e| ValCodeError::IoError {
             detail: t!("no se pudo eliminar '{0}': {1}", path, e),
-        })
+        })?;
+        self.tell_files(&[path], FileChange::Deleted);
+        Ok(())
     }
 
     /// Lee la lista de archivos del proyecto para «Ir a archivo» y devuelve cuántos hay. Recorrer
@@ -2748,6 +2787,8 @@ impl ValCodeEngine {
             accepted: None,
             outline: None,
             words: (0, Vec::new()),
+            shown_lines: (0, 0),
+            after_accept: None,
             indentation: Indentation { tab_size: 4, insert_spaces: true },
             is_indentation_chosen: false,
             look: DocumentLook::default(),
@@ -2901,9 +2942,11 @@ impl ValCodeEngine {
             guard.agent_last_rtt_ms = rtt;
             guard.missing_lsp_commands.clear();
             guard.server_root = None;
+            guard.extension_host = None;
             (old, Arc::clone(&guard.lsp_manager))
         };
         drop(old_client);
+        self.extension_news.notify();
         runtime.block_on(lsp_manager.shutdown_all());
         Ok(AgentReconnectDto {
             status,
@@ -2920,6 +2963,7 @@ impl ValCodeEngine {
     }
 
     pub fn termux_disconnect_agent(&self, shutdown_remote: bool) {
+        self.extensions_stop();
         let (runtime, client, lsp_manager) = {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             guard.agent_port = 0;
@@ -3109,6 +3153,7 @@ impl ValCodeEngine {
                     other => other.to_string(),
                 },
             })?;
+        self.tell_files(&[remote_path], FileChange::Created);
         Ok(())
     }
 
@@ -3116,12 +3161,13 @@ impl ValCodeEngine {
         let (runtime, client) = self.require_agent()?;
         runtime
             .block_on(client.call(RpcMethod::FsMkdir {
-                path: remote_path,
+                path: remote_path.clone(),
                 recursive: true,
             }))
             .map_err(|e| ValCodeError::AgentError {
                 detail: e.to_string(),
             })?;
+        self.tell_files(&[remote_path], FileChange::Created);
         Ok(())
     }
 
@@ -3143,12 +3189,13 @@ impl ValCodeEngine {
         let (runtime, client) = self.require_agent()?;
         runtime
             .block_on(client.call(RpcMethod::FsDelete {
-                path: remote_path,
+                path: remote_path.clone(),
                 recursive,
             }))
             .map_err(|e| ValCodeError::AgentError {
                 detail: e.to_string(),
             })?;
+        self.tell_files(&[remote_path], FileChange::Deleted);
         Ok(())
     }
 
@@ -3282,6 +3329,9 @@ impl ValCodeEngine {
     pub fn lsp_get_diagnostics(&self) -> Vec<LspDiagnosticDto> {
         let lsp_mgr = {
             let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(host) = guard.live_host() {
+                host.share_diagnostics(&guard.lsp_manager.diagnostics());
+            }
             Arc::clone(&guard.lsp_manager)
         };
         lsp_mgr
@@ -3306,13 +3356,10 @@ impl ValCodeEngine {
         line: u32,
         col_utf16: u32,
     ) -> Result<Option<LspHoverDto>, ValCodeError> {
-        let DocumentServer { path, client: srv, runtime, .. } = self.language_server(doc_id, None)?;
-        let hover = runtime
-            .block_on(srv.hover(&path, line, col_utf16))
-            .map_err(|e| ValCodeError::AgentError {
-                detail: e.to_string(),
-            })?;
-        Ok(hover.map(|h| LspHoverDto { markdown: h.markdown }))
+        let helpers = self.helpers(doc_id, "hover")?;
+        let found = ask_all(&helpers, |client, path| async move { client.hover(&path, line, col_utf16).await })?;
+        let texts: Vec<String> = found.into_iter().flatten().map(|hover| hover.markdown).collect();
+        Ok((!texts.is_empty()).then(|| LspHoverDto { markdown: texts.join("\n\n---\n\n") }))
     }
 
     pub fn lsp_goto_definition(
@@ -3321,13 +3368,9 @@ impl ValCodeEngine {
         line: u32,
         col_utf16: u32,
     ) -> Result<Option<LspLocationDto>, ValCodeError> {
-        let DocumentServer { path, client: srv, runtime, .. } = self.language_server(doc_id, None)?;
-        let loc = runtime
-            .block_on(srv.goto_definition(&path, line, col_utf16))
-            .map_err(|e| ValCodeError::AgentError {
-                detail: e.to_string(),
-            })?;
-        Ok(loc.map(|l| LspLocationDto {
+        let helpers = self.helpers(doc_id, "definition")?;
+        let found = ask_all(&helpers, |client, path| async move { client.goto_definition(&path, line, col_utf16).await })?;
+        Ok(found.into_iter().flatten().next().map(|l| LspLocationDto {
             path: l.path,
             line: l.line,
             col_utf16: l.col_utf16,
@@ -3781,7 +3824,7 @@ impl EngineState {
         let Some(entry) = self.docs.get_mut(&doc_id) else { return };
         let was_opened = std::mem::take(&mut entry.lsp_opened);
         let Some(path) = entry.doc.file_path().map(str::to_owned) else { return };
-        self.lsp_manager.diagnostics().set_own(&path, Vec::new());
+        self.lsp_manager.diagnostics().set(Finder::ValCode, &path, Vec::new());
         if was_opened {
             self.left_servers.push(path);
         }
@@ -3796,6 +3839,8 @@ impl ValCodeEngine {
             let docs = guard.docs.iter();
             docs.filter_map(|(id, e)| Some((*id, moved_path(e.doc.file_path()?, from, to)?))).collect()
         };
+        self.tell_files(&[from.to_owned()], FileChange::Deleted);
+        self.tell_files(&[to.to_owned()], FileChange::Created);
         // Con el nombre viejo todavía puesto: para el servidor de lenguaje es otro archivo.
         {
             let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -3935,13 +3980,35 @@ impl ValCodeEngine {
         entry.lsp_opened = true;
         entry.lsp_triggers = client.completion_triggers();
         entry.signature_triggers = client.signature_triggers();
-        let (revision, rope) = (entry.doc.text_revision(), entry.doc.rope().clone());
+        let (revision, rope, known_as) = (entry.doc.text_revision(), entry.doc.rope().clone(), entry.known_as().to_owned());
         drop(guard);
-        let known_as = if language.id == "json" && allows_comments(&path) { "jsonc" } else { vscode_id(&language.id) };
         let is_news = runtime
-            .block_on(client.sync_document(&path, known_as, revision, || rope.to_string()))
+            .block_on(client.sync_document(&path, &known_as, revision, || rope.to_string()))
             .map_err(|e| agent_error(e.to_string()))?;
-        Ok(DocumentServer { path, client, runtime, is_news })
+        Ok(DocumentServer { path, client, is_extensions: false, runtime, is_news })
+    }
+}
+
+/// Les pregunta a todos a la vez. Devuelve lo que contesten, en su orden; si no contesta nadie, por qué.
+fn ask_all<T, F>(helpers: &[DocumentServer], ask: impl Fn(Arc<core_lsp::LspClient>, String) -> F) -> Result<Vec<T>, ValCodeError>
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = Result<T, core_lsp::LspError>> + Send + 'static,
+{
+    let Some(first) = helpers.first() else { return Ok(Vec::new()) };
+    let asked: Vec<_> = helpers.iter().map(|helper| helper.runtime.spawn(ask(Arc::clone(&helper.client), helper.path.clone()))).collect();
+    let mut found = Vec::new();
+    let mut failure = None;
+    for answer in asked {
+        match first.runtime.block_on(answer) {
+            Ok(Ok(answer)) => found.push(answer),
+            Ok(Err(e)) => failure = failure.or(Some(e.to_string())),
+            Err(e) => failure = failure.or(Some(e.to_string())),
+        }
+    }
+    match failure {
+        Some(detail) if found.is_empty() => Err(agent_error(detail)),
+        _ => Ok(found),
     }
 }
 
@@ -4037,6 +4104,12 @@ fn apply_settings(state: &mut EngineState) -> EditorSettingsDto {
 }
 
 impl OpenDocumentEntry {
+    /// Como llaman a su lenguaje los servidores y las extensiones.
+    fn known_as(&self) -> &str {
+        let allows_comments = self.language_id == "json" && self.doc.file_path().is_some_and(allows_comments);
+        if allows_comments { "jsonc" } else { vscode_id(&self.language_id) }
+    }
+
     /// Toma lo que digan los ajustes para su lenguaje, menos lo que se eligió a mano.
     fn follow(&mut self, settings: &ActiveSettings) {
         let settings = settings.of(&self.language_id);
@@ -4884,7 +4957,7 @@ pub(crate) mod tests {
                 dir.path().join("imported").to_string_lossy().into_owned(),
             )
             .unwrap();
-        assert_eq!(summary.extension.themes, vec!["Nord Mini"]);
+        assert_eq!(summary.themes, vec!["Nord Mini"]);
         let tokens = engine.set_theme("Nord Mini".to_owned()).unwrap();
         assert_eq!(tokens.editor_bg, 0xFF2E_3440);
     }
@@ -4925,7 +4998,7 @@ pub(crate) mod tests {
         zip.write_all(br#"{ "scopeName": "source.demo", "patterns": [{ "match": "\\d+", "name": "constant.numeric" }] }"#).unwrap();
         zip.finish().unwrap();
         let storage = dir.path().join("imported").to_string_lossy().into_owned();
-        let imported = engine.import_vsix_file(vsix.to_string_lossy().into_owned(), storage.clone()).unwrap().extension;
+        let imported = engine.import_vsix_file(vsix.to_string_lossy().into_owned(), storage.clone()).unwrap();
         assert_eq!(engine.get_document_meta(demo.doc_id).unwrap().language_id, "demo");
         assert_eq!(shown(demo.doc_id, 0).0.len(), 2);
         engine.uninstall_extension(storage, imported.slug).unwrap();

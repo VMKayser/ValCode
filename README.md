@@ -45,11 +45,11 @@ Every release is signed with the same certificate. Its SHA-256 fingerprint is `F
 | Debugging | Breakpoints, variables, call stack and console through DAP |
 | Git | Stage, commit, push, pull and clone, with branches, gutter marks and side-by-side comparison |
 | Themes | 17 of the themes that ship with VS Code, and those of any extension |
-| Extensions | Themes, icons, grammars and snippets from Open VSX or a `.vsix`, without running their JavaScript. Sandboxed WebAssembly plugins |
+| Extensions | From Open VSX or a `.vsix`. Themes, icons, grammars and snippets work with nothing else installed; those with a JavaScript program, such as Prettier or ESLint, run in Termux once you say you trust them. Sandboxed WebAssembly plugins |
 | Markdown | A preview next to the text that updates as you type |
 | Settings | A searchable tab that respects your `settings.json`, comments included. Per-project and per-language settings |
 
-Editing, suggestions, snippets and Android's terminal work offline with nothing else installed. LSP, debugging, Git and compilers need Termux and each language's tools.
+Editing, suggestions, snippets and Android's terminal work offline with nothing else installed. LSP, debugging, Git, compilers and extensions with a program need Termux and each one's tools. [What extensions can and cannot do yet](docs/specs/04_extension_host.md) (in Spanish).
 
 ## How it is organised
 
@@ -69,6 +69,7 @@ rust/crates/
   core-protocol        Protocol between the app and the agent
   termux-agent         Agent that runs in Termux: terminal, files and processes
   uniffi-bridge        Bridge between Rust and Kotlin
+exthost                Node.js program that gives extensions the `vscode` module, in Termux
 ```
 
 The app and the agent talk over `127.0.0.1` with a binary protocol of their own, authenticated with a random 256-bit token. The interface asks the core for everything on screen in a single call per frame, so it does not cross the bridge once per line.
@@ -99,7 +100,7 @@ These documents, the code comments and the changelog are in Spanish.
 - [Architecture](docs/ARCHITECTURE.md): components, threads and memory budget.
 - [Design rules](docs/DESIGN_RULES.md): memory, text encoding, battery, security and quality.
 - [Roadmap](docs/ROADMAP.md): what each phase includes and how it was checked.
-- Specifications: [agent protocol](docs/specs/01_termux_agent_protocol.md), [editing surface](docs/specs/02_editor_surface_viewport.md) and [languages, themes and `.vsix`](docs/specs/03_languages_themes_vsix.md).
+- Specifications: [agent protocol](docs/specs/01_termux_agent_protocol.md), [editing surface](docs/specs/02_editor_surface_viewport.md), [languages, themes and `.vsix`](docs/specs/03_languages_themes_vsix.md) and [extensions with a program](docs/specs/04_extension_host.md).
 
 Issues and pull requests are welcome in English or Spanish.
 

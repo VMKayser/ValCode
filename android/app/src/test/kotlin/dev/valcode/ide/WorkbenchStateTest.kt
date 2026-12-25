@@ -57,7 +57,6 @@ import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.CoreTheme
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
-import dev.valcode.ide.bridge.CoreVsixImportSummary
 import dev.valcode.ide.bridge.CoreWasmExecResult
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.CoreWasmPluginCommand
@@ -146,9 +145,9 @@ class WorkbenchStateTest {
             return loadTheme(name)
         }
 
-        override fun importVsixFile(vsixPath: String, storageDir: String): CoreVsixImportSummary {
+        override fun importVsixFile(vsixPath: String, storageDir: String): CoreInstalledExtension {
             themes.add("Cat Demo")
-            return CoreVsixImportSummary(installedExtension("acme.cat", "Cat Demo", listOf("Cat Demo")), 1)
+            return installedExtension("acme.cat", "Cat Demo", listOf("Cat Demo"))
         }
 
         private val installedExts = mutableListOf<CoreInstalledExtension>()
@@ -695,7 +694,7 @@ class WorkbenchStateTest {
         val found = controller.updateExtensions(controller.initialState("/ws", null)) {
             it.copy(results = listOf(storeExtension("acme.cat", "Cat"), storeExtension("acme.dog", "Dog")))
         }
-        val installed = controller.extensionInstalled(found, CoreVsixImportSummary(cat, 0), listOf(cat))
+        val installed = controller.extensionInstalled(found, cat, listOf(cat))
         assertEquals(listOf("Cat Demo"), (installed.overlay as WorkbenchOverlay.ThemePicker).themes.map { it.name })
 
         val (known, unknown) = installed.extensions.storeItems(installed.extensions.results)

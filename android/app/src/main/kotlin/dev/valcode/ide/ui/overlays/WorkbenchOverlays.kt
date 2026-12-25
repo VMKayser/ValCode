@@ -57,9 +57,12 @@ import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreEngineInfo
 import dev.valcode.ide.bridge.CoreGitAction
 import dev.valcode.ide.bridge.CoreLanguage
+import dev.valcode.ide.bridge.CoreExtensionCall
+import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreSnippetFile
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.code.CodeHelp
+import dev.valcode.ide.extensions.ExtensionRuntime
 import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.l10n.L10n
 import dev.valcode.ide.l10n.t
@@ -99,7 +102,9 @@ fun WorkbenchOverlayHost(
     wasmPlugins: List<CoreWasmPlugin> = emptyList(),
     engineInfo: CoreEngineInfo? = null,
     themesCount: Int = 0,
-    installedExtensionsCount: Int = 0,
+    installedExtensions: List<CoreInstalledExtension>,
+    isConnected: Boolean,
+    runtime: ExtensionRuntime,
     onDismiss: () -> Unit,
     onQuickInputChange: (String) -> Unit,
     onOpenFile: (String) -> Unit,
@@ -172,6 +177,7 @@ fun WorkbenchOverlayHost(
                         is WorkbenchOverlay.References -> t("Ir a uno de los {0} sitios donde se usa", overlay.places.size)
                         is WorkbenchOverlay.RenameSymbol -> t("Nombre nuevo de «{0}»", overlay.oldName)
                         is WorkbenchOverlay.CodeActions -> t("Elegir una corrección o un cambio")
+                        is WorkbenchOverlay.ExtensionPicker -> overlay.pick.placeholder
                         else -> t("Buscar archivos por nombre (escribe > para comandos, @ para símbolos o : para ir a una línea)")
                     },
                     current = when (overlay) {
@@ -207,6 +213,9 @@ fun WorkbenchOverlayHost(
                                 activePath = activePath,
                                 onCycleInputMode = onCycleInputMode,
                                 onRunWasmPlugin = onRunWasmPlugin,
+                                installedExtensions = installedExtensions,
+                                runtime = runtime,
+                                isConnected = isConnected,
                             )
                             commands.mapNotNull { item ->
                                 QuickPickItem(
@@ -281,6 +290,7 @@ fun WorkbenchOverlayHost(
                         is WorkbenchOverlay.References -> remember(overlay) { referenceItems(overlay, codeHelp) }
                         is WorkbenchOverlay.RenameSymbol -> renameItems(overlay, codeHelp)
                         is WorkbenchOverlay.CodeActions -> remember(overlay) { codeActionItems(overlay, codeHelp) }
+                        is WorkbenchOverlay.ExtensionPicker -> remember(overlay) { extensionItems(overlay, runtime::pick) }
                         is WorkbenchOverlay.SnippetFileName -> listOfNotNull(
                             overlay.name.trim().ifEmpty { null }?.let { name ->
                                 QuickPickItem(
@@ -297,6 +307,7 @@ fun WorkbenchOverlayHost(
                         overlay is WorkbenchOverlay.SnippetFileName -> t("Escribe un nombre y pulsa Intro")
                         overlay is WorkbenchOverlay.GitInput -> overlay.question.emptyText()
                         overlay is WorkbenchOverlay.RenameSymbol -> t("Escribe el nombre nuevo y pulsa Intro")
+                        overlay is WorkbenchOverlay.ExtensionPicker && (!overlay.pick.isList || overlay.pick.isBusy) -> ""
                         overlay !is WorkbenchOverlay.QuickOpen -> t("No hay resultados coincidentes")
                         overlay.isLoading -> t("Leyendo los archivos del proyecto…")
                         overlay.error != null -> t("No se pudieron leer los archivos: {0}", overlay.error)
@@ -304,9 +315,18 @@ fun WorkbenchOverlayHost(
                     },
                     touch = touch,
                     startsSelected = overlay is WorkbenchOverlay.RenameSymbol,
+                    extras = (overlay as? WorkbenchOverlay.ExtensionPicker)?.let { extensionExtras(it, runtime) } ?: NO_EXTRAS,
                     onInputChange = onQuickInputChange,
                 )
             }
+
+            is WorkbenchOverlay.ExtensionMessage -> ExtensionMessageModal(overlay, runtime, onDismiss)
+
+            is WorkbenchOverlay.TrustExtension -> TrustExtensionModal(
+                extension = overlay.extension,
+                onTrust = { runtime.trust(overlay.extension, isTrusted = true) },
+                onDismiss = onDismiss,
+            )
 
             is WorkbenchOverlay.HoverCard -> HoverCardModal(
                 markdown = overlay.markdown,
@@ -335,7 +355,7 @@ fun WorkbenchOverlayHost(
                 engineInfo = engineInfo,
                 languagesCount = languages.size,
                 themesCount = themesCount,
-                extensionsCount = installedExtensionsCount,
+                extensionsCount = installedExtensions.size,
                 wasmPluginsCount = wasmPlugins.size,
                 onShowLicenses = {
                     onDismiss()
@@ -397,6 +417,9 @@ private fun paletteCommands(
     activePath: String?,
     onCycleInputMode: () -> Unit,
     onRunWasmPlugin: (pluginId: String, commandId: String) -> Unit,
+    installedExtensions: List<CoreInstalledExtension>,
+    runtime: ExtensionRuntime,
+    isConnected: Boolean,
 ): List<PaletteActionItem> {
     val builtin = listOf(
         PaletteActionItem(KeyCommand.NEW_UNTITLED_FILE, "new_file", t("Archivo: Nuevo archivo sin título"), "Ctrl+N"),
@@ -463,6 +486,7 @@ private fun paletteCommands(
         PaletteActionItem(KeyCommand.REPLACE, "replace", t("Editar: Reemplazar en archivo"), "Ctrl+H"),
         PaletteActionItem(KeyCommand.TOGGLE_COMMENT, "comment", t("Alternar comentario de línea"), "Ctrl+/"),
         PaletteActionItem(KeyCommand.TOGGLE_BLOCK_COMMENT, "block_comment", t("Alternar comentario de bloque"), "Shift+Alt+A"),
+        PaletteActionItem(KeyCommand.TOGGLE_TERMUX, "termux", if (isConnected) t("Termux: Desconectar") else t("Termux: Conectar"), ""),
         PaletteActionItem(KeyCommand.DELETE_LINE, "del_line", t("Editar: Eliminar línea"), "Ctrl+Shift+K"),
         PaletteActionItem(KeyCommand.DUPLICATE_LINE_DOWN, "dup_down", t("Selección: Duplicar línea abajo"), "Shift+Alt+↓"),
         PaletteActionItem(KeyCommand.SELECT_NEXT_OCCURRENCE, "ctrl_d", t("Selección: Añadir siguiente ocurrencia"), "Ctrl+D"),
@@ -473,14 +497,21 @@ private fun paletteCommands(
         PaletteActionItem(KeyCommand.OPEN_SETTINGS, "settings", t("Preferencias: Abrir configuración (interfaz de usuario)"), "Ctrl+,"),
         PaletteActionItem(KeyCommand.OPEN_SETTINGS_JSON, "settings_json", t("Preferencias: Abrir configuración del usuario (JSON)"), ""),
         PaletteActionItem(KeyCommand.CONFIGURE_SNIPPETS, "snippets", t("Fragmentos de código: Configurar fragmentos de código"), ""),
-        PaletteActionItem(null, "vsix", t("Extensiones: Importar tema, iconos o gramática .vsix"), "", onImportVsixRequested),
+        PaletteActionItem(null, "vsix", t("Extensiones: Instalar desde VSIX..."), "", onImportVsixRequested),
         PaletteActionItem(KeyCommand.ZOOM_IN, "zoom_in", t("Ver: Aumentar tamaño de fuente"), "Ctrl++"),
         PaletteActionItem(KeyCommand.ZOOM_OUT, "zoom_out", t("Ver: Reducir tamaño de fuente"), "Ctrl+-"),
         PaletteActionItem(KeyCommand.ZOOM_RESET, "zoom_reset", t("Ver: Restablecer tamaño de fuente"), "Ctrl+0"),
         PaletteActionItem(KeyCommand.OPEN_ABOUT, "about", t("Ayuda: Acerca de ValCode"), ""),
         PaletteActionItem(KeyCommand.OPEN_LICENSES, "licenses", t("Ayuda: Licencias de terceros"), ""),
     )
-    return builtin + wasmPlugins.flatMap { plugin ->
+    val running = installedExtensions.filter { it.hasProgram && it.isTrusted }
+    val ofExtensions = running.flatMap { extension ->
+        extension.commands.map { command ->
+            PaletteActionItem(null, "ext:${extension.id}:${command.id}", command.title, "") { runtime.run(CoreExtensionCall(command.id)) }
+        }
+    }
+    val restart = PaletteActionItem(null, "ext_restart", t("Desarrollador: Reiniciar las extensiones"), "", runtime::restart).takeIf { running.isNotEmpty() }
+    return builtin + listOfNotNull(restart) + ofExtensions + wasmPlugins.flatMap { plugin ->
         plugin.commands.map { cmd ->
             PaletteActionItem(
                 command = null,

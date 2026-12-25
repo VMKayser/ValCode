@@ -1,0 +1,149 @@
+'use strict';
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { test } = require('node:test');
+const { Core } = require('./core');
+
+const URI = 'file:///w/a.txt';
+
+test('an extension starts with its language and offers its features', async (t) => {
+  const core = new Core(t);
+  assert.deepEqual(await core.start(['sample']), []);
+  core.open(URI, 'hey TODO\nend');
+  assert.equal((await core.next('valcode/extension', ({ state }) => state !== 'activating')).state, 'active');
+
+  const features = await core.next('valcode/features', ({ features }) => features.length > 0);
+  assert.deepEqual([features.uri, features.features.sort(), features.completionTriggers], [URI, ['completion', 'formatting', 'hover'], ['.']]);
+
+  const { diagnostics } = await core.next('textDocument/publishDiagnostics');
+  assert.deepEqual(diagnostics, [{ range: { start: { line: 0, character: 4 }, end: { line: 0, character: 8 } }, message: 'left to do', severity: 2 }]);
+  core.peer.notify('textDocument/didChange', { textDocument: { uri: URI, version: 2 }, contentChanges: [{ range: { start: { line: 0, character: 4 }, end: { line: 0, character: 8 } }, text: 'done' }] });
+  assert.deepEqual((await core.next('textDocument/publishDiagnostics')).diagnostics, []);
+
+  const status = await core.next('valcode/statusBar');
+  assert.deepEqual([status.text, status.alignment, status.command], ['$(check) sample', 2, { title: '', command: 'sample.greet' }]);
+  assert.deepEqual(await core.next('valcode/unsupported'), { id: 'test.sample', what: 'window.createTreeView' });
+  assert.equal((await core.next('valcode/output', ({ channel }) => channel === 'Extension Host')).text, 'ready\n');
+});
+
+test('what was open before the extensions counts too, and nothing overtakes it', async (t) => {
+  const core = new Core(t);
+  core.answers['workspace/applyEdit'] = () => ({ applied: true });
+  await core.peer.request('initialize', { initializationOptions: { language: 'en', storage: core.storage } });
+  core.open(URI, 'one two');
+  await core.peer.request('valcode/load', { extensions: [{ id: 'sample', folder: path.join(__dirname, 'sample') }] });
+  core.peer.notify('valcode/start');
+  await core.next('valcode/features', ({ features }) => features.includes('hover'));
+
+  // Seguidos, en el mismo envío: la orden ya cuenta con lo seleccionado.
+  core.child.stdin.cork();
+  core.show(URI, [0, 4, 0, 7]);
+  const done = core.peer.request('workspace/executeCommand', { command: 'sample.upper', arguments: [] });
+  core.child.stdin.uncork();
+  await done;
+  const { edit } = await core.next('workspace/applyEdit');
+  assert.equal(edit.documentChanges[0].edits[0].newText, 'TWO');
+});
+
+test('answers what a language server would, even if one provider fails', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  core.open(URI, 'one two');
+  await core.next('valcode/features', ({ features }) => features.includes('hover'));
+
+  const hover = await core.ask('textDocument/hover', URI, { line: 0, character: 5 });
+  assert.equal(hover.contents.value, 'two');
+  assert.match((await core.next('valcode/output', ({ text }) => text.includes('always fails'))).text, /Error: this one always fails/);
+
+  const { items } = await core.ask('textDocument/completion', URI, { line: 0, character: 7 });
+  const [hello, line] = items;
+  // El proveedor general solo se usa donde no hay otro más concreto.
+  assert.equal(items.length, 2);
+  core.open('file:///w/b.md', '', 'markdown');
+  assert.deepEqual((await core.ask('textDocument/completion', 'file:///w/b.md', { line: 0, character: 0 })).items.map(({ label }) => label), ['anywhere']);
+  assert.deepEqual([hello.label, hello.kind, hello.insertTextFormat, hello.textEdit], ['hello', 15, 2, { range: { start: { line: 0, character: 4 }, end: { line: 0, character: 7 } }, newText: 'hello ${1:you}' }]);
+  assert.deepEqual([line.label, line.insertTextFormat, line.textEdit.newText], ['line 0', 1, 'line 0']);
+  assert.deepEqual((await core.peer.request('completionItem/resolve', hello)).documentation, { kind: 'markdown', value: '**more**' });
+
+  // Sus argumentos no caben en un mensaje, y aun así le llegan enteros.
+  core.answers['valcode/showMessage'] = () => 0;
+  await core.peer.request('workspace/executeCommand', hello.command);
+  assert.equal((await core.next('valcode/output', ({ channel }) => channel === 'Sample')).text, 'answer: 1 [object Map]\n');
+
+  const edits = await core.ask('textDocument/formatting', URI, undefined, { options: { tabSize: 3, insertSpaces: true } });
+  assert.deepEqual(edits, [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, newText: '   ' }]);
+  assert.equal(await core.ask('textDocument/hover', 'file:///w/closed.txt', { line: 0, character: 0 }), null);
+});
+
+test('a command starts its extension, asks, and remembers', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample'], { settings: { user: { 'sample.name': 'Ana' } } });
+  const asked = [];
+  core.answers['valcode/showMessage'] = (params) => asked.push(params);
+  assert.equal(await core.peer.request('workspace/executeCommand', { command: 'sample.greet', arguments: [7] }), 1);
+  assert.deepEqual(asked, [{ severity: 3, message: 'Hello Ana', modal: false, items: ['Yes', 'No'] }]);
+  assert.equal((await core.next('valcode/output', ({ channel }) => channel === 'Sample')).text, 'answer: No 7\n');
+  assert.equal(await core.peer.request('workspace/executeCommand', { command: 'sample.greet' }), 2);
+
+  core.answers['valcode/executeCommand'] = ({ command, arguments: args }) => `${command}(${args})`;
+  assert.equal(await core.peer.request('workspace/executeCommand', { command: 'editor.action.x', arguments: [1] }), 'editor.action.x(1)');
+});
+
+test('what is typed is checked at once, and only what is right is accepted', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  const answer = core.peer.request('workspace/executeCommand', { command: 'sample.name' });
+  const { id } = await core.next('valcode/pick', ({ prompt, problem }) => prompt === 'short' && !problem);
+  const type = (value) => core.peer.notify('valcode/pickEvent', { id, value });
+  const accept = () => core.peer.notify('valcode/pickEvent', { id, accepted: [] });
+  type('a b');
+  assert.equal((await core.next('valcode/pick', ({ problem }) => problem)).problem, 'no spaces');
+  accept();
+  type('abc');
+  assert.equal((await core.next('valcode/pick', ({ value, problem }) => value === 'abc' && !problem)).prompt, 'Name');
+  accept();
+  await core.next('valcode/pickClosed');
+  assert.equal(await answer, 'abc');
+
+  const left = core.peer.request('workspace/executeCommand', { command: 'sample.name' });
+  const again = await core.next('valcode/pick', ({ id: other }) => other !== id);
+  core.peer.notify('valcode/pickEvent', { id: again.id, hidden: true });
+  assert.equal((await left) ?? null, null);
+});
+
+test('a text command edits what is selected', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  core.open(URI, 'one two');
+  core.show(URI, [0, 4, 0, 7]);
+  await core.next('valcode/features', ({ features }) => features.length > 0);
+  core.answers['workspace/applyEdit'] = () => ({ applied: true });
+  await core.peer.request('workspace/executeCommand', { command: 'sample.upper' });
+  const { edit } = await core.next('workspace/applyEdit');
+  assert.deepEqual(edit.documentChanges, [
+    { textDocument: { uri: URI, version: 1 }, edits: [{ range: { start: { line: 0, character: 4 }, end: { line: 0, character: 7 } }, newText: 'TWO' }] },
+  ]);
+});
+
+test('one that fails, or wants to quit, does not take the others with it', async (t) => {
+  const core = new Core(t);
+  await core.start(['broken', 'sample']);
+  const failed = await core.next('valcode/extension', ({ state }) => state === 'failed');
+  assert.deepEqual([failed.id, failed.error], ['test.broken', 'no way']);
+  assert.match((await core.next('valcode/output', ({ text }) => text.includes('exit'))).text, /tried to exit with code 3/);
+  core.open(URI, '');
+  assert.equal((await core.next('valcode/extension', ({ state }) => state === 'active')).id, 'test.sample');
+  assert.equal(await core.stop(), 0);
+});
+
+test('says which extensions it still has to be given', async (t) => {
+  const core = new Core(t);
+  assert.deepEqual(await core.start([{ id: 'x.y', folder: '/nowhere' }]), [{ id: 'x.y', isMissing: true }]);
+});
+
+test('an extension can be an ES module', async (t) => {
+  const core = new Core(t);
+  await core.start(['modern']);
+  assert.equal((await core.next('valcode/extension', ({ state }) => state !== 'activating')).state, 'active');
+  assert.equal((await core.next('valcode/statusBar')).text, 'x and {name}true');
+});

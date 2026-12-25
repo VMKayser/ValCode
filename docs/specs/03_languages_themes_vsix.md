@@ -1,6 +1,6 @@
 # Especificación Bloque C: Motor Universal Multilenguaje (3 Niveles), `settings.json` e Importador `.vsix`
 
-Esta especificación define cómo **ValCode** soporta la gran mayoría de los lenguajes de programación sin hardcodear lógica por lenguaje en la UI, cómo integra **LSP Semantic Tokens**, cómo gestiona el esquema de configuración compatible con VS Code y cómo importa temas, gramáticas e iconos `.vsix` de forma segura y sin Node.js.
+Esta especificación define cómo **ValCode** soporta la gran mayoría de los lenguajes de programación sin hardcodear lógica por lenguaje en la UI, cómo integra **LSP Semantic Tokens**, cómo gestiona el esquema de configuración compatible con VS Code y cómo importa temas, gramáticas e iconos `.vsix` de forma segura. Los programas de las extensiones se tratan en [04_extension_host.md](04_extension_host.md).
 
 ---
 
@@ -256,13 +256,13 @@ ValCode respeta la precedencia estándar de VS Code:
 
 ### 6.1 Pipeline de Seguridad para Paquetes `.vsix` (`R-10`)
 Un archivo `.vsix` es un paquete Open Packaging Conventions (`.zip`). `core-syntax::vsix` aplica este filtro estricto antes de extraer una sola entrada a `~/.local/share/valcode/imported/`:
-1. **Validación de contenedor:** Verificar firma mágica ZIP (`PK\x03\x04`) y rechazar archivos mayores a **25 MB** comprimidos.
+1. **Validación de contenedor:** Verificar firma mágica ZIP (`PK\x03\x04`) y rechazar archivos mayores a **100 MB** comprimidos.
 2. **Protección contra Zip Bomb y ZIP Slip:**
-   - Límite duro de **500 entradas** y **50 MB** totales descomprimidos en streaming.
+   - Límite duro de **20 000 entradas** y **50 MB** extraídos en total.
    - Rechazar cualquier ruta relativa que contenga `..`, rutas absolutas o enlaces simbólicos.
 3. **Allowlist estricta de recursos pasivos:**
    - **Permitido:** `extension/package.json`, `README.md`, `CHANGELOG.md`, `*.json` (temas, gramáticas, icon themes), `*.tmLanguage`, `*.plist`, `*.svg`, `*.ttf`, `*.woff`, `*.woff2`, `*.png`.
-   - **Descartado e ignorado estrictamente:** `*.js`, `*.mjs`, `*.cjs`, `*.ts`, `*.wasm`, `*.node`, ejecutables ELF/PE/Mach-O o scripts shell. Si el `.vsix` solo contiene código sin contribuciones pasivas (`themes`, `grammars`, `iconThemes`), se informa claramente al usuario que esa extensión requiere Node.js y no aporta recursos pasivos importables.
+   - **Nunca se extrae:** `*.js`, `*.mjs`, `*.cjs`, `*.ts`, `*.wasm`, `*.node`, ejecutables ELF/PE/Mach-O o scripts shell. Si la extensión tiene un programa, el paquete se guarda entero y sin abrir junto a lo extraído, por si la persona decide confiar en ella.
 
 #### Instalación y ficha
 

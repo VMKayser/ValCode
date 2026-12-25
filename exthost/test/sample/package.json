@@ -1,0 +1,11 @@
+{
+  "name": "sample",
+  "publisher": "test",
+  "version": "1.0.0",
+  "main": "./main.js",
+  "activationEvents": ["onLanguage:plaintext"],
+  "contributes": {
+    "commands": [{ "command": "sample.greet", "title": "Greet" }, { "command": "sample.name", "title": "Name" }],
+    "configuration": { "properties": { "sample.name": { "type": "string", "default": "world" } } }
+  }
+}

@@ -14,6 +14,8 @@ Repository: https://github.com/microsoft/vscode-codicons
 
 ValCode attributes the `codicon.ttf` icon font and icon set to Microsoft
 Corporation and the vscode-codicons contributors under CC-BY-4.0.
+`codicon-names.txt`, with the name and code point of each icon, is derived from
+the same package.
 
 --------------------------------------------------------------------------------
 2. JetBrains Mono (Planned Phase 0 Bundle)
@@ -29,6 +31,8 @@ Reference: https://github.com/microsoft/vscode (MIT License)
 Certain color token schemas, default keybinding conventions, and workbench
 ergonomics draw inspiration from the open-source MIT-licensed Code - OSS
 codebase without redistributing proprietary Microsoft binaries or extensions.
+The enumerations in `exthost/src/enums.js` take their names and values from
+`@types/vscode` (MIT License, Copyright (c) Microsoft Corporation).
 
 --------------------------------------------------------------------------------
 4. Seti File Icons (microsoft/vscode, extensions/theme-seti)

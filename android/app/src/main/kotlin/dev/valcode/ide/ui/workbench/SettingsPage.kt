@@ -80,8 +80,8 @@ import dev.valcode.ide.theme.CodiconGlyph
 import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.icons.iconThemeLabel
-import dev.valcode.ide.ui.overlays.wordMatches
 import dev.valcode.ide.ui.uniqueKeys
+import dev.valcode.ide.ui.overlays.wordMatches
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -94,6 +94,8 @@ import org.json.JSONObject
 @Composable
 internal fun SettingsPage(
     settings: List<CoreSetting>,
+    /** Si esa extensión tiene un programa y la persona no quiso ejecutarlo. */
+    isStopped: (extensionId: String) -> Boolean,
     touch: Boolean,
     takeFocus: Boolean,
     onFocusTaken: () -> Unit,
@@ -173,9 +175,9 @@ internal fun SettingsPage(
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(start = 14.dp, top = 16.dp, bottom = 6.dp),
                             )
-                            if (setting.extensionId.isNotEmpty()) {
+                            if (setting.extensionId.isNotEmpty() && isStopped(setting.extensionId)) {
                                 Text(
-                                    t("Estos valores llegan a los servidores de lenguaje. Los que solo usa el código de la extensión no cambian nada aquí."),
+                                    t("Esta extensión está instalada, pero su programa no se ejecuta. Mientras tanto, estos valores solo llegan a los servidores de lenguaje."),
                                     color = colors.tabInactiveFg,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,

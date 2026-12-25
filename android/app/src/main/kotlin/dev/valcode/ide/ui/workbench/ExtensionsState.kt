@@ -1,9 +1,9 @@
 package dev.valcode.ide.ui.workbench
 
+import dev.valcode.ide.bridge.CoreExtensionCall
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.marketplace.ExtensionPageContent
 import dev.valcode.ide.marketplace.MarketplaceExtension
-import java.io.File
 
 data class ExtensionsState(
     val query: String = "",
@@ -51,7 +51,7 @@ data class ExtensionItem(val id: String, val store: MarketplaceExtension?, val i
     val version: String get() = installed?.version ?: store?.version.orEmpty()
 
     /** Archivo o dirección de su icono. */
-    val icon: String? get() = store?.iconUrl ?: installed?.let { File(it.filesDir, "icon.png").path }
+    val icon: String? get() = installed?.icon ?: store?.iconUrl
 }
 
 /** Lo que se escribe en el buscador: palabras y filtros con `@`, como en VS Code. */
@@ -82,6 +82,9 @@ class ExtensionActions(
     /** Los ajustes que declara, en la pestaña de configuración. */
     val openSettings: (id: String) -> Unit,
     val importVsix: () -> Unit,
+    /** Ejecutar o no el programa que trae. */
+    val trust: (CoreInstalledExtension, isTrusted: Boolean) -> Unit,
+    val run: (CoreExtensionCall) -> Unit,
     val pickTheme: (CoreInstalledExtension) -> Unit,
     val pickIconTheme: (CoreInstalledExtension) -> Unit,
     val installWasm: () -> Unit,

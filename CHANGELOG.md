@@ -4,6 +4,7 @@
 
 ### Nuevo
 
+- **Extensiones con JavaScript:** Prettier, ESLint, Code Runner y otras ya funcionan, no solo los temas y los snippets. Corren en Termux con Node.js, y solo si dices que confías en su editor; puedes retirar la confianza cuando quieras. Sus comandos salen en la paleta, y sus avisos, listas, barra de estado, terminales y panel de salida se ven como en VS Code. Aún no pueden mostrar vistas propias ni pintar sobre el texto; la ficha de cada una dice qué le falta.
 - **ValCode en inglés:** la interfaz sigue el idioma del dispositivo, o el que elijas con «Preferencias: Configurar el idioma para mostrar» o el ajuste `valcode.displayLanguage`. Cambia al momento.
 - **Git con servidor:** subir, bajar y sincronizar cambios, publicar una rama y clonar un repositorio, desde el panel de control de código fuente, la barra de estado o la paleta de comandos. Si el servidor pide entrar, ValCode abre en la terminal el inicio de sesión de GitHub; tu contraseña no pasa por la app.
 - **Ramas:** cambiar, crear y traer las que solo están en el servidor, tocando la rama en la barra de estado.
@@ -24,11 +25,14 @@
 
 ### Cambia
 
+- El botón azul de la barra de estado conecta Termux, y la paleta tiene «Termux: Conectar».
 - `Alt+Z` ajusta las líneas solo del archivo que se ve, como en VS Code. Para todos, el ajuste es `editor.wordWrap`.
 
 ### Arreglado
 
 - **ValCode se cerraba** al escribir «coment» en la paleta de comandos, desde la 0.4.0.
+- Buscar una extensión por su identificador (`editor.nombre`) la pone la primera.
+- Las extensiones instaladas enseñan su icono, también sin conexión.
 - Los avisos de que no se pudo leer, guardar o crear un archivo salían en inglés.
 - Descartar cambios pide siempre confirmación, y avisa si va a borrar un archivo nuevo.
 - Los colores de un nombre dentro de una expresión dentro de una cadena, como en `f"{a.b}"`, ya no cortan los de alrededor.

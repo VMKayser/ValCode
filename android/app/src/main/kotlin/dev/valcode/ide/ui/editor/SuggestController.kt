@@ -1,5 +1,6 @@
 package dev.valcode.ide.ui.editor
 
+import dev.valcode.ide.bridge.CoreExtensionCall
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,6 +55,9 @@ class SuggestController(
 
     /** Se escribió una sugerencia. */
     var onAccepted: () -> Unit = {}
+
+    /** Lo que quedó por hacer tras escribirla, si lo pide quien la ofreció. */
+    var onCall: (CoreExtensionCall) -> Unit = {}
 
     private var docId: Long = -1L
     private var lastRequest = 0
@@ -130,7 +134,15 @@ class SuggestController(
         ask(id, CoreSuggestTrigger.SnippetStop)
         onAccepted()
         if (outcome == CoreSuggestionOutcome.NEEDS_SERVER) {
-            worker.execute { if (core.finishSuggestion(id)) ui.execute { onAccepted() } }
+            worker.execute {
+                val hasChanged = core.finishSuggestion(id)
+                ui.execute {
+                    if (hasChanged) onAccepted()
+                    core.takeSuggestionCall(id)?.let(onCall)
+                }
+            }
+        } else {
+            core.takeSuggestionCall(id)?.let(onCall)
         }
         return true
     }

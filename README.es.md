@@ -45,11 +45,11 @@ Todas las versiones van firmadas con el mismo certificado, cuya huella SHA-256 e
 | Depuración | Puntos de interrupción, variables, pila de llamadas y consola mediante DAP |
 | Git | Preparar, confirmar, subir, bajar y clonar, con ramas, marcas en el margen y comparación de versiones lado a lado |
 | Temas | 17 de los que trae VS Code, y los de cualquier extensión |
-| Extensiones | Temas, iconos, gramáticas y snippets de Open VSX o de un `.vsix`, sin ejecutar su JavaScript. Plugins WebAssembly aislados |
+| Extensiones | De Open VSX o de un `.vsix`. Los temas, iconos, gramáticas y snippets funcionan sin instalar nada más; las que traen un programa en JavaScript, como Prettier o ESLint, corren en Termux si dices que confías en ellas. Plugins WebAssembly aislados |
 | Markdown | Vista previa al lado del texto, que se actualiza mientras se escribe |
 | Configuración | Pestaña con buscador que respeta tu `settings.json`, comentarios incluidos. Ajustes por proyecto y por lenguaje |
 
-La edición, las sugerencias, los snippets y la terminal de Android funcionan sin conexión y sin instalar nada más. El LSP, la depuración, Git y los compiladores necesitan Termux y las herramientas de cada lenguaje.
+La edición, las sugerencias, los snippets y la terminal de Android funcionan sin conexión y sin instalar nada más. El LSP, la depuración, Git, los compiladores y las extensiones con programa necesitan Termux y sus herramientas. [Qué pueden hacer las extensiones y qué aún no](docs/specs/04_extension_host.md).
 
 ## Cómo está organizado
 
@@ -69,6 +69,7 @@ rust/crates/
   core-protocol        Protocolo entre la app y el agente
   termux-agent         Agente que corre en Termux: terminal, archivos y procesos
   uniffi-bridge        Puente entre Rust y Kotlin
+exthost                Programa de Node.js que da a las extensiones el módulo `vscode`, en Termux
 ```
 
 La app y el agente se comunican por `127.0.0.1` con un protocolo binario propio, autenticado con un token aleatorio de 256 bits. La interfaz pide al núcleo todo lo visible en una sola llamada por cuadro, para no cruzar el puente en cada línea.
@@ -97,7 +98,7 @@ El APK queda en `android/app/build/outputs/apk/debug/`. Requiere Android 9 o pos
 - [Arquitectura](docs/ARCHITECTURE.md): componentes, hilos y presupuesto de memoria.
 - [Reglas de diseño](docs/DESIGN_RULES.md): memoria, codificación de texto, batería, seguridad y calidad.
 - [Hoja de ruta](docs/ROADMAP.md): qué incluye cada fase y cómo se verificó.
-- Especificaciones: [protocolo del agente](docs/specs/01_termux_agent_protocol.md), [superficie de edición](docs/specs/02_editor_surface_viewport.md) y [lenguajes, temas y `.vsix`](docs/specs/03_languages_themes_vsix.md).
+- Especificaciones: [protocolo del agente](docs/specs/01_termux_agent_protocol.md), [superficie de edición](docs/specs/02_editor_surface_viewport.md), [lenguajes, temas y `.vsix`](docs/specs/03_languages_themes_vsix.md) y [extensiones con programa](docs/specs/04_extension_host.md).
 
 ### Traducir ValCode
 
