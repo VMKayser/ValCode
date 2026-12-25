@@ -268,10 +268,11 @@ class EditorSurfaceView(
     private var lineHeightPx: Float = 40f
     private var baselineOffsetPx: Float = 28f
     private var gutterWidthPx: Float = 62f * density
-    private val strip = ScrollStrip(this, density, ::scrollToPx) {
+    private val strip = ScrollStrip(this, density, scrollTo = { scrollToPx(scrollXpx, it) }) {
         frameDirty = true
         invalidate()
     }
+    private val bottomBar = BottomBar(this, density, scrollTo = { scrollToPx(it, scrollYpx) })
 
     private var cursorVisible: Boolean = true
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -352,6 +353,7 @@ class EditorSurfaceView(
             scrollAfterShrink = Float.NaN
             cachedFrame = null
             strip.forget()
+            bottomBar.forget()
             widestCols = 0
             lastStickyLines = emptyList()
         }
@@ -505,6 +507,7 @@ class EditorSurfaceView(
         pauseTimers()
         removeCallbacks(restartKeyboard)
         strip.forget()
+        bottomBar.forget()
         saveScrollPosition()
         super.onDetachedFromWindow()
     }
@@ -581,7 +584,8 @@ class EditorSurfaceView(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (strip.onTouchEvent(event)) return true
+        followMouse(event)
+        if (strip.onTouchEvent(event) || bottomBar.onTouchEvent(event)) return true
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val pointer = Pointer.of(event)
             touchedWith = if (pointer == Pointer.MOUSE) desktopStrategy else touchStrategy
@@ -615,7 +619,7 @@ class EditorSurfaceView(
 
     override fun isOverBreakpointGutter(xPx: Float): Boolean = xPx in 0f..(gutterWidthPx - 14f * density)
 
-    override fun isOverScrollStrip(xPx: Float): Boolean = strip.isOver(xPx)
+    override fun isOverScrollbar(xPx: Float, yPx: Float): Boolean = strip.isOver(xPx) || bottomBar.isOver(xPx, yPx)
 
     override fun foldMarkerAt(xPx: Float, yPx: Float): Int? {
         val row = floor((yPx + scrollYpx) / lineHeightPx).toInt()
@@ -659,8 +663,20 @@ class EditorSurfaceView(
             isGutterHovered = overGutter
             invalidate()
         }
+        followMouse(event)
         strip.onHoverEvent(event)
+        bottomBar.onHoverEvent(event)
         return super.onHoverEvent(event)
+    }
+
+    /** Con el ratón en el editor se ven las barras. Al pulsar, Android dice que se fue y enseguida que toca. */
+    private fun followMouse(event: MotionEvent) {
+        val isInside = when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_EXIT, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> false
+            else -> Pointer.of(event) == Pointer.MOUSE
+        }
+        strip.followMouse(isInside)
+        bottomBar.followMouse(isInside)
     }
 
     override fun toggleBreakpointAtLine(line: Int) {
@@ -800,11 +816,13 @@ class EditorSurfaceView(
         }
     }
 
-    /** Con la barra o el minimapa: el texto va detrás de lo que se arrastra, sin inercia. */
-    private fun scrollToPx(y: Float) {
+    /** Con una barra o el minimapa: el texto va detrás de lo que se arrastra, sin inercia. */
+    private fun scrollToPx(x: Float, y: Float) {
         cancelFling()
+        scrollXpx = x.coerceIn(0f, maxScrollX())
         scrollYpx = y.coerceIn(0f, maxScrollY())
         strip.scrolled(to = scrollYpx)
+        bottomBar.scrolled(to = scrollXpx)
         frameDirty = true
         invalidate()
     }
@@ -1256,9 +1274,11 @@ class EditorSurfaceView(
             }
         }
 
-        // Layer 9: minimapa y barra de desplazamiento
+        // Layer 9: minimapa y barras de desplazamiento
         strip.place(scrollYpx, maxScrollY(), lineHeightPx)
         strip.draw(canvas, theme)
+        bottomBar.place(scrollXpx, maxScrollX(), codeLeft, codeRight)
+        bottomBar.draw(canvas, theme.scrollbarSlider)
 
         // Layer 7a: Sticky Scroll Enclosing Scope Header (occludes scrolled rows underneath)
         lastStickyLines = if (stickyScrollEnabled && scrollYpx > 0f && frame.stickyLines.isNotEmpty()) {

@@ -14,25 +14,26 @@ class ScrollStripTest {
 
     @Test
     fun `the slider measures what is seen and reaches both ends`() {
-        track.placeOnBar(viewHeight = 1_000f, maxScroll = 3_000f, scroll = 0f, minSize = 28f)
+        track.placeOnBar(viewSize = 1_000f, maxScroll = 3_000f, scroll = 0f, minSize = 28f)
         assertEquals(250f, track.size, 0.01f)
-        assertEquals(0f, track.top, 0.01f)
-        track.placeOnBar(viewHeight = 1_000f, maxScroll = 3_000f, scroll = 3_000f, minSize = 28f)
-        assertEquals(1_000f, track.bottom, 0.01f)
+        assertEquals(0f, track.start, 0.01f)
+        track.placeOnBar(viewSize = 1_000f, maxScroll = 3_000f, scroll = 3_000f, minSize = 28f)
+        assertEquals(1_000f, track.end, 0.01f)
         // Moverlo todo lo que puede recorre el documento entero.
         assertEquals(3_000f, track.scrollFor(750f), 0.01f)
     }
 
     @Test
     fun `a huge file keeps a slider that can be grabbed`() {
-        track.placeOnBar(viewHeight = 1_000f, maxScroll = 4_000_000f, scroll = 4_000_000f, minSize = 28f)
+        track.placeOnBar(viewSize = 1_000f, maxScroll = 4_000_000f, scroll = 4_000_000f, minSize = 28f)
         assertEquals(28f, track.size, 0.01f)
-        assertEquals(1_000f, track.bottom, 0.01f)
+        assertEquals(1_000f, track.end, 0.01f)
     }
 
     @Test
     fun `nothing moves when everything fits`() {
-        track.placeOnBar(viewHeight = 1_000f, maxScroll = 0f, scroll = 0f, minSize = 28f)
+        track.placeOnBar(viewSize = 1_000f, maxScroll = 0f, scroll = 0f, minSize = 28f)
+        assertFalse(track.canMove)
         assertEquals(0f, track.scrollFor(100f), 0f)
         track.placeOnMinimap(viewHeight = 1_000f, maxScroll = 0f, scroll = 0f, lineHeight = 20f, rowHeight = 2f, firstRow = 0)
         assertEquals(0f, track.scrollFor(100f), 0f)
@@ -42,12 +43,12 @@ class ScrollStripTest {
     fun `on the minimap it covers the rows on screen`() {
         // 50 filas a la vista de 300: en el minimapa caben 500, así que está quieto.
         track.placeOnMinimap(viewHeight = 1_000f, maxScroll = 5_500f, scroll = 2_000f, lineHeight = 20f, rowHeight = 2f, firstRow = 0)
-        assertEquals(200f, track.top, 0.01f)
+        assertEquals(200f, track.start, 0.01f)
         assertEquals(100f, track.size, 0.01f)
         assertEquals(20f, track.scrollFor(2f), 0.01f)
         // De un archivo largo solo se ve una parte, y el control la recorre de arriba abajo.
         track.placeOnMinimap(viewHeight = 1_000f, maxScroll = 100_000f, scroll = 100_000f, lineHeight = 20f, rowHeight = 2f, firstRow = 4_550)
-        assertEquals(1_000f, track.bottom, 0.01f)
+        assertEquals(1_000f, track.end, 0.01f)
         assertEquals(100_000f, track.scrollFor(900f), 1f)
     }
 

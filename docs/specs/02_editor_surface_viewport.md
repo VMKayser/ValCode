@@ -202,7 +202,7 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
 6. **Capa 6 — Cursores:** Barras verticales de `2dp` (`editorCursor.foreground`) en fase con el estado de parpadeo.
 7. **Capa 7 — Sticky Scroll Overlay (opcional):** Encabezados de clase/función fijados arriba con sombra sutil (`editorStickyScroll.background`).
 8. **Capa 8 — Gutter izquierdo (fijo respecto al scroll horizontal):** Fondo del gutter, números de línea alineados a la derecha, barras verticales de Git (`3dp`), chevrons de *Code Folding* y puntos rojos de breakpoints.
-9. **Capa 9 — Borde derecho (`ScrollStrip.kt`):** El minimapa, si está activado y la vista pasa de `480dp`, y la barra de desplazamiento con sus marcas. Ver 4.6.
+9. **Capa 9 — Borde derecho (`ScrollStrip.kt`):** El minimapa, si está activado y la vista pasa de `480dp`, y las barras de desplazamiento, la vertical con sus marcas. Ver 4.6.
 
 ### 4.2 Estrategia Cero-Asignación y Caché de Métricas
 - **Pre-alocación:** `textPaint`, `gutterPaint`, `bgPaint`, `cursorPaint`, `squigglePath` y `tmpRect` son propiedades mutables del `View` inicializadas una sola vez.
@@ -241,7 +241,8 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
 - Sus colores se guardan por el contenido de la fila, así que solo se analiza lo nuevo, con un tope por fotograma. Un cambio puede alterar el color de otras filas (abrir un comentario): esas se ponen al día cuando se deja de escribir (`is_minimap_stale`), no con cada tecla.
 - Si el documento no cabe, el minimapa se desplaza a la vez que el texto y llega al final con él.
 - Coste medido (x86_64, optimizado, 200 filas): 0.17 ms por fotograma, y 0.8 ms mientras hay filas nuevas.
-- **Los controles aparecen al desplazar** o con el ratón encima, y se desvanecen. Con el ratón se puede pulsar en cualquier sitio; con el dedo, solo se agarra la barra por su control y mientras se ve, porque al borde también se desliza para leer. Nada de esto mueve el cursor ni abre el teclado.
+- **Barra de abajo** (`BottomBar.kt`): solo si alguna línea no cabe y no hay ajuste de línea. No ocupa sitio: sale encima del texto, a lo ancho del código.
+- **Los controles aparecen al desplazar** o con el ratón en el editor (el del minimapa, solo con el ratón en él), y se desvanecen. Con el ratón se puede pulsar en cualquier sitio; con el dedo, solo se agarra una barra por su control y mientras se ve, porque al borde también se desliza para leer. Nada de esto mueve el cursor ni abre el teclado.
 
 ### 4.7 Lo que se Resalta en el Texto
 - Lo calcula `uniffi-bridge/src/occurrences.rs` y llega en `highlights`, en el orden en que se pinta: las apariciones del nombre bajo el cursor, las del texto elegido y lo que busca «Buscar».
