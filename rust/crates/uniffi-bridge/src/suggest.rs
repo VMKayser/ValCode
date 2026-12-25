@@ -297,6 +297,8 @@ impl Suggestions {
         let mut config = Config::DEFAULT;
         config.prefer_prefix = true;
         let mut matcher = Matcher::new(config);
+        let atom_of = |typed: &str| Atom::new(typed, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy, false);
+        let word_atom = (!word.is_empty()).then(|| atom_of(word));
         let mut ranked: Vec<(u32, usize, Vec<u32>)> = Vec::new();
         for (i, item) in self.items.iter().enumerate() {
             let typed = if is_choice { "" } else { text.get(item.start..col).unwrap_or_default() };
@@ -308,11 +310,16 @@ impl Suggestions {
                 ranked.push((0, i, Vec::new()));
                 continue;
             }
-            let atom = Atom::new(typed, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy, false);
+            let atom = atom_of(typed);
             let Some((points, found)) = score(&mut matcher, &atom, &item.filter) else { continue };
             // Con las mismas letras gana la que las tiene igual de mayúsculas.
             let points = points * 2 + u32::from(item.filter.starts_with(typed));
-            let found = if item.filter == item.label { found } else { score(&mut matcher, &atom, &item.label).map_or(Vec::new(), |(_, found)| found) };
+            // El servidor puede comparar con algo que no se ve, como `.fill`: en el nombre se marca solo la palabra.
+            let found = if item.filter == item.label {
+                found
+            } else {
+                word_atom.as_ref().and_then(|word| score(&mut matcher, word, &item.label)).map_or(Vec::new(), |(_, found)| found)
+            };
             ranked.push((points, i, found));
         }
         let key = |i: usize| (&self.items[i].sort, &self.items[i].label);
@@ -868,6 +875,16 @@ mod tests {
         play.server_says(vec![LspCompletionItem { edit_cols_utf16: Some((0, 5)), filter_text: Some("x.principal".into()), ..item("principal", "y::principal") }]);
         assert!(play.accepts(0));
         assert_eq!(play.text(), "use p;\nfn main() {}\nx.print(b);\ny::principal");
+    }
+
+    #[test]
+    fn letters_typed_are_marked_even_if_the_server_compares_with_something_else() {
+        let play = Play::open("a.ts", "lista.fi");
+        play.server_says(vec![LspCompletionItem { label: "fill".into(), insert_text: ".fill".into(), edit_cols_utf16: Some((5, 8)), filter_text: Some(".fill".into()), ..Default::default() }]);
+        let mut guard = play.engine.state.lock().unwrap();
+        let entry = guard.docs.get_mut(&play.doc).unwrap();
+        let shown = entry.suggestions.as_mut().unwrap().refresh(&entry.doc).unwrap();
+        assert_eq!(shown.items[0].matches_utf16, [0, 1]);
     }
 
     #[test]
