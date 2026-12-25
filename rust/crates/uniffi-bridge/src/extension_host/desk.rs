@@ -8,6 +8,7 @@ use core_protocol::OutputSignal;
 use serde_json::Value;
 
 use super::decorations::PaintOrders;
+use super::views::Views;
 use super::webviews::Webviews;
 
 /// De cada canal de salida se guarda el final.
@@ -41,6 +42,20 @@ pub struct ExtensionCallDto {
     pub command: String,
     /// Una lista en JSON.
     pub arguments: String,
+}
+
+impl ExtensionCallDto {
+    /// La de un enlace `command:x.y?[1]`.
+    pub(super) fn of_link(link: &str) -> Option<Self> {
+        let link = link.strip_prefix("command:")?;
+        let (command, arguments) = link.split_once('?').unwrap_or((link, ""));
+        let arguments = match serde_json::from_str(&file_uri_to_path(arguments)) {
+            Ok(Value::Array(arguments)) => Value::Array(arguments),
+            Ok(argument) => Value::Array(vec![argument]),
+            Err(_) => Value::Array(Vec::new()),
+        };
+        Some(Self { command: file_uri_to_path(command), arguments: arguments.to_string() })
+    }
 }
 
 /// Algo que está tardando.
@@ -101,6 +116,7 @@ struct Board {
     context: HashMap<String, Value>,
     paint: PaintOrders,
     webviews: Webviews,
+    views: Views,
 }
 
 #[derive(Default)]
@@ -163,6 +179,10 @@ impl Desk {
 
     pub(super) fn on_webviews<T>(&self, look: impl FnOnce(&mut Webviews) -> T) -> T {
         look(&mut self.board().webviews)
+    }
+
+    pub(super) fn on_views<T>(&self, look: impl FnOnce(&Views) -> T) -> T {
+        look(&self.board().views)
     }
 
     /// Una extensión que ni siquiera llegó a cargarse.
@@ -276,6 +296,7 @@ impl Board {
                     missing.push(what);
                 }
             }
+            "valcode/view" => return self.views.follow(params),
             "valcode/decorationType" => self.paint.describe(params),
             "valcode/decorations" => self.paint.place(params),
             "valcode/output" if !is_on(params, "show") => self.write(params),
@@ -351,10 +372,10 @@ mod tests {
         desk.notified("valcode/features", json!({ "uri": "file:///w/a%20b.md", "features": ["hover"], "completionTriggers": ["."] }));
         assert!(desk.offers("/w/a b.md", "hover") && !desk.offers("/w/a b.md", "rename") && !desk.offers("/w/c.md", "hover"));
         assert_eq!(desk.completion_triggers("/w/a b.md"), ["."]);
-        desk.notified("valcode/unsupported", json!({ "id": "a.b", "what": "window.createTreeView" }));
+        desk.notified("valcode/unsupported", json!({ "id": "a.b", "what": "window.registerCustomEditorProvider" }));
         desk.notified("valcode/extension", json!({ "id": "a.b", "state": "active", "ms": 12 }));
-        desk.notified("valcode/unsupported", json!({ "id": "a.b", "what": "window.createTreeView" }));
-        let expected = RunningExtensionDto { id: "a.b".into(), is_active: true, took_ms: 12, missing: vec!["window.createTreeView".into()], ..Default::default() };
+        desk.notified("valcode/unsupported", json!({ "id": "a.b", "what": "window.registerCustomEditorProvider" }));
+        let expected = RunningExtensionDto { id: "a.b".into(), is_active: true, took_ms: 12, missing: vec!["window.registerCustomEditorProvider".into()], ..Default::default() };
         assert_eq!(desk.show().extensions, [expected]);
     }
 }

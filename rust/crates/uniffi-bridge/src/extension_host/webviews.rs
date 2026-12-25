@@ -18,7 +18,7 @@ use crate::ValCodeEngine;
 const PAGES: &str = "valcode.invalid";
 const RESOURCES: &str = ".vscode-resource.vscode-cdn.net";
 const MAX_RESOURCE_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_ICON_BYTES: u64 = 512 * 1024;
+pub(super) const MAX_ICON_BYTES: u64 = 512 * 1024;
 
 const STYLES: &str = include_str!("webview.css");
 const SCRIPT: &str = include_str!("webview.js");
@@ -430,14 +430,8 @@ impl ValCodeEngine {
 
     /// La orden de un enlace `command:`, si a esa página se le permite.
     pub fn webview_command(&self, id: u64, uri: String) -> Option<ExtensionCallDto> {
-        let (command, arguments) = uri.strip_prefix("command:")?.split_once('?').unwrap_or((&uri["command:".len()..], ""));
-        let command = file_uri_to_path(command);
-        let arguments = match serde_json::from_str(&file_uri_to_path(arguments)) {
-            Ok(Value::Array(arguments)) => Value::Array(arguments),
-            Ok(argument) => json!([argument]),
-            Err(_) => json!([]),
-        };
-        self.on_webview(id, |view| view.options.allows(&command))?.then(|| ExtensionCallDto { command, arguments: arguments.to_string() })
+        let call = ExtensionCallDto::of_link(&uri)?;
+        self.on_webview(id, |view| view.options.allows(&call.command))?.then_some(call)
     }
 
     pub fn webview_event(&self, id: u64, event: WebviewEvent) {
@@ -467,7 +461,7 @@ impl ValCodeEngine {
     }
 
     /// Siempre por Termux, que es donde vive la extensión: así no alcanza lo que es de la app.
-    fn read_in_termux(&self, path: &str, limit: u64) -> Option<Vec<u8>> {
+    pub(super) fn read_in_termux(&self, path: &str, limit: u64) -> Option<Vec<u8>> {
         let (runtime, agent) = self.require_agent().ok()?;
         let is_small = runtime.block_on(agent.fs_stat(path)).ok()?.size <= limit;
         is_small.then(|| runtime.block_on(agent.fs_read_all(path)).ok()).flatten().map(|read| read.bytes)

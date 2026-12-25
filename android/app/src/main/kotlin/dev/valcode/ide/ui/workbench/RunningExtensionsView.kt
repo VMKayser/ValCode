@@ -39,6 +39,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -267,6 +269,19 @@ internal fun ExtensionTitleButton(item: CoreExtensionMenuItem, size: Dp, run: (C
     }
 }
 
+/** El de un sitio de la barra de actividades: del dibujo solo cuenta la forma, y el color lo pone el tema. */
+@Composable
+internal fun ContainerIcon(icon: CoreExtensionIcon?, tint: Color) {
+    val size = 24.dp
+    val sizePx = with(LocalDensity.current) { size.roundToPx() }
+    val image = remember(icon, sizePx) { (icon as? CoreExtensionIcon.Files)?.let { SvgIconCache.loadOrNull(it.dark, sizePx) } }
+    if (image != null) {
+        Image(image, contentDescription = null, colorFilter = ColorFilter.tint(tint), modifier = Modifier.size(size))
+    } else {
+        CodiconGlyph(glyphOf(icon) ?: Codicons.EXTENSIONS, tint, size = 21.sp)
+    }
+}
+
 /** El icono que trae una extensión, o [otherwise] si no trae ninguno que valga. */
 @Composable
 internal fun ExtensionIcon(icon: CoreExtensionIcon?, otherwise: String, tint: Color) {
@@ -278,12 +293,13 @@ internal fun ExtensionIcon(icon: CoreExtensionIcon?, otherwise: String, tint: Co
             else -> null
         }
     }
-    val glyph = remember(icon) {
-        (icon as? CoreExtensionIcon.Named)?.let { IconText.parse("$(" + it.name + ")") }?.takeIf { it.icons.isNotEmpty() }?.text
-    }
+    val glyph = remember(icon) { glyphOf(icon) }
     if (image != null) {
         Image(image, contentDescription = null, modifier = Modifier.size(16.dp))
     } else {
         CodiconGlyph(glyph ?: otherwise, tint, size = 16.sp)
     }
 }
+
+private fun glyphOf(icon: CoreExtensionIcon?): String? =
+    (icon as? CoreExtensionIcon.Named)?.let { IconText.parse("$(" + it.name + ")") }?.takeIf { it.icons.isNotEmpty() }?.text

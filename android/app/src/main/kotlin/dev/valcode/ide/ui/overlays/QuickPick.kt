@@ -324,7 +324,7 @@ private fun QuickPickRow(item: QuickPickItem, isSelected: Boolean, group: String
 }
 
 @Composable
-private fun CheckMark(isOn: Boolean) {
+internal fun CheckMark(isOn: Boolean) {
     val colors = ValCodeTheme.colors
     Box(
         Modifier

@@ -14,21 +14,31 @@ import dev.valcode.ide.bridge.CoreExtensionPick
 import dev.valcode.ide.bridge.CoreExtensionPickEvent
 import dev.valcode.ide.bridge.CoreExtensionPickItem
 import dev.valcode.ide.bridge.CoreExtensionPlace
+import dev.valcode.ide.bridge.CoreExtensionView
 import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreInstalledExtension
+import dev.valcode.ide.bridge.CoreRowIcon
 import dev.valcode.ide.bridge.CoreRunningExtension
+import dev.valcode.ide.bridge.CoreViewContainer
+import dev.valcode.ide.bridge.CoreViewEvent
+import dev.valcode.ide.bridge.CoreViewRow
+import dev.valcode.ide.bridge.CoreViewTree
 import dev.valcode.ide.bridge.CoreWebviewAnswer
 import dev.valcode.ide.bridge.CoreWebviewChange
 import dev.valcode.ide.bridge.CoreWebviewEvent
 import dev.valcode.ide.bridge.CoreWebviewFrame
+import dev.valcode.ide.bridge.CoreWelcomeLine
 import dev.valcode.ide.extensions.ExtensionRuntime
 import dev.valcode.ide.extensions.WebviewPages
 import dev.valcode.ide.extensions.mergedMenu
+import dev.valcode.ide.extensions.shownContainer
 import dev.valcode.ide.extensions.titleButtons
+import dev.valcode.ide.extensions.visibleViews
 import dev.valcode.ide.theme.IconText
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.overlays.extensionItems
 import dev.valcode.ide.ui.workbench.OpenTab
+import dev.valcode.ide.ui.workbench.RowSpacing
 import dev.valcode.ide.ui.workbench.TopMenuEntry
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
@@ -65,6 +75,15 @@ class ExtensionRuntimeTest {
         override fun extensionMenu(menu: String, place: CoreExtensionPlace) = menus[menu].orEmpty()
         override fun extensionKeys() = keys.filterValues { it is CoreExtensionKeyAnswer.Runs }.keys.toList()
         override fun extensionKey(keys: String, place: CoreExtensionPlace) = this.keys[keys].also { log += keys } ?: CoreExtensionKeyAnswer.Nothing
+
+        var containers = emptyList<CoreViewContainer>()
+        val trees = HashMap<String, CoreViewTree>()
+        var welcome = emptyList<CoreWelcomeLine>()
+        override fun extensionViews() = containers
+        override fun extensionTree(view: String, known: Long?) = trees[view]?.takeIf { it.revision != known }
+        override fun extensionWelcome(view: String) = welcome
+        override fun extensionViewEvent(view: String, event: CoreViewEvent) { log += view to event }
+        override fun extensionImage(path: String): ByteArray? = null
 
         /** Las páginas que siguen siendo de alguien. */
         val webviews = mutableSetOf<Long>()
@@ -388,6 +407,124 @@ class ExtensionRuntimeTest {
         runtime.run(CoreExtensionCall("a.saludar"))
         assertEquals("ficha a.b", host.done.last())
         assertEquals(CoreExtensionCall("a.saludar"), core.log.last())
+    }
+
+    /** Un sitio propio con dos vistas y otra en el explorador. */
+    private fun plantGarden() {
+        val beds = CoreExtensionView("beds", "Beds", collapses = true, isLoaded = true)
+        core.containers = listOf(
+            CoreViewContainer("explorer", views = listOf(CoreExtensionView("weeds", "Weeds", startsClosed = true))),
+            CoreViewContainer("garden", "Garden", views = listOf(beds, CoreExtensionView("tools", "Tools", startsClosed = true))),
+            CoreViewContainer("shed", "Shed", views = listOf(CoreExtensionView("spades", "Spades", startsClosed = true))),
+        )
+        core.trees["beds"] = CoreViewTree(1, listOf(row("1", isOpen = true, context = "bed"), row("1.1", 1, context = "flower"), row("2", isOpen = false, context = "bed")))
+        core.menus["view/item/context"] = listOf(
+            CoreExtensionMenuItem(CoreExtensionCall("water"), "Water", group = "inline@1"),
+            CoreExtensionMenuItem(CoreExtensionCall("dig"), "Dig"),
+        )
+        core.welcome = listOf(CoreWelcomeLine(listOf(CoreWelcomeLine.Part("Nothing")), isButton = false, isEnabled = true))
+        runtime.sideViews.refresh()
+        core.log.clear()
+    }
+
+    private fun row(handle: String, depth: Int = 0, isOpen: Boolean? = null, icon: CoreRowIcon? = null, context: String = "") =
+        CoreViewRow(handle, depth, handle, isOpen = isOpen, icon = icon, context = context)
+
+    private fun visit(container: String) {
+        host.state = controller.showContainer(state, container)
+        runtime.sideViews.changed()
+    }
+
+    private fun rowsOf(view: String) = state.running.views[view]?.rows.orEmpty().map { it.handle }
+
+    @Test
+    fun `a view is only asked for while it is seen`() {
+        plantGarden()
+        assertEquals(emptySet<String>(), state.visibleViews())
+        visit("garden")
+        assertEquals(listOf<Any>("beds" to CoreViewEvent.Shown(true)), core.log)
+        assertEquals(listOf("1", "1.1", "2"), rowsOf("beds"))
+        assertEquals(setOf("bed", "flower"), state.running.views["beds"]!!.inline.keys)
+        core.log.clear()
+
+        // La única de un sitio está siempre abierta, y lo que se vio antes sigue ahí para la vuelta.
+        visit("shed")
+        assertEquals(setOf<Any>("beds" to CoreViewEvent.Shown(false), "spades" to CoreViewEvent.Shown(true)), core.log.toSet())
+        assertEquals("Nothing", state.running.views["spades"]!!.welcome.single().parts.single().text)
+        assertEquals(listOf("1", "1.1", "2"), rowsOf("beds"))
+
+        core.log.clear()
+        runtime.pause()
+        assertEquals(listOf<Any>("spades" to CoreViewEvent.Shown(false)), core.log)
+        runtime.attend()
+        assertTrue("spades" to CoreViewEvent.Shown(true) in core.log)
+        host.state = controller.selectContainer(state, "shed")
+        assertEquals(null, state.shownContainer)
+    }
+
+    @Test
+    fun `folding does not wait for the extension`() {
+        plantGarden()
+        visit("garden")
+        core.log.clear()
+        runtime.sideViews.fold("beds", "1", isOpen = false)
+        assertEquals(listOf("1", "2"), rowsOf("beds"))
+        core.trees["beds"] = CoreViewTree(2, listOf(row("1", isOpen = false), row("2", isOpen = true), row("2.1", 1)))
+        ask()
+        assertEquals(listOf("1", "2", "2.1"), rowsOf("beds"))
+        runtime.sideViews.foldAll("beds")
+        assertEquals(listOf("1", "2"), rowsOf("beds"))
+        assertEquals(listOf<Any>("beds" to CoreViewEvent.Folded("1", false), "beds" to CoreViewEvent.AllFolded), core.log)
+    }
+
+    @Test
+    fun `the buttons of a row are not in its menu`() {
+        plantGarden()
+        assertEquals(listOf("Dig"), runtime.sideViews.menu("beds", "1").map { it.title })
+        val water = CoreExtensionMenuItem(CoreExtensionCall("water", """[{"${'$'}item":["beds","2"]}]"""), "Water", group = "inline")
+        core.menus["view/item/context"] = listOf(water)
+        assertEquals(water, runtime.sideViews.button("beds", "2", CoreExtensionMenuItem(CoreExtensionCall("water"), "Water", group = "inline@1")))
+    }
+
+    @Test
+    fun `an extension can bring a row to the screen`() {
+        plantGarden()
+        ask(CoreExtensionErrand.RevealRow("weeds", "7", selects = true, takesFocus = false))
+        assertEquals("explorer", state.shownContainer)
+        assertEquals(setOf("weeds"), state.visibleViews())
+        assertEquals("7", state.running.revealed?.handle)
+        assertEquals("7", state.running.selectedRows["weeds"])
+        runtime.sideViews.wasRevealed(state.running.revealed!!)
+        assertEquals(null, state.running.revealed)
+
+        assertTrue(runtime.sideViews.run("workbench.view.extension.shed"))
+        assertEquals("shed", state.shownContainer)
+        assertTrue(runtime.sideViews.run("tools.focus"))
+        assertEquals(setOf("beds", "tools"), state.visibleViews())
+        assertTrue(runtime.sideViews.run("workbench.actions.treeView.beds.collapseAll"))
+        assertTrue(listOf("editor.focus", "workbench.view.extension.nothing", "water").none(runtime.sideViews::run))
+    }
+
+    @Test
+    fun `a restart forgets what was in the views, not where they were`() {
+        plantGarden()
+        visit("garden")
+        core.log.clear()
+        core.trees.clear()
+        runtime.sideViews.restarted()
+        assertEquals(listOf<Any>("beds" to CoreViewEvent.Shown(true)), core.log)
+        assertTrue(rowsOf("beds").isEmpty())
+        assertEquals("garden", state.shownContainer)
+    }
+
+    @Test
+    fun `icons line up with the arrows only when no row next to them has both`() {
+        val file = CoreRowIcon.OfFile("a.txt", isFolder = false)
+        val folder = CoreRowIcon.OfFile("src", isFolder = true)
+        val rows = listOf(row("dir", isOpen = true, icon = folder), row("in", 1, icon = file), row("file", icon = file), row("plain"))
+        assertEquals(listOf("plain"), rows.filter(RowSpacing(rows, hasFolderIcons = false)::keepsArrowSpace).map { it.handle })
+        assertEquals(listOf("file", "plain"), rows.filter(RowSpacing(rows, hasFolderIcons = true)::keepsArrowSpace).map { it.handle })
+        assertTrue(rows.drop(1).let { flat -> flat.none(RowSpacing(flat, hasFolderIcons = true)::keepsArrowSpace) })
     }
 
     @Test

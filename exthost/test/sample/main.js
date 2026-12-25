@@ -101,7 +101,7 @@ exports.activate = (context) => {
         return lens;
       },
     }),
-    vscode.window.createTreeView('sample.tree', { treeDataProvider: {} }),
+    vscode.window.registerCustomEditorProvider('sample.editor', {}),
   );
   vscode.workspace.textDocuments.forEach(look);
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10);

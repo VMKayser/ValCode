@@ -10,12 +10,6 @@ const REMEMBERED = '_valcode.remembered';
 /** Las del editor que enseñan unos sitios: todas reciben desde dónde se piden y cuáles son. */
 const SHOW_PLACES = new Set(['editor.action.showReferences', 'editor.action.goToLocations', 'editor.action.peekLocations']);
 
-/** El archivo de un menú llega como `{ $uri }`. */
-function revive(value) {
-  if (Array.isArray(value)) return value.map(revive);
-  return value?.$uri ? Uri.parse(value.$uri) : value;
-}
-
 class Commands {
   constructor(peer) {
     this.peer = peer;
@@ -25,7 +19,9 @@ class Commands {
     this.nextId = 1;
     /** Arranca lo que haga falta para que la orden exista. */
     this.beforeRun = async () => {};
-    peer.onRequest('workspace/executeCommand', ({ command, arguments: args }) => this.run(command, revive(args ?? [])));
+    /** Lo que hay en una fila de una vista. */
+    this.elementOf = () => undefined;
+    peer.onRequest('workspace/executeCommand', ({ command, arguments: args }) => this.run(command, this.revive(args ?? [])));
 
     this.api = {
       registerCommand: (id, handler, thisArg) => this.register(id, handler, thisArg),
@@ -42,6 +38,13 @@ class Commands {
         return [...new Set(all)].filter((id) => !filterInternal || !id.startsWith('_'));
       },
     };
+  }
+
+  /** El archivo de un menú llega como `{ $uri }`, y la fila de una vista, como `{ $item }`. */
+  revive(value) {
+    if (Array.isArray(value)) return value.map((each) => this.revive(each));
+    if (value?.$item) return this.elementOf(...value.$item);
+    return value?.$uri ? Uri.parse(value.$uri) : value;
   }
 
   register(id, handler, thisArg) {

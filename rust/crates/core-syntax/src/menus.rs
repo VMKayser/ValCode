@@ -89,22 +89,26 @@ pub enum KeyAnswer {
     Runs { command: String, arguments: Option<Value> },
 }
 
-/// Las de un `contributes`; `locate` encuentra un archivo de la extensión.
-pub fn contributed_menus(contributes: &Value, locate: &dyn Fn(&str) -> Option<PathBuf>) -> ContributedMenus {
-    let icon = |entry: &Value| match entry.get("icon")? {
+/// El icono de una orden o de un sitio para vistas, si dice alguno que exista.
+pub(crate) fn icon_of(entry: &Value, locate: &dyn Fn(&str) -> Option<PathBuf>) -> Option<CommandIcon> {
+    match entry.get("icon")? {
         Value::String(icon) => match icon.strip_prefix("$(").and_then(|rest| rest.strip_suffix(')')) {
             Some(name) => Some(CommandIcon::Named(name.to_owned())),
             None => locate(icon).map(|file| CommandIcon::Files { light: file.clone(), dark: file }),
         },
         both => Some(CommandIcon::Files { light: locate(&text_of(both, "light")?)?, dark: locate(&text_of(both, "dark")?)? }),
-    };
+    }
+}
+
+/// Las de un `contributes`; `locate` encuentra un archivo de la extensión.
+pub fn contributed_menus(contributes: &Value, locate: &dyn Fn(&str) -> Option<PathBuf>) -> ContributedMenus {
     let command = |entry: &Value| {
         let title = text_of(entry, "title").or_else(|| text_of(entry.get("title")?, "value"))?;
         Some(ContributedCommand {
             id: text_of(entry, "command")?,
             title,
             category: text_of(entry, "category"),
-            icon: icon(entry),
+            icon: icon_of(entry, locate),
             enablement: text_of(entry, "enablement").unwrap_or_default(),
         })
     };

@@ -119,6 +119,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import androidx.lifecycle.lifecycleScope
+import dev.valcode.ide.extensions.visibleViews
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -448,6 +449,8 @@ class MainActivity : ComponentActivity() {
                 extensionRuntime.watchSoon()
             }
             LaunchedEffect(state.shownWebviews()) { extensionRuntime.webviews.changed() }
+            LaunchedEffect(state.visibleViews()) { extensionRuntime.sideViews.changed() }
+            LaunchedEffect(state.theme) { extensionRuntime.sideViews.refresh(isRepainting = true) }
             // Con otro idioma se empieza de cero: hay textos que cada parte ya había preparado.
             ValCodeTheme(tokens = state.theme) { ExactTextInput { ProvideFileIcons(coreClient, state.settings.iconTheme, state.iconThemesList) { key(L10n.language) {
                 WorkbenchShell(
@@ -1633,7 +1636,7 @@ class MainActivity : ComponentActivity() {
         val text = asked.text
         val known = extensionDocs[asked.path]?.takeIf { id -> st.allTabs().any { it.docId == id } }
         fun shown(result: Result<WorkbenchUiState>) {
-            result.onSuccess { uiState = it }
+            result.onSuccess { uiState = controller.closeDrawer(it) }
             then(result.exceptionOrNull()?.reason)
         }
         if (text == null) {

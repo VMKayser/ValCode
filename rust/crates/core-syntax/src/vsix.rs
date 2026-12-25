@@ -4,6 +4,7 @@
 
 use crate::extension_settings::{contributed_settings, ExtensionSetting};
 use crate::menus::{contributed_menus, ContributedMenus};
+use crate::views::{contributed_views, ContributedViews};
 use crate::manifest::{
     contributed_grammars, contributed_languages, contributed_snippets, has_program, list_of, localized_manifest, text_of,
     ContributedLanguage,
@@ -65,6 +66,7 @@ pub struct InstalledExtensionInfo {
     /// La persona dijo que se puede ejecutar.
     pub is_trusted: bool,
     pub menus: ContributedMenus,
+    pub views: ContributedViews,
     /// Los colores que añade, por su nombre.
     pub colors: HashMap<String, ContributedColor>,
 }
@@ -262,6 +264,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
     let settings = contributed_settings(contributes, &id, &name);
     let icon = text_of(&manifest, "icon").and_then(|path| own_file(&path));
     let menus = contributed_menus(contributes, &own_file);
+    let views = contributed_views(contributes, &own_file);
     let color = |entry: &Value| {
         let defaults = entry.get("defaults")?;
         let of_kind = |kind: &str| text_of(defaults, kind).unwrap_or_default();
@@ -287,6 +290,7 @@ fn read_extension(ext_dir: &Path, slug: &str) -> Option<InstalledExtensionInfo> 
         program: Some(ext_dir.join(PACKAGE_FILE)).filter(|package| package.is_file()),
         is_trusted: ext_dir.join(TRUST_FILE).is_file(),
         menus,
+        views,
         colors,
     })
 }

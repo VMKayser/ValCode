@@ -1,0 +1,38 @@
+{
+  "name": "garden",
+  "publisher": "test",
+  "version": "1.0.0",
+  "main": "./main.js",
+  "contributes": {
+    "commands": [
+      { "command": "garden.water", "title": "Water", "icon": "$(beaker)" },
+      { "command": "garden.dig", "title": "Dig" },
+      { "command": "garden.sow", "title": "Sow", "icon": "$(add)" },
+      { "command": "garden.show", "title": "Show the rose" }
+    ],
+    "viewsContainers": {
+      "activitybar": [{ "id": "garden", "title": "Garden", "icon": "icon.svg" }],
+      "panel": [{ "id": "shed", "title": "Shed", "icon": "$(tools)" }]
+    },
+    "views": {
+      "garden": [
+        { "id": "garden.beds", "name": "Beds" },
+        { "id": "garden.tools", "name": "Tools", "when": "garden.hasTools", "visibility": "collapsed" },
+        { "id": "garden.page", "name": "Page", "type": "webview" }
+      ],
+      "shed": [{ "id": "shed.page", "name": "Page", "type": "webview" }],
+      "explorer": [{ "id": "garden.weeds", "name": "Weeds" }]
+    },
+    "viewsWelcome": [
+      { "view": "garden.weeds", "contents": "No weeds.\n[Dig](command:garden.dig?%5B1%5D)\nRead [more](https://example.com) or [sow](command:garden.sow)." },
+      { "view": "garden.weeds", "contents": "Never", "when": "garden.hasTools" }
+    ],
+    "menus": {
+      "view/title": [{ "command": "garden.sow", "when": "view == garden.beds", "group": "navigation" }],
+      "view/item/context": [
+        { "command": "garden.water", "when": "view == garden.beds && viewItem == flower", "group": "inline" },
+        { "command": "garden.dig", "when": "view == garden.beds && viewItem =~ /flower|bed/" }
+      ]
+    }
+  }
+}

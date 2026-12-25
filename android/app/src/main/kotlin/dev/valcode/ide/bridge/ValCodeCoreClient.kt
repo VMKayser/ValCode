@@ -1554,6 +1554,16 @@ class NativeValCodeCoreClient(
     override fun extensionKey(keys: String, place: CoreExtensionPlace): CoreExtensionKeyAnswer =
         engine.extensionKey(keys, place.toDto()).toCore()
 
+    override fun extensionViews(): List<CoreViewContainer> = engine.extensionViews().map { it.toCore() }
+
+    override fun extensionTree(view: String, known: Long?): CoreViewTree? = engine.extensionTree(view, known?.toULong())?.toCore()
+
+    override fun extensionWelcome(view: String): List<CoreWelcomeLine> = engine.extensionWelcome(view).map { it.toCore() }
+
+    override fun extensionViewEvent(view: String, event: CoreViewEvent) = engine.extensionViewEvent(view, event.toDto())
+
+    override fun extensionImage(path: String): ByteArray? = engine.extensionImage(path)
+
     override fun webviewFrame(id: Long): CoreWebviewFrame? = engine.webviewFrame(id.toULong())?.toCore()
 
     override fun webviewAnswer(id: Long, url: String, key: String): CoreWebviewAnswer? = engine.webviewAnswer(id.toULong(), url, key)?.toCore()

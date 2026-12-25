@@ -149,8 +149,8 @@ class Extensions {
   }
 
   eventsOf({ manifest }) {
-    const { commands = [], languages = [] } = manifest.contributes ?? {};
-    const implied = [...[commands].flat().map(({ command }) => `onCommand:${command}`), ...languages.map(({ id }) => `onLanguage:${id}`)];
+    const { commands = [], languages = [], views = {} } = manifest.contributes ?? {};
+    const implied = [...[commands].flat().map(({ command }) => `onCommand:${command}`), ...languages.map(({ id }) => `onLanguage:${id}`), ...Object.values(views).flat().map(({ id }) => `onView:${id}`)];
     return [...(manifest.activationEvents ?? []), ...implied];
   }
 

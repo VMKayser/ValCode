@@ -61,6 +61,7 @@ import dev.valcode.ide.bridge.CoreLanguage
 import dev.valcode.ide.bridge.CoreExtensionMenuItem
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreSnippetFile
+import dev.valcode.ide.bridge.CoreViewContainer
 import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.code.CodeHelp
 import dev.valcode.ide.extensions.ExtensionRuntime
@@ -111,6 +112,8 @@ fun WorkbenchOverlayHost(
     installedExtensions: List<CoreInstalledExtension>,
     isConnected: Boolean,
     runtime: ExtensionRuntime,
+    /** Los sitios de la barra lateral donde las extensiones tienen vistas. */
+    containers: List<CoreViewContainer>,
     onDismiss: () -> Unit,
     onQuickInputChange: (String) -> Unit,
     onOpenFile: (String) -> Unit,
@@ -228,6 +231,7 @@ fun WorkbenchOverlayHost(
                                 hasPrograms = installedExtensions.any { it.hasProgram && it.isTrusted },
                                 ofExtensions = remember(installedExtensions) { runtime.menu("commandPalette") },
                                 runtime = runtime,
+                                containers = containers,
                                 isConnected = isConnected,
                             )
                             val english = remember(L10n.language) { englishTexts() }
@@ -431,6 +435,7 @@ private fun paletteCommands(
     hasPrograms: Boolean,
     ofExtensions: List<CoreExtensionMenuItem>,
     runtime: ExtensionRuntime,
+    containers: List<CoreViewContainer>,
     isConnected: Boolean,
 ): List<PaletteActionItem> {
     val builtin = listOf(
@@ -530,7 +535,10 @@ private fun paletteCommands(
     )
     val restart = PaletteActionItem(null, "ext_restart", t("Desarrollador: Reiniciar las extensiones"), "", runtime::restart).takeIf { hasPrograms }
     val theirs = ofExtensions.map { item -> PaletteActionItem(null, "ext:${item.call.command}", item.title, item.shortcut) { runtime.run(item.call) } }
-    return builtin + listOfNotNull(restart) + theirs + wasmPlugins.flatMap { plugin ->
+    val places = containers.filter { it.title.isNotEmpty() }.map { place ->
+        PaletteActionItem(null, "container:${place.id}", t("Ver: Mostrar {0}", place.title), "") { runtime.sideViews.showContainer(place.id) }
+    }
+    return builtin + listOfNotNull(restart) + places + theirs + wasmPlugins.flatMap { plugin ->
         plugin.commands.map { cmd ->
             PaletteActionItem(
                 command = null,
