@@ -73,6 +73,7 @@ mod git;
 mod json_documents;
 mod markdown_preview;
 mod minimap;
+mod occurrences;
 mod outline;
 mod overview;
 mod settings_files;
@@ -612,7 +613,8 @@ pub struct ViewportFrame {
     pub selections: Vec<CellRect>,
     /// Extremos de la selección principal, estén o no a la vista.
     pub primary_selection: Option<SelectionEnds>,
-    pub find_matches: Vec<CellRect>,
+    /// Lo que se busca, y las demás apariciones de lo elegido y del nombre bajo el cursor.
+    pub highlights: Vec<DecorationDto>,
     pub find_status: FindStatusDto,
     pub overview: Option<OverviewDto>,
     /// Quedan líneas de arriba sin analizar: hay que pedir otro fotograma para tener sus colores.
@@ -633,6 +635,9 @@ pub struct ViewportFrame {
     pub lenses: Vec<LensRowDto>,
     /// Hay CodeLens por pedir, con [`ValCodeEngine::fetch_code_lenses`], cuando el texto descanse.
     pub needs_code_lenses: bool,
+    /// Faltan las apariciones del nombre bajo el cursor, que se piden con [`ValCodeEngine::fetch_occurrences`]
+    /// cuando descanse.
+    pub needs_occurrences: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1057,6 +1062,7 @@ struct OpenDocumentEntry {
     decorations: Decorations,
     minimap_colors: minimap::MinimapColors,
     code_lenses: code_lens::CodeLenses,
+    occurrences: occurrences::Occurrences,
 }
 
 struct EngineState {
@@ -2132,6 +2138,7 @@ impl ValCodeEngine {
         let tab_size = guard.docs.get(&query.doc_id).map_or(4, |entry| entry.indentation.tab_size.into());
         let settings = guard.settings.of(guard.docs.get(&query.doc_id).map_or("", |entry| &entry.language_id));
         let sticky_scroll_enabled = settings.sticky_scroll_enabled;
+        let wants_twins = settings.selection_highlight;
 
         let (use_textmate, total_lines, doc_bp_lines, debug_active_line) = {
             let entry = guard.docs.get(&query.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
@@ -2166,6 +2173,8 @@ impl ValCodeEngine {
             if let Some(query) = query.find.clone() {
                 find_status = entry.doc.find(&query.into()).into();
             }
+            entry.doc.find_twins(wants_twins);
+            entry.follow_writing();
         }
         let (mut minimap_first_row, mut minimap) = (0, Minimap::default());
         if let Some(overview) = query.overview.as_ref().filter(|overview| overview.minimap_row_px > 0.0) {
@@ -2275,6 +2284,8 @@ impl ValCodeEngine {
         let mut lenses = guard.conflict_lenses(entry, &visible, first_row..end_row);
         guard.add_code_lenses(entry, &visible, first_row..end_row, &mut lenses);
         let needs_code_lenses = guard.needs_code_lenses(entry, first_line..end_line);
+        let highlights = guard.highlights(entry, &visible, start_byte..end_byte, is_finding);
+        let needs_occurrences = guard.needs_occurrences(entry);
 
         // Los colores de `window`, unos bytes de la línea, contados desde donde empieza.
         let spans_of_line = |line: usize, window: Range<usize>| -> Vec<StyledSpan> {
@@ -2445,15 +2456,6 @@ impl ValCodeEngine {
             end: selection_end(primary_sel.end(), 1),
         });
 
-        let mut find_match_rects = Vec::new();
-        if is_finding {
-            let matches = entry.doc.find_matches();
-            let first = matches.partition_point(|m| m.1 <= start_byte);
-            for &(start, end) in matches[first..].iter().take_while(|m| m.0 < end_byte) {
-                visible.push_range(&entry.doc, start..end, &mut find_match_rects);
-            }
-        }
-
         let mut viewport_diags = Vec::new();
         let file_diags =
             entry.doc.file_path().map(|fp| guard.lsp_manager.diagnostics_for_path(fp)).unwrap_or_default();
@@ -2524,7 +2526,8 @@ impl ValCodeEngine {
             cursors,
             selections: selection_rects,
             primary_selection,
-            find_matches: find_match_rects,
+            highlights,
+            needs_occurrences,
             find_status,
             overview,
             is_highlight_pending,
@@ -2913,6 +2916,7 @@ impl ValCodeEngine {
             shown_lines: (0, 0),
             after_accept: None,
             code_lenses: code_lens::CodeLenses::default(),
+            occurrences: occurrences::Occurrences::default(),
             indentation: Indentation { tab_size: 4, insert_spaces: true },
             is_indentation_chosen: false,
             look: DocumentLook::default(),
@@ -4114,6 +4118,7 @@ impl ValCodeEngine {
         let is_opening = !std::mem::replace(&mut entry.lsp_opened, true);
         if is_opening {
             entry.code_lenses.ask_again();
+            entry.occurrences = Default::default();
         }
         entry.lsp_triggers = client.completion_triggers();
         entry.signature_triggers = client.signature_triggers();
@@ -4875,7 +4880,7 @@ pub(crate) mod tests {
             frame.selections,
             [rect(0, 8, 12), rect(1, 4, 9), rect(2, 4, 10), rect(3, 0, 1), rect(4, 0, 3)],
         );
-        assert_eq!(frame.find_matches, [rect(0, 10, 12), rect(1, 4, 9), rect(2, 4, 5)]);
+        assert_eq!(highlighted(&frame), [rect(0, 10, 12), rect(1, 4, 9), rect(2, 4, 5)]);
         assert_eq!((frame.primary_row, frame.primary_cell, frame.primary_line), (4, 3, 2));
         let ends = frame.primary_selection.unwrap();
         assert_eq!(ends.start, SelectionEnd { line: 0, col_utf16: 5, row: 0, cell: 8 });
@@ -4895,6 +4900,10 @@ pub(crate) mod tests {
         assert_eq!(engine.row_of_position(doc, 99, 99, 0).unwrap(), 2);
     }
 
+    fn highlighted(frame: &ViewportFrame) -> Vec<CellRect> {
+        frame.highlights.iter().map(|it| it.rect.clone()).collect()
+    }
+
     #[test]
     fn frame_highlights_and_counts_what_is_being_searched() {
         let engine = ValCodeEngine::new().unwrap();
@@ -4907,15 +4916,15 @@ pub(crate) mod tests {
         assert_eq!(engine.find_in_document(doc, find_query("NO"), FindMove::Previous).unwrap(), status(500, 500));
         let frame = frame_with_find(&engine, doc, 480, 0, Some("no"));
         assert_eq!((frame.primary_line, frame.find_status), (499, status(500, 500)));
-        assert_eq!((frame.find_matches.len(), &frame.find_matches[0]), (20, &rect(480, 1, 3)));
+        assert_eq!((frame.highlights.len(), &highlighted(&frame)[0]), (20, &rect(480, 1, 3)));
 
         // Al escribir, la cuenta y el resaltado siguen al texto sin volver a pedir la búsqueda.
         engine.jump_to_location(doc, 0, 0).unwrap();
         let insert = EditorAction::InsertText { text: "no ".to_owned(), timestamp_ms: 1 };
         engine.apply_action(doc, insert).unwrap();
         let frame = frame_with_find(&engine, doc, 0, 0, Some("no"));
-        assert_eq!((frame.find_status, &frame.find_matches[1]), (status(0, 501), &rect(0, 4, 6)));
-        assert!(frame_with_wrap(&engine, doc, 0, 0).find_matches.is_empty());
+        assert_eq!((frame.find_status, &highlighted(&frame)[1]), (status(0, 501), &rect(0, 4, 6)));
+        assert!(frame_with_wrap(&engine, doc, 0, 0).highlights.is_empty());
 
         // Una coincidencia de varias líneas se resalta en todas.
         let query = FindQueryDto { regex: true, ..find_query("^uno\\nuno$") };

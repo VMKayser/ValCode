@@ -11,7 +11,7 @@ import dev.valcode.ide.bridge.CoreSignatureHelp
 import dev.valcode.ide.bridge.CoreWorkspaceChange
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.code.CodeHelp
-import dev.valcode.ide.code.CodeLenses
+import dev.valcode.ide.code.LateAnswers
 import dev.valcode.ide.ui.editor.CodeHelpController
 import dev.valcode.ide.ui.editor.SuggestAnchor
 import dev.valcode.ide.ui.overlays.codeActionItems
@@ -132,7 +132,7 @@ class CodeHelpTest {
     fun `lenses are asked for once the text rests, and again if it changed meanwhile`() {
         val timers = ArrayDeque<() -> Unit>()
         val shown = mutableListOf<Long>()
-        val lenses = CodeLenses(server, { waiting += it }, Runnable::run, { timers += it }, { shown += it })
+        val lenses = LateAnswers(server::fetchCodeLenses, server::showCodeLenses, { waiting += it }, Runnable::run, { timers += it }, { shown += it })
         fun rest() {
             while (timers.isNotEmpty()) timers.removeFirst()()
         }

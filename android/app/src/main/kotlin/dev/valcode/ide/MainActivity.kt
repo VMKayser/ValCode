@@ -53,7 +53,7 @@ import dev.valcode.ide.bridge.CoreWasmPlugin
 import dev.valcode.ide.bridge.NativeValCodeCoreClient
 import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.code.CodeHelp
-import dev.valcode.ide.code.CodeLenses
+import dev.valcode.ide.code.LateAnswers
 import dev.valcode.ide.extensions.ExtensionRuntime
 import dev.valcode.ide.extensions.shownWebviews
 import dev.valcode.ide.git.SourceControl
@@ -139,7 +139,7 @@ class MainActivity : ComponentActivity() {
         private const val AGENT_PING_MS = 2_000
         private const val DIAGNOSTICS_WAIT_MS = 60_000
         private const val DIAGNOSTICS_PAUSE_MS = 100L
-        private const val LENSES_REST_MS = 250L
+        private const val EDITOR_REST_MS = 250L
         private const val DISK_REFRESH_QUIET_MS = 600L
         private const val DISK_REFRESH_GAP_MS = 5_000L
         /** Ctrl+C, Ctrl+D y Enter: lo que lanza o termina un comando. */
@@ -180,6 +180,7 @@ class MainActivity : ComponentActivity() {
 
     /** Contar referencias por todo el proyecto no puede hacer esperar a las sugerencias. */
     private val lensExecutor = Executors.newSingleThreadExecutor()
+    private val occurrencesExecutor = Executors.newSingleThreadExecutor()
 
     /** Arrancar las extensiones, y contestarles. */
     private val extensionStarter = Executors.newSingleThreadExecutor()
@@ -466,6 +467,7 @@ class MainActivity : ComponentActivity() {
                         activeSurfaces[paneId] = view
                         view.askExtensions { extensionRuntime.press(it, CoreExtensionFocus.EDITOR) }
                         view.onLensesNeeded = codeLenses::need
+                        view.onOccurrencesNeeded = occurrences::need
                         view.onLensPicked = codeHelp::runLens
                         if (editorWantsFocus && paneId == uiState?.focusedPaneId) {
                             editorWantsFocus = false
@@ -835,6 +837,7 @@ class MainActivity : ComponentActivity() {
         marketplaceExecutor.shutdownNow()
         gitExecutor.shutdownNow()
         lensExecutor.shutdownNow()
+        occurrencesExecutor.shutdownNow()
         extensionStarter.shutdownNow()
         extensionWorker.shutdownNow()
         extensionCommands.shutdownNow()
@@ -1544,13 +1547,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private val codeLenses by lazy {
-        CodeLenses(
-            core = coreClient,
+        LateAnswers(
+            fetch = coreClient::fetchCodeLenses,
+            show = coreClient::showCodeLenses,
             worker = lensExecutor,
             mainThread = ::runOnUiThread,
-            soon = { action -> ptyPollerExecutor.schedule({ runOnUiThread(action) }, LENSES_REST_MS, TimeUnit.MILLISECONDS) },
+            soon = ::onceAtRest,
             onShown = { id -> activeSurfaces.values.forEach { it.lensesShown(id) } },
         )
+    }
+
+    private val occurrences by lazy {
+        LateAnswers(
+            fetch = { id, _ -> coreClient.fetchOccurrences(id) },
+            show = coreClient::showOccurrences,
+            worker = occurrencesExecutor,
+            mainThread = ::runOnUiThread,
+            soon = ::onceAtRest,
+            onShown = { id -> activeSurfaces.values.forEach { it.occurrencesShown(id) } },
+        )
+    }
+
+    private fun onceAtRest(action: () -> Unit) {
+        ptyPollerExecutor.schedule({ runOnUiThread(action) }, EDITOR_REST_MS, TimeUnit.MILLISECONDS)
     }
 
     private val extensionRuntime: ExtensionRuntime by lazy {

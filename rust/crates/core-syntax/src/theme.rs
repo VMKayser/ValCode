@@ -204,7 +204,7 @@ pub struct WorkbenchThemeColors {
 }
 
 /// Los que ValCode no usa pero las extensiones sí: en un tema oscuro y en uno claro.
-const OTHER_COLORS: [(&str, u32, u32); 58] = [
+const OTHER_COLORS: [(&str, u32, u32); 62] = [
     ("badge.background", 0xFF4D_4D4D, 0xFFC4_C4C4),
     ("badge.foreground", 0xFFFF_FFFF, 0xFF33_3333),
     ("charts.blue", 0xFF37_94FF, 0xFF00_63D3),
@@ -220,6 +220,7 @@ const OTHER_COLORS: [(&str, u32, u32); 58] = [
     ("editor.findMatchBackground", 0xFF51_5C6A, 0xFFA8_AC94),
     ("editor.findMatchHighlightBackground", 0x55EA_5C00, 0x55EA_5C00),
     ("editor.wordHighlightBackground", 0xB857_5757, 0x4057_5757),
+    ("editor.wordHighlightStrongBackground", 0xB800_4972, 0x400E_639C),
     ("editorCodeLens.foreground", 0xFF99_9999, 0xFF91_9191),
     ("editorError.foreground", 0xFFF1_4C4C, 0xFFE5_1400),
     ("editorHint.foreground", 0xB3EE_EEEE, 0xFF6C_6C6C),
@@ -228,6 +229,9 @@ const OTHER_COLORS: [(&str, u32, u32); 58] = [
     ("editorOverviewRuler.bracketMatchForeground", 0xFFA0_A0A0, 0xFFA0_A0A0),
     ("editorOverviewRuler.errorForeground", 0xB3FF_1212, 0xB3FF_1212),
     ("editorOverviewRuler.findMatchForeground", 0x7ED1_8616, 0x7ED1_8616),
+    ("editorOverviewRuler.selectionHighlightForeground", 0xCCA0_A0A0, 0xCCA0_A0A0),
+    ("editorOverviewRuler.wordHighlightForeground", 0xCCA0_A0A0, 0xCCA0_A0A0),
+    ("editorOverviewRuler.wordHighlightStrongForeground", 0xCCC0_A0C0, 0xCCC0_A0C0),
     ("editorWhitespace.foreground", 0x29E3_E4E2, 0x3333_3333),
     ("editorWidget.background", 0xFF25_2526, 0xFFF3_F3F3),
     ("editorWidget.border", 0x33CC_CCCC, 0x3361_6161),
@@ -266,13 +270,16 @@ const OTHER_COLORS: [(&str, u32, u32); 58] = [
 ];
 
 /// Los que, si el tema no los dice, son otro suyo con esa parte de su fuerza.
-const DERIVED_COLORS: [(&str, &str, f32); 30] = [
+const DERIVED_COLORS: [(&str, &str, f32); 34] = [
     ("button.secondaryBackground", "list.hoverBackground", 1.0),
     ("button.secondaryForeground", "foreground", 1.0),
     ("checkbox.background", "dropdown.background", 1.0),
     ("checkbox.border", "dropdown.border", 1.0),
     ("checkbox.foreground", "dropdown.foreground", 1.0),
     ("disabledForeground", "foreground", 0.5),
+    ("editor.selectionHighlightBackground", "editor.selectionBackground", 0.18),
+    ("editor.wordHighlightTextBackground", "editor.wordHighlightBackground", 1.0),
+    ("editor.wordHighlightTextBorder", "editor.wordHighlightBorder", 1.0),
     ("editorHoverWidget.background", "editorWidget.background", 1.0),
     ("editorHoverWidget.border", "editorWidget.border", 1.0),
     ("editorHoverWidget.foreground", "foreground", 1.0),
@@ -283,6 +290,7 @@ const DERIVED_COLORS: [(&str, &str, f32); 30] = [
     ("editorOverviewRuler.infoForeground", "editorInfo.foreground", 1.0),
     ("editorOverviewRuler.modifiedForeground", "editorGutter.modifiedBackground", 0.6),
     ("editorOverviewRuler.warningForeground", "editorWarning.foreground", 1.0),
+    ("editorOverviewRuler.wordHighlightTextForeground", "editorOverviewRuler.selectionHighlightForeground", 1.0),
     ("editorWidget.foreground", "foreground", 1.0),
     ("input.placeholderForeground", "foreground", 0.5),
     ("inputOption.activeBackground", "focusBorder", 0.4),

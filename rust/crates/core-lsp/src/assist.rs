@@ -65,6 +65,17 @@ pub struct LspSignatureHelp {
     pub active_parameter: Option<usize>,
 }
 
+/// Un sitio del mismo archivo donde está lo que se preguntó.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LspHighlight {
+    pub start_line: u32,
+    pub start_col_utf16: u32,
+    pub end_line: u32,
+    pub end_col_utf16: u32,
+    /// Para qué se usa ahí: 1 es solo texto, 2 se lee y 3 se cambia.
+    pub kind: u8,
+}
+
 fn at_position(path: &str, line: u32, col_utf16: u32) -> Value {
     json!({ "textDocument": { "uri": path_to_file_uri(path) }, "position": { "line": line, "character": col_utf16 } })
 }
@@ -83,6 +94,15 @@ impl LspClient {
         found.sort_by(|a, b| (&a.path, a.start_line, a.start_col_utf16).cmp(&(&b.path, b.start_line, b.start_col_utf16)));
         found.dedup();
         Ok(Some(found))
+    }
+
+    /// Dónde más está en ese archivo lo que hay ahí. `None` si este servidor no lo sabe.
+    pub async fn document_highlights(&self, path: &str, line: u32, col_utf16: u32) -> Result<Option<Vec<LspHighlight>>, LspError> {
+        if !self.provides("/documentHighlightProvider") {
+            return Ok(None);
+        }
+        let result = self.send_request("textDocument/documentHighlight", at_position(path, line, col_utf16)).await?;
+        Ok(result.as_array().map(|found| found.iter().filter_map(parse_highlight).collect()))
     }
 
     /// `None` si este servidor no sabe cambiar nombres.
@@ -207,6 +227,16 @@ pub fn parse_location(item: &Value) -> Option<LspRange> {
         start_col_utf16: number(item, "/range/start/character")?,
         end_line: number(item, "/range/end/line")?,
         end_col_utf16: number(item, "/range/end/character")?,
+    })
+}
+
+fn parse_highlight(item: &Value) -> Option<LspHighlight> {
+    Some(LspHighlight {
+        start_line: number(item, "/range/start/line")?,
+        start_col_utf16: number(item, "/range/start/character")?,
+        end_line: number(item, "/range/end/line")?,
+        end_col_utf16: number(item, "/range/end/character")?,
+        kind: number(item, "/kind").map_or(1, |kind| kind as u8),
     })
 }
 

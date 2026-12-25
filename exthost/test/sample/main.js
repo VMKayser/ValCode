@@ -69,6 +69,13 @@ exports.activate = (context) => {
         throw new Error('this one always fails');
       },
     }),
+    vscode.languages.registerDocumentHighlightProvider('plaintext', {
+      provideDocumentHighlights(document, position) {
+        if (document.getText(document.getWordRangeAtPosition(position)) !== 'TODO') return undefined;
+        const found = [...document.getText().matchAll(/TODO/g)].map(({ index }) => new vscode.Range(document.positionAt(index), document.positionAt(index + 4)));
+        return found.map((range, at) => new vscode.DocumentHighlight(range, at === 0 ? vscode.DocumentHighlightKind.Write : undefined));
+      },
+    }),
     vscode.languages.registerDocumentFormattingEditProvider('plaintext', {
       provideDocumentFormattingEdits: (document, { tabSize }) => [vscode.TextEdit.insert(new vscode.Position(0, 0), ' '.repeat(tabSize))],
     }),

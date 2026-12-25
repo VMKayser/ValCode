@@ -236,7 +236,7 @@ class WorkbenchStateTest {
             docVersion = 1L, totalLines = 10, totalRows = 10, maxLineCols = 80,
             primaryLine = 0, primaryVisualCol = 0, primaryRow = 0, primaryCell = 0,
             breadcrumbSymbol = null, lines = emptyList(), cursors = emptyList(),
-            selections = emptyList(), findMatches = emptyList(),
+            selections = emptyList(),
         )
 
         override fun textPositionAt(docId: Long, row: Int, cell: Int, wrapCols: Int) =
@@ -444,6 +444,8 @@ class WorkbenchStateTest {
         override fun lspSignatureHelp(docId: Long): CoreSignatureHelp? = null
         override fun fetchCodeLenses(docId: Long, lines: IntRange): Boolean = false
         override fun showCodeLenses(docId: Long): Boolean = false
+        override fun fetchOccurrences(docId: Long): Boolean = false
+        override fun showOccurrences(docId: Long): Boolean = false
         override fun codeLensesSeenAgain(docId: Long) = Unit
         override fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome? = null
         override fun lspActiveServers(): List<CoreLspServerStatus> = emptyList()

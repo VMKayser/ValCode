@@ -41,7 +41,7 @@ flowchart LR
 
 | Parte de la API | En ValCode |
 | :--- | :--- |
-| `languages.*` | Sugerencias, información, definición, referencias, símbolos, correcciones, parámetros, cambio de nombre, formato, CodeLens y diagnósticos |
+| `languages.*` | Sugerencias, información, definición, referencias, apariciones, símbolos, correcciones, parámetros, cambio de nombre, formato, CodeLens y diagnósticos |
 | `commands` | En la paleta, en los menús y con sus teclas (abajo), y los de VS Code que tienen equivalente (`EditorCommands.kt`) |
 | `window` | Avisos con botones, diálogos, listas, textos con comprobación, progreso, barra de estado, canales de salida, terminales, páginas web en una pestaña, y árboles y páginas en la barra lateral (abajo) |
 | `workspace` | Abrir, editar y guardar documentos, `applyEdit`, participantes al guardar y vigilancia de archivos |

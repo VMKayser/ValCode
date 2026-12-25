@@ -702,6 +702,7 @@ fn server_introduction(root_path: &str) -> Value {
                 },
                 "formatting": {},
                 "references": {},
+                "documentHighlight": {},
                 "rename": { "prepareSupport": true },
                 "codeAction": {
                     "isPreferredSupport": true,

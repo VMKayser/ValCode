@@ -10,6 +10,7 @@ use core_buffer::wrap::RowLayout;
 use core_lsp::LspDiagnostic;
 use core_syntax::theme::faded;
 
+use crate::occurrences::Use;
 use crate::{EngineState, FindQueryDto, OpenDocumentEntry};
 
 /// Los carriles de la barra, como los numera VS Code: se pueden sumar.
@@ -148,6 +149,7 @@ impl EngineState {
         let mut id = DefaultHasher::new();
         (entry.doc.id(), entry.doc.version(), entry.marks_stamp, sources.layout.total_rows()).hash(&mut id);
         (query.height_px, query.line_height_px.to_bits(), query.min_mark_px).hash(&mut id);
+        (self.shown_occurrences(entry).len(), self.ruler_twins(entry, sources).count()).hash(&mut id);
         (&self.active_theme.name, self.active_theme.is_dark, sources.brackets).hash(&mut id);
         if let Some(find) = sources.find {
             (&find.text, find.case_sensitive, find.whole_word, find.regex).hash(&mut id);
@@ -160,6 +162,12 @@ impl EngineState {
         }
         // El 0 es «todavía ninguna».
         id.finish().max(1)
+    }
+
+    /// Las de lo elegido solo salen aquí si no están ya las del nombre bajo el cursor.
+    fn ruler_twins<'a>(&self, entry: &'a OpenDocumentEntry, sources: &OverviewSources) -> impl Iterator<Item = Range<usize>> + 'a {
+        let is_wanted = !self.wants_occurrences(entry);
+        self.twins_of_selection(entry, sources.find.is_some()).filter(move |_| is_wanted)
     }
 
     fn mark_groups(&self, entry: &OpenDocumentEntry, sources: &OverviewSources) -> Vec<Group> {
@@ -176,6 +184,13 @@ impl EngineState {
             add(0, LEFT, self.theme_color(&format!("editorOverviewRuler.{color}Foreground")), lines.collect());
         }
         let rope = entry.doc.rope();
+        for kind in [Use::Text, Use::Read, Use::Write] {
+            let places = self.shown_occurrences(entry).iter().filter(|(_, of)| *of == kind);
+            let color = self.theme_color(&format!("editorOverviewRuler.wordHighlight{}Foreground", kind.color()));
+            add(1, CENTER, color, places.map(|(place, _)| rope.byte_to_line(place.start)..rope.byte_to_line(place.end) + 1).collect());
+        }
+        let twins = self.ruler_twins(entry, sources).map(|twin| line(rope.byte_to_line(twin.start) as u32));
+        add(1, CENTER, self.theme_color("editorOverviewRuler.selectionHighlightForeground"), twins.collect());
         if sources.find.is_some() {
             let matches = entry.doc.find_matches().iter().map(|(start, end)| rope.byte_to_line(*start)..rope.byte_to_line(*end) + 1);
             add(1, CENTER, self.theme_color("editorOverviewRuler.findMatchForeground"), matches.collect());
@@ -233,6 +248,23 @@ pub(crate) mod tests {
         // 151 líneas y media pantalla más, de 100 filas: 201 filas en 1005 píxeles, a 5 por fila.
         let frame = shown(&engine, doc, 0, OverviewQuery { height_px: 1005, line_height_px: 10.05, ..whole_overview(0) });
         assert_eq!(marks(&frame), [(LEFT, 200, 300), (LEFT, 500, 506), (FULL, 2, 4)]);
+    }
+
+    #[test]
+    fn the_name_under_the_cursor_is_marked_once_it_arrives() {
+        let engine = ValCodeEngine::new().unwrap();
+        let doc = engine.open_scratch("a.txt".into(), "x\n".repeat(50) + "nombre\n" + &"x\n".repeat(99) + "nombre", None).unwrap().doc_id;
+        let twice = EditorAction::ClickAt { line: 50, visual_col: 1, extend: false, add_cursor: false, click_count: 2 };
+        engine.apply_action(doc, twice).unwrap();
+        let before = shown(&engine, doc, 0, whole_overview(1000)).overview.unwrap().marks_id;
+        assert!(engine.fetch_occurrences(doc) && engine.show_occurrences(doc));
+        let frame = shown(&engine, doc, 0, OverviewQuery { known_marks: before, ..whole_overview(1000) });
+        assert_eq!(marks(&frame).iter().filter(|(lanes, ..)| *lanes == CENTER).count(), 2);
+        // Sin ellas, las del texto elegido, que no cuentan el propio.
+        let off = crate::settings_page::SettingValueDto::Text { value: "off".into() };
+        engine.change_setting("editor.occurrencesHighlight".into(), Some(off), false).unwrap();
+        let frame = shown(&engine, doc, 0, whole_overview(1000));
+        assert_eq!(marks(&frame).iter().filter(|(lanes, ..)| *lanes == CENTER).count(), 1);
     }
 
     #[test]

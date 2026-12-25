@@ -10,6 +10,7 @@
 - **Lo que las extensiones pintan en el código:** los mensajes de Error Lens al final de la línea, los comentarios de Better Comments, las sangrías de Indent Rainbow, y los colores de TODO Highlight y Color Highlight. También sus iconos junto al número de línea, como los de Bookmarks.
 - **Las páginas de las extensiones:** las que abren una pestaña propia ya la enseñan, como la respuesta de «Send Request» en REST Client. Se abren al lado del código, o como una pestaña más en un teléfono, con los colores del tema y sus propios botones.
 - **CodeLens,** como en VS Code: encima de cada función, cuántas veces se usa, y al tocarlo, dónde. En Rust, «▶ Run Test» ejecuta la prueba en la terminal. También los de las extensiones, como «Send Request» de REST Client. En TypeScript y JavaScript las referencias vienen apagadas, como en VS Code: se encienden en la configuración, buscando «codelens».
+- **Dónde más está lo que miras,** como en VS Code: con el cursor en un nombre se resaltan los demás sitios donde se usa, y al elegir un texto, los que son iguales. Con un servidor de lenguaje no confunde dos cosas que se llaman igual, y distingue dónde se cambia. Se apaga con `editor.occurrencesHighlight` y `editor.selectionHighlight`.
 - **Barra de desplazamiento con marcas,** como en VS Code: de un vistazo se ve en qué parte del archivo están los errores, los cambios de Git, los conflictos, lo que buscas y lo que marcan las extensiones. Se arrastra con el dedo o con el ratón, y también se esconde sola.
 - **Un minimapa de verdad:** recorre el archivo entero con los colores del código, enseña qué parte estás viendo y qué cambió, y sirve para moverse: toca o arrastra.
 - **ValCode en inglés:** la interfaz sigue el idioma del dispositivo, o el que elijas con «Preferencias: Configurar el idioma para mostrar» o el ajuste `valcode.displayLanguage`. Cambia al momento, también en las extensiones que traen sus textos en ese idioma.
@@ -38,6 +39,7 @@
 
 - La línea del cursor lleva un marco fino, como en VS Code.
 - Al volver a una sección de la barra lateral, está como la dejaste: desplazada por donde ibas y con lo mismo abierto y plegado.
+- Lo que encuentra «Buscar» lleva los colores del tema, y la coincidencia en la que estás se distingue de las demás.
 - Los menús del editor y del explorador van por grupos, en el orden de VS Code.
 - Con el editor partido, los botones de las extensiones salen solo en el panel que tiene el foco, como en VS Code.
 - **La paleta de comandos recuerda lo que usas,** como en VS Code: primero lo último que elegiste y luego el resto por su nombre. Con ValCode en español, un comando también se encuentra por su nombre en inglés.

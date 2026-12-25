@@ -16,6 +16,7 @@ import dev.valcode.ide.rust.DapControlAction
 import dev.valcode.ide.rust.DapSnapshotDto
 import dev.valcode.ide.rust.DapStackFrameDto
 import dev.valcode.ide.rust.DapVariableDto
+import dev.valcode.ide.rust.DecorationDto
 import dev.valcode.ide.rust.DiagnosticSpanDto
 import dev.valcode.ide.rust.DirEntry
 import dev.valcode.ide.rust.DocumentMeta
@@ -425,7 +426,8 @@ data class CoreViewportFrame(
     val selections: List<CoreCellRect>,
     /** Extremos de la selección principal, estén o no a la vista. */
     val primarySelection: CoreSelectionEnds? = null,
-    val findMatches: List<CoreCellRect>,
+    /** Lo que se busca, y las demás apariciones de lo elegido y del nombre bajo el cursor. */
+    val highlights: List<CoreDecoration> = emptyList(),
     val findStatus: CoreFindStatus = CoreFindStatus(),
     val overview: CoreOverview? = null,
     /** Quedan líneas de arriba sin analizar: otro fotograma traerá sus colores. */
@@ -445,6 +447,8 @@ data class CoreViewportFrame(
     val lenses: List<CoreLensRow> = emptyList(),
     /** Hay CodeLens por pedir, con [ValCodeCoreClient.fetchCodeLenses], cuando el texto descanse. */
     val needsCodeLenses: Boolean = false,
+    /** Faltan las apariciones del nombre bajo el cursor. */
+    val needsOccurrences: Boolean = false,
 )
 
 data class CoreLspDiagnostic(
@@ -1582,6 +1586,12 @@ interface ValCodeCoreClient {
     /** `false` si lo que llegó ya no sirve. */
     fun showCodeLenses(docId: Long): Boolean
 
+    /** Busca dónde más está el nombre bajo el cursor y espera a que contesten. Lo enseña [showOccurrences]. */
+    fun fetchOccurrences(docId: Long): Boolean
+
+    /** `false` si lo que llegó ya no sirve. */
+    fun showOccurrences(docId: Long): Boolean
+
     /** El documento vuelve a estar a la vista: habrá que contar otra vez. */
     fun codeLensesSeenAgain(docId: Long)
     fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome?
@@ -2086,6 +2096,10 @@ class NativeValCodeCoreClient(
 
     override fun showCodeLenses(docId: Long): Boolean = engine.showCodeLenses(docId.toULong())
 
+    override fun fetchOccurrences(docId: Long): Boolean = engine.fetchOccurrences(docId.toULong())
+
+    override fun showOccurrences(docId: Long): Boolean = engine.showOccurrences(docId.toULong())
+
     override fun codeLensesSeenAgain(docId: Long) = engine.codeLensesSeenAgain(docId.toULong())
 
     override fun runCodeLens(docId: Long, lens: Long): CoreLensOutcome? =
@@ -2578,7 +2592,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     cursors = cursors.map { it.toCore() },
     selections = selections.map { it.toCore() },
     primarySelection = primarySelection?.let { CoreSelectionEnds(it.start.toCore(), it.end.toCore()) },
-    findMatches = findMatches.map { it.toCore() },
+    highlights = highlights.map { it.toCore() },
     findStatus = findStatus.toCore(),
     overview = overview?.toCore(),
     isHighlightPending = isHighlightPending,
@@ -2587,13 +2601,16 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     matchingBrackets = matchingBrackets.map { it.toCore() },
     snippetStops = snippetStops.map { it.toCore() },
     stickyLines = stickyLines.map { it.toCore() },
-    decorations = decorations.map { CoreDecoration(it.rect.toCore(), it.isWholeLine, it.backgroundArgb.toInt(), it.borderArgb.toInt(), it.borderSides.toInt()) },
+    decorations = decorations.map { it.toCore() },
     lineNotes = lineNotes.map { CoreLineNote(it.row.toInt(), it.cell.toInt(), it.text, it.fgArgb.toInt(), it.backgroundArgb.toInt(), it.styleFlags.toInt()) },
     gutterIcons = gutterIcons.map { CoreGutterIcon(it.row.toInt(), it.path, it.scale) },
     hasGutterIcons = hasGutterIcons,
     lenses = lenses.map { it.toCore() },
     needsCodeLenses = needsCodeLenses,
+    needsOccurrences = needsOccurrences,
 )
+
+private fun DecorationDto.toCore() = CoreDecoration(rect.toCore(), isWholeLine, backgroundArgb.toInt(), borderArgb.toInt(), borderSides.toInt())
 
 private fun CoreMoveDir.toRust(): MoveDir = when (this) {
     CoreMoveDir.LEFT -> MoveDir.LEFT

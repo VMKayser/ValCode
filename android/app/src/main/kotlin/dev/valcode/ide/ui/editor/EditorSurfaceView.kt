@@ -139,6 +139,7 @@ class EditorSurfaceView(
 
     /** A esas líneas les faltan CodeLens por pedir. */
     var onLensesNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
+    var onOccurrencesNeeded: ((docId: Long, version: Long, lines: IntRange) -> Unit)? = null
     var onLensPicked: ((docId: Long, lens: Long) -> Unit)? = null
 
     private val keybindings = KeybindingEngine()
@@ -402,6 +403,10 @@ class EditorSurfaceView(
     }
 
     /** Aparecieron o se fueron filas encima de las líneas de ese documento. */
+    fun occurrencesShown(id: Long) {
+        if (id == docId) invalidateFrameFromExternalMutation()
+    }
+
     fun lensesShown(id: Long) {
         if (id != docId) return
         // Desde arriba del todo se tiene que ver también lo que haya encima de la primera.
@@ -901,8 +906,10 @@ class EditorSurfaceView(
         if (pastEnd || (gutterChanged && wordWrap)) return refreshFrame(id)
         gutterImages.fetch(frame.gutterIcons, sizePx = (2f * MAX_GUTTER_ICON_DP * density).toInt())
         placedLenses = if (frame.lenses.isEmpty()) emptyList() else frame.lenses.map(::place)
-        if (frame.needsCodeLenses && frame.lines.isNotEmpty()) {
-            onLensesNeeded?.invoke(id, frame.docVersion, frame.lines.first().lineNumber..frame.lines.last().lineNumber)
+        if (frame.lines.isNotEmpty()) {
+            val lines = frame.lines.first().lineNumber..frame.lines.last().lineNumber
+            if (frame.needsCodeLenses) onLensesNeeded?.invoke(id, frame.docVersion, lines)
+            if (frame.needsOccurrences) onOccurrencesNeeded?.invoke(id, frame.docVersion, lines)
         }
         return frame
     }
@@ -1054,15 +1061,7 @@ class EditorSurfaceView(
             }
         }
 
-        // Layer 2a: Find matches
-        fillPaint.color = theme.focusBorder.toArgb()
-        fillPaint.alpha = 72
-        for (i in frame.findMatches.indices) {
-            drawCells(canvas, frame.findMatches[i])
-        }
-        fillPaint.alpha = 255
-
-        // Layer 2b: Selections
+        // Layer 2: Selections
         fillPaint.color = theme.editorSelectionBg.toArgb()
         for (i in frame.selections.indices) {
             drawCells(canvas, frame.selections[i])
@@ -1084,6 +1083,7 @@ class EditorSurfaceView(
             }
         }
         linePaint.alpha = 255
+        for (i in frame.highlights.indices) drawDecoration(canvas, frame.highlights[i], codeLeft, codeRight)
         for (i in frame.decorations.indices) drawDecoration(canvas, frame.decorations[i], codeLeft, codeRight)
 
         // Layer 4: Styled Text Runs (Zero heap allocation)
