@@ -3,6 +3,7 @@ package dev.valcode.ide.ui.workbench
 import dev.valcode.ide.bridge.CoreAgentStatus
 import dev.valcode.ide.bridge.CoreCodeAction
 import dev.valcode.ide.bridge.CoreCompareSource
+import dev.valcode.ide.bridge.CoreConflictSide
 import dev.valcode.ide.bridge.CoreDapBreakpoint
 import dev.valcode.ide.bridge.CoreDapSnapshot
 import dev.valcode.ide.bridge.CoreDirEntry
@@ -111,12 +112,14 @@ sealed interface EditorPage {
             is CoreCompareSource.Staged -> "staged:${source.change.fullPath}"
             is CoreCompareSource.Unstaged -> "unstaged:${source.change.fullPath}"
             is CoreCompareSource.Disk -> "disk:${source.docId}"
+            is CoreCompareSource.Conflicts -> "conflicts:${source.docId}"
         }
         override val tabId = -(1L shl 33) - (key.hashCode().toLong() and 0xFFFFFFFFL)
         override val title get() = when (source) {
             is CoreCompareSource.Staged -> t("{0} (preparado)", name)
             is CoreCompareSource.Unstaged -> t("{0} (cambios)", name)
             is CoreCompareSource.Disk -> t("{0} (disco y editor)", name)
+            is CoreCompareSource.Conflicts -> t("{0} (cambio actual y entrante)", name)
         }
     }
 
@@ -240,6 +243,8 @@ sealed interface WorkbenchOverlay {
         val query: String = "",
         val branches: List<CoreGitBranch> = emptyList(),
         val isLoading: Boolean = true,
+        /** La rama que recibirá la elegida, si no se trata de cambiar de rama sino de fusionar. */
+        val mergeInto: String? = null,
     ) : QuickInput {
         override val input get() = query
     }
@@ -792,6 +797,15 @@ class WorkbenchController(
             KeyCommand.INDENT_LINE -> mutateDoc(state, docId, CoreEditorAction.IndentStrict(now))
             KeyCommand.OUTDENT -> mutateDoc(state, docId, CoreEditorAction.Outdent(now))
             KeyCommand.JUMP_TO_BRACKET -> mutateDoc(state, docId, CoreEditorAction.JumpToMatchingBracket)
+            KeyCommand.ACCEPT_CURRENT_CHANGE -> settleConflict(state, docId, CoreEditorAction.ResolveConflict(null, CoreConflictSide.CURRENT, now))
+            KeyCommand.ACCEPT_INCOMING_CHANGE -> settleConflict(state, docId, CoreEditorAction.ResolveConflict(null, CoreConflictSide.INCOMING, now))
+            KeyCommand.ACCEPT_BOTH_CHANGES -> settleConflict(state, docId, CoreEditorAction.ResolveConflict(null, CoreConflictSide.BOTH, now))
+            KeyCommand.ACCEPT_ALL_CURRENT -> settleConflict(state, docId, CoreEditorAction.ResolveAllConflicts(CoreConflictSide.CURRENT, now))
+            KeyCommand.ACCEPT_ALL_INCOMING -> settleConflict(state, docId, CoreEditorAction.ResolveAllConflicts(CoreConflictSide.INCOMING, now))
+            KeyCommand.ACCEPT_ALL_BOTH -> settleConflict(state, docId, CoreEditorAction.ResolveAllConflicts(CoreConflictSide.BOTH, now))
+            KeyCommand.NEXT_CONFLICT -> settleConflict(state, docId, CoreEditorAction.JumpToConflict(forward = true))
+            KeyCommand.PREV_CONFLICT -> settleConflict(state, docId, CoreEditorAction.JumpToConflict(forward = false))
+            KeyCommand.COMPARE_CONFLICTS -> compareConflicts(state)
             KeyCommand.FOLD -> mutateDoc(state, docId, CoreEditorAction.Fold)
             KeyCommand.UNFOLD -> mutateDoc(state, docId, CoreEditorAction.Unfold)
             KeyCommand.FOLD_ALL -> mutateDoc(state, docId, CoreEditorAction.FoldAll)
@@ -1781,7 +1795,17 @@ class WorkbenchController(
     )
 
     fun updateGitStatus(state: WorkbenchUiState, status: CoreGitStatus): WorkbenchUiState =
-        state.copy(gitStatus = status, gitRevision = state.gitRevision + 1)
+        state.copy(gitStatus = status, gitRevision = state.gitRevision + 1, gitCommitMessage = commitMessage(state, status.mergeMessage))
+
+    /** Al empezar una fusión se propone el mensaje de Git; al anularla se quita, si nadie lo cambió. */
+    private fun commitMessage(state: WorkbenchUiState, proposed: String?): String {
+        val before = state.gitStatus.mergeMessage
+        return when {
+            proposed != null && before == null -> state.gitCommitMessage.ifBlank { proposed }
+            proposed == null && before == state.gitCommitMessage -> ""
+            else -> state.gitCommitMessage
+        }
+    }
 
     fun updateDiagnostics(state: WorkbenchUiState, found: List<CoreLspDiagnostic>): WorkbenchUiState =
         state.copy(diagnostics = found, mutationTick = state.mutationTick + 1)
@@ -1939,6 +1963,21 @@ class WorkbenchController(
         stickyScroll = meta.stickyScroll,
         hasPreview = meta.hasPreview,
     )
+
+    /** Hace [action] si hay conflictos, y si no dice por qué no. */
+    private fun settleConflict(state: WorkbenchUiState, docId: Long?, action: CoreEditorAction): WorkbenchUiState {
+        val before = docId?.let(coreClient::conflictCount) ?: 0
+        if (docId == null || before == 0) return setStatusMessage(state, t("No hay conflictos en este archivo"))
+        val settled = mutateDoc(state, docId, action)
+        val isOutside = action is CoreEditorAction.ResolveConflict && coreClient.conflictCount(docId) == before
+        return if (isOutside) setStatusMessage(settled, t("El cursor no está en ningún conflicto")) else settled
+    }
+
+    private fun compareConflicts(state: WorkbenchUiState): WorkbenchUiState {
+        val tab = state.activeTab()?.takeIf { it.page == null && coreClient.conflictCount(it.docId) > 0 }
+            ?: return setStatusMessage(state, t("No hay conflictos en este archivo"))
+        return openPage(state, EditorPage.Comparison(tab.title, CoreCompareSource.Conflicts(tab.docId), state.workspaceRoot))
+    }
 
     private fun mutateDoc(
         state: WorkbenchUiState,

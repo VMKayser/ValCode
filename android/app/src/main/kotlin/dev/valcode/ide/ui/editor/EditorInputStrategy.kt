@@ -27,6 +27,11 @@ interface EditorSurfaceHost {
 
     /** Línea plegada cuyo «⋯» está en ese punto. */
     fun foldMarkerAt(xPx: Float, yPx: Float): Int?
+
+    fun isOverLens(xPx: Float, yPx: Float): Boolean
+
+    /** Hace lo que dice la opción que hay en ese punto, si hay alguna. */
+    fun runLensAt(xPx: Float, yPx: Float): Boolean
     fun dispatchCoreAction(action: CoreEditorAction)
     fun dispatchKeyCommand(command: KeyCommand)
     fun onChordHint(hint: String?)

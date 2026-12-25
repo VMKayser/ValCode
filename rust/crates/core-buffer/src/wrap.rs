@@ -165,7 +165,10 @@ pub(crate) struct WrapMap {
     rows: Vec<u32>,
     /// Líneas escondidas por el plegado: no ocupan ninguna fila.
     hidden: Vec<Range<usize>>,
+    /// Líneas con una fila añadida encima, que no es texto.
+    headed: Vec<usize>,
     /// Fila donde empieza cada línea, más el total al final; se suma al pedirla tras un cambio.
+    /// Si la línea lleva una fila encima, empieza en ella.
     starts: OnceCell<Vec<u32>>,
     /// Última línea larga que se pidió: suele llenar la pantalla cuadro tras cuadro.
     long_line: RefCell<Option<(usize, LineRows)>>,
@@ -177,6 +180,7 @@ impl WrapMap {
             metrics,
             rows: Vec::with_capacity(rope.len_lines()),
             hidden: Vec::new(),
+            headed: Vec::new(),
             starts: OnceCell::new(),
             long_line: RefCell::new(None),
         };
@@ -195,6 +199,20 @@ impl WrapMap {
         }
     }
 
+    pub fn set_headed(&mut self, headed: &[usize]) {
+        if self.headed != headed {
+            self.headed = headed.to_vec();
+            self.starts.take();
+        }
+    }
+
+    /// Filas añadidas encima de `line`.
+    fn rows_above(&self, line: usize) -> u32 {
+        let starts = self.starts();
+        let is_shown = starts.get(line + 1).is_some_and(|next| *next > starts[line]);
+        u32::from(is_shown && self.headed.binary_search(&line).is_ok())
+    }
+
     /// Vuelve a contar las líneas que tocó `edit`; `rope` ya lo tiene aplicado.
     pub fn apply_edit(&mut self, edit: &BufferEdit, rope: &Rope) {
         let (first, new_last) = (edit.start_point.row, edit.new_end_point.row);
@@ -210,10 +228,12 @@ impl WrapMap {
             let mut total = 0;
             starts.push(total);
             let mut hidden = self.hidden.iter().peekable();
+            let mut headed = self.headed.iter().peekable();
             for (line, rows) in self.rows.iter().enumerate() {
                 while hidden.next_if(|h| h.end <= line).is_some() {}
+                let has_header = headed.next_if(|h| **h == line).is_some();
                 if !hidden.peek().is_some_and(|h| h.start <= line) {
-                    total += rows;
+                    total += rows + u32::from(has_header);
                 }
                 starts.push(total);
             }
@@ -262,8 +282,8 @@ fn count_rows(line: RopeSlice<'_>, metrics: RowMetrics) -> u32 {
     wrap_slice(line, metrics).starts.len() as u32
 }
 
-/// El documento visto como filas de la pantalla. Sin ajuste de línea ni bloques plegados hay una
-/// fila por línea.
+/// El documento visto como filas de la pantalla. Sin ajuste de línea, bloques plegados ni filas
+/// añadidas hay una fila por línea.
 #[derive(Copy, Clone)]
 pub struct RowLayout<'a> {
     rope: &'a Rope,
@@ -284,21 +304,37 @@ impl<'a> RowLayout<'a> {
         self.row_of_line(self.rope.len_lines())
     }
 
-    /// Fila donde empieza `line`.
+    /// Fila donde empieza el texto de `line`.
     pub fn row_of_line(&self, line: usize) -> u32 {
         let line = line.min(self.rope.len_lines());
-        self.wrap.map_or(line as u32, |w| w.starts()[line])
+        self.wrap.map_or(line as u32, |w| w.starts()[line] + w.rows_above(line))
     }
 
-    /// Línea que ocupa `row` y cuál de sus filas es.
+    /// La fila añadida encima de `line`, si la lleva y no está escondida.
+    pub fn row_above(&self, line: usize) -> Option<u32> {
+        let map = self.wrap?;
+        (map.rows_above(line) > 0).then(|| map.starts()[line])
+    }
+
+    /// Línea que ocupa `row` y cuál de sus filas es. Una fila añadida vale por la que tiene debajo.
     pub fn line_at_row(&self, row: u32) -> (usize, usize) {
         let row = row.min(self.total_rows().saturating_sub(1));
         match self.wrap {
             None => (row as usize, 0),
             Some(w) => {
                 let line = w.starts().partition_point(|&s| s <= row).saturating_sub(1);
-                (line, (row - w.starts()[line]) as usize)
+                (line, (row - w.starts()[line]).saturating_sub(w.rows_above(line)) as usize)
             }
+        }
+    }
+
+    /// `row`, o la siguiente con texto en el sentido en que se va; `None` si no queda ninguna.
+    pub(crate) fn text_row(&self, row: u32, is_going_down: bool) -> Option<u32> {
+        let is_added = row < self.row_of_line(self.line_at_row(row).0);
+        match (is_added, is_going_down) {
+            (false, _) => Some(row),
+            (true, true) => Some(row + 1),
+            (true, false) => row.checked_sub(1),
         }
     }
 

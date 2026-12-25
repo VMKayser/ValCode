@@ -3,6 +3,7 @@
 //! Cada versión es un documento del motor que no se enseña en ninguna pestaña: así salen con los mismos
 //! colores que en el editor. La interfaz pide solo las filas que se ven.
 
+use core_buffer::ConflictSide;
 use core_l10n::t;
 use std::ops::Range;
 use std::path::Path;
@@ -29,6 +30,8 @@ pub enum CompareSourceDto {
     Unstaged { change: GitFileChangeDto },
     /// Un documento con cambios sin guardar, con su archivo.
     Disk { doc_id: u64 },
+    /// Un documento con todos sus conflictos resueltos a favor de un lado, con el otro.
+    Conflicts { doc_id: u64 },
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -295,6 +298,7 @@ impl ValCodeEngine {
         let left = self.open_scratch(name.clone(), left.text, language.clone())?.doc_id;
         let right = self.open_scratch(name, right.text, language)?.doc_id;
         let (left_lines, right_lines) = (self.document_lines(left)?, self.document_lines(right)?);
+        self.keep_only_text_rows([left, right]);
         let comparison = Comparison { docs: [left, right], blocks: compare_lines(&left_lines, &right_lines) };
         let changes = || comparison.blocks.iter().filter(|block| block.is_changed);
         let dto = ComparisonDto {
@@ -400,11 +404,30 @@ impl ValCodeEngine {
         Ok(entry.doc.rope().clone())
     }
 
+    fn keep_only_text_rows(&self, docs: [u64; 2]) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        for id in docs {
+            if let Some(entry) = guard.docs.get_mut(&id) {
+                entry.doc.keep_only_text_rows();
+            }
+        }
+    }
+
     /// El nombre del archivo, su lenguaje si está abierto y lo que hay a cada lado.
     fn versions(&self, root: &str, source: CompareSourceDto) -> Result<(String, Option<String>, Version, Version), ValCodeError> {
         let (change, is_staged) = match source {
             CompareSourceDto::Staged { change } => (change, true),
             CompareSourceDto::Unstaged { change } => (change, false),
+            CompareSourceDto::Conflicts { doc_id } => {
+                let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                let entry = guard.docs.get(&doc_id).ok_or_else(|| ValCodeError::DocumentNotFound { detail: doc_id.to_string() })?;
+                return Ok((
+                    entry.title.clone(),
+                    Some(entry.language_id.clone()),
+                    Version { title: t!("{0} (cambio actual)", entry.title), text: entry.doc.text_choosing(ConflictSide::Current) },
+                    Version { title: t!("{0} (cambio entrante)", entry.title), text: entry.doc.text_choosing(ConflictSide::Incoming) },
+                ));
+            }
             CompareSourceDto::Disk { doc_id } => {
                 let (path, title, language, text) = {
                     let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -428,15 +451,15 @@ impl ValCodeEngine {
         let (left, right) = if is_staged {
             (
                 Version { title: t!("{0} (último commit)", old_name), text: self.git_blob(root, &format!("HEAD:{old_path}"))? },
-                Version { title: format!("{new_name} (preparado)"), text: self.git_blob(root, &format!(":0:{}", change.rel_path))? },
+                Version { title: t!("{0} (preparado)", new_name), text: self.git_blob(root, &format!(":0:{}", change.rel_path))? },
             )
         } else {
             // `change` es de cuando se abrió: desde entonces pudo aparecer un conflicto, volver el archivo…
             let (label, before) = match self.git_object(root, &format!(":0:{old_path}"))? {
-                Some(before) => ("antes", before),
+                Some(before) => (t!("antes"), before),
                 None => match self.git_object(root, &format!(":2:{old_path}"))? {
                     Some(mine) => (t!("tu versión"), mine),
-                    None => ("antes", String::new()),
+                    None => (t!("antes"), String::new()),
                 },
             };
             let now = match self.current_text(&change.full_path) {
@@ -445,7 +468,7 @@ impl ValCodeEngine {
             };
             (
                 Version { title: format!("{old_name} ({label})"), text: before },
-                Version { title: format!("{new_name} (ahora)"), text: now },
+                Version { title: t!("{0} (ahora)", new_name), text: now },
             )
         };
         let language = {
@@ -480,7 +503,7 @@ impl ValCodeEngine {
         open.map_or_else(|| self.read_text(path), Ok)
     }
 
-    fn read_text(&self, path: &str) -> Result<String, ValCodeError> {
+    pub(crate) fn read_text(&self, path: &str) -> Result<String, ValCodeError> {
         String::from_utf8(self.read_bytes(path)?).map_err(|_| compare_error(t!("No es un archivo de texto")))
     }
 

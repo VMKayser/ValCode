@@ -191,6 +191,8 @@ class DesktopInputStrategy(
                     return true
                 }
 
+                if (host.runLensAt(x, y)) return true
+
                 val now = SystemClock.uptimeMillis()
                 val sameSpot = abs(x - lastClickX) < 18f && abs(y - lastClickY) < 18f
                 clickStreak = if (now - lastClickTimeMs < 400L && sameSpot) {
@@ -240,10 +242,10 @@ class DesktopInputStrategy(
     }
 
     override fun pointerIconFor(event: MotionEvent): PointerIcon? {
-        val type = if (host.isOverGutter(event.x) || host.isOverMinimap(event.x)) {
-            PointerIcon.TYPE_ARROW
-        } else {
-            PointerIcon.TYPE_TEXT
+        val type = when {
+            host.isOverGutter(event.x) || host.isOverMinimap(event.x) -> PointerIcon.TYPE_ARROW
+            host.isOverLens(event.x, event.y) -> PointerIcon.TYPE_HAND
+            else -> PointerIcon.TYPE_TEXT
         }
         return PointerIcon.getSystemIcon(context, type)
     }

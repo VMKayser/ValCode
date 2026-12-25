@@ -11,6 +11,7 @@ pub mod selection;
 pub mod snippet;
 pub mod typing;
 pub mod undo;
+mod conflict;
 mod fold;
 pub mod wrap;
 
@@ -24,6 +25,8 @@ use selection::{word_bounds_at, word_left, word_right, Selection, SelectionSet};
 use std::collections::BTreeSet;
 use undo::{TextEdit, Transaction, UndoHistory};
 use typing::AutoClosed;
+use conflict::ConflictMarkers;
+pub use conflict::{Conflict, ConflictSide};
 use fold::{all_blocks, block_at, innermost_open_block, is_foldable, FoldSet};
 use wrap::{RowLayout, RowMetrics, WrapMap};
 
@@ -144,6 +147,9 @@ pub struct Document {
     history: UndoHistory,
     find: FindState,
     folds: FoldSet,
+    conflicts: ConflictMarkers,
+    /// Es una de las versiones de una comparación: ahí cada fila es una línea.
+    has_only_text_rows: bool,
     file_path: Option<String>,
     pending_edits: Vec<BufferEdit>,
     /// Del que se usó hace más tiempo al más reciente.
@@ -153,9 +159,11 @@ pub struct Document {
 impl Document {
     /// Creates a new document from initial UTF-8 text.
     pub fn from_str(id: u64, text: &str) -> Self {
+        let rope = Rope::from_str(text);
         Self {
             id,
-            rope: Rope::from_str(text),
+            conflicts: ConflictMarkers::find(&rope),
+            rope,
             version: 1,
             text_revision: 1,
             saved_revision: 1,
@@ -168,6 +176,7 @@ impl Document {
             history: UndoHistory::default(),
             find: FindState::default(),
             folds: FoldSet::default(),
+            has_only_text_rows: false,
             file_path: None,
             pending_edits: Vec::new(),
             wrap_maps: Vec::new(),
@@ -323,6 +332,77 @@ impl Document {
         for map in &mut self.wrap_maps {
             map.set_hidden(self.folds.hidden());
         }
+    }
+
+    /// Las líneas que llevan encima una fila que no es texto, por orden.
+    fn headed_lines(&self) -> Vec<usize> {
+        if self.has_only_text_rows {
+            return Vec::new();
+        }
+        self.conflicts().iter().map(|conflict| conflict.start).collect()
+    }
+
+    pub fn keep_only_text_rows(&mut self) {
+        self.has_only_text_rows = true;
+    }
+
+    pub fn conflicts(&self) -> Vec<Conflict> {
+        self.conflicts.conflicts()
+    }
+
+    /// Deja en su sitio lo elegido del conflicto que hay en `line`; `false` si no hay ninguno.
+    pub fn resolve_conflict(&mut self, line: usize, side: ConflictSide, now_ms: u64) -> bool {
+        let found: Vec<_> = self.conflicts().into_iter().filter(|conflict| conflict.lines().contains(&line)).collect();
+        self.settle(&found, side, now_ms);
+        !found.is_empty()
+    }
+
+    /// Lo mismo con todos, en un solo paso de deshacer. Contesta cuántos había.
+    pub fn resolve_all_conflicts(&mut self, side: ConflictSide, now_ms: u64) -> usize {
+        let found = self.conflicts();
+        self.settle(&found, side, now_ms);
+        found.len()
+    }
+
+    fn settle(&mut self, conflicts: &[Conflict], side: ConflictSide, now_ms: u64) {
+        let lines = |range: std::ops::Range<usize>| {
+            self.slice_bytes_to_string(self.rope.line_to_byte(range.start), self.rope.line_to_byte(range.end))
+        };
+        let edits = conflicts.iter().map(|conflict| TextEdit {
+            start_byte: self.rope.line_to_byte(conflict.start),
+            deleted: lines(conflict.lines()),
+            inserted: conflict.kept(side).into_iter().map(lines).collect(),
+        });
+        self.edit_around_cursors(edits.collect(), now_ms);
+    }
+
+    /// El texto como quedaría eligiendo `side` en todos los conflictos.
+    pub fn text_choosing(&self, side: ConflictSide) -> String {
+        let mut text = String::new();
+        let mut done = 0;
+        for conflict in self.conflicts() {
+            for range in std::iter::once(done..conflict.start).chain(conflict.kept(side)) {
+                let bytes = self.rope.line_to_byte(range.start)..self.rope.line_to_byte(range.end);
+                text.extend(self.rope.byte_slice(bytes).chunks());
+            }
+            done = conflict.end + 1;
+        }
+        text.extend(self.rope.byte_slice(self.rope.line_to_byte(done)..).chunks());
+        text
+    }
+
+    /// Lleva el cursor al conflicto siguiente o al anterior, dando la vuelta; `false` si no hay.
+    pub fn jump_to_conflict(&mut self, forward: bool) -> bool {
+        let found = self.conflicts();
+        let line = self.byte_to_line_col(self.selections.primary().head.0).0;
+        let next = if forward {
+            found.iter().find(|conflict| conflict.start > line).or(found.first())
+        } else {
+            found.iter().rev().find(|conflict| conflict.start < line).or(found.last())
+        };
+        let Some(next) = next else { return false };
+        self.jump_to_utf16(next.start, 0);
+        true
     }
 
     fn line_end_byte(&self, line: usize) -> usize {
@@ -747,7 +827,7 @@ impl Document {
         let (line, byte_in_line) = self.byte_to_line_col(sel.head.0);
         let (row, cell) = layout.position_of(line, byte_in_line);
         let last_row = layout.total_rows().saturating_sub(1);
-        if delta < 0 && row == 0 {
+        if delta < 0 && row.checked_sub(1).and_then(|above| layout.text_row(above, false)).is_none() {
             return (0, None);
         }
         if delta > 0 && row >= last_row {
@@ -756,6 +836,7 @@ impl Document {
         }
         let goal_cell = sel.desired_visual_col.unwrap_or(cell);
         let target_row = (i64::from(row) + delta).clamp(0, i64::from(last_row)) as u32;
+        let target_row = layout.text_row(target_row, delta > 0).unwrap_or(target_row);
         let (line, visual_col) = layout.line_col_at(target_row, goal_cell);
         (self.resolve_visual_col_byte(line, visual_col, layout.tab_size()), Some(goal_cell))
     }
@@ -1162,11 +1243,12 @@ impl Document {
                 self.version += 1;
             }
         }
-        if metrics.wrap_cols == 0 && self.folds.is_empty() {
+        let headed = self.headed_lines();
+        if metrics.wrap_cols == 0 && self.folds.is_empty() && headed.is_empty() {
             self.wrap_maps.retain(|w| w.metrics().wrap_cols > 0);
             return;
         }
-        let map = match self.wrap_maps.iter().position(|w| w.metrics() == metrics) {
+        let mut map = match self.wrap_maps.iter().position(|w| w.metrics() == metrics) {
             Some(idx) => self.wrap_maps.remove(idx),
             None => {
                 let mut map = WrapMap::new(&self.rope, metrics);
@@ -1174,6 +1256,7 @@ impl Document {
                 map
             }
         };
+        map.set_headed(&headed);
         if self.wrap_maps.len() == MAX_WRAP_MAPS {
             self.wrap_maps.remove(0);
         }
@@ -1829,6 +1912,10 @@ impl Document {
         }
         if self.folds.apply_edit(&edit) {
             self.sync_hidden_rows();
+        }
+        if self.conflicts.apply_edit(&edit, &self.rope) {
+            let headed = self.headed_lines();
+            self.wrap_maps.iter_mut().for_each(|map| map.set_headed(&headed));
         }
         self.auto_closed.retain_mut(|closed| closed.apply_edit(s, e, new_end_byte));
         self.snippets.iter_mut().for_each(|snippet| snippet.apply_edit(s, e, new_end_byte));

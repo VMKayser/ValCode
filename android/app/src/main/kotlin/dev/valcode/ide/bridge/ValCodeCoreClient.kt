@@ -8,6 +8,7 @@ import dev.valcode.ide.rust.CompareSourceDto
 import dev.valcode.ide.rust.ComparedRowDto
 import dev.valcode.ide.rust.ComparedTextDto
 import dev.valcode.ide.rust.ComparisonDto
+import dev.valcode.ide.rust.ConflictSideDto
 import dev.valcode.ide.rust.CursorVisual
 import dev.valcode.ide.rust.DapBreakpointDto
 import dev.valcode.ide.rust.DapConsoleLineDto
@@ -30,6 +31,8 @@ import dev.valcode.ide.rust.GitAvailabilityDto
 import dev.valcode.ide.rust.GitFileChangeDto
 import dev.valcode.ide.rust.GitOutcomeKindDto
 import dev.valcode.ide.rust.GitStatusDto
+import dev.valcode.ide.rust.LensActionDto
+import dev.valcode.ide.rust.LensRowDto
 import dev.valcode.ide.rust.InstalledExtensionDto
 import dev.valcode.ide.rust.LanguageSummary
 import dev.valcode.ide.rust.LspDiagnosticDto
@@ -260,6 +263,30 @@ data class CoreLineNote(
     val styleFlags: Int,
 )
 
+enum class CoreConflictSide {
+    /** Lo de la rama en la que se está. */
+    CURRENT,
+    /** Lo que se trae. */
+    INCOMING,
+    BOTH,
+}
+
+/** Una fila encima de una línea con lo que se puede hacer ahí, como el CodeLens de VS Code. */
+data class CoreLensRow(
+    val row: Int,
+    /** La línea a la que se refiere, que es la de debajo. */
+    val line: Int,
+    val fgArgb: Int,
+    val items: List<CoreLensItem>,
+)
+
+data class CoreLensItem(val title: String, val shortTitle: String, val action: CoreLensAction)
+
+sealed interface CoreLensAction {
+    data class ResolveConflict(val side: CoreConflictSide) : CoreLensAction
+    data object CompareConflicts : CoreLensAction
+}
+
 /** Un elemento del esquema. Van en el orden del texto, con cada uno detrás del que lo contiene. */
 data class CoreOutlineItem(
     val name: String,
@@ -310,6 +337,8 @@ data class CoreViewportFrame(
     val stickyLines: List<CoreStickyLine> = emptyList(),
     val decorations: List<CoreDecoration> = emptyList(),
     val lineNotes: List<CoreLineNote> = emptyList(),
+    /** Filas sin texto del archivo, con lo que se puede hacer en la línea de debajo. */
+    val lenses: List<CoreLensRow> = emptyList(),
 )
 
 data class CoreLspDiagnostic(
@@ -593,6 +622,8 @@ data class CoreGitStatus(
     /** La rama del servidor a la que se suben los cambios; vacío si no tiene. */
     val upstream: String = "",
     val hasCommits: Boolean = true,
+    /** El mensaje que Git propone para una fusión a medias; `null` si no hay ninguna. */
+    val mergeMessage: String? = null,
 ) {
     val isRepo: Boolean get() = availability == CoreGitAvailability.READY
 
@@ -636,6 +667,10 @@ sealed interface CoreGitAction {
     data object Publish : CoreGitAction
     data class Switch(val branch: String, val isRemote: Boolean) : CoreGitAction
     data class CreateBranch(val name: String) : CoreGitAction
+    /** Trae a la rama actual lo que tiene otra. */
+    data class Merge(val branch: String) : CoreGitAction
+    /** Deja todo como estaba antes de una fusión a medias. */
+    data object AbortMerge : CoreGitAction
 }
 
 enum class CoreGitOutcomeKind { DONE, FAILED, NEEDS_LOGIN, NEEDS_IDENTITY, NEEDS_REMOTE, CONFLICTS }
@@ -657,6 +692,8 @@ sealed interface CoreCompareSource {
     data class Unstaged(val change: CoreGitFileChange) : CoreCompareSource
     /** Un documento con cambios sin guardar, con su archivo. */
     data class Disk(val docId: Long) : CoreCompareSource
+    /** Los dos lados de todos los conflictos de un documento. */
+    data class Conflicts(val docId: Long) : CoreCompareSource
 }
 
 data class CoreComparison(
@@ -763,6 +800,10 @@ sealed interface CoreEditorAction {
     data object SelectAllOccurrences : CoreEditorAction
     data class AddCursorVertical(val delta: Int) : CoreEditorAction
     data object JumpToMatchingBracket : CoreEditorAction
+    /** Se queda con un lado del conflicto que hay en [line] o, sin ella, donde está el cursor. */
+    data class ResolveConflict(val line: Int?, val side: CoreConflictSide, val timestampMs: Long) : CoreEditorAction
+    data class ResolveAllConflicts(val side: CoreConflictSide, val timestampMs: Long) : CoreEditorAction
+    data class JumpToConflict(val forward: Boolean) : CoreEditorAction
 }
 
 data class CoreDirEntry(
@@ -1348,6 +1389,11 @@ interface ValCodeCoreClient {
     fun gitBranches(workspaceRoot: String): List<CoreGitBranch>
     /** Lo de la red puede tardar minutos: no va en el hilo de lo demás. */
     fun gitRun(folder: String, action: CoreGitAction): CoreGitOutcome
+    fun conflictCount(docId: Long): Int = 0
+
+    /** Cuáles de estos archivos tienen aún conflictos en el disco, que es lo que Git prepara. */
+    fun filesWithConflicts(paths: List<String>): List<String> = emptyList()
+
     /** Hay que cerrarla con [closeComparison]. */
     fun openComparison(workspaceRoot: String, source: CoreCompareSource): CoreComparison
     fun comparedRows(id: Long, firstRow: Int, count: Int, inline: Boolean): CoreComparedRows
@@ -1803,6 +1849,10 @@ class NativeValCodeCoreClient(
 
     override fun gitRun(folder: String, action: CoreGitAction): CoreGitOutcome =
         engine.gitRun(folder, action.toDto()).let { CoreGitOutcome(it.kind.toCore(), it.message, it.command, it.folder) }
+
+    override fun conflictCount(docId: Long): Int = engine.conflictCount(docId.toULong()).toInt()
+
+    override fun filesWithConflicts(paths: List<String>): List<String> = engine.filesWithConflicts(paths)
 
     override fun openComparison(workspaceRoot: String, source: CoreCompareSource): CoreComparison =
         engine.openComparison(workspaceRoot, source.toDto()).toCore()
@@ -2261,12 +2311,15 @@ private fun CoreGitAction.toDto(): GitActionDto = when (this) {
     CoreGitAction.Publish -> GitActionDto.Publish
     is CoreGitAction.Switch -> GitActionDto.Switch(branch, isRemote)
     is CoreGitAction.CreateBranch -> GitActionDto.CreateBranch(name)
+    is CoreGitAction.Merge -> GitActionDto.Merge(branch)
+    CoreGitAction.AbortMerge -> GitActionDto.AbortMerge
 }
 
 private fun CoreCompareSource.toDto(): CompareSourceDto = when (this) {
     is CoreCompareSource.Staged -> CompareSourceDto.Staged(change.toDto())
     is CoreCompareSource.Unstaged -> CompareSourceDto.Unstaged(change.toDto())
     is CoreCompareSource.Disk -> CompareSourceDto.Disk(docId.toULong())
+    is CoreCompareSource.Conflicts -> CompareSourceDto.Conflicts(docId.toULong())
 }
 
 private fun ComparisonDto.toCore(): CoreComparison = CoreComparison(
@@ -2306,6 +2359,7 @@ private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
     ignored = ignored,
     upstream = upstream,
     hasCommits = hasCommits,
+    mergeMessage = mergeMessage,
 )
 
 private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
@@ -2351,6 +2405,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     stickyLines = stickyLines.map { it.toCore() },
     decorations = decorations.map { CoreDecoration(it.rect.toCore(), it.isWholeLine, it.backgroundArgb.toInt(), it.borderArgb.toInt(), it.borderSides.toInt()) },
     lineNotes = lineNotes.map { CoreLineNote(it.row.toInt(), it.cell.toInt(), it.text, it.fgArgb.toInt(), it.backgroundArgb.toInt(), it.styleFlags.toInt()) },
+    lenses = lenses.map { it.toCore() },
 )
 
 private fun CoreMoveDir.toRust(): MoveDir = when (this) {
@@ -2421,6 +2476,33 @@ private fun CoreEditorAction.toRust(): EditorAction = when (this) {
     CoreEditorAction.SelectAllOccurrences -> EditorAction.SelectAllOccurrences
     is CoreEditorAction.AddCursorVertical -> EditorAction.AddCursorVertical(delta)
     CoreEditorAction.JumpToMatchingBracket -> EditorAction.JumpToMatchingBracket
+    is CoreEditorAction.ResolveConflict -> EditorAction.ResolveConflict(line?.toUInt(), side.toDto(), timestampMs.toULong())
+    is CoreEditorAction.ResolveAllConflicts -> EditorAction.ResolveAllConflicts(side.toDto(), timestampMs.toULong())
+    is CoreEditorAction.JumpToConflict -> EditorAction.JumpToConflict(forward)
+}
+
+private fun CoreConflictSide.toDto(): ConflictSideDto = when (this) {
+    CoreConflictSide.CURRENT -> ConflictSideDto.CURRENT
+    CoreConflictSide.INCOMING -> ConflictSideDto.INCOMING
+    CoreConflictSide.BOTH -> ConflictSideDto.BOTH
+}
+
+private fun LensRowDto.toCore(): CoreLensRow = CoreLensRow(
+    row = row.toInt(),
+    line = line.toInt(),
+    fgArgb = fgArgb.toInt(),
+    items = items.map { CoreLensItem(it.title, it.shortTitle, it.action.toCore()) },
+)
+
+private fun LensActionDto.toCore(): CoreLensAction = when (this) {
+    is LensActionDto.ResolveConflict -> CoreLensAction.ResolveConflict(
+        when (side) {
+            ConflictSideDto.CURRENT -> CoreConflictSide.CURRENT
+            ConflictSideDto.INCOMING -> CoreConflictSide.INCOMING
+            ConflictSideDto.BOTH -> CoreConflictSide.BOTH
+        },
+    )
+    LensActionDto.CompareConflicts -> CoreLensAction.CompareConflicts
 }
 
 private fun DirEntry.toCore(): CoreDirEntry = CoreDirEntry(

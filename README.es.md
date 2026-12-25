@@ -43,7 +43,7 @@ Todas las versiones van firmadas con el mismo certificado, cuya huella SHA-256 e
 | Terminal | Varias pestañas, con la shell de Termux o con la de Android, que no necesita instalar nada |
 | Inteligencia de código | Sugerencias del servidor de lenguaje, información al pasar el ratón, ir a la definición y a las referencias, cambiar nombres en todo el proyecto, correcciones rápidas, parámetros, diagnósticos y formato (también al guardar) mediante LSP |
 | Depuración | Puntos de interrupción, variables, pila de llamadas y consola mediante DAP |
-| Git | Preparar, confirmar, subir, bajar y clonar, con ramas, marcas en el margen y comparación de versiones lado a lado |
+| Git | Preparar, confirmar, subir, bajar y clonar, con ramas, conflictos al fusionar, marcas en el margen y comparación de versiones lado a lado |
 | Temas | 17 de los que trae VS Code, y los de cualquier extensión |
 | Extensiones | De Open VSX o de un `.vsix`. Los temas, iconos, gramáticas y snippets funcionan sin instalar nada más; las que traen un programa en JavaScript, como Prettier o ESLint, corren en Termux si dices que confías en ellas. Plugins WebAssembly aislados |
 | Markdown | Vista previa al lado del texto, que se actualiza mientras se escribe |

@@ -451,6 +451,11 @@ impl ThemeRegistry {
         for (key, dark, light) in OTHER_COLORS {
             pick(key, by_kind(dark, light))?;
         }
+        for (side, color) in [("current", 0x8040_C8AE), ("incoming", 0x8040_A6FF), ("common", 0x6660_6060)] {
+            let header = pick(&format!("merge.{side}HeaderBackground"), color)?;
+            // El contenido lleva el mismo color, con dos quintos de su fuerza.
+            pick(&format!("merge.{side}ContentBackground"), (header >> 24) * 2 / 5 << 24 | header & 0x00FF_FFFF)?;
+        }
 
         // Lo que el tema no dice vale lo que en el registro de colores de VS Code. Un borde que allí
         // no existe toma el color de su superficie.

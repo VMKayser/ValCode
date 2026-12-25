@@ -43,7 +43,7 @@ Every release is signed with the same certificate. Its SHA-256 fingerprint is `F
 | Terminal | Several tabs, with Termux's shell or Android's own, which needs nothing installed |
 | Code intelligence | Completion, hover, definitions, references, project-wide rename, quick fixes, parameter hints, diagnostics and formatting (also on save) through LSP |
 | Debugging | Breakpoints, variables, call stack and console through DAP |
-| Git | Stage, commit, push, pull and clone, with branches, gutter marks and side-by-side comparison |
+| Git | Stage, commit, push, pull and clone, with branches, merge conflicts, gutter marks and side-by-side comparison |
 | Themes | 17 of the themes that ship with VS Code, and those of any extension |
 | Extensions | From Open VSX or a `.vsix`. Themes, icons, grammars and snippets work with nothing else installed; those with a JavaScript program, such as Prettier or ESLint, run in Termux once you say you trust them. Sandboxed WebAssembly plugins |
 | Markdown | A preview next to the text that updates as you type |

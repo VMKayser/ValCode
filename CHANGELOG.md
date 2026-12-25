@@ -10,6 +10,7 @@
 - **ValCode en inglés:** la interfaz sigue el idioma del dispositivo, o el que elijas con «Preferencias: Configurar el idioma para mostrar» o el ajuste `valcode.displayLanguage`. Cambia al momento.
 - **Git con servidor:** subir, bajar y sincronizar cambios, publicar una rama y clonar un repositorio, desde el panel de control de código fuente, la barra de estado o la paleta de comandos. Si el servidor pide entrar, ValCode abre en la terminal el inicio de sesión de GitHub; tu contraseña no pasa por la app.
 - **Ramas:** cambiar, crear y traer las que solo están en el servidor, tocando la rama en la barra de estado.
+- **Fusionar ramas y resolver conflictos,** como en VS Code: cada lado tiene su color y encima salen «Aceptar cambio actual», «entrante», «ambos» y «Comparar». «Git: Fusionar rama...» trae otra rama a la actual, y la fusión se puede anular. ValCode avisa si vas a preparar un archivo que aún tiene conflictos.
 - **Comparar versiones:** tocar un cambio enseña el antes y el después, lado a lado o en una columna si la pantalla es angosta. También cuando un archivo abierto cambió fuera de ValCode, antes de elegir con cuál te quedas.
 - El panel de Git confirma todos los cambios si no hay ninguno preparado, y pregunta el nombre y el correo la primera vez.
 - **Cambiar un nombre en todo el proyecto** (`F2`), también en los archivos que no están abiertos.
