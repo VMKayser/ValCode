@@ -377,11 +377,15 @@ private fun withMatches(text: String, matches: List<IntRange>, color: Color, ico
 internal fun wordMatches(text: String, query: String): List<IntRange>? {
     val haystack = foldLetters(text)
     return query.split(' ').filter { it.isNotEmpty() }.map { word ->
-        val at = haystack.indexOf(foldLetters(word))
-        if (at < 0) return null
+        val wanted = foldLetters(word)
+        val places = generateSequence(haystack.indexOf(wanted)) { haystack.indexOf(wanted, it + 1) }.takeWhile { it >= 0 }
+        // Mejor donde empieza una palabra que en medio de otra.
+        val at = places.find { startsWord(haystack, it) } ?: places.firstOrNull() ?: return null
         at until at + word.length
     }
 }
+
+internal fun startsWord(text: String, at: Int): Boolean = at == 0 || !text[at].isLetterOrDigit() || !text[at - 1].isLetterOrDigit()
 
 /** Letras sueltas en el mismo orden: así busca archivos el núcleo («wss» encuentra «WorkbenchShell»). */
 internal fun looseMatches(text: String, query: String): List<IntRange> {
@@ -399,6 +403,6 @@ internal fun looseMatches(text: String, query: String): List<IntRange> {
 }
 
 /** Minúsculas sin tildes, letra por letra para que las posiciones sigan valiendo. */
-private fun foldLetters(text: String): String = buildString(text.length) {
+internal fun foldLetters(text: String): String = buildString(text.length) {
     for (c in text) append((if (c.code < 128) c else Normalizer.normalize(c.toString(), Normalizer.Form.NFD)[0]).lowercaseChar())
 }

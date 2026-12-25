@@ -226,7 +226,7 @@ class SessionManagerTest {
         assertNull(SavedSession.fromJson("""{"version": 99, "workspaceRoot": "/x"}"""))
         val (_, manager, _) = relaunch()
         assertNull(manager.load())
-        val session = SavedSession(workspaceRoot = "/x", expandedDirs = listOf("/x", "/x/src"))
+        val session = SavedSession(workspaceRoot = "/x", expandedDirs = listOf("/x", "/x/src"), usedCommands = listOf("save", "ext:a.b"))
         assertEquals(session, SavedSession.fromJson(session.toJson()))
         assertFalse(session.isTermuxWorkspace)
     }

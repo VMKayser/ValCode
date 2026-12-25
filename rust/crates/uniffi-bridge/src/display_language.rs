@@ -33,4 +33,9 @@ impl ValCodeEngine {
         }
         DisplayTextsDto { id: id.to_owned(), texts: core_l10n::texts(id).cloned().unwrap_or_default() }
     }
+
+    /// Cómo se dice en inglés cada texto de la interfaz: los comandos se buscan también por ese nombre.
+    pub fn english_texts(&self) -> std::collections::HashMap<String, String> {
+        core_l10n::texts("en").cloned().unwrap_or_default()
+    }
 }

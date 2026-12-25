@@ -93,6 +93,7 @@ class SessionManager(
             focusedPaneId = state.focusedPaneId,
             sidebarVisible = if (state.sidebarIsDrawer) state.dockedSidebarVisible else state.isSidebarVisible,
             untitledSeq = state.untitledSeq,
+            usedCommands = state.usedCommands,
         )
         val tmp = File(dir, "session.json.tmp")
         tmp.writeText(session.toJson())

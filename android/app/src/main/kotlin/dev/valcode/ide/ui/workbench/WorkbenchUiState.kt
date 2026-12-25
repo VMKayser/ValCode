@@ -401,6 +401,8 @@ data class WorkbenchUiState(
     val navBackStack: List<NavigationPoint> = emptyList(),
     val navForwardStack: List<NavigationPoint> = emptyList(),
     val closedTabPaths: List<String> = emptyList(),
+    /** Los comandos que se eligieron en la paleta, el último primero. */
+    val usedCommands: List<String> = emptyList(),
     val untitledSeq: Int = 1,
     val primaryPane: EditorPaneState = EditorPaneState(paneId = 1),
     val secondaryPane: EditorPaneState? = null,
@@ -1941,6 +1943,9 @@ class WorkbenchController(
         return applyHardwareKeyboardState(saved, hardwareKeyboardAttached)
             .copy(overlay = WorkbenchOverlay.None, statusMessage = t("Modo de entrada: {0}", label))
     }
+
+    fun commandUsed(state: WorkbenchUiState, id: String): WorkbenchUiState =
+        state.copy(usedCommands = (listOf(id) + (state.usedCommands - id)).take(50))
 
     /** Pone la interfaz en el idioma [setting]; «auto» es el del dispositivo, que puede haber cambiado. */
     fun useDisplayLanguage(setting: String) {
