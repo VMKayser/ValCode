@@ -25,6 +25,8 @@ pub struct ExtensionPlaceDto {
     pub doc_id: Option<u64>,
     pub path: Option<String>,
     pub is_folder: bool,
+    /// La página de una extensión que se ve, si no es un documento.
+    pub webview: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -85,7 +87,7 @@ impl<'a> Surroundings<'a> {
         if let Some(setting) = key.strip_prefix("config.") {
             return self.state.setting(setting);
         }
-        let ExtensionPlaceDto { focus, doc_id, is_folder, .. } = self.place;
+        let ExtensionPlaceDto { focus, doc_id, is_folder, webview, .. } = self.place;
         let path = self.path.as_deref().map(Path::new);
         let name = |part: Option<&std::ffi::OsStr>| part.map(|part| part.to_string_lossy().into_owned());
         let entry = doc_id.and_then(|id| self.state.docs.get(&id));
@@ -106,7 +108,8 @@ impl<'a> Surroundings<'a> {
             "resourceLangId" => json!(self.language.as_ref()?),
 
             "editorLangId" if entry.is_some() => json!(self.language.as_ref()?),
-            "editorIsOpen" => json!(entry.is_some()),
+            "activeWebviewPanelId" => json!(self.state.live_host()?.desk.on_webviews(|views| views.view_type((*webview)?).map(str::to_owned))?),
+            "editorIsOpen" => json!(entry.is_some() || webview.is_some()),
             "activeEditor" if entry.is_some() => json!("workbench.editors.files.textFileEditor"),
             "editorFocus" | "editorTextFocus" | "textInputFocus" => json!(*focus == ExtensionFocus::Editor && entry.is_some()),
             "editorHasSelection" => json!(selections?.iter().any(|range| !range.is_empty())),

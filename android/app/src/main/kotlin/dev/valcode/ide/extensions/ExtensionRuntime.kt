@@ -18,6 +18,7 @@ import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.l10n.t
 import dev.valcode.ide.ui.editor.KeyCommand
 import dev.valcode.ide.ui.workbench.BottomPanelTab
+import dev.valcode.ide.ui.workbench.EditorPage
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
@@ -41,7 +42,7 @@ data class RunningExtensions(
     /** El canal que se ve en el panel de salida, o null si es el de ValCode. */
     val outputChannel: String? = null,
     val output: String = "",
-    /** Los botones que ponen junto a las pestañas, por documento a la vista. */
+    /** Los botones que ponen junto a las pestañas, por pestaña a la vista. */
     val titles: Map<Long, List<CoreExtensionMenuItem>> = emptyMap(),
 )
 
@@ -91,7 +92,13 @@ class ExtensionRuntime(
         fun writeToTerminal(channelId: Int, text: String)
         fun showTerminal(channelId: Int)
         fun closeTerminal(channelId: Int)
+
+        /** No hay sitio para dos paneles, uno al lado del otro. */
+        val isNarrow: Boolean
+        val webviews: WebviewPages
     }
+
+    val webviews = WebviewTabs(core, controller, host)
 
     private class Terminal {
         var channelId: Int? = null
@@ -173,6 +180,7 @@ class ExtensionRuntime(
         terminals.clear()
         keys = emptySet()
         closeAsked()
+        webviews.closeAll()
         show { RunningExtensions() }
     }
 
@@ -207,7 +215,7 @@ class ExtensionRuntime(
         threads.worker.execute {
             runCatching { core.extensionsWatch(shown, focused) }
             then()
-            val titles = titlesOf(shown)
+            val titles = titlesOf(shownPlaces(state))
             threads.main.execute { show { if (it.board.isRunning) it.copy(titles = titles) else it } }
         }
     }
@@ -219,16 +227,26 @@ class ExtensionRuntime(
 
     private fun focusedDoc(state: WorkbenchUiState): Long? = state.activeTab()?.takeIf { it.page == null }?.docId
 
+    /** Dónde está la persona, si no es en un panel de al lado. */
+    private fun focusedPlace(state: WorkbenchUiState?, focus: CoreExtensionFocus): CoreExtensionPlace =
+        CoreExtensionPlace(focus, state?.let(::focusedDoc), webview = (state?.focusedPane()?.selectedTab()?.page as? EditorPage.Webview)?.id)
+
+    /** Las pestañas a la vista en las que una extensión puede poner botones. */
+    private fun shownPlaces(state: WorkbenchUiState): Map<Long, CoreExtensionPlace> =
+        shownDocs(state).associateWith { CoreExtensionPlace(CoreExtensionFocus.EDITOR, it) } +
+            state.shownWebviews().filterValues { it.isVisible }.keys.associate {
+                EditorPage.Webview(it, "").tabId to CoreExtensionPlace(CoreExtensionFocus.ELSEWHERE, webview = it)
+            }
+
     // Menús y atajos.
 
     /** Lo que ponen en un menú; sin [place], el del documento que se está editando. */
     fun menu(name: String, place: CoreExtensionPlace? = null): List<CoreExtensionMenuItem> {
-        val at = place ?: CoreExtensionPlace(CoreExtensionFocus.EDITOR, host.state?.let(::focusedDoc))
+        val at = place ?: focusedPlace(host.state, CoreExtensionFocus.EDITOR)
         return runCatching { core.extensionMenu(name, at) }.getOrDefault(emptyList())
     }
 
-    private fun titlesOf(docs: List<Long>): Map<Long, List<CoreExtensionMenuItem>> = docs.associateWith { doc ->
-        val place = CoreExtensionPlace(CoreExtensionFocus.EDITOR, doc)
+    private fun titlesOf(places: Map<Long, CoreExtensionPlace>): Map<Long, List<CoreExtensionMenuItem>> = places.mapValues { (_, place) ->
         val runs = menu("editor/title/run", place)
         // Como en VS Code, para ejecutar hay un solo botón, el primero.
         runs.take(1) + menu("editor/title", place) + runs.drop(1).map { it.copy(icon = null) }
@@ -243,7 +261,7 @@ class ExtensionRuntime(
     fun press(pressed: String, focus: CoreExtensionFocus): CoreExtensionKeyAnswer {
         val state = host.state
         if (pressed !in keys || state == null || state.overlay != WorkbenchOverlay.None) return CoreExtensionKeyAnswer.Nothing
-        val answer = runCatching { core.extensionKey(pressed, CoreExtensionPlace(focus, focusedDoc(state))) }
+        val answer = runCatching { core.extensionKey(pressed, focusedPlace(state, focus)) }
             .getOrDefault(CoreExtensionKeyAnswer.Nothing)
         if (answer is CoreExtensionKeyAnswer.Runs) run(answer.call)
         return answer
@@ -284,11 +302,13 @@ class ExtensionRuntime(
         val board = runCatching { core.extensionsBoard() }.getOrDefault(CoreExtensionBoard())
         val channel = host.state?.running?.outputChannel
         val output = channel?.let { runCatching { core.extensionOutput(it) }.getOrNull() }.orEmpty()
-        val titles = host.state?.takeIf { board.isRunning }?.let { titlesOf(shownDocs(it)) }.orEmpty()
+        val titles = host.state?.takeIf { board.isRunning }?.let { titlesOf(shownPlaces(it)) }.orEmpty()
+        val orphans = webviews.orphans()
         threads.main.execute {
             tellNewFailures(board)
             show { it.copy(board = board, output = if (it.outputChannel == channel) output else it.output, titles = titles) }
             errands.forEach(::attendTo)
+            if (orphans.isNotEmpty()) webviews.close(orphans)
         }
         if (!board.isRunning) isAttending = false
     }
@@ -350,6 +370,7 @@ class ExtensionRuntime(
                 terminal.isClosed = true
                 terminal.channelId?.let(host::closeTerminal)
             }
+            is CoreExtensionErrand.Webview -> webviews.change(errand.id, errand.change)
         }
     }
 

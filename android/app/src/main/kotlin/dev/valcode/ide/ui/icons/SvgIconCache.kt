@@ -1,6 +1,7 @@
 package dev.valcode.ide.ui.icons
 
 import android.graphics.Bitmap
+import java.io.ByteArrayInputStream
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.util.LruCache
@@ -9,6 +10,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.caverock.androidsvg.SVG
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
 
 /**
  * Caché LRU en memoria para rasterizar iconos SVG/PNG importados desde temas `.vsix`
@@ -35,25 +37,31 @@ object SvgIconCache {
     private fun rasterizeFile(file: File): Bitmap? {
         if (!file.isFile || file.length() > 512 * 1024) return null
         val lower = file.name.lowercase()
-        if (lower.endsWith(".svg")) {
-            val svg = FileInputStream(file).use { SVG.getFromInputStream(it) }
-            val out = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-            svg.setDocumentWidth(ICON_SIZE_PX.toFloat())
-            svg.setDocumentHeight(ICON_SIZE_PX.toFloat())
-            svg.renderToCanvas(canvas)
-            return out
-        }
-        if (lower.endsWith(".png")) {
-            val raw = BitmapFactory.decodeFile(file.absolutePath) ?: return null
-            return if (raw.width == ICON_SIZE_PX && raw.height == ICON_SIZE_PX) {
-                raw
-            } else {
-                val scaled = Bitmap.createScaledBitmap(raw, ICON_SIZE_PX, ICON_SIZE_PX, true)
-                if (scaled !== raw) raw.recycle()
-                scaled
-            }
-        }
+        if (lower.endsWith(".svg")) return FileInputStream(file).use { rasterizeSvg(it) }
+        if (lower.endsWith(".png")) return BitmapFactory.decodeFile(file.absolutePath)?.let(::scaled)
         return null
+    }
+
+    /** Un icono que no es un archivo de la app. No se guarda: lo recuerda quien lo enseña. */
+    fun decodeOrNull(bytes: ByteArray): ImageBitmap? = runCatching {
+        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        if (raw != null) scaled(raw) else rasterizeSvg(ByteArrayInputStream(bytes))
+    }.getOrNull()?.asImageBitmap()
+
+    private fun rasterizeSvg(source: InputStream): Bitmap {
+        val svg = SVG.getFromInputStream(source)
+        val out = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        svg.setDocumentWidth(ICON_SIZE_PX.toFloat())
+        svg.setDocumentHeight(ICON_SIZE_PX.toFloat())
+        svg.renderToCanvas(canvas)
+        return out
+    }
+
+    private fun scaled(raw: Bitmap): Bitmap {
+        if (raw.width == ICON_SIZE_PX && raw.height == ICON_SIZE_PX) return raw
+        val scaled = Bitmap.createScaledBitmap(raw, ICON_SIZE_PX, ICON_SIZE_PX, true)
+        if (scaled !== raw) raw.recycle()
+        return scaled
     }
 }

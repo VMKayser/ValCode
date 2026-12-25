@@ -10,6 +10,7 @@
       { "command": "sample.upper", "title": "Upper", "enablement": "editorHasSelection" }
     ],
     "menus": {
+      "editor/title": [{ "command": "sample.name", "when": "activeWebviewPanelId == sample.view" }],
       "commandPalette": [{ "command": "sample.mark", "when": "false" }],
       "explorer/context": [{ "command": "sample.mark", "when": "resourceExtname == .txt && config.sample.name == world" }],
       "editor/context": [{ "command": "sample.upper", "group": "navigation" }, { "command": "sample.name", "when": "resource in sample.marked" }]

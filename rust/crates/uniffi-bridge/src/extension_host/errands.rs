@@ -6,6 +6,7 @@ use core_lsp::{file_uri_to_path, parse_location, parse_workspace_edit};
 use serde_json::{json, Value};
 
 use super::desk::{is_on, text_of, Errand};
+use super::webviews::WebviewChange;
 use super::{ExtensionCallDto, ExtensionHost};
 use crate::code_help::ReferenceDto;
 use crate::settings_page::SettingValueDto;
@@ -64,6 +65,8 @@ pub enum ExtensionErrand {
     Reveal { doc_id: u64, line: u32 },
     /// Unos sitios del proyecto, para ir a uno.
     ShowPlaces { places: Vec<ReferenceDto> },
+    /// Una pestaña que la extensión dibuja con una página web.
+    Webview { id: u64, change: WebviewChange },
     ReadClipboard { id: u64 },
     WriteClipboard { id: u64, text: String },
     OpenLink { id: u64, uri: String },
@@ -210,12 +213,12 @@ impl ValCodeEngine {
 }
 
 impl ValCodeEngine {
-    fn host_and_runtime(&self) -> Option<(std::sync::Arc<ExtensionHost>, std::sync::Arc<tokio::runtime::Runtime>)> {
+    pub(super) fn host_and_runtime(&self) -> Option<(std::sync::Arc<ExtensionHost>, std::sync::Arc<tokio::runtime::Runtime>)> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         Some((guard.live_host()?.clone(), guard.runtime.clone()))
     }
 
-    fn tell_host(&self, method: &'static str, params: Value) {
+    pub(super) fn tell_host(&self, method: &'static str, params: Value) {
         if let Some((host, _)) = self.host_and_runtime() {
             host.tell(method, params);
         }
@@ -304,6 +307,7 @@ impl ValCodeEngine {
                 line: number(params, "/selection/start/line"),
                 col_utf16: number(params, "/selection/start/character").unwrap_or_default(),
             }),
+            "valcode/webview" => self.webview_change(params).map_or(Nothing, |change| Ask(ExtensionErrand::Webview { id, change })),
             "valcode/clipboard" => Ask(match params.get("text").and_then(Value::as_str) {
                 Some(text) => ExtensionErrand::WriteClipboard { id, text: text.to_owned() },
                 None => ExtensionErrand::ReadClipboard { id },

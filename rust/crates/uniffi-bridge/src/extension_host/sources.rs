@@ -24,6 +24,7 @@ pub(super) const SOURCES: &[(&str, &str)] = sources![
     "types.js",
     "unsupported.js",
     "uri.js",
+    "webviews.js",
     "window.js",
     "workspace.js",
     "zip.js",

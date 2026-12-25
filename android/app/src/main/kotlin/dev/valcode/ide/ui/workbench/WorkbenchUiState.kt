@@ -24,6 +24,7 @@ import dev.valcode.ide.bridge.CoreFindQuery
 import dev.valcode.ide.bridge.CoreFindStatus
 import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.CoreExtensionErrand
+import dev.valcode.ide.bridge.CoreExtensionIcon
 import dev.valcode.ide.bridge.CoreExtensionPick
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreLanguage
@@ -131,6 +132,12 @@ sealed interface EditorPage {
         /** La pestaña con el texto, si está abierto. */
         fun sourceIn(state: WorkbenchUiState): OpenTab? =
             state.allTabs().find { it.page == null && (if (path != null) it.path == path else it.docId == docId) }
+    }
+
+    /** Lo que una extensión dibuja con una página web. */
+    data class Webview(val id: Long, val name: String, val icon: CoreExtensionIcon? = null) : EditorPage {
+        override val tabId = -(1L shl 35) - id
+        override val title get() = name
     }
 }
 
@@ -653,7 +660,9 @@ class WorkbenchController(
         } else {
             EditorPaneState(paneId = 2)
         }
-        return state.copy(secondaryPane = second, focusedPaneId = 2)
+        // Una página web no puede estar en dos sitios: se va al panel nuevo.
+        val first = if (currentTab?.page is EditorPage.Webview) closeTab(state, state.focusedPaneId, currentTab.docId) else state
+        return first.copy(secondaryPane = second, focusedPaneId = 2)
     }
 
     fun focusPane(state: WorkbenchUiState, paneId: Int): WorkbenchUiState {
@@ -1183,6 +1192,37 @@ class WorkbenchController(
         return updatePane(updatePane(state.copy(secondaryPane = state.secondaryPane ?: other), here), other.withPage(page))
             .withDrawerClosed().copy(overlay = WorkbenchOverlay.None, activeTopMenu = null)
     }
+
+    /**
+     * Pone delante la página de una extensión, en la columna que ella pide: 1, 2…, -1 la que tiene el
+     * foco, -2 al lado, y 0 donde esté. Si [isNarrow] no se parte la pantalla para eso.
+     */
+    fun showWebview(state: WorkbenchUiState, page: EditorPage.Webview, column: Int, takesFocus: Boolean, isNarrow: Boolean): WorkbenchUiState {
+        val holder = listOfNotNull(state.primaryPane, state.secondaryPane).find { pane -> pane.tabs.any { it.docId == page.tabId } }
+        val hasBeside = state.secondaryPane != null || !isNarrow
+        val target = when {
+            column == 0 && holder != null -> holder.paneId
+            column == 1 -> 1
+            column == -2 && hasBeside -> 3 - state.focusedPaneId
+            column >= 2 && hasBeside -> 2
+            else -> state.focusedPaneId
+        }
+        val moved = if (holder != null && holder.paneId != target) closeTab(state, holder.paneId, page.tabId) else state
+        val pane = (if (target == 2) moved.secondaryPane ?: EditorPaneState(paneId = 2) else moved.primaryPane).withPage(page)
+        val shown = updatePane(moved, pane)
+        return if (takesFocus) shown.withDrawerClosed().copy(focusedPaneId = target) else shown
+    }
+
+    fun updateWebview(state: WorkbenchUiState, id: Long, change: (EditorPage.Webview) -> EditorPage.Webview): WorkbenchUiState {
+        fun EditorPaneState.updated() = copy(tabs = tabs.map { tab -> (tab.page as? EditorPage.Webview)?.takeIf { it.id == id }?.let { tab.copy(page = change(it)) } ?: tab })
+        return state.copy(primaryPane = state.primaryPane.updated(), secondaryPane = state.secondaryPane?.updated())
+    }
+
+    fun closeWebviews(state: WorkbenchUiState, ids: Set<Long>): WorkbenchUiState =
+        listOfNotNull(state.primaryPane, state.secondaryPane).fold(state) { before, pane ->
+            val closing = pane.tabs.filter { (it.page as? EditorPage.Webview)?.id in ids }
+            closing.fold(before) { left, tab -> closeTab(left, pane.paneId, tab.docId) }
+        }
 
     /** Lleva el foco adonde se abre un enlace de [page]: su panel, o el otro si es un archivo que se edita. */
     fun focusForLink(state: WorkbenchUiState, page: EditorPage.MarkdownPreview, isPreview: Boolean): WorkbenchUiState {

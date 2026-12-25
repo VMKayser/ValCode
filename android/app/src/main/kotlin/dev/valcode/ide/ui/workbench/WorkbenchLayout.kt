@@ -41,7 +41,7 @@ data class WorkbenchLayout(
     val showPanelToolbars: Boolean,
 ) {
     companion object {
-        private const val COMPACT_WIDTH_DP = 600f
+        const val COMPACT_WIDTH_DP = 600f
         private const val DOCKED_SIDEBAR_MIN_WIDTH_DP = 720f
 
         /** Por debajo de esto (teléfono apaisado o teclado abierto) cada línea de código cuenta. */

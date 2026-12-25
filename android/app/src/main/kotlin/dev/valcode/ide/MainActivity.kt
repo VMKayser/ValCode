@@ -55,6 +55,7 @@ import dev.valcode.ide.bridge.reason
 import dev.valcode.ide.code.CodeHelp
 import dev.valcode.ide.code.CodeLenses
 import dev.valcode.ide.extensions.ExtensionRuntime
+import dev.valcode.ide.extensions.shownWebviews
 import dev.valcode.ide.git.SourceControl
 import dev.valcode.ide.l10n.L10n
 import dev.valcode.ide.l10n.t
@@ -96,7 +97,9 @@ import dev.valcode.ide.ui.workbench.MarkdownPreviewActions
 import dev.valcode.ide.ui.workbench.OpenTab
 import dev.valcode.ide.ui.workbench.SourceControlActions
 import dev.valcode.ide.ui.workbench.TerminalTabState
+import dev.valcode.ide.ui.workbench.WebviewViews
 import dev.valcode.ide.ui.workbench.WorkbenchController
+import dev.valcode.ide.ui.workbench.WorkbenchLayout
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 import dev.valcode.ide.ui.workbench.WorkbenchShell
 import dev.valcode.ide.ui.workbench.WorkbenchUiState
@@ -444,6 +447,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(state.primaryPane.activeDocId, state.secondaryPane?.activeDocId, state.focusedPaneId, state.mutationTick) {
                 extensionRuntime.watchSoon()
             }
+            LaunchedEffect(state.shownWebviews()) { extensionRuntime.webviews.changed() }
             // Con otro idioma se empieza de cero: hay textos que cada parte ya había preparado.
             ValCodeTheme(tokens = state.theme) { ExactTextInput { ProvideFileIcons(coreClient, state.settings.iconTheme, state.iconThemesList) { key(L10n.language) {
                 WorkbenchShell(
@@ -601,6 +605,7 @@ class MainActivity : ComponentActivity() {
                     runtime = extensionRuntime,
                     comparisons = comparisonActions,
                     previews = previewActions,
+                    webviews = webviewViews,
                     onCompareWithDisk = { docId, title ->
                         uiState = uiState?.let { controller.openPage(it, EditorPage.Comparison(title, CoreCompareSource.Disk(docId), it.workspaceRoot)) }
                     },
@@ -738,6 +743,7 @@ class MainActivity : ComponentActivity() {
         ensurePtyReader()
         ensureDiagnosticsWatcher()
         if (st?.running?.board?.isRunning == true) extensionRuntime.attend()
+        webviewViews.resume()
         if (st != null && st.dapSnapshot.state in setOf("initializing", "running", "stopped")) {
             scheduleNextDapPoll(250L)
         }
@@ -788,6 +794,7 @@ class MainActivity : ComponentActivity() {
         // Rule R-05: pause cursor blink, PTY polling, DAP polling, LSP/auto-save debounce & evict idle LSP servers cleanly
         isActivityStarted = false
         extensionRuntime.pause()
+        webviewViews.pause()
         stopPtyReader()
         cancelDapPoll()
         lspSyncDebounceTask?.cancel(false)
@@ -806,6 +813,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         stopPtyReader()
+        webviewViews.close()
         uiState?.terminalTabs?.filter { it.isLocal }?.forEach { runCatching { coreClient.ptyClose(it.channelId) } }
         cancelDapPoll()
         lspSyncDebounceTask?.cancel(false)
@@ -1600,6 +1608,20 @@ class MainActivity : ComponentActivity() {
             selectTerminalTab(channelId)
         }
         override fun closeTerminal(channelId: Int) = closeTerminalTabAsync(channelId)
+        override val isNarrow get() = resources.configuration.screenWidthDp < WorkbenchLayout.COMPACT_WIDTH_DP
+        override val webviews get() = webviewViews
+    }
+
+    private val webviewViews: WebviewViews by lazy {
+        WebviewViews(
+            coreClient,
+            object : WebviewViews.Actions {
+                override fun openLink(uri: String) {
+                    extensionHost.openLink(uri)
+                }
+                override fun run(call: CoreExtensionCall) = extensionRuntime.run(call)
+            },
+        )
     }
 
     private val clipboard get() = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

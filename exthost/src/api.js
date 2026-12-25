@@ -43,7 +43,8 @@ const createL10n = (extension, language) => {
 
 /** El módulo `vscode` de una extensión. */
 function createApi(extension, host) {
-  const { peer, language, commands, languages, workspace, window, extensions } = host;
+  const { peer, language, commands, languages, workspace, window, webviews, extensions } = host;
+  const ownWindow = Object.assign(Object.create(window.api), webviews.apiFor(extension));
   const report = (what) => {
     if (extension.unsupported.has(what)) return;
     extension.unsupported.add(what);
@@ -84,7 +85,7 @@ function createApi(extension, host) {
     commands: commands.api,
     languages: languages.api,
     workspace: stub('workspace', workspace.api, report),
-    window: stub('window', window.api, report),
+    window: stub('window', ownWindow, report),
     env,
     l10n: createL10n(extension, language),
     extensions: {
