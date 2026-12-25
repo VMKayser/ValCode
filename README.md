@@ -22,7 +22,7 @@ ValCode is an independent project. It is not a port of VS Code and has no relati
 
 ## Status
 
-Version 0.5.0, in development. It is tested on a Xiaomi Pad 7 Pro and on a phone-sized emulator.
+Version 0.5.1, in development. It is tested on a Xiaomi Pad 7 Pro and on a phone-sized emulator.
 
 The interface is in English and Spanish and follows the language of your device. To choose one, run **Preferences: Configure Display Language** from the Command Palette.
 

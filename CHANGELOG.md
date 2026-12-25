@@ -34,7 +34,6 @@
 
 ### Arreglado
 
-- **ValCode se cerraba** al escribir «coment» en la paleta de comandos, desde la 0.4.0.
 - El texto que un tema tacha ahora sale tachado.
 - Buscar una extensión por su identificador (`editor.nombre`) la pone la primera.
 - Las extensiones instaladas enseñan su icono, también sin conexión.
@@ -48,6 +47,23 @@
 - `Esc` cierra los menús que se abren con un botón o con el clic derecho.
 - Si `settings.json` cambia desde otro programa, ValCode lo aplica sin reabrir el proyecto.
 - Instalar un servidor de lenguaje sin una terminal de Termux abierta ya ejecuta la orden; antes solo abría la terminal.
+
+## 0.5.1 — 2026-12-24
+
+Corrige un cierre de la 0.4.0 y la 0.5.0. Se instala encima y conserva tus datos.
+
+### Arreglado
+
+- **ValCode se cerraba** al escribir «coment» en la paleta de comandos.
+- Tampoco lo cierran ya los resultados, ajustes o variables que salen repetidos en una lista.
+
+### Qué archivo descargar
+
+- `ValCode-arm64-release.apk`: casi todos los teléfonos y tablets.
+- `ValCode-universal-release.apk`: cualquier dispositivo, si no sabes cuál elegir.
+- `ValCode-armv7-release.apk` y `ValCode-x86_64-release.apk`: dispositivos antiguos de 32 bits, y Chromebooks o emuladores.
+
+Requiere Android 9 o posterior. Android pedirá permiso para instalar aplicaciones de origen desconocido.
 
 ## 0.5.0 — 2026-12-23
 
