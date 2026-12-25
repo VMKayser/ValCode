@@ -103,6 +103,7 @@ private fun moreActions(status: CoreGitStatus, git: SourceControl): List<TopMenu
     if (!status.isRepo) return listOf(clone)
     val hasServer = status.upstream.isNotEmpty()
     val changes = status.unstaged + status.untracked
+    val isMerging = status.mergeMessage != null
     return listOf(
         TopMenuEntry.Action(t("Bajar cambios"), enabled = hasServer) { git.run(CoreGitAction.Pull) },
         TopMenuEntry.Action(t("Subir cambios"), enabled = hasServer) { git.run(CoreGitAction.Push) },
@@ -110,10 +111,12 @@ private fun moreActions(status: CoreGitStatus, git: SourceControl): List<TopMenu
         TopMenuEntry.Action(t("Mirar si hay cambios en el servidor"), enabled = hasServer) { git.run(CoreGitAction.Fetch) },
         TopMenuEntry.Action(t("Publicar rama"), enabled = status.canPublish) { git.run(CoreGitAction.Publish) },
         TopMenuEntry.Divider,
-        TopMenuEntry.Action(t("Cambiar de rama..."), onClick = git::pickBranch),
+        TopMenuEntry.Action(t("Cambiar de rama...")) { git.pickBranch() },
         TopMenuEntry.Action(t("Crear rama...")) { git.ask(GitQuestion.NEW_BRANCH) },
+        TopMenuEntry.Action(t("Fusionar rama..."), enabled = !isMerging) { git.pickBranch(toMerge = true) },
+        TopMenuEntry.Action(t("Anular la fusión"), enabled = isMerging) { git.run(CoreGitAction.AbortMerge) },
         TopMenuEntry.Divider,
-        TopMenuEntry.Action(t("Preparar todos los cambios"), enabled = changes.isNotEmpty()) { git.run(CoreGitAction.StageAll) },
+        TopMenuEntry.Action(t("Preparar todos los cambios"), enabled = changes.isNotEmpty()) { git.stageAll() },
         TopMenuEntry.Action(t("Quitar todo lo preparado"), enabled = status.staged.isNotEmpty()) { git.run(CoreGitAction.UnstageAll) },
         TopMenuEntry.Action(t("Descartar todos los cambios..."), enabled = changes.isNotEmpty()) { git.askDiscard(changes) },
         TopMenuEntry.Divider,
@@ -153,7 +156,7 @@ internal fun SourceControlView(state: WorkbenchUiState, touch: Boolean, actions:
         group(t("Cambios"), changes, isStaged = false, hasChanges, { hasChanges = !hasChanges }, touch, actions) { size ->
             if (changes.isNotEmpty()) {
                 IconAction(Codicons.DISCARD, t("Descartar todos los cambios"), size) { git.askDiscard(changes) }
-                IconAction(Codicons.ADD, t("Preparar todos los cambios"), size) { git.run(CoreGitAction.StageAll) }
+                IconAction(Codicons.ADD, t("Preparar todos los cambios"), size) { git.stageAll() }
             }
         }
     }
@@ -238,7 +241,8 @@ private fun CommitMessage(state: WorkbenchUiState, touch: Boolean, git: SourceCo
 @Composable
 private fun MainButton(state: WorkbenchUiState, touch: Boolean, git: SourceControl) {
     val status = state.gitStatus
-    val hasChanges = status.staged.isNotEmpty() || status.unstaged.isNotEmpty() || status.untracked.isNotEmpty()
+    val hasChanges = status.staged.isNotEmpty() || status.unstaged.isNotEmpty() || status.untracked.isNotEmpty() ||
+        status.mergeMessage != null
     val task = state.gitTask
     val counts = syncCounts(status)
     when {
@@ -342,8 +346,7 @@ private fun ChangeRow(change: CoreGitFileChange, isStaged: Boolean, touch: Boole
     val buttonSize = if (touch) 34.dp else 22.dp
     val toggleLabel = if (isStaged) t("Quitar {0} de lo preparado", name) else t("Preparar {0}", name)
     val toggle = {
-        val paths = listOf(change.relPath)
-        git.run(if (isStaged) CoreGitAction.Unstage(paths) else CoreGitAction.Stage(paths))
+        if (isStaged) git.run(CoreGitAction.Unstage(listOf(change.relPath))) else git.stage(listOf(change))
     }
     Row(
         Modifier

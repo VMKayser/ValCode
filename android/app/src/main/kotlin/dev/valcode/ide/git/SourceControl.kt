@@ -149,7 +149,9 @@ class SourceControl(
         val state = host.state ?: return
         val status = state.gitStatus
         val everything = status.staged.isEmpty()
-        if (everything && status.unstaged.isEmpty() && status.untracked.isEmpty()) return refuse(t("No hay cambios que confirmar."))
+        // Quedarse en todo con lo propio no deja cambios, pero la fusión hay que confirmarla igual.
+        val isEmpty = everything && status.unstaged.isEmpty() && status.untracked.isEmpty()
+        if (isEmpty && status.mergeMessage == null) return refuse(t("No hay cambios que confirmar."))
         if (status.unstaged.any { it.isConflict }) {
             return refuse(t("Quedan archivos en conflicto. Resuélvelos y prepáralos antes de confirmar."))
         }
@@ -178,6 +180,28 @@ class SourceControl(
         val status = host.state?.gitStatus ?: return
         run(if (status.upstream.isEmpty()) CoreGitAction.Publish else CoreGitAction.Sync)
     }
+
+    /** Prepara [changes]; si alguno tiene aún las marcas de un conflicto, pregunta antes, como VS Code. */
+    fun stage(changes: List<CoreGitFileChange>, action: CoreGitAction = CoreGitAction.Stage(changes.map { it.relPath })) {
+        val conflicts = changes.filter { it.isConflict }
+        if (conflicts.isEmpty()) return run(action)
+        quickWorker.execute {
+            val unresolved = runCatching { core.filesWithConflicts(conflicts.map { it.fullPath }) }.getOrDefault(emptyList())
+            mainThread.execute {
+                val state = host.state ?: return@execute
+                if (unresolved.isEmpty()) return@execute run(action)
+                val prompt = WorkbenchOverlay.GitPrompt(
+                    title = t("Quedan conflictos sin resolver"),
+                    text = t("Tal como está guardado, en {0} siguen los dos lados y las marcas de Git, y entrarían así en el commit.", unresolved.joinToString { it.substringAfterLast('/') }),
+                    confirmLabel = t("Preparar igualmente"),
+                    decision = GitDecision.Run(listOf(action)),
+                )
+                host.state = controller.setOverlay(state, prompt)
+            }
+        }
+    }
+
+    fun stageAll() = stage(host.state?.gitStatus?.unstaged.orEmpty(), CoreGitAction.StageAll)
 
     fun askDiscard(changes: List<CoreGitFileChange>) {
         val state = host.state ?: return
@@ -224,9 +248,10 @@ class SourceControl(
         run(CoreGitAction.SetIdentity(name, email)) { retry?.invoke() }
     }
 
-    fun pickBranch() {
+    /** Elegir a qué rama cambiar o, con [toMerge], cuál traer a la actual. */
+    fun pickBranch(toMerge: Boolean = false) {
         val state = host.state ?: return
-        host.state = controller.setOverlay(state, WorkbenchOverlay.BranchPicker())
+        host.state = controller.setOverlay(state, WorkbenchOverlay.BranchPicker(mergeInto = state.gitStatus.branch.takeIf { toMerge }))
         quickWorker.execute {
             val found = runCatching { core.gitBranches(state.workspaceRoot) }.getOrDefault(emptyList())
             mainThread.execute {
@@ -240,6 +265,11 @@ class SourceControl(
     fun switchBranch(action: CoreGitAction.Switch, isCurrent: Boolean) {
         host.state = host.state?.let { controller.setOverlay(it, WorkbenchOverlay.None) }
         if (!isCurrent) run(action)
+    }
+
+    fun merge(branch: String) {
+        host.state = host.state?.let { controller.setOverlay(it, WorkbenchOverlay.None) }
+        run(CoreGitAction.Merge(branch))
     }
 
     fun ask(question: GitQuestion) {
@@ -300,19 +330,22 @@ private val CoreGitAction.progress: String
         CoreGitAction.Sync -> t("Sincronizando…")
         CoreGitAction.Publish -> t("Publicando la rama…")
         is CoreGitAction.Switch, is CoreGitAction.CreateBranch -> t("Cambiando de rama…")
+        is CoreGitAction.Merge -> t("Fusionando…")
         else -> t("Trabajando…")
     }
 
 private val CoreGitAction.isSlow: Boolean
     get() = when (this) {
         is CoreGitAction.Clone, is CoreGitAction.Commit, CoreGitAction.Fetch, CoreGitAction.Pull, CoreGitAction.Push,
-        CoreGitAction.Sync, CoreGitAction.Publish,
+        CoreGitAction.Sync, CoreGitAction.Publish, is CoreGitAction.Merge,
         -> true
         else -> false
     }
 
 private val CoreGitAction.changesFiles: Boolean
     get() = when (this) {
-        is CoreGitAction.Discard, is CoreGitAction.DeleteNew, CoreGitAction.Pull, CoreGitAction.Sync, is CoreGitAction.Switch -> true
+        is CoreGitAction.Discard, is CoreGitAction.DeleteNew, CoreGitAction.Pull, CoreGitAction.Sync, is CoreGitAction.Switch,
+        is CoreGitAction.Merge, CoreGitAction.AbortMerge,
+        -> true
         else -> false
     }

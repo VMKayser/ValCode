@@ -1,15 +1,21 @@
 package dev.valcode.ide
 
 import dev.valcode.ide.bridge.CoreCompareSource
+import dev.valcode.ide.bridge.CoreConflictSide
+import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreGitAction
 import dev.valcode.ide.bridge.CoreGitAvailability
+import dev.valcode.ide.bridge.CoreGitBranch
 import dev.valcode.ide.bridge.CoreGitFileChange
 import dev.valcode.ide.bridge.CoreGitOutcome
 import dev.valcode.ide.bridge.CoreGitOutcomeKind
 import dev.valcode.ide.bridge.CoreGitStatus
 import dev.valcode.ide.bridge.ValCodeCoreClient
 import dev.valcode.ide.git.SourceControl
+import dev.valcode.ide.ui.editor.KeyCommand
+import dev.valcode.ide.ui.overlays.branchItems
 import dev.valcode.ide.ui.workbench.EditorPage
+import dev.valcode.ide.ui.workbench.GitDecision
 import dev.valcode.ide.ui.workbench.GitQuestion
 import dev.valcode.ide.ui.workbench.WorkbenchController
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
@@ -29,7 +35,13 @@ class SourceControlTest {
         val answers = ArrayDeque<CoreGitOutcome>()
         var status = CoreGitStatus.EMPTY.copy(availability = CoreGitAvailability.READY, branch = "main", upstream = "origin/main")
 
+        var branches = emptyList<CoreGitBranch>()
+        var unresolved = emptyList<String>()
+
+        override fun filesWithConflicts(paths: List<String>) = paths.filter { it in unresolved }
+
         override fun gitStatus(workspaceRoot: String) = status
+        override fun gitBranches(workspaceRoot: String) = branches
         override fun gitRun(folder: String, action: CoreGitAction): CoreGitOutcome {
             done += action
             return answers.removeFirstOrNull() ?: CoreGitOutcome(CoreGitOutcomeKind.DONE, "")
@@ -193,5 +205,102 @@ class SourceControlTest {
         finishSlowTasks()
         assertEquals("Combinar los cambios de origin/main", state.gitCommitMessage)
         assertEquals("hay conflictos", state.gitNotice)
+    }
+
+    @Test
+    fun `another branch is chosen to merge it into this one`() {
+        val branch = { name: String, isCurrent: Boolean -> CoreGitBranch(name, isRemote = '/' in name, isCurrent, 0, "algo") }
+        git.branches = listOf(branch("main", true), branch("otra", false), branch("origin/mejora", false))
+        control.refresh()
+        control.pickBranch(toMerge = true)
+        val picker = state.overlay as WorkbenchOverlay.BranchPicker
+        assertEquals("main", picker.mergeInto)
+        // Ni la actual ni crear una: eso es de cambiar de rama.
+        val items = branchItems(picker, now = 0, control)
+        assertEquals(listOf("otra", "origin/mejora"), items.map { it.label })
+        assertTrue(branchItems(picker.copy(query = "nueva"), now = 0, control).isEmpty())
+        items.first().onPick()
+        assertEquals("Fusionando…", state.gitTask)
+        finishSlowTasks()
+        assertEquals(WorkbenchOverlay.None, state.overlay)
+        assertEquals(CoreGitAction.Merge("otra"), git.done.single())
+    }
+
+    @Test
+    fun `the message git proposes comes and goes with the merge`() {
+        fun merging(message: String?) {
+            git.status = git.status.copy(mergeMessage = message)
+            control.refresh()
+        }
+        merging("Merge branch 'otra'")
+        assertEquals("Merge branch 'otra'", state.gitCommitMessage)
+        merging(null)
+        assertEquals("", state.gitCommitMessage)
+
+        // Lo que escribió la persona no se toca, ni vuelve lo que borró.
+        control.editMessage("Mi mensaje")
+        merging("Merge branch 'otra'")
+        assertEquals("Mi mensaje", state.gitCommitMessage)
+        control.editMessage("")
+        control.refresh()
+        assertEquals("", state.gitCommitMessage)
+        control.editMessage("Junta otra")
+
+        // Con todo resuelto a favor de lo propio no hay cambios, pero la fusión se confirma.
+        control.commit(andSync = false)
+        finishSlowTasks()
+        assertEquals(CoreGitAction.Commit("Junta otra", everything = true), git.done.last())
+        merging(null)
+        control.editMessage("Nada")
+        control.commit(andSync = false)
+        assertTrue(state.gitNotice!!.contains("No hay cambios"))
+    }
+
+    @Test
+    fun `staging a file that still has conflict marks asks first`() {
+        val conflict = CoreGitFileChange("a.rs", "/ws/a.rs", "U")
+        git.status = git.status.copy(unstaged = listOf(conflict))
+        control.refresh()
+        git.unresolved = listOf("/ws/a.rs")
+        for (act in listOf({ control.stage(listOf(conflict)) }, { control.stageAll() })) {
+            act()
+            val prompt = state.overlay as WorkbenchOverlay.GitPrompt
+            assertTrue(prompt.text, "a.rs" in prompt.text)
+            assertTrue(git.done.isEmpty())
+        }
+        assertEquals(GitDecision.Run(listOf(CoreGitAction.StageAll)), (state.overlay as WorkbenchOverlay.GitPrompt).decision)
+
+        git.unresolved = emptyList()
+        control.stage(listOf(conflict))
+        finishSlowTasks()
+        assertEquals(CoreGitAction.Stage(listOf("a.rs")), git.done.single())
+    }
+
+    @Test
+    fun `conflict commands work where there are conflicts and say so where there are none`() {
+        val conflicts = object : ValCodeCoreClient by git {
+            var count = 0
+            val asked = mutableListOf<CoreEditorAction>()
+            override fun conflictCount(docId: Long) = count
+            override fun applyAction(docId: Long, action: CoreEditorAction): Long {
+                asked += action
+                if (action is CoreEditorAction.ResolveAllConflicts) count = 0
+                return 1
+            }
+        }
+        val controller = WorkbenchController(conflicts)
+        val start = controller.executeKeyCommand(controller.initialState("/ws", null, openStarterFile = false), KeyCommand.NEW_UNTITLED_FILE, { "" }, {})
+        fun after(command: KeyCommand) = controller.executeKeyCommand(start, command, { "" }, {})
+        assertTrue(after(KeyCommand.NEXT_CONFLICT).statusMessage!!.contains("No hay conflictos"))
+        assertTrue(after(KeyCommand.COMPARE_CONFLICTS).statusMessage!!.contains("No hay conflictos"))
+        assertTrue(conflicts.asked.isEmpty())
+
+        conflicts.count = 2
+        assertTrue(after(KeyCommand.ACCEPT_BOTH_CHANGES).statusMessage!!.contains("El cursor no está"))
+        val doc = start.activeTab()!!
+        val compared = after(KeyCommand.COMPARE_CONFLICTS).focusedPane().selectedTab()!!.page as EditorPage.Comparison
+        assertEquals(CoreCompareSource.Conflicts(doc.docId), compared.source)
+        after(KeyCommand.ACCEPT_ALL_INCOMING)
+        assertEquals(CoreConflictSide.INCOMING, (conflicts.asked.last() as CoreEditorAction.ResolveAllConflicts).side)
     }
 }

@@ -33,6 +33,7 @@ use core_syntax::{
 use core_syntax::extension_settings::ExtensionSetting;
 use core_syntax::menus::ContributedMenus;
 use core_syntax::jsonc::allows_comments;
+use conflicts::{ConflictSideDto, LensRowDto};
 use extension_host::decorations::{tinted, DecorationDto, DecorationStyle, Decorations, LineNoteDto};
 use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
@@ -60,6 +61,7 @@ static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 mod code_help;
 mod compare;
+mod conflicts;
 mod display_language;
 mod extension_host;
 mod extension_page;
@@ -589,6 +591,8 @@ pub struct ViewportFrame {
     /// Lo que pintan las extensiones.
     pub decorations: Vec<DecorationDto>,
     pub line_notes: Vec<LineNoteDto>,
+    /// Filas sin texto del archivo, con lo que se puede hacer en la línea de debajo.
+    pub lenses: Vec<LensRowDto>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -698,6 +702,10 @@ pub enum EditorAction {
     SelectAllOccurrences,
     AddCursorVertical { delta: i32 },
     JumpToMatchingBracket,
+    /// Se queda con un lado del conflicto que hay en `line` o, sin ella, donde está el cursor.
+    ResolveConflict { line: Option<u32>, side: ConflictSideDto, timestamp_ms: u64 },
+    ResolveAllConflicts { side: ConflictSideDto, timestamp_ms: u64 },
+    JumpToConflict { forward: bool },
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -2003,6 +2011,16 @@ impl ValCodeEngine {
                 EditorAction::JumpToMatchingBracket => {
                     let _ = entry.doc.jump_to_matching_bracket();
                 }
+                EditorAction::ResolveConflict { line, side, timestamp_ms } => {
+                    let line = line.unwrap_or_else(|| entry.doc.primary_cursor_position(tab_size.into()).0);
+                    text_mutated = entry.doc.resolve_conflict(line as usize, side.into(), timestamp_ms);
+                }
+                EditorAction::ResolveAllConflicts { side, timestamp_ms } => {
+                    text_mutated = entry.doc.resolve_all_conflicts(side.into(), timestamp_ms) > 0;
+                }
+                EditorAction::JumpToConflict { forward } => {
+                    entry.doc.jump_to_conflict(forward);
+                }
             }
         }
 
@@ -2192,6 +2210,7 @@ impl ValCodeEngine {
 
         let visible = VisibleRows::new(entry.doc.rows(metrics), rope, first_line, first_row..end_row);
         let painting = guard.painting(entry, &visible, start_byte..end_byte);
+        let lenses = guard.conflict_lenses(entry, &visible, first_row..end_row);
 
         // Los colores de `window`, unos bytes de la línea, contados desde donde empieza.
         let spans_of_line = |line: usize, window: Range<usize>| -> Vec<StyledSpan> {
@@ -2468,6 +2487,7 @@ impl ValCodeEngine {
             sticky_lines,
             decorations: painting.rects,
             line_notes: painting.notes,
+            lenses,
         })
     }
 
@@ -4487,8 +4507,8 @@ struct VisibleRows<'a> {
 impl<'a> VisibleRows<'a> {
     fn new(layout: RowLayout<'a>, rope: &ropey::Rope, first_line: u32, shown_rows: Range<u32>) -> Self {
         let mut lines = Vec::new();
-        let mut first_row = layout.row_of_line(first_line as usize);
         for line in layout.visible_runs(first_line as usize..rope.len_lines()).flatten() {
+            let first_row = layout.row_of_line(line);
             if first_row >= shown_rows.end {
                 break;
             }
@@ -4503,7 +4523,6 @@ impl<'a> VisibleRows<'a> {
                     ..count.min(shown_rows.end - first_row) as usize,
                 content_len: slice.char_to_byte(line_content_char_len(slice)),
             });
-            first_row += count;
         }
         Self { layout, lines }
     }

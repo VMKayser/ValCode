@@ -5,6 +5,7 @@
 
 use core_l10n::t;
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 
 use core_protocol::{OneshotOutput, OneshotSpec, RuntimeBackend};
@@ -66,6 +67,8 @@ pub struct GitStatusDto {
     /// La rama del servidor a la que se suben los cambios; vacío si no tiene.
     pub upstream: String,
     pub has_commits: bool,
+    /// El mensaje que Git propone para una fusión a medias; `None` si no hay ninguna.
+    pub merge_message: Option<String>,
     pub ahead: u32,
     pub behind: u32,
     pub staged: Vec<GitFileChangeDto>,
@@ -82,6 +85,7 @@ impl GitStatusDto {
             branch: String::new(),
             upstream: String::new(),
             has_commits: false,
+            merge_message: None,
             ahead: 0,
             behind: 0,
             staged: Vec::new(),
@@ -130,6 +134,10 @@ pub enum GitActionDto {
     Publish,
     Switch { branch: String, is_remote: bool },
     CreateBranch { name: String },
+    /// Trae a la rama actual lo que tiene otra.
+    Merge { branch: String },
+    /// Deja todo como estaba antes de una fusión a medias.
+    AbortMerge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -188,10 +196,13 @@ impl ValCodeEngine {
                 NoRepository
             });
         }
-        let Ok(prefix) = self.run_git(&workspace_root, &["rev-parse", "--show-prefix"], QUICK_MS) else {
+        // La segunda línea solo sale si hay una fusión a medias.
+        let Ok(answer) = self.run_git(&workspace_root, &["rev-parse", "--show-prefix", "--revs-only", "MERGE_HEAD"], QUICK_MS) else {
             return GitStatusDto::missing(Unreachable);
         };
-        let root = repository_root(&workspace_root, &String::from_utf8_lossy(&prefix.stdout));
+        let answer = String::from_utf8_lossy(&answer.stdout);
+        let (prefix, merged) = answer.split_once('\n').unwrap_or((&answer, ""));
+        let root = repository_root(&workspace_root, prefix);
         let parsed = parse_git_status(&root, &String::from_utf8_lossy(&status.stdout));
         let to_dto = |list: Vec<ParsedGitFile>| list.into_iter().map(GitFileChangeDto::from).collect();
         GitStatusDto {
@@ -199,6 +210,7 @@ impl ValCodeEngine {
             branch: parsed.branch,
             upstream: parsed.upstream,
             has_commits: parsed.has_commits,
+            merge_message: (!merged.trim().is_empty()).then(|| self.merge_message(&workspace_root)),
             ahead: parsed.ahead,
             behind: parsed.behind,
             staged: to_dto(parsed.staged),
@@ -380,7 +392,31 @@ impl ValCodeEngine {
                 quick(&["switch", "-c", &name])?;
                 done(&t!("Se creó la rama «{0}»", name))
             }
+            GitActionDto::Merge { branch } => {
+                if branch.starts_with('-') {
+                    return Err(GitOutcomeDto::new(GitOutcomeKindDto::Failed, t!("Ese nombre no vale para una rama.")));
+                }
+                let said = self.git_step(root, &["merge", &branch], COMMIT_MS, None)?;
+                if said.contains("Already up to date") {
+                    done(&t!("Esta rama ya tiene todo lo de «{0}»", branch))
+                } else {
+                    done(&t!("Se fusionó «{0}»", branch))
+                }
+            }
+            GitActionDto::AbortMerge => {
+                quick(&["merge", "--abort"])?;
+                done(t!("Se anuló la fusión"))
+            }
         })
+    }
+
+    /// Lo que Git dejó escrito para el commit de una fusión, sin sus comentarios.
+    fn merge_message(&self, root: &str) -> String {
+        let path = self.run_git(root, &["rev-parse", "--git-path", "MERGE_MSG"], QUICK_MS).map(|out| out.stdout).unwrap_or_default();
+        let path = Path::new(root).join(String::from_utf8_lossy(&path).trim());
+        let text = self.read_bytes(&path.to_string_lossy()).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        text.lines().filter(|line| !line.starts_with('#')).collect::<Vec<_>>().join("\n").trim().to_owned()
     }
 
     fn pull(&self, root: &str) -> Step {
@@ -499,8 +535,6 @@ fn outcome_of(out: OneshotOutput, retry: Option<&str>) -> Step {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
 
     /// Prepara un repositorio con quien firma, sin tocar la configuración de la persona.
@@ -617,6 +651,47 @@ mod tests {
         run(&engine, &folder, GitActionDto::Discard { paths: vec!["a.txt".into()] });
         assert_eq!(run(&engine, &folder, to_main()).kind, GitOutcomeKindDto::Done);
         assert_eq!(engine.git_status(folder).branch, "main");
+    }
+
+    #[test]
+    fn a_branch_is_merged_and_a_half_done_merge_can_be_finished_or_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = ValCodeEngine::new().unwrap();
+        let Some(folder) = repository(&engine, &dir.path().join("web")) else { return };
+        let read = |file: &str| std::fs::read_to_string(Path::new(&folder).join(file)).unwrap_or_default();
+        let to = |branch: &str| run(&engine, &folder, GitActionDto::Switch { branch: branch.into(), is_remote: false });
+        let merge = || run(&engine, &folder, GitActionDto::Merge { branch: "otra".into() });
+        commit(&engine, &folder, "a.txt", "uno\n");
+        run(&engine, &folder, GitActionDto::CreateBranch { name: "otra".into() });
+        commit(&engine, &folder, "b.txt", "nuevo\n");
+        to("main");
+        assert_eq!(merge().message, "Se fusionó «otra»");
+        assert_eq!(read("b.txt"), "nuevo\n");
+        assert_eq!(merge().message, "Esta rama ya tiene todo lo de «otra»");
+        assert_eq!(engine.git_status(folder.clone()).merge_message, None);
+
+        // La misma línea en las dos ramas.
+        to("otra");
+        commit(&engine, &folder, "a.txt", "suyo\n");
+        to("main");
+        commit(&engine, &folder, "a.txt", "mío\n");
+        assert_eq!(merge().kind, GitOutcomeKindDto::Conflicts);
+        let status = engine.git_status(folder.clone());
+        assert_eq!(status.merge_message.as_deref(), Some("Merge branch 'otra'"));
+        assert_eq!(status.unstaged[0].status_code, "U");
+        assert_eq!(run(&engine, &folder, GitActionDto::AbortMerge).kind, GitOutcomeKindDto::Done);
+        assert_eq!((read("a.txt").as_str(), engine.git_status(folder.clone()).merge_message), ("mío\n", None));
+
+        // Quedarse con lo propio no deja cambios, y aun así la fusión se confirma.
+        merge();
+        std::fs::write(Path::new(&folder).join("a.txt"), "mío\n").unwrap();
+        run(&engine, &folder, GitActionDto::Stage { paths: vec!["a.txt".into()] });
+        let status = engine.git_status(folder.clone());
+        assert!(status.staged.is_empty() && status.unstaged.is_empty() && status.merge_message.is_some());
+        let committed = run(&engine, &folder, GitActionDto::Commit { message: "Junta otra".into(), everything: true });
+        assert_eq!(committed.kind, GitOutcomeKindDto::Done, "{}", committed.message);
+        assert_eq!(merge().message, "Esta rama ya tiene todo lo de «otra»");
+        assert_eq!(run(&engine, &folder, GitActionDto::Merge { branch: "--abort".into() }).kind, GitOutcomeKindDto::Failed);
     }
 
     #[test]

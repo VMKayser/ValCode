@@ -76,6 +76,7 @@ class TouchInputStrategy(
                     host.dispatchCoreAction(CoreEditorAction.ToggleFold(folded))
                     return true
                 }
+                if (host.runLensAt(e.x, e.y)) return true
                 val (line, col) = host.hitTest(e.x, e.y)
                 host.dispatchCoreAction(
                     CoreEditorAction.ClickAt(
@@ -92,6 +93,7 @@ class TouchInputStrategy(
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 host.requestEditorFocus()
+                if (host.runLensAt(e.x, e.y)) return true
                 val (line, col) = host.hitTest(e.x, e.y)
                 host.dispatchCoreAction(
                     CoreEditorAction.ClickAt(

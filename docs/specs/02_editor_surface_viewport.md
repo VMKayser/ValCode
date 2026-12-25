@@ -175,6 +175,7 @@ pub struct ViewportFrame {
     pub diagnostics: Vec<DiagnosticSpanDto>,
     pub sticky_lines: Vec<StickyLine>,
     pub minimap_rows: Vec<MinimapRow>,
+    pub lenses: Vec<LensRowDto>, // Filas añadidas encima de una línea, con lo que se puede hacer ahí
 }
 ```
 
@@ -214,7 +215,13 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
   3. Llegada de un evento asíncrono (diagnósticos LSP, git status, recarga de archivo).
   4. Parpadeo del cursor (`530 ms` on/off): **solo activo** cuando `hasWindowFocus && isFocused && !isPowerSaveMode && activeSelectionsAreEmpty`. En `onWindowFocusChanged(false)` o `onStop()`, el timer se cancela al instante.
 
-### 4.4 Soft Wrap Opcional (`editor.wordWrap`)
+### 4.4 Filas Añadidas (`lenses`)
+- Una fila de más encima de una línea, sin número ni texto del documento, con opciones que se tocan. Hoy las usan los conflictos de Git; son las mismas que hará falta para el CodeLens.
+- `WrapMap::set_headed` dice qué líneas la llevan, así que **fila y línea pueden no coincidir aunque no haya ajuste de línea**: hay que pasar siempre por `row_of_line` y `line_at_row`. El cursor no se para en ellas; un toque fuera de una opción va a la línea de debajo.
+- Las comparaciones no las llevan (`keep_only_text_rows`): sus dos lados tienen que ir a la par.
+- Si las opciones no caben a lo ancho, se usan sus nombres cortos (`short_title`).
+
+### 4.5 Soft Wrap Opcional (`editor.wordWrap`)
 - `"off"` (por defecto para máxima velocidad en archivos enormes): mapeo 1:1 `line_number == visual_row`.
 - `"on"`: `core-buffer` (`wrap.rs`) guarda cuántas filas ocupa cada línea para un ancho dado. Se recorre el texto una sola vez por ancho; cada edición recalcula solo las líneas que toca. Los puntos donde se parte se calculan solo para las líneas visibles.
 - Se parte entre palabras; las filas que continúan conservan la sangría, y un espacio que no entra cuelga al final de la fila.

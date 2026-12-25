@@ -146,6 +146,8 @@ private fun openFrom(source: CoreCompareSource, state: WorkbenchUiState, line: I
         is CoreCompareSource.Staged -> source.change.fullPath
         is CoreCompareSource.Unstaged -> source.change.fullPath
         is CoreCompareSource.Disk -> state.allTabs().find { it.docId == source.docId }?.path
+        // Sus líneas no son las del archivo, que tiene los dos lados.
+        is CoreCompareSource.Conflicts -> null
     }
     if (path != null) actions.openAt(path, line)
 }

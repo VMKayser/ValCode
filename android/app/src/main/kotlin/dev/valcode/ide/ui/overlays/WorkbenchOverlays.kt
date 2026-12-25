@@ -178,7 +178,8 @@ fun WorkbenchOverlayHost(
                         is WorkbenchOverlay.DisplayLanguagePicker -> t("Seleccionar el idioma para mostrar")
                         is WorkbenchOverlay.SnippetFilePicker -> t("Seleccionar archivo de fragmentos de código o crear fragmentos")
                         is WorkbenchOverlay.SnippetFileName -> t("Escribir el nombre del archivo de fragmentos de código")
-                        is WorkbenchOverlay.BranchPicker -> t("Elegir una rama o escribir el nombre de una nueva")
+                        is WorkbenchOverlay.BranchPicker -> overlay.mergeInto?.let { t("Elegir la rama que se fusionará en «{0}»", it) }
+                            ?: t("Elegir una rama o escribir el nombre de una nueva")
                         is WorkbenchOverlay.GitInput -> overlay.question.placeholder()
                         is WorkbenchOverlay.References -> t("Ir a uno de los {0} sitios donde se usa", overlay.places.size)
                         is WorkbenchOverlay.RenameSymbol -> t("Nombre nuevo de «{0}»", overlay.oldName)
@@ -477,11 +478,22 @@ private fun paletteCommands(
         PaletteActionItem(null, "git_pull", t("Git: Bajar cambios"), "") { git.run(CoreGitAction.Pull) },
         PaletteActionItem(null, "git_fetch", t("Git: Mirar si hay cambios en el servidor"), "") { git.run(CoreGitAction.Fetch) },
         PaletteActionItem(null, "git_publish", t("Git: Publicar rama"), "") { git.run(CoreGitAction.Publish) },
-        PaletteActionItem(null, "git_switch", t("Git: Cambiar de rama..."), "", git::pickBranch),
+        PaletteActionItem(null, "git_switch", t("Git: Cambiar de rama..."), "", { git.pickBranch() }),
         PaletteActionItem(null, "git_branch", t("Git: Crear rama..."), "") { git.ask(GitQuestion.NEW_BRANCH) },
+        PaletteActionItem(null, "git_merge", t("Git: Fusionar rama..."), "") { git.pickBranch(toMerge = true) },
+        PaletteActionItem(null, "git_merge_abort", t("Git: Anular la fusión"), "") { git.run(CoreGitAction.AbortMerge) },
+        PaletteActionItem(KeyCommand.ACCEPT_CURRENT_CHANGE, "conflict_current", t("Conflicto de fusión: Aceptar cambio actual"), ""),
+        PaletteActionItem(KeyCommand.ACCEPT_INCOMING_CHANGE, "conflict_incoming", t("Conflicto de fusión: Aceptar cambio entrante"), ""),
+        PaletteActionItem(KeyCommand.ACCEPT_BOTH_CHANGES, "conflict_both", t("Conflicto de fusión: Aceptar ambos cambios"), ""),
+        PaletteActionItem(KeyCommand.ACCEPT_ALL_CURRENT, "conflict_all_current", t("Conflicto de fusión: Aceptar todos los actuales"), ""),
+        PaletteActionItem(KeyCommand.ACCEPT_ALL_INCOMING, "conflict_all_incoming", t("Conflicto de fusión: Aceptar todos los entrantes"), ""),
+        PaletteActionItem(KeyCommand.ACCEPT_ALL_BOTH, "conflict_all_both", t("Conflicto de fusión: Aceptar todos, de los dos lados"), ""),
+        PaletteActionItem(KeyCommand.NEXT_CONFLICT, "conflict_next", t("Conflicto de fusión: Siguiente conflicto"), ""),
+        PaletteActionItem(KeyCommand.PREV_CONFLICT, "conflict_prev", t("Conflicto de fusión: Conflicto anterior"), ""),
+        PaletteActionItem(KeyCommand.COMPARE_CONFLICTS, "conflict_compare", t("Conflicto de fusión: Comparar cambios"), ""),
         PaletteActionItem(null, "git_clone", t("Git: Clonar repositorio..."), "") { git.ask(GitQuestion.CLONE_URL) },
         PaletteActionItem(null, "git_changes", t("Git: Abrir los cambios del archivo"), "") { git.openChanges(activePath) },
-        PaletteActionItem(null, "git_stage_all", t("Git: Preparar todos los cambios"), "") { git.run(CoreGitAction.StageAll) },
+        PaletteActionItem(null, "git_stage_all", t("Git: Preparar todos los cambios"), "") { git.stageAll() },
         PaletteActionItem(null, "git_refresh", t("Git: Actualizar estado y marcas"), "", git::refresh),
         PaletteActionItem(KeyCommand.NEW_TERMINAL, "new_term", t("Terminal: Nueva terminal integrada"), "Ctrl+Shift+`"),
         PaletteActionItem(KeyCommand.SPLIT_EDITOR, "split", t("Ver: Dividir Editor (Split View)"), "Ctrl+\\"),

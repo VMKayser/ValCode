@@ -159,13 +159,13 @@ struct Paint {
     note: Option<Note>,
 }
 
-struct Note {
-    text: String,
+pub(crate) struct Note {
+    pub(crate) text: String,
     /// Las celdas que deja antes.
-    gap: u32,
-    fg_argb: u32,
-    background_argb: u32,
-    style_flags: u8,
+    pub(crate) gap: u32,
+    pub(crate) fg_argb: u32,
+    pub(crate) background_argb: u32,
+    pub(crate) style_flags: u8,
 }
 
 /// Un tipo de decoración, tal como lo describió la extensión, o lo que cambia de él en un sitio.
@@ -323,6 +323,7 @@ impl EngineState {
     /// Lo que hay en `bytes`, que son los de las líneas a la vista.
     pub(crate) fn painting(&self, entry: &OpenDocumentEntry, visible: &VisibleRows, bytes: Range<usize>) -> Painting {
         let mut painting = Painting::default();
+        self.paint_conflicts(entry, visible, &mut painting);
         let colors = Colors { theme: &self.active_theme, contributed: &self.extension_colors };
         for (key, marks) in &entry.decorations.0 {
             let Some(style) = self.decoration_styles.get(key) else { continue };
@@ -373,7 +374,7 @@ impl Painting {
     }
 
     /// Detrás de lo que ya haya en esa fila.
-    fn write(&mut self, entry: &OpenDocumentEntry, visible: &VisibleRows, vl: &VisibleLine, row: usize, note: &Note) {
+    pub(crate) fn write(&mut self, entry: &OpenDocumentEntry, visible: &VisibleRows, vl: &VisibleLine, row: usize, note: &Note) {
         let shown_row = vl.first_row + row as u32;
         let end_of_text = || {
             let fold_mark = if entry.doc.is_folded(vl.line as u32) { FOLD_MARK_CELLS } else { 0 };

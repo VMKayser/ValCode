@@ -39,7 +39,7 @@ import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.workbench.GitQuestion
 import dev.valcode.ide.ui.workbench.WorkbenchOverlay
 
-/** Crear una rama, las que hay aquí y las que solo están en el servidor. */
+/** Las ramas que hay aquí y las que solo están en el servidor, y crear una si no se trata de fusionar. */
 internal fun branchItems(overlay: WorkbenchOverlay.BranchPicker, now: Long, git: SourceControl): List<QuickPickItem> {
     val typed = overlay.query.trim()
     fun item(branch: CoreGitBranch): QuickPickItem? {
@@ -50,9 +50,10 @@ internal fun branchItems(overlay: WorkbenchOverlay.BranchPicker, now: Long, git:
             detail = listOf(ageText(branch.lastCommitSeconds, now / 1_000), branch.subject).joinToString(" · "),
             icon = { CodiconGlyph(if (branch.isCurrent) Codicons.CHECK else Codicons.GIT_BRANCH, ValCodeTheme.colors.sideBarFg) },
             group = if (branch.isRemote) t("en el servidor") else t("ramas"),
-            onPick = { git.switchTo(branch) },
+            onPick = { if (overlay.mergeInto != null) git.merge(branch.name) else git.switchTo(branch) },
         )
     }
+    if (overlay.mergeInto != null) return overlay.branches.filterNot { it.isCurrent }.mapNotNull(::item)
     val existing = overlay.branches.mapNotNull(::item)
     if (overlay.branches.any { it.name == typed }) return existing
     val create = QuickPickItem(

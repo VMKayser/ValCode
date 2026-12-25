@@ -2417,7 +2417,7 @@ class MainActivity : ComponentActivity() {
         if (cmd != KeyCommand.SELECT_ALL) {
             // Deshacer, ir al paréntesis, la siguiente coincidencia…: que se vea dónde pasó.
             val centered = cmd == KeyCommand.FIND_NEXT || cmd == KeyCommand.FIND_PREVIOUS ||
-                cmd == KeyCommand.JUMP_TO_BRACKET
+                cmd == KeyCommand.JUMP_TO_BRACKET || cmd == KeyCommand.NEXT_CONFLICT || cmd == KeyCommand.PREV_CONFLICT
             activeSurfaces[next.focusedPaneId]?.revealCursor(centered, onlyIfChanged = true)
         }
     }

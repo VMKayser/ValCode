@@ -246,7 +246,7 @@ pub fn explain_failure(stdout: &str, stderr: &str) -> GitFailure {
         return other(t!("En el servidor hay cambios que aquí no están. Bájalos antes de subir los tuyos."));
     }
     if says("would be overwritten by merge") || says("cannot pull with rebase: You have unstaged changes") {
-        return other(t!("Bajar cambiaría archivos que tienes sin confirmar. Confírmalos o descártalos antes."));
+        return other(t!("Se cambiarían archivos que tienes sin confirmar. Confírmalos o descártalos antes."));
     }
     if says("would be overwritten by checkout") {
         return other(t!("Cambiar de rama pisaría cambios que tienes sin confirmar. Confírmalos o descártalos antes."));
