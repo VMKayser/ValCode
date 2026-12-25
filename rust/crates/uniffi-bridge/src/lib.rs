@@ -152,6 +152,11 @@ pub struct ThemeTokens {
     pub breadcrumb_fg: u32,
     pub panel_bg: u32,
     pub panel_border: u32,
+    pub terminal_bg: u32,
+    pub terminal_fg: u32,
+    pub terminal_cursor_bg: u32,
+    pub terminal_cursor_fg: u32,
+    pub terminal_ansi: Vec<u32>,
     pub panel_title_active_border: u32,
     pub panel_title_active_fg: u32,
     pub panel_title_inactive_fg: u32,
@@ -234,6 +239,11 @@ impl From<&WorkbenchThemeColors> for ThemeTokens {
             breadcrumb_fg: c.breadcrumb_fg,
             panel_bg: c.panel_bg,
             panel_border: c.panel_border,
+            terminal_bg: c.terminal_bg,
+            terminal_fg: c.terminal_fg,
+            terminal_cursor_bg: c.terminal_cursor_bg,
+            terminal_cursor_fg: c.terminal_cursor_fg,
+            terminal_ansi: c.terminal_ansi.clone(),
             panel_title_active_border: c.panel_title_active_border,
             panel_title_active_fg: c.panel_title_active_fg,
             panel_title_inactive_fg: c.panel_title_inactive_fg,
@@ -1087,6 +1097,12 @@ impl EngineState {
         entries
     }
 
+    /// Pinta con ese tema, también las terminales.
+    fn use_theme(&mut self, theme: WorkbenchThemeColors) {
+        self.terminals.set_theme(&theme);
+        self.active_theme = theme;
+    }
+
     fn use_themes(&mut self, extension: &InstalledExtensionInfo) {
         for theme in &extension.themes {
             self.themes.register_theme(theme.clone());
@@ -1135,6 +1151,8 @@ impl ValCodeEngine {
                 detail: t!("no se pudo iniciar tokio: {0}", e),
             })?;
         let pty_output_signal = OutputSignal::new();
+        let terminals = TerminalHub::new(Arc::clone(&pty_output_signal));
+        terminals.set_theme(&active_theme);
         Ok(Arc::new(Self {
             settings_turn: Mutex::default(),
             host_turn: Mutex::default(),
@@ -1159,7 +1177,7 @@ impl ValCodeEngine {
                 tm_engine: TextMateEngine::new(),
                 plugins: PluginRegistry::new_with_builtins(),
                 docs: HashMap::new(),
-                terminals: Arc::new(TerminalHub::new(Arc::clone(&pty_output_signal))),
+                terminals: Arc::new(terminals),
                 runtime: Arc::new(runtime),
                 agent: None,
                 agent_port: 0,
@@ -1222,7 +1240,7 @@ impl ValCodeEngine {
         let colors = guard.themes.get(&name).map_err(|e| ValCodeError::ThemeError {
             detail: e.to_string(),
         })?;
-        guard.active_theme = colors.clone();
+        guard.use_theme(colors.clone());
         Ok(ThemeTokens::from(&colors))
     }
 
@@ -1269,7 +1287,7 @@ impl ValCodeEngine {
         let current_name = guard.active_theme.name.clone();
         if guard.themes.get(&current_name).is_err() {
             if let Ok(fallback) = guard.themes.get("Dark Modern") {
-                guard.active_theme = fallback;
+                guard.use_theme(fallback);
                 guard.settings.general.color_theme = "Dark Modern".to_owned();
             }
         }
@@ -4090,7 +4108,7 @@ fn indentation_of(doc: &Document, settings: &EditorSettings) -> Indentation {
 fn apply_settings(state: &mut EngineState) -> EditorSettingsDto {
     let active = state.settings_files.active();
     if let Ok(theme) = state.themes.get(&active.general.color_theme) {
-        state.active_theme = theme;
+        state.use_theme(theme);
     }
     let _ = state.icon_themes.set_active(&active.general.icon_theme);
     state.icon_themes.ensure_active_valid();

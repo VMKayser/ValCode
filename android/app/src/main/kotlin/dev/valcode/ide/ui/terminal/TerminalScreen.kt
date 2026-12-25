@@ -4,12 +4,6 @@ import dev.valcode.ide.bridge.CoreTerminalFrame
 import dev.valcode.ide.bridge.CoreTerminalLine
 import dev.valcode.ide.bridge.ValCodeCoreClient
 
-/** Colores que el núcleo usa como "por defecto" (`core_terminal::color`); se cambian por los del tema. */
-object TerminalColors {
-    const val DEFAULT_FG = 0xFFCCCCCC.toInt()
-    const val DEFAULT_BG = 0xFF181818.toInt()
-}
-
 /** Lo que se dibuja de una terminal. */
 data class TerminalSnapshot(
     val lines: List<CoreTerminalLine>,

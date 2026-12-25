@@ -362,6 +362,7 @@ private fun TerminalPanelContent(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .background(colors.terminalBg)
                 .border(
                     1.dp,
                     if (viewportFocused) colors.tabActiveBorderTop.copy(alpha = 0.5f) else Color.Transparent,
@@ -822,23 +823,12 @@ private fun buildTerminalLineAnnotatedString(
     colors: ValCodeThemeTokens,
     clusterSpacing: ((String, Int) -> TextUnit)? = null,
 ): AnnotatedString = buildAnnotatedString {
-    val defaultFg = colors.editorFg
-    val cursorFg = colors.panelBg
-    val cursorBg = colors.editorCursorFg
+    val cursorFg = colors.terminalCursorFg
+    val cursorBg = colors.terminalCursorBg
 
-    fun resolveFg(argb: Int, dim: Boolean): Color {
-        val base = when (argb) {
-            TerminalColors.DEFAULT_FG -> defaultFg
-            TerminalColors.DEFAULT_BG -> colors.panelBg
-            else -> Color(argb)
-        }
-        return if (dim) base.copy(alpha = 0.65f) else base
-    }
-
-    fun resolveBg(argb: Int): Color = when (argb) {
-        TerminalColors.DEFAULT_BG -> Color.Unspecified
-        TerminalColors.DEFAULT_FG -> defaultFg
-        else -> Color(argb)
+    fun colorOf(span: CoreTerminalSpan, text: String): Color {
+        val color = Color(colors.terminal.foregroundOf(span.fgArgb, span.bgArgb, span.bold, span.dim, text))
+        return if (span.dim) color.copy(alpha = 0.5f) else color
     }
 
     fun appendStyledSegment(
@@ -857,8 +847,8 @@ private fun buildTerminalLineAnnotatedString(
         }
         pushStyle(
             SpanStyle(
-                color = if (isCursorCell) cursorFg else resolveFg(span.fgArgb, span.dim),
-                background = if (isCursorCell) cursorBg else resolveBg(span.bgArgb),
+                color = if (isCursorCell) cursorFg else colorOf(span, text),
+                background = if (isCursorCell) cursorBg else colors.terminal.backgroundOf(span.bgArgb)?.let(::Color) ?: Color.Unspecified,
                 fontWeight = if (span.bold) FontWeight.Bold else FontWeight.Normal,
                 fontStyle = if (span.italic) FontStyle.Italic else FontStyle.Normal,
                 textDecoration = deco,

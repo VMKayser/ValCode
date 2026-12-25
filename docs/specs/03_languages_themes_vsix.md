@@ -286,7 +286,8 @@ Todos los paneles del Workbench leen desde una única instancia inmutable `ValCo
 | `editor.selectionBackground` / `editorCursor.foreground` | Selecciones y cursores en el Canvas |
 | `editorGutter.addedBackground` / `modifiedBackground` / `deletedBackground` | Indicadores Git inline |
 | `panel.background` / `panelTitle.activeBorder` | Panel inferior (`Problems`, `Output`, `Debug Console`, `Terminal`) |
-| `terminal.ansiBlack` .. `terminal.ansiBrightWhite` | Paleta completa de 16 colores de la terminal integrada |
+| `terminal.ansiBlack` .. `terminal.ansiBrightWhite` | Paleta completa de 16 colores de la terminal integrada. Las celdas guardan el número del color, no el color: al cambiar de tema cambia lo ya escrito |
+| `terminal.background`, `terminal.foreground`, `terminalCursor.*` | Fondo, texto y cursor de la terminal. Todo texto llega a un contraste de 4,5 con su fondo (`minimumContrastRatio`) |
 | `statusBar.background` / `foreground` / `noFolderBackground` | Barra de estado inferior (24dp) |
 | `quickInput.background` / `list.activeSelectionBackground` | Command Palette (`Ctrl+Shift+P`) y Quick Open (`Ctrl+P`) |
 

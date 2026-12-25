@@ -1,13 +1,9 @@
-//! Paleta de la terminal en ARGB. La interfaz cambia los dos valores por defecto por los del tema.
+//! Colores de la terminal. Los que decide el tema viajan con su número y sin opacidad, así lo ya
+//! escrito cambia con él; los que pide un programa, en ARGB.
 
-pub const DEFAULT_FG: u32 = 0xFFCC_CCCC;
-pub const DEFAULT_BG: u32 = 0xFF18_1818;
-
-const ANSI: [u32; 16] = [
-    0xFF00_0000, 0xFFCD_3131, 0xFF0D_BC79, 0xFFE5_E510, 0xFF24_72C8, 0xFFBC_3FBC, 0xFF11_A8CD,
-    0xFFE5_E5E5, 0xFF66_6666, 0xFFF1_4C4C, 0xFF23_D18B, 0xFFF5_F543, 0xFF3B_8EEA, 0xFFD6_70D6,
-    0xFF29_B8DB, 0xFFFF_FFFF,
-];
+/// Tras los 16 básicos, que van del 0 al 15.
+pub const DEFAULT_FG: u32 = 16;
+pub const DEFAULT_BG: u32 = 17;
 
 pub fn rgb(r: u32, g: u32, b: u32) -> u32 {
     0xFF00_0000 | (r.min(255) << 16) | (g.min(255) << 8) | b.min(255)
@@ -17,7 +13,7 @@ pub fn rgb(r: u32, g: u32, b: u32) -> u32 {
 pub fn indexed(index: u32) -> u32 {
     let level = |step: u32| if step == 0 { 0 } else { 55 + step * 40 };
     match index.min(255) {
-        n @ 0..=15 => ANSI[n as usize],
+        n @ 0..=15 => n,
         n @ 16..=231 => {
             let v = n - 16;
             rgb(level(v / 36), level(v / 6 % 6), level(v % 6))

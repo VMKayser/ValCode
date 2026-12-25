@@ -1,4 +1,4 @@
-use core_terminal::{char_columns, style, Frame, Line, Terminal, DEFAULT_BG};
+use core_terminal::{char_columns, style, Frame, Line, Terminal, DEFAULT_BG, DEFAULT_FG};
 
 fn term(cols: usize, rows: usize) -> Terminal {
     Terminal::new(cols, rows, 2000)
@@ -281,6 +281,23 @@ fn erasing_keeps_the_current_background() {
     assert!(frame.lines.iter().all(|l| l.spans.iter().all(|s| s.bg == blue)));
     t.feed(b"\x1b[2J");
     assert_eq!(t.frame(0).line_count, 1);
+}
+
+#[test]
+fn colors_of_the_theme_travel_by_number_and_the_others_as_they_are() {
+    let t = fed(20, 4, "\x1b[31mA\x1b[97mB\x1b[38;5;9mC\x1b[38;5;196;44mD\x1b[0mE");
+    let got: Vec<_> = t.frame(0).lines[0].spans.iter().map(|s| (s.text.clone(), s.fg, s.bg)).collect();
+    let expected = [("A", 1, DEFAULT_BG), ("B", 15, DEFAULT_BG), ("C", 9, DEFAULT_BG), ("D", 0xFFFF_0000, 4), ("E", DEFAULT_FG, DEFAULT_BG)];
+    assert_eq!(got, expected.map(|(text, fg, bg)| (text.to_owned(), fg, bg)));
+}
+
+#[test]
+fn a_program_is_told_the_colors_in_use() {
+    let mut t = Terminal::new(20, 4, 50);
+    t.set_theme(0xFF3B_3B3B, 0xFFF8_F8F8);
+    t.feed(b"\x1b]10;?\x07\x1b]11;?\x07");
+    let answer = String::from_utf8(t.take_responses()).unwrap();
+    assert!(answer.contains("]10;rgb:3b3b/3b3b/3b3b") && answer.contains("]11;rgb:f8f8/f8f8/f8f8"), "{answer:?}");
 }
 
 #[test]

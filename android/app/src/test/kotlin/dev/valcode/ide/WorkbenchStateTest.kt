@@ -123,6 +123,7 @@ class WorkbenchStateTest {
                 tabsBg = chrome, tabsBorder = border, tabActiveBg = bg, tabActiveFg = fg,
                 tabInactiveBg = chrome, tabInactiveFg = 0xFF9D9D9Du, tabBorder = border, tabActiveBorderTop = accent,
                 breadcrumbBg = bg, breadcrumbFg = 0xFFA9A9A9u, panelBg = chrome, panelBorder = border,
+                terminalBg = chrome, terminalFg = fg, terminalCursorBg = fg, terminalCursorFg = chrome, terminalAnsi = List(16) { fg },
                 panelTitleActiveBorder = accent, panelTitleActiveFg = fg, panelTitleInactiveFg = 0xFF9D9D9Du,
                 statusBarBg = chrome, statusBarFg = fg, statusBarBorder = border,
                 statusBarRemoteBg = accent, statusBarRemoteFg = 0xFFFFFFFFu,
