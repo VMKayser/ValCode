@@ -329,7 +329,7 @@ fn what_an_extension_paints_is_seen_until_it_stops() {
         Some(shows()).filter(|frame| is_told && !frame.decorations.is_empty() && !frame.line_notes.is_empty())
     });
     run.join().unwrap().unwrap();
-    assert_eq!((frame.decorations[0].rect.start_cell, frame.decorations[0].background_argb), (4, 0x80FF_0000));
+    assert_eq!((frame.decorations[0].rect.start_cell, frame.decorations[0].background_argb), (6, 0x80FF_0000));
     // El color lo añade la propia extensión, con el nombre de otro.
     assert_eq!((frame.line_notes[0].text.as_str(), frame.line_notes[0].fg_argb), ("nota", 0xFFF1_4C4C));
     play.engine.extensions_stop();

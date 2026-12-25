@@ -129,6 +129,7 @@ test('what is painted travels once, and compact', async (t) => {
   await core.peer.request('workspace/executeCommand', { command: 'sample.paint', arguments: [] });
   const [box, note] = [await core.next('valcode/decorationType'), await core.next('valcode/decorationType')];
   assert.deepEqual([box.options.background, box.options.fontWeight, box.options.wholeLine, note.options.rangeBehavior], ['rgba(255, 0, 0, 0.5)', '700', false, 1]);
+  assert.deepEqual(box.options.before, { text: '→', margin: '0 1ch 0 0' });
   assert.deepEqual(note.options.after, { foreground: 'sample.note', margin: '0 0 0 1ch' });
   // Un icono escrito en su dirección acaba en un archivo, que es lo que se sabe leer.
   assert.equal(fs.readFileSync(note.options.icon, 'utf8'), '<svg fill="#f00"/>');

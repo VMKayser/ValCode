@@ -60,6 +60,13 @@ private const val FIND_WIDGET_CLEARANCE_DP = 96f
 private const val GUTTER_ICON_ROOM_DP = 10f
 private const val MAX_GUTTER_ICON_DP = 19f
 
+/** Lo que dice un trozo de texto que no es letra, sino una muestra de color: `STYLE_SWATCH` y `STYLE_ROUND` en Rust. */
+private const val STYLE_SWATCH = 16
+private const val STYLE_ROUND = 32
+
+/** Su lado, en veces el tamaño de la letra. */
+private const val SWATCH_EM = 0.8f
+
 /** Lo que se puede desplazar tras la línea más ancha, como en VS Code. */
 private const val COLS_PAST_THE_END = 4
 
@@ -409,8 +416,8 @@ class EditorSurfaceView(
         if (id == docId) invalidateFrameFromExternalMutation()
     }
 
-    /** Las líneas de ese documento pueden ocupar otras filas: aparecieron CodeLens encima o pistas dentro. */
-    fun rowsChanged(id: Long) {
+    /** Las líneas de ese documento pueden ocupar otras filas: aparecieron CodeLens encima o algo dentro. */
+    fun rowsChanged(id: Long? = docId) {
         if (id != docId) return
         // Desde arriba del todo se tiene que ver también lo que haya encima de la primera.
         keepsTopLine = scrollYpx > 0f
@@ -1337,6 +1344,9 @@ class EditorSurfaceView(
         val left = cellX(note.cell)
         val paint = pickPaintForStyle(note.styleFlags)
         val right = left + paint.measureText(note.text)
+        if (note.styleFlags and STYLE_SWATCH != 0) {
+            return drawTextBackground(canvas, note.backgroundArgb, note.styleFlags, left, right, top + baselineOffsetPx, paint)
+        }
         fillPaint.color = note.backgroundArgb
         canvas.drawRect(left, top, right, top + lineHeightPx, fillPaint)
         paint.color = note.fgArgb
@@ -1484,8 +1494,7 @@ class EditorSurfaceView(
                 val p = pickPaintForStyle(sp.styleFlags)
                 if (sp.bgArgb != 0) {
                     val width = if (complex) p.measureText(text, s, e) else (e - s) * charAdvancePx
-                    fillPaint.color = sp.bgArgb
-                    canvas.drawRect(x, baselineY + p.ascent(), x + width, baselineY + p.descent(), fillPaint)
+                    drawTextBackground(canvas, sp.bgArgb, sp.styleFlags, x, x + width, baselineY, p)
                 }
                 p.color = sp.fgArgb
                 val nextX = drawSliceExpandingTabs(canvas, text, s, e, x, baselineY, p, lineStartX, complex)
@@ -1499,6 +1508,19 @@ class EditorSurfaceView(
             textPaint.color = defaultFg
             drawSliceExpandingTabs(canvas, text, pos, len, x, baselineY, textPaint, lineStartX, complex)
         }
+    }
+
+    /** El fondo de un trozo de texto. Si es una muestra de color, un cuadro o un círculo en su centro. */
+    private fun drawTextBackground(canvas: Canvas, argb: Int, styleFlags: Int, left: Float, right: Float, baselineY: Float, paint: Paint) {
+        val top = baselineY + paint.ascent()
+        val bottom = baselineY + paint.descent()
+        fillPaint.color = argb
+        if (styleFlags and STYLE_SWATCH == 0) return canvas.drawRect(left, top, right, bottom, fillPaint)
+        val half = paint.textSize * SWATCH_EM / 2f
+        val x = (left + right) / 2f
+        val y = (top + bottom) / 2f
+        if (styleFlags and STYLE_ROUND != 0) return canvas.drawCircle(x, y, half, fillPaint)
+        canvas.drawRect(x - half, y - half, x + half, y + half, fillPaint)
     }
 
     private fun drawSliceExpandingTabs(

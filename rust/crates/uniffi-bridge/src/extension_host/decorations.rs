@@ -1,21 +1,27 @@
-//! Lo que las extensiones pintan sobre el texto: fondos, colores de letra, bordes y notas al final de
-//! una línea.
+//! Lo que las extensiones pintan sobre el texto: fondos, colores de letra, bordes, y lo que escriben dentro
+//! de una línea o detrás.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use core_buffer::encoding::{line_content_char_len, utf16_to_line_byte, Utf16Col};
+use core_buffer::{Injected, InjectedBy};
 use core_lsp::file_uri_to_path;
 use core_syntax::css_color::parse_css_color;
-use core_syntax::{ByteStyleSpan, ContributedColor, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC, STYLE_STRIKETHROUGH, STYLE_UNDERLINE};
+use core_syntax::{ByteStyleSpan, ContributedColor, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC, STYLE_ROUND, STYLE_STRIKETHROUGH, STYLE_SWATCH, STYLE_UNDERLINE};
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::desk::text_of;
+use crate::inside_text::{Ink, InsideText};
 use crate::{CellRect, EngineState, OpenDocumentEntry, VisibleLine, VisibleRows};
 
 /// Una nota más larga no cabe en ninguna pantalla.
 const MAX_NOTE_CHARS: usize = 400;
+/// Más textos dentro de un documento no se leerían, y costaría colocarlos en cada tecla.
+const MAX_TEXTS_INSIDE: usize = 10_000;
+/// Lo que ocupa una muestra de color, con su margen.
+const SWATCH: &str = "  ";
 /// Lo que ocupan los tres puntos de un bloque plegado.
 const FOLD_MARK_CELLS: u32 = 3;
 /// Un icono de 16 píxeles, que es lo normal, en una línea de las de VS Code.
@@ -71,6 +77,8 @@ struct Look {
     text: Option<String>,
     margin: Option<String>,
     after: Option<Box<Look>>,
+    before: Option<Box<Look>>,
+    border_radius: Option<String>,
     /// El archivo del dibujo del margen, y su tamaño.
     icon: Option<String>,
     icon_size: Option<String>,
@@ -82,6 +90,10 @@ impl Look {
     /// Con lo que `over` diga por encima.
     fn with(&self, over: &Look) -> Look {
         let pick = |over: &Option<String>, own: &Option<String>| over.as_ref().or(own.as_ref()).cloned();
+        let both = |over: &Option<Box<Look>>, own: &Option<Box<Look>>| match (own, over) {
+            (Some(own), Some(over)) => Some(Box::new(own.with(over))),
+            (own, over) => over.as_ref().or(own.as_ref()).cloned(),
+        };
         Look {
             background: pick(&over.background, &self.background),
             foreground: pick(&over.foreground, &self.foreground),
@@ -97,10 +109,9 @@ impl Look {
             icon: pick(&over.icon, &self.icon),
             icon_size: pick(&over.icon_size, &self.icon_size),
             ruler_color: pick(&over.ruler_color, &self.ruler_color),
-            after: match (&self.after, &over.after) {
-                (Some(own), Some(over)) => Some(Box::new(own.with(over))),
-                (own, over) => over.as_ref().or(own.as_ref()).cloned(),
-            },
+            border_radius: pick(&over.border_radius, &self.border_radius),
+            after: both(&over.after, &self.after),
+            before: both(&over.before, &self.before),
         }
     }
 
@@ -146,14 +157,24 @@ impl Look {
     fn paint(&self, colors: &Colors) -> Paint {
         let color = |name: &Option<String>| name.as_deref().and_then(|name| colors.find(name));
         let (border_argb, border_sides) = self.border(colors);
-        let note = |after: &Look| {
-            let text = after.text.as_deref().filter(|text| !text.trim().is_empty())?;
-            Some(Note {
+        let note = |look: &Look| {
+            let text = look.text.as_deref()?;
+            let background_argb = color(&look.background).unwrap_or_default();
+            // Un espacio con fondo es una muestra de color, como las de Color Highlight.
+            let is_swatch = text.trim().is_empty() && background_argb >> 24 != 0;
+            if is_swatch {
+                let is_round = look.border_radius.as_deref().is_some_and(|radius| radius.contains('%'));
+                let style_flags = STYLE_SWATCH | if is_round { STYLE_ROUND } else { 0 };
+                return Some(Note { text: SWATCH.into(), gap: 0, gap_after: 0, fg_argb: 0, background_argb, style_flags });
+            }
+            let margin = look.margin.as_deref().unwrap_or_default();
+            (!text.trim().is_empty()).then(|| Note {
                 text: text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_NOTE_CHARS).collect(),
-                gap: after.margin.as_deref().map_or(0, left_margin),
-                fg_argb: color(&after.foreground).unwrap_or(colors.theme.editor_fg),
-                background_argb: color(&after.background).unwrap_or_default(),
-                style_flags: after.style_flags(),
+                gap: left_margin(margin),
+                gap_after: right_margin(margin),
+                fg_argb: color(&look.foreground).unwrap_or(colors.theme.editor_fg),
+                background_argb,
+                style_flags: look.style_flags(),
             })
         };
         Paint {
@@ -163,7 +184,8 @@ impl Look {
             foreground: color(&self.foreground),
             opacity: self.opacity.as_deref().and_then(|opacity| opacity.trim().parse().ok()).unwrap_or(1.0f32).clamp(0.0, 1.0),
             style_flags: self.style_flags(),
-            note: self.after.as_deref().and_then(note),
+            before: self.before.as_deref().and_then(note),
+            after: self.after.as_deref().and_then(note),
             icon: self.icon.clone().map(|path| (path, self.icon_size.as_deref().map_or(NATURAL_ICON, icon_scale))),
         }
     }
@@ -177,15 +199,17 @@ struct Paint {
     foreground: Option<u32>,
     opacity: f32,
     style_flags: u8,
-    note: Option<Note>,
+    before: Option<Note>,
+    after: Option<Note>,
     /// El archivo y cuánto ocupa.
     icon: Option<(String, f32)>,
 }
 
 pub(crate) struct Note {
     pub(crate) text: String,
-    /// Las celdas que deja antes.
+    /// Las celdas que deja antes y después.
     pub(crate) gap: u32,
+    pub(crate) gap_after: u32,
     pub(crate) fg_argb: u32,
     pub(crate) background_argb: u32,
     pub(crate) style_flags: u8,
@@ -208,6 +232,10 @@ pub(crate) struct DecorationStyle {
 }
 
 impl DecorationStyle {
+    fn has_texts(&self) -> bool {
+        [&self.common, &self.dark, &self.light].iter().any(|look| look.before.is_some() || look.after.is_some())
+    }
+
     fn look(&self, is_dark: bool) -> Look {
         self.common.with(if is_dark { &self.dark } else { &self.light })
     }
@@ -224,13 +252,20 @@ struct Mark {
 
 /// Las de un documento, por el orden en que se crearon sus tipos: las últimas van encima.
 #[derive(Default)]
-pub(crate) struct Decorations(BTreeMap<u64, Vec<Mark>>);
+pub(crate) struct Decorations(BTreeMap<u64, Marks>);
+
+/// Las de un tipo.
+struct Marks {
+    places: Vec<Mark>,
+    /// Alguna escribe algo.
+    have_texts: bool,
+}
 
 impl Decorations {
     /// Las lleva con el texto.
     pub(crate) fn follow_edit(&mut self, start: usize, old_end: usize, new_end: usize) {
         let moved = |at: usize| if at >= old_end { at - old_end + new_end } else { at.min(new_end) };
-        for mark in self.0.values_mut().flatten() {
+        for mark in self.0.values_mut().flat_map(|marks| &mut marks.places) {
             let Range { start: from, end: to } = mark.range;
             let from = if from > start || (from == old_end && !mark.grows_at_start) { moved(from) } else { from };
             let to = if to > start || (to == start && mark.grows_at_end) { moved(to) } else { to };
@@ -339,13 +374,20 @@ impl EngineState {
             }
         }
         for ((path, key), placed) in orders.marks {
-            let Some(entry) = self.doc_at(&path).and_then(|id| self.docs.get_mut(&id)) else { continue };
+            let Some(id) = self.doc_at(&path) else { continue };
+            let Some(entry) = self.docs.get_mut(&id) else { continue };
             entry.marks_stamp += 1;
             match self.decoration_styles.get(&key).filter(|_| !placed.ranges.is_empty()) {
-                Some(style) => drop(entry.decorations.0.insert(key, marks_of(placed, style.range_behavior, entry.doc.rope()))),
+                Some(style) => {
+                    let have_texts = style.has_texts() || placed.own.values().any(DecorationStyle::has_texts);
+                    let places = marks_of(placed, style.range_behavior, entry.doc.rope());
+                    entry.decorations.0.insert(key, Marks { places, have_texts });
+                }
                 None => drop(entry.decorations.0.remove(&key)),
             }
         }
+        let ids: Vec<u64> = self.docs.keys().copied().collect();
+        ids.into_iter().for_each(|id| self.settle_decoration_texts(id));
     }
 
     /// Ya no hay quien las cambie ni las quite.
@@ -357,6 +399,50 @@ impl EngineState {
         }
     }
 
+    /// Pone dentro de las líneas lo que las decoraciones escriben en ellas, si cambió algo. Lo de detrás del
+    /// todo no las parte ni las empuja: eso son notas.
+    pub(crate) fn settle_decoration_texts(&mut self, doc_id: u64) {
+        let Some(entry) = self.docs.get(&doc_id) else { return };
+        let now = Some((entry.doc.text_revision(), entry.marks_stamp, self.theme_stamp));
+        if entry.settled_texts == now {
+            return;
+        }
+        let texts = self.texts_inside(entry);
+        let Some(entry) = self.docs.get_mut(&doc_id) else { return };
+        entry.settled_texts = now;
+        if texts.is_empty() && entry.decoration_texts.is_empty() {
+            return;
+        }
+        let place = |(id, (byte, is_after_word, text)): (usize, &(usize, bool, InsideText))| Injected { byte: *byte, cells: text.cells(), by: InjectedBy::Decorations, id, is_after_word: *is_after_word };
+        entry.doc.set_injected(InjectedBy::Decorations, texts.iter().enumerate().map(place).collect());
+        entry.decoration_texts = texts.into_iter().map(|(_, _, text)| text).collect();
+    }
+
+    /// Dónde va cada uno, y si es de lo que tiene delante.
+    fn texts_inside(&self, entry: &OpenDocumentEntry) -> Vec<(usize, bool, InsideText)> {
+        let colors = Colors { theme: &self.active_theme, contributed: &self.extension_colors };
+        let mut texts = Vec::new();
+        for (key, marks) in entry.decorations.0.iter().filter(|(_, marks)| marks.have_texts) {
+            let Some(style) = self.decoration_styles.get(key) else { continue };
+            let look = style.look(colors.theme.is_dark);
+            let common = look.paint(&colors);
+            for mark in &marks.places {
+                let own = mark.own.as_ref().map(|own| look.with(&own.look(colors.theme.is_dark)).paint(&colors));
+                let paint = own.as_ref().unwrap_or(&common);
+                if let Some(before) = &paint.before {
+                    texts.push((mark.range.start, false, before.inside()));
+                }
+                if let Some(after) = paint.after.as_ref().filter(|_| !is_behind_line(entry.doc.rope(), mark.range.end, style.whole_line)) {
+                    texts.push((mark.range.end, true, after.inside()));
+                }
+                if texts.len() >= MAX_TEXTS_INSIDE {
+                    return texts;
+                }
+            }
+        }
+        texts
+    }
+
     /// Lo que hay en `bytes`, que son los de las líneas a la vista.
     pub(crate) fn painting(&self, entry: &OpenDocumentEntry, visible: &VisibleRows, bytes: Range<usize>) -> Painting {
         let mut painting = Painting::default();
@@ -366,8 +452,8 @@ impl EngineState {
             let Some(style) = self.decoration_styles.get(key) else { continue };
             let look = style.look(colors.theme.is_dark);
             let common = look.paint(&colors);
-            painting.has_icons |= common.icon.is_some() && !marks.is_empty();
-            for mark in marks.iter().filter(|mark| mark.range.start <= bytes.end && mark.range.end >= bytes.start) {
+            painting.has_icons |= common.icon.is_some();
+            for mark in marks.places.iter().filter(|mark| mark.range.start <= bytes.end && mark.range.end >= bytes.start) {
                 let own = mark.own.as_ref().map(|own| look.with(&own.look(colors.theme.is_dark)).paint(&colors));
                 painting.add(entry, visible, mark.range.clone(), style.whole_line, own.as_ref().unwrap_or(&common));
             }
@@ -379,11 +465,11 @@ impl EngineState {
     pub(crate) fn ruler_decorations(&self, entry: &OpenDocumentEntry) -> Vec<(u8, u32, Vec<Range<usize>>)> {
         let colors = Colors { theme: &self.active_theme, contributed: &self.extension_colors };
         let rope = entry.doc.rope();
-        let of_style = |(key, marks): (&u64, &Vec<Mark>)| {
+        let of_style = |(key, marks): (&u64, &Marks)| {
             let style = self.decoration_styles.get(key)?;
             let color = colors.find(style.look(colors.theme.is_dark).ruler_color.as_deref()?)?;
             let lanes = if (1..=7).contains(&style.ruler_lane) { style.ruler_lane } else { 2 };
-            let lines = marks.iter().map(|mark| rope.byte_to_line(mark.range.start)..rope.byte_to_line(mark.range.end) + 1);
+            let lines = marks.places.iter().map(|mark| rope.byte_to_line(mark.range.start)..rope.byte_to_line(mark.range.end) + 1);
             Some((lanes, color, lines.collect()))
         };
         entry.decorations.0.iter().filter_map(of_style).collect()
@@ -420,11 +506,9 @@ impl Painting {
                 self.tints.entry(vl.line).or_default().push(tint);
             }
         }
-        if let (Some(note), Some(vl)) = (&paint.note, visible.line(last_line)) {
-            // En medio de la línea habría que apartar el texto: ahí no se enseña.
-            let is_last = |text: String| text.get(last_byte.min(vl.content_len)..).is_some_and(|rest| rest.trim().is_empty());
+        if let (Some(note), Some(vl)) = (&paint.after, visible.line(last_line)) {
             let row = vl.rows.starts.len() - 1;
-            if vl.shown.contains(&row) && (is_whole_line || entry.doc.line_text(last_line).is_some_and(is_last)) {
+            if vl.shown.contains(&row) && is_behind_line(entry.doc.rope(), range.end, is_whole_line) {
                 self.write(entry, visible, vl, row, note);
             }
         }
@@ -446,6 +530,18 @@ impl Painting {
             background_argb: note.background_argb,
             style_flags: note.style_flags,
         });
+    }
+}
+
+/// Lo que se escribe después de `byte` va detrás de la línea, y no en medio.
+fn is_behind_line(rope: &ropey::Rope, byte: usize, is_whole_line: bool) -> bool {
+    is_whole_line || rope.chars_at(rope.byte_to_char(byte)).take_while(|c| *c != '\n').all(char::is_whitespace)
+}
+
+impl Note {
+    fn inside(&self) -> InsideText {
+        let ink = Ink::Painted { fg_argb: self.fg_argb, bg_argb: self.background_argb, style_flags: self.style_flags };
+        InsideText::new(&self.text, (self.gap as usize, self.gap_after as usize), ink)
     }
 }
 
@@ -489,11 +585,20 @@ fn icon_scale(size: &str) -> f32 {
 
 /// Las celdas que deja a la izquierda un `margin` de CSS.
 fn left_margin(margin: &str) -> u32 {
+    // Arriba, derecha, abajo, izquierda; si falta, vale la de la derecha.
+    margin_at(margin, &[3, 1, 0])
+}
+
+fn right_margin(margin: &str) -> u32 {
+    margin_at(margin, &[1, 0])
+}
+
+/// La primera que haya de esas.
+fn margin_at(margin: &str, places: &[usize]) -> u32 {
     let sizes: Vec<&str> = margin.split_whitespace().collect();
-    // Arriba, derecha, abajo, izquierda; si faltan, vale la de la derecha.
-    let Some(left) = sizes.get(3).or(sizes.get(1)).or(sizes.first()) else { return 0 };
-    let unit_at = left.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(left.len());
-    let (number, unit) = left.split_at(unit_at);
+    let Some(size) = places.iter().find_map(|place| sizes.get(*place)) else { return 0 };
+    let unit_at = size.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(size.len());
+    let (number, unit) = size.split_at(unit_at);
     let cells = match unit {
         "em" | "rem" => 1.8,
         "px" => 0.12,
@@ -631,15 +736,58 @@ mod tests {
     fn notes_go_behind_the_line_one_after_another() {
         let play = Play::new("año = 1\nx\n");
         let note = json!({ "after": { "margin": "0 0 0 4ch", "foreground": "#123456", "fontStyle": "italic", "textDecoration": "none;x:underline" } });
-        let own = json!({ "0": { "after": { "text": "un\nfallo" } }, "1": { "after": { "text": "aquí no" } }, "2": { "dark": { "after": { "text": "otro", "background": "#fff" } } } });
+        let own = json!({ "0": { "after": { "text": "un\nfallo" } }, "1": { "after": { "text": "dentro" } }, "2": { "dark": { "after": { "text": "otro", "background": "#fff" } } } });
         play.paints(3, note, json!([0, 0, 0, 7, 0, 0, 0, 3, 1, 1, 1, 1]), own);
         play.paints(2, json!({ "after": { "text": "antes" } }), json!([0, 7, 0, 7, 9, 0, 9, 4]), json!({}));
         let frame = play.shows();
         let shown: Vec<_> = frame.line_notes.iter().map(|note| (note.row, note.cell, note.text.as_str(), note.style_flags)).collect();
-        assert_eq!(shown, [(0, 7, "antes", 0), (2, 0, "antes", 0), (0, 16, "un fallo", STYLE_ITALIC), (1, 5, "otro", STYLE_ITALIC)]);
+        assert_eq!(shown, [(0, 17, "antes", 0), (2, 0, "antes", 0), (0, 26, "un fallo", STYLE_ITALIC), (1, 5, "otro", STYLE_ITALIC)]);
         assert_eq!((frame.line_notes[2].fg_argb, frame.line_notes[3].background_argb), (0xFF12_3456, 0xFFFF_FFFF));
         // Se puede llegar hasta el final de la nota.
-        assert_eq!(frame.max_line_cols, 24);
+        assert_eq!(frame.max_line_cols, 34);
+        // En medio de una línea, aparta el texto.
+        assert_eq!(frame.lines[0].text, "año    dentro = 1");
+    }
+
+    #[test]
+    fn texts_inside_a_line_make_room_and_move_with_it() {
+        let play = Play::new("uno dos tres\nfin\n");
+        let name = json!({ "before": { "text": "→", "margin": "0 1ch 0 0", "foreground": "#123456", "background": "#ff0000" }, "after": { "text": "!", "fontWeight": "bold" }, "background": "blue" });
+        play.paints(1, name, json!([0, 4, 0, 7]), json!({}));
+        let line = |play: &Play| play.shows().lines[0].text.clone();
+        let frame = play.shows();
+        assert_eq!(line(&play), "uno → dos! tres");
+        // El fondo del tramo es solo del tramo.
+        assert_eq!(play.boxes(), [(0, 6, 9)]);
+        let spans: Vec<_> = frame.lines[0].spans.iter().map(|span| (span.start_col_utf16, span.end_col_utf16, span.fg_argb, span.bg_argb, span.style_flags)).collect();
+        assert!(spans.contains(&(4, 5, 0xFF12_3456, 0xFFFF_0000, 0)) && spans.iter().any(|span| (span.0, span.1, span.4) == (9, 10, STYLE_BOLD)), "{spans:?}");
+
+        play.types(0, 7, "s");
+        assert_eq!(line(&play), "uno → doss! tres");
+        // Al quedar al final, es una nota: no parte la línea.
+        play.paints(1, json!({ "after": { "text": "!" } }), json!([0, 9, 0, 13]), json!({}));
+        let frame = play.shows();
+        assert_eq!((line(&play).as_str(), frame.line_notes[0].cell), ("uno doss tres", 13));
+        play.types(0, 13, " más");
+        play.paints(1, json!({ "after": { "text": "!" } }), json!([0, 9, 0, 13]), json!({}));
+        assert_eq!((line(&play).as_str(), play.shows().line_notes.len()), ("uno doss tres! más", 0));
+        play.paints(1, json!({}), json!([]), json!({}));
+        assert_eq!(line(&play), "uno doss tres más");
+    }
+
+    #[test]
+    fn a_blank_with_a_background_is_a_color_sample() {
+        let play = Play::new("color: red;\n");
+        let sample = |color: &str| json!({ "text": " ", "margin": "0.1em 0.2em 0 0.2em", "background": color, "borderRadius": "50%" });
+        play.paints(1, json!({ "before": sample("#ff0000"), "light": { "before": sample("#00ff00") } }), json!([0, 7, 0, 10]), json!({}));
+        let shown = || {
+            let line = play.shows().lines.remove(0);
+            let span = line.spans.into_iter().find(|span| span.style_flags & STYLE_SWATCH != 0).unwrap();
+            (line.text, span.start_col_utf16, span.end_col_utf16, span.bg_argb, span.style_flags)
+        };
+        assert_eq!(shown(), ("color:   red;".into(), 7, 9, 0xFFFF_0000, STYLE_SWATCH | STYLE_ROUND));
+        play.engine.set_theme("Light Modern".into()).unwrap();
+        assert_eq!(shown().3, 0xFF00_FF00);
     }
 
     #[test]
@@ -727,6 +875,7 @@ mod tests {
         for (margin, cells) in [("0 0 0 4ch", 4), ("3em", 5), ("0 0 0 16px", 2), ("1ch 2ch", 2), ("", 0), ("auto", 0), ("0 0 0 9999ch", 40)] {
             assert_eq!(left_margin(margin), cells, "{margin}");
         }
+        assert_eq!(["0 0 0 4ch", "0 2ch 0 0", "3ch"].map(right_margin), [0, 2, 3]);
         let play = Play::new("");
         let state = play.engine.state.lock().unwrap();
         let colors = Colors { theme: &state.active_theme, contributed: &state.extension_colors };

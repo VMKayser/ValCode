@@ -29,7 +29,7 @@ use undo::{TextEdit, Transaction, UndoHistory};
 use typing::AutoClosed;
 use conflict::ConflictMarkers;
 pub use conflict::{Conflict, ConflictSide};
-pub use injected::Injected;
+pub use injected::{Injected, InjectedBy};
 use injected::InjectedTexts;
 use marks::LineMarks;
 use fold::{all_blocks, block_at, innermost_open_block, is_foldable, FoldSet};
@@ -373,11 +373,13 @@ impl Document {
         self.marks.lines()
     }
 
-    /// Lo que pone la vista dentro de las líneas, en lugar de lo que hubiera. Sigue a su texto.
-    pub fn set_injected(&mut self, items: Vec<Injected>) {
-        let line_of = |item: &Injected| self.rope.byte_to_line(item.byte.min(self.rope.len_bytes()));
-        let touched: BTreeSet<usize> = self.injected.items().iter().chain(&items).map(line_of).collect();
-        self.injected.set(items);
+    /// Lo que pone `by` dentro de las líneas, en lugar de lo que tuviera puesto. Sigue a su texto.
+    pub fn set_injected(&mut self, by: InjectedBy, items: Vec<Injected>) {
+        let changed = self.injected.set(by, items);
+        if self.wrap_maps.is_empty() {
+            return;
+        }
+        let touched: BTreeSet<usize> = changed.into_iter().map(|byte| self.rope.byte_to_line(byte.min(self.rope.len_bytes()))).collect();
         for map in &mut self.wrap_maps {
             map.recount(&touched, &self.rope, &self.injected);
         }

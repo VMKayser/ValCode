@@ -13,6 +13,9 @@ pub const STYLE_BOLD: u8 = 1 << 0;
 pub const STYLE_ITALIC: u8 = 1 << 1;
 pub const STYLE_UNDERLINE: u8 = 1 << 2;
 pub const STYLE_STRIKETHROUGH: u8 = 1 << 3;
+/// No es letra, sino un cuadro del color del fondo, o un círculo.
+pub const STYLE_SWATCH: u8 = 1 << 4;
+pub const STYLE_ROUND: u8 = 1 << 5;
 
 #[derive(Deserialize)]
 #[serde(untagged)]

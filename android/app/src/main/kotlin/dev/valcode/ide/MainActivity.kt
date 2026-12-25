@@ -1605,7 +1605,7 @@ class MainActivity : ComponentActivity() {
     private val extensionHost = object : ExtensionRuntime.Host {
         override var state by this@MainActivity::uiState
         override fun documentsChanged(ids: List<Long>) = showChangedDocuments(ids)
-        override fun repaintEditors() = activeSurfaces.values.forEach { it.invalidateFrameFromExternalMutation() }
+        override fun repaintEditors() = activeSurfaces.values.forEach { it.rowsChanged() }
         override fun documentSaved(id: Long) {
             showChangedDocuments(listOf(id))
             refreshGitStatusAsync()
