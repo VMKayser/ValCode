@@ -5,7 +5,7 @@
 [![CI](https://github.com/VMKayser/ValCode/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/VMKayser/ValCode/actions/workflows/ci.yml)
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
 
-Editor de código nativo para Android, en tablets y teléfonos, con una interfaz al estilo de Visual Studio Code. El núcleo está escrito en **Rust**, la interfaz en **Kotlin con Jetpack Compose**, y los compiladores y servidores de lenguaje corren en **Termux**. No usa Electron ni un navegador por dentro.
+Editor de código nativo para Android, en tablets y teléfonos, con una interfaz al estilo de Visual Studio Code. El núcleo está escrito en **Rust**, la interfaz en **Kotlin con Jetpack Compose**, y los compiladores y servidores de lenguaje corren en **Termux**. No usa Electron, y la interfaz no es una página web: el WebView de Android solo se abre para las pestañas que una extensión dibuja con una.
 
 ValCode es un proyecto independiente. No es un port de VS Code ni tiene relación con Microsoft.
 

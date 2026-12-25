@@ -199,6 +199,7 @@ fun WorkbenchShell(
     runtime: ExtensionRuntime,
     comparisons: ComparisonActions,
     previews: MarkdownPreviewActions,
+    webviews: WebviewViews,
     onCompareWithDisk: (docId: Long, title: String) -> Unit,
     onOpenLanguagePicker: () -> Unit,
     onChangeIndentation: (CoreEditorAction) -> Unit,
@@ -398,6 +399,7 @@ fun WorkbenchShell(
                                 extensions = extensions,
                                 comparisons = comparisons,
                                 previews = previews,
+                                webviews = webviews,
                             ) },
                             secondary = state.secondaryPane?.let { secPane -> { paneModifier ->
                                 EditorPaneColumn(
@@ -434,6 +436,7 @@ fun WorkbenchShell(
                                     extensions = extensions,
                                     comparisons = comparisons,
                                     previews = previews,
+                                    webviews = webviews,
                                 )
                             } },
                         )
@@ -1108,6 +1111,7 @@ private fun EditorPaneColumn(
     extensions: ExtensionActions,
     comparisons: ComparisonActions,
     previews: MarkdownPreviewActions,
+    webviews: WebviewViews,
 ) {
     val colors = ValCodeTheme.colors
     val activeTab = pane.activeTab()
@@ -1177,6 +1181,7 @@ private fun EditorPaneColumn(
                                 is EditorPage.Extension -> CodiconGlyph(Codicons.EXTENSIONS, colors.sideBarFg, size = 16.sp)
                                 is EditorPage.Comparison -> FileIcon(tabPage.name)
                                 is EditorPage.MarkdownPreview -> CodiconGlyph(Codicons.PREVIEW, colors.sideBarFg, size = 16.sp)
+                                is EditorPage.Webview -> ExtensionIcon(tabPage.icon, Codicons.PREVIEW, colors.sideBarFg)
                                 null -> FileIcon(tab.title, languageId = tab.languageId)
                             }
                             Spacer(Modifier.width(6.dp))
@@ -1213,7 +1218,8 @@ private fun EditorPaneColumn(
                     previews.showSource(page, previewLines[page.tabId] ?: 0)
                 }
             }
-            val titleItems = activeTab?.takeIf { page == null }?.let { state.running.titles[it.docId] }.orEmpty()
+            // Como en VS Code, solo en el panel que tiene el foco.
+            val titleItems = pane.selectedTab()?.takeIf { isFocused }?.let { state.running.titles[it.docId] }.orEmpty()
             if (titleItems.isNotEmpty()) {
                 val run = { call: CoreExtensionCall ->
                     onFocusPane()
@@ -1308,6 +1314,7 @@ private fun EditorPaneColumn(
                                         actions = previews,
                                     )
                                 }
+                                is EditorPage.Webview -> WebviewPage(page, state, webviews, isFocused, touch, onFocusPane)
                             }
                         }
                     } else if (activeTab == null) {

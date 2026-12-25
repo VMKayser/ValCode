@@ -38,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -262,15 +263,27 @@ internal fun ExtensionTitleButton(item: CoreExtensionMenuItem, size: Dp, run: (C
             .alpha(opacity),
         contentAlignment = Alignment.Center,
     ) {
-        val image = (item.icon as? CoreExtensionIcon.Files)?.let { files ->
-            val file = if (colors.isDark) files.dark else files.light
-            remember(file) { SvgIconCache.loadOrNull(file) }
+        ExtensionIcon(item.icon, Codicons.EXTENSIONS, colors.tabInactiveFg)
+    }
+}
+
+/** El icono que trae una extensión, o [otherwise] si no trae ninguno que valga. */
+@Composable
+internal fun ExtensionIcon(icon: CoreExtensionIcon?, otherwise: String, tint: Color) {
+    val isDark = ValCodeTheme.colors.isDark
+    val image = remember(icon, isDark) {
+        when (icon) {
+            is CoreExtensionIcon.Files -> SvgIconCache.loadOrNull(if (isDark) icon.dark else icon.light)
+            is CoreExtensionIcon.Images -> SvgIconCache.decodeOrNull(if (isDark) icon.dark else icon.light)
+            else -> null
         }
-        val name = (item.icon as? CoreExtensionIcon.Named)?.name
-        val glyph = remember(name) { name?.let { IconText.parse("$(" + it + ")") }?.takeIf { it.icons.isNotEmpty() }?.text }
-        when {
-            image != null -> Image(image, contentDescription = null, modifier = Modifier.size(16.dp))
-            else -> CodiconGlyph(glyph ?: Codicons.EXTENSIONS, colors.tabInactiveFg, size = 16.sp)
-        }
+    }
+    val glyph = remember(icon) {
+        (icon as? CoreExtensionIcon.Named)?.let { IconText.parse("$(" + it.name + ")") }?.takeIf { it.icons.isNotEmpty() }?.text
+    }
+    if (image != null) {
+        Image(image, contentDescription = null, modifier = Modifier.size(16.dp))
+    } else {
+        CodiconGlyph(glyph ?: otherwise, tint, size = 16.sp)
     }
 }

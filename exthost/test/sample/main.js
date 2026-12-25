@@ -72,6 +72,18 @@ exports.activate = (context) => {
     vscode.languages.registerDocumentFormattingEditProvider('plaintext', {
       provideDocumentFormattingEdits: (document, { tabSize }) => [vscode.TextEdit.insert(new vscode.Position(0, 0), ' '.repeat(tabSize))],
     }),
+    vscode.commands.registerCommand('sample.panel', () => {
+      const panel = vscode.window.createWebviewPanel('sample.view', 'One', { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, { enableScripts: true, enableCommandUris: ['sample.greet'] });
+      const { webview } = panel;
+      const said = (text) => output.appendLine(`panel: ${text}`);
+      webview.onDidReceiveMessage(async (message) => said(`${message.text} ${await webview.postMessage({ again: message.text })}`));
+      panel.onDidChangeViewState(({ webviewPanel }) => said(`visible ${webviewPanel.visible} active ${webviewPanel.active} in ${webviewPanel.viewColumn}`));
+      panel.onDidDispose(() => said('gone'));
+      panel.iconPath = vscode.Uri.joinPath(context.extensionUri, 'icon.svg');
+      webview.html = `<head><link rel="stylesheet" href="${webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'package.json'))}"></head><body>${webview.cspSource}</body>`;
+      panel.title = 'Two';
+      return [panel.viewType, panel.visible, panel.active];
+    }),
     vscode.commands.registerCommand('sample.done', (line) => {
       isDone = true;
       tasksChanged.fire();

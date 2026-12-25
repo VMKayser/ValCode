@@ -190,7 +190,9 @@ pub struct WorkbenchThemeColors {
 }
 
 /// Los que ValCode no usa pero las extensiones sí: en un tema oscuro y en uno claro.
-const OTHER_COLORS: [(&str, u32, u32); 15] = [
+const OTHER_COLORS: [(&str, u32, u32); 54] = [
+    ("badge.background", 0xFF4D_4D4D, 0xFFC4_C4C4),
+    ("badge.foreground", 0xFFFF_FFFF, 0xFF33_3333),
     ("charts.blue", 0xFF37_94FF, 0xFF00_63D3),
     ("charts.green", 0xFF89_D185, 0xFF38_8A34),
     ("charts.orange", 0xFFD1_8616, 0xFFD1_8616),
@@ -198,6 +200,10 @@ const OTHER_COLORS: [(&str, u32, u32); 15] = [
     ("charts.red", 0xFFF1_4C4C, 0xFFE5_1400),
     ("charts.yellow", 0xFFCC_A700, 0xFFBF_8803),
     ("descriptionForeground", 0xB3CC_CCCC, 0xFF71_7171),
+    ("dropdown.background", 0xFF3C_3C3C, 0xFFFF_FFFF),
+    ("dropdown.border", 0xFF3C_3C3C, 0xFFCE_CECE),
+    ("dropdown.foreground", 0xFFF0_F0F0, 0xFF61_6161),
+    ("editor.findMatchBackground", 0xFF51_5C6A, 0xFFA8_AC94),
     ("editor.findMatchHighlightBackground", 0x55EA_5C00, 0x55EA_5C00),
     ("editor.wordHighlightBackground", 0xB857_5757, 0x4057_5757),
     ("editorCodeLens.foreground", 0xFF99_9999, 0xFF91_9191),
@@ -205,7 +211,64 @@ const OTHER_COLORS: [(&str, u32, u32); 15] = [
     ("editorHint.foreground", 0xB3EE_EEEE, 0xFF6C_6C6C),
     ("editorInfo.foreground", 0xFF37_94FF, 0xFF1A_85FF),
     ("editorWhitespace.foreground", 0x29E3_E4E2, 0x3333_3333),
+    ("editorWidget.background", 0xFF25_2526, 0xFFF3_F3F3),
+    ("editorWidget.border", 0x33CC_CCCC, 0x3361_6161),
     ("gitDecoration.renamedResourceForeground", 0xFF73_C991, 0xFF00_7100),
+    ("icon.foreground", 0xFFC5_C5C5, 0xFF42_4242),
+    ("inputOption.activeBorder", 0xFF00_7ACC, 0xFF00_7ACC),
+    ("inputValidation.errorBackground", 0xFF5A_1D1D, 0xFFF2_DEDE),
+    ("inputValidation.errorBorder", 0xFFBE_1100, 0xFFBE_1100),
+    ("inputValidation.infoBackground", 0xFF06_3B49, 0xFFD6_ECF2),
+    ("inputValidation.infoBorder", 0xFF00_7ACC, 0xFF00_7ACC),
+    ("inputValidation.warningBackground", 0xFF35_2A05, 0xFFF6_F5D2),
+    ("inputValidation.warningBorder", 0xFFB8_9500, 0xFFB8_9500),
+    ("keybindingLabel.background", 0x2B80_8080, 0x66DD_DDDD),
+    ("keybindingLabel.border", 0x9933_3333, 0x66CC_CCCC),
+    ("keybindingLabel.bottomBorder", 0x9944_4444, 0x66BB_BBBB),
+    ("keybindingLabel.foreground", 0xFFCC_CCCC, 0xFF55_5555),
+    ("list.errorForeground", 0xFFF8_8070, 0xFFB0_1011),
+    ("list.warningForeground", 0xFFCC_A700, 0xFF85_5F00),
+    ("pickerGroup.border", 0xFF3F_3F46, 0xFFCC_CEDB),
+    ("pickerGroup.foreground", 0xFF37_94FF, 0xFF00_66BF),
+    ("progressBar.background", 0xFF0E_70C0, 0xFF0E_70C0),
+    ("scrollbar.shadow", 0xFF00_0000, 0xFFDD_DDDD),
+    ("scrollbarSlider.activeBackground", 0x66BF_BFBF, 0x9900_0000),
+    ("scrollbarSlider.background", 0x6679_7979, 0x6664_6464),
+    ("scrollbarSlider.hoverBackground", 0xB364_6464, 0xB364_6464),
+    ("strongForeground", 0xFFFF_FFFF, 0xFF00_0000),
+    ("textBlockQuote.background", 0xFF22_2222, 0xFFF2_F2F2),
+    ("textBlockQuote.border", 0x8000_7ACC, 0x8000_7ACC),
+    ("textCodeBlock.background", 0x660A_0A0A, 0x66DC_DCDC),
+    ("textLink.activeForeground", 0xFF37_94FF, 0xFF00_6AB1),
+    ("textPreformat.background", 0x1AFF_FFFF, 0x1A00_0000),
+    ("textPreformat.foreground", 0xFFD7_BA7D, 0xFFA3_1515),
+    ("textSeparator.foreground", 0x2EFF_FFFF, 0x2E00_0000),
+    ("toolbar.hoverBackground", 0x505A_5D5E, 0x50B8_B8B8),
+    ("widget.shadow", 0x5C00_0000, 0x2900_0000),
+];
+
+/// Los que, si el tema no los dice, son otro suyo con esa parte de su fuerza.
+const DERIVED_COLORS: [(&str, &str, f32); 20] = [
+    ("button.secondaryBackground", "list.hoverBackground", 1.0),
+    ("button.secondaryForeground", "foreground", 1.0),
+    ("checkbox.background", "dropdown.background", 1.0),
+    ("checkbox.border", "dropdown.border", 1.0),
+    ("checkbox.foreground", "dropdown.foreground", 1.0),
+    ("disabledForeground", "foreground", 0.5),
+    ("editorHoverWidget.background", "editorWidget.background", 1.0),
+    ("editorHoverWidget.border", "editorWidget.border", 1.0),
+    ("editorHoverWidget.foreground", "foreground", 1.0),
+    ("editorWidget.foreground", "foreground", 1.0),
+    ("input.placeholderForeground", "foreground", 0.5),
+    ("inputOption.activeBackground", "focusBorder", 0.4),
+    ("list.focusOutline", "focusBorder", 1.0),
+    ("menu.background", "dropdown.background", 1.0),
+    ("menu.foreground", "dropdown.foreground", 1.0),
+    ("menu.selectionBackground", "list.hoverBackground", 1.0),
+    ("menu.selectionForeground", "dropdown.foreground", 1.0),
+    ("problemsErrorIcon.foreground", "editorError.foreground", 1.0),
+    ("problemsWarningIcon.foreground", "editorWarning.foreground", 1.0),
+    ("quickInput.foreground", "foreground", 1.0),
 ];
 
 impl WorkbenchThemeColors {
@@ -614,7 +677,13 @@ impl ThemeRegistry {
             token_rules,
             by_name: Arc::default(),
         };
-        theme.by_name = Arc::new(by_name.take());
+        let mut by_name = by_name.take();
+        for (name, source, strength) in DERIVED_COLORS {
+            if let Some(color) = by_name.get(source).copied() {
+                by_name.entry(name.to_owned()).or_insert_with(|| faded(color, strength));
+            }
+        }
+        theme.by_name = Arc::new(by_name);
         Ok(theme)
     }
 }

@@ -8,6 +8,7 @@ use core_protocol::OutputSignal;
 use serde_json::Value;
 
 use super::decorations::PaintOrders;
+use super::webviews::Webviews;
 
 /// De cada canal de salida se guarda el final.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
@@ -99,6 +100,7 @@ struct Board {
     /// Lo que han dicho con `setContext`, para sus menús y atajos.
     context: HashMap<String, Value>,
     paint: PaintOrders,
+    webviews: Webviews,
 }
 
 #[derive(Default)]
@@ -157,6 +159,10 @@ impl Desk {
 
     pub(super) fn take_paint_orders(&self) -> PaintOrders {
         std::mem::take(&mut self.board().paint)
+    }
+
+    pub(super) fn on_webviews<T>(&self, look: impl FnOnce(&mut Webviews) -> T) -> T {
+        look(&mut self.board().webviews)
     }
 
     /// Una extensión que ni siquiera llegó a cargarse.
@@ -280,8 +286,11 @@ impl Board {
 }
 
 impl Guest for Desk {
-    fn notified(&self, method: &str, params: Value) {
+    fn notified(&self, method: &str, mut params: Value) {
         let mut board = self.board();
+        if method == "valcode/webview" {
+            board.webviews.follow(&mut params);
+        }
         if !board.take_note(method, &params) {
             board.errands.push_back(Errand { id: None, method: method.to_owned(), params });
         }

@@ -17,7 +17,12 @@ import dev.valcode.ide.bridge.CoreExtensionPlace
 import dev.valcode.ide.bridge.CoreReference
 import dev.valcode.ide.bridge.CoreInstalledExtension
 import dev.valcode.ide.bridge.CoreRunningExtension
+import dev.valcode.ide.bridge.CoreWebviewAnswer
+import dev.valcode.ide.bridge.CoreWebviewChange
+import dev.valcode.ide.bridge.CoreWebviewEvent
+import dev.valcode.ide.bridge.CoreWebviewFrame
 import dev.valcode.ide.extensions.ExtensionRuntime
+import dev.valcode.ide.extensions.WebviewPages
 import dev.valcode.ide.extensions.mergedMenu
 import dev.valcode.ide.extensions.titleButtons
 import dev.valcode.ide.theme.IconText
@@ -60,6 +65,14 @@ class ExtensionRuntimeTest {
         override fun extensionMenu(menu: String, place: CoreExtensionPlace) = menus[menu].orEmpty()
         override fun extensionKeys() = keys.filterValues { it is CoreExtensionKeyAnswer.Runs }.keys.toList()
         override fun extensionKey(keys: String, place: CoreExtensionPlace) = this.keys[keys].also { log += keys } ?: CoreExtensionKeyAnswer.Nothing
+
+        /** Las páginas que siguen siendo de alguien. */
+        val webviews = mutableSetOf<Long>()
+        override fun webviewFrame(id: Long) = CoreWebviewFrame("https://a.valcode.invalid/", hasScripts = true, keepsContext = false).takeIf { id in webviews }
+        override fun webviewAnswer(id: Long, url: String, key: String): CoreWebviewAnswer? = null
+        override fun webviewLookScript() = ""
+        override fun webviewCommand(id: Long, uri: String): CoreExtensionCall? = null
+        override fun webviewEvent(id: Long, event: CoreWebviewEvent) { log += id to event }
     }
 
     private class FakeHost(override var state: WorkbenchUiState?) : ExtensionRuntime.Host {
@@ -82,6 +95,12 @@ class ExtensionRuntimeTest {
         override fun writeToTerminal(channelId: Int, text: String) { done += "$channelId<$text" }
         override fun showTerminal(channelId: Int) { done += "ver $channelId" }
         override fun closeTerminal(channelId: Int) { done += "cerrar $channelId" }
+        override var isNarrow = false
+        override val webviews = object : WebviewPages {
+            override fun reload(id: Long) { done += "cargar $id" }
+            override fun send(id: Long, json: String) { done += "$id $json" }
+            override fun forget(id: Long) { done += "olvidar $id" }
+        }
     }
 
     private val core = FakeExtensions()
@@ -145,6 +164,80 @@ class ExtensionRuntimeTest {
     fun `what extensions paint only needs the editors drawn again`() {
         ask(CoreExtensionErrand.Repaint)
         assertEquals(listOf<Any>("pintar"), host.done)
+    }
+
+    private fun webview(id: Long, vararg changes: CoreWebviewChange) {
+        if (changes.any { it is CoreWebviewChange.Opened }) core.webviews += id
+        ask(*changes.map { CoreExtensionErrand.Webview(id, it) }.toTypedArray())
+        runtime.webviews.changed()
+    }
+
+    private fun tabsIn(paneId: Int) = (if (paneId == 1) state.primaryPane else state.secondaryPane)?.tabs?.map { it.title }
+
+    @Test
+    fun `a page opens beside, and its extension knows where it is seen`() {
+        webview(5, CoreWebviewChange.Opened("One", column = -2, takesFocus = false), CoreWebviewChange.Message("1"), CoreWebviewChange.Drawn, CoreWebviewChange.Titled("Two"))
+        assertEquals(emptyList<String>() to listOf("Two"), tabsIn(1) to tabsIn(2))
+        assertEquals(1, state.focusedPaneId)
+        assertEquals(listOf<Any>("5 1", "cargar 5"), host.done)
+        assertEquals(listOf<Any>(5L to CoreWebviewEvent.Shown(isVisible = true, isActive = false, column = 2)), answers())
+
+        webview(5, CoreWebviewChange.Revealed(column = 1, takesFocus = true))
+        assertEquals(listOf("Two") to null, tabsIn(1) to tabsIn(2))
+        assertEquals(listOf<Any>(5L to CoreWebviewEvent.Shown(isVisible = true, isActive = true, column = 1)), answers())
+
+        // Con otra delante, sigue abierta pero no se ve.
+        webview(6, CoreWebviewChange.Opened("Three", column = 1, takesFocus = true))
+        assertEquals(
+            listOf<Any>(
+                5L to CoreWebviewEvent.Shown(isVisible = false, isActive = false, column = 1),
+                6L to CoreWebviewEvent.Shown(isVisible = true, isActive = true, column = 1),
+            ),
+            answers(),
+        )
+        webview(5, CoreWebviewChange.Revealed(column = 0, takesFocus = false))
+        assertEquals(listOf("Two", "Three"), tabsIn(1))
+        assertEquals("Two", state.primaryPane.selectedTab()?.title)
+    }
+
+    @Test
+    fun `a page cannot be in two places, nor split a narrow screen`() {
+        host.isNarrow = true
+        webview(5, CoreWebviewChange.Opened("One", column = -2, takesFocus = true))
+        assertEquals(listOf("One") to null, tabsIn(1) to tabsIn(2))
+        host.state = controller.toggleSplitEditor(state)
+        assertEquals(emptyList<String>() to listOf("One"), tabsIn(1) to tabsIn(2))
+        host.state = controller.toggleSplitEditor(state)
+        assertEquals(listOf("One") to null, tabsIn(1) to tabsIn(2))
+    }
+
+    @Test
+    fun `a page goes away with its tab, or with its extension`() {
+        webview(5, CoreWebviewChange.Opened("One", column = -1, takesFocus = true))
+        webview(6, CoreWebviewChange.Opened("Two", column = -1, takesFocus = true))
+        webview(7, CoreWebviewChange.Opened("Three", column = -2, takesFocus = true))
+        core.log.clear()
+        host.done.clear()
+        host.state = controller.requestCloseTabs(state, 1, listOf(state.primaryPane.tabs.first().docId))
+        runtime.webviews.changed()
+        assertEquals(listOf<Any>("olvidar 5"), host.done)
+        assertEquals(listOf<Any>(5L to CoreWebviewEvent.Closed), answers())
+
+        webview(7, CoreWebviewChange.Closed)
+        assertEquals(listOf("Two") to null, tabsIn(1) to tabsIn(2))
+
+        // Se paró sola: nadie dijo que la cerraran.
+        core.webviews.clear()
+        ask()
+        assertEquals(emptyList<String>(), tabsIn(1))
+    }
+
+    @Test
+    fun `a page has its buttons next to the tabs too`() {
+        core.menus["editor/title"] = listOf(item("Save"))
+        webview(5, CoreWebviewChange.Opened("One", column = -1, takesFocus = true))
+        ask()
+        assertEquals(listOf("Save"), state.running.titles[state.primaryPane.activeDocId]?.map { it.title })
     }
 
     @Test

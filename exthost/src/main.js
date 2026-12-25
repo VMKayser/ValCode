@@ -12,6 +12,7 @@ const { Extensions } = require('./extensions');
 const { Languages } = require('./languages');
 const { provideApi } = require('./loader');
 const { Peer } = require('./rpc');
+const { Webviews } = require('./webviews');
 const { Window } = require('./window');
 const { Workspace } = require('./workspace');
 const { unpack } = require('./zip');
@@ -46,7 +47,8 @@ function start(input, output, quit) {
   const languages = new Languages(peer, documents, commands, log);
   const workspace = new Workspace(peer, documents, configuration);
   const window = new Window(peer, documents, commands, workspace);
-  const host = { peer, commands, languages, workspace, window, language: 'en', root: path.dirname(__dirname) };
+  const webviews = new Webviews(peer, workspace);
+  const host = { peer, commands, languages, workspace, window, webviews, language: 'en', root: path.dirname(__dirname) };
 
   peer.onRequest('initialize', ({ initializationOptions: options }) => {
     host.language = options.language;

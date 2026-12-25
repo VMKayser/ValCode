@@ -25,12 +25,17 @@ data class CoreExtensionPlace(
     val docId: Long? = null,
     val path: String? = null,
     val isFolder: Boolean = false,
+    /** La página de una extensión que se ve, si no es un documento. */
+    val webview: Long? = null,
 )
 
 sealed interface CoreExtensionIcon {
     /** Uno de los de VS Code. */
     data class Named(val name: String) : CoreExtensionIcon
     data class Files(val light: String, val dark: String) : CoreExtensionIcon
+
+    /** Lo que hay en sus archivos, que no están en la app. */
+    class Images(val light: ByteArray, val dark: ByteArray) : CoreExtensionIcon
 }
 
 /** Lo que pone una extensión en un menú, en la paleta o junto a las pestañas. */
@@ -171,6 +176,7 @@ sealed interface CoreExtensionErrand {
     data class TerminalText(val id: Long, val text: String) : CoreExtensionErrand
     data class TerminalShown(val id: Long) : CoreExtensionErrand
     data class TerminalClosed(val id: Long) : CoreExtensionErrand
+    data class Webview(val id: Long, val change: CoreWebviewChange) : CoreExtensionErrand
 }
 
 sealed interface CoreExtensionAnswer {
@@ -227,6 +233,22 @@ interface CoreExtensionHost {
     /** Los atajos de las que están en marcha: `ctrl+shift+a`, `ctrl+k v`. Por otras teclas no hace falta preguntar. */
     fun extensionKeys(): List<String>
     fun extensionKey(keys: String, place: CoreExtensionPlace): CoreExtensionKeyAnswer
+
+    /** Cómo se abre la página web de una pestaña; null si su extensión ya no está. */
+    fun webviewFrame(id: Long): CoreWebviewFrame?
+
+    /**
+     * Lo que hay en [url]: su página, o un archivo que se le deja leer. [key] es la contraseña con la que
+     * la página habla con ValCode. Puede leer de Termux.
+     */
+    fun webviewAnswer(id: Long, url: String, key: String): CoreWebviewAnswer?
+
+    /** Lo que hay que ejecutar en una página ya abierta para que siga al tema. */
+    fun webviewLookScript(): String
+
+    /** La orden de un enlace `command:`, si a esa página se le permite. */
+    fun webviewCommand(id: Long, uri: String): CoreExtensionCall?
+    fun webviewEvent(id: Long, event: CoreWebviewEvent)
 }
 
 internal fun CoreExtensionPlace.toDto() = ExtensionPlaceDto(
@@ -238,6 +260,7 @@ internal fun CoreExtensionPlace.toDto() = ExtensionPlaceDto(
     docId = docId?.toULong(),
     path = path,
     isFolder = isFolder,
+    webview = webview?.toULong(),
 )
 
 internal fun ExtensionMenuItemDto.toCore() = CoreExtensionMenuItem(
@@ -316,6 +339,7 @@ internal fun ExtensionErrand.toCore(): CoreExtensionErrand = when (this) {
     is ExtensionErrand.TerminalText -> CoreExtensionErrand.TerminalText(id.toLong(), text)
     is ExtensionErrand.TerminalShown -> CoreExtensionErrand.TerminalShown(id.toLong())
     is ExtensionErrand.TerminalClosed -> CoreExtensionErrand.TerminalClosed(id.toLong())
+    is ExtensionErrand.Webview -> CoreExtensionErrand.Webview(id.toLong(), change.toCore())
 }
 
 internal fun CoreExtensionAnswer.toDto(): ExtensionAnswer = when (this) {

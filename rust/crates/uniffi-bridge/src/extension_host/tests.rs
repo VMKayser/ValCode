@@ -225,7 +225,7 @@ fn menus_and_keys_follow_what_is_on_screen() {
     let slug = play.installs("sample").slug;
     let doc = play.opens("a b.txt", "uno dos\n");
     let engine = &play.engine;
-    let editor = ExtensionPlaceDto { focus: ExtensionFocus::Editor, doc_id: Some(doc), path: None, is_folder: false };
+    let editor = ExtensionPlaceDto { focus: ExtensionFocus::Editor, doc_id: Some(doc), path: None, is_folder: false, webview: None };
     let titles = |menu: &str, place: &ExtensionPlaceDto| {
         engine.extension_menu(menu.into(), place.clone()).into_iter().map(|item| (item.title, item.is_enabled)).collect::<Vec<_>>()
     };
@@ -251,7 +251,7 @@ fn menus_and_keys_follow_what_is_on_screen() {
     assert_eq!(press("ctrl+alt+g", &editor), runs("sample.greet", "[7]"));
 
     // Una orden de un menú recibe su archivo, y puede cambiar lo que sale en otro.
-    let file = ExtensionPlaceDto { focus: ExtensionFocus::Explorer, doc_id: None, path: Some(play.path("a b.txt")), is_folder: false };
+    let file = ExtensionPlaceDto { focus: ExtensionFocus::Explorer, doc_id: None, path: Some(play.path("a b.txt")), is_folder: false, webview: None };
     let mark = engine.extension_menu("explorer/context".into(), file.clone()).remove(0);
     assert_eq!((mark.title.as_str(), mark.icon), ("Mark", Some(ExtensionIconDto::Named { name: "star".into() })));
     assert!(titles("explorer/context", &ExtensionPlaceDto { path: Some(play.path("home")), is_folder: true, ..file }).is_empty());
@@ -297,4 +297,56 @@ fn the_host_knows_how_each_language_is_written() {
     for id in ["javascript", "rust", "html", "css"] {
         assert!(known(id)["configuration"]["comments"].is_object(), "{id}");
     }
+}
+
+#[test]
+#[ignore = "necesita node en el PATH"]
+fn an_extension_draws_its_own_page() {
+    use super::webviews::{WebviewChange, WebviewEvent, WebviewFrameDto, WebviewIconDto};
+    let play = Play::new();
+    let extension = play.installs("sample");
+    play.engine.trust_extension(play.path("storage"), extension.slug, true).unwrap();
+    assert_eq!(play.starts(), ExtensionHostState::Running);
+    let engine = &play.engine;
+    play.opens("a.txt", "");
+    play.waits(|_| engine.extensions_board().extensions.iter().any(|extension| extension.is_active).then_some(()));
+    engine.extension_run(ExtensionCallDto { command: "sample.panel".into(), arguments: "[]".into() }).unwrap();
+    let mut told = Vec::new();
+    let id = play.waits(|errands| {
+        for errand in errands {
+            if let ExtensionErrand::Webview { id, change } = errand {
+                told.push(change.clone());
+                if matches!(change, WebviewChange::Titled { .. }) {
+                    return Some(*id);
+                }
+            }
+        }
+        None
+    });
+    assert_eq!(told[0], WebviewChange::Opened { title: "One".into(), column: -2, takes_focus: false });
+    assert!(matches!(&told[1], WebviewChange::Marked { icon: Some(WebviewIconDto::Images { light, dark }) } if light.starts_with(b"<svg") && light == dark));
+    assert_eq!(told[2..], [WebviewChange::Drawn, WebviewChange::Titled { title: "Two".into() }]);
+
+    let WebviewFrameDto { url, has_scripts, keeps_context } = engine.webview_frame(id).unwrap();
+    assert!(url.ends_with(".valcode.invalid/") && has_scripts && !keeps_context);
+    let page = String::from_utf8(engine.webview_answer(id, url.clone(), "secret".into()).unwrap().bytes).unwrap();
+    assert!(page.contains("acquireVsCodeApi") && page.contains("const key = \"secret\"") && page.contains("--vscode-button-background: #"));
+    let resource = page.split("href=\"").nth(1).unwrap().split('"').next().unwrap().to_owned();
+    let answer = engine.webview_answer(id, resource.clone(), String::new()).unwrap();
+    assert!(answer.mime == "application/json" && answer.bytes.starts_with(b"{"));
+    assert_eq!(engine.webview_answer(id, resource.replace("/package.json", "/../../secret"), String::new()), None);
+
+    let place = ExtensionPlaceDto { focus: ExtensionFocus::Elsewhere, doc_id: None, path: None, is_folder: false, webview: Some(id) };
+    assert_eq!(engine.extension_menu("editor/title".into(), place).into_iter().map(|item| item.title).collect::<Vec<_>>(), ["Name"]);
+    assert_eq!(engine.webview_command(id, "command:sample.greet?%5B1%5D".into()), Some(ExtensionCallDto { command: "sample.greet".into(), arguments: "[1]".into() }));
+    assert_eq!(engine.webview_command(id, "command:sample.name".into()), None);
+
+    engine.webview_event(id, WebviewEvent::State { json: "{\"a\":1}".into() });
+    let page = engine.webview_answer(id, url, String::new()).unwrap().bytes;
+    assert!(String::from_utf8(page).unwrap().contains(r#"let state = JSON.parse("{\"a\":1}")"#));
+    engine.webview_event(id, WebviewEvent::Message { json: "{\"text\":\"hi\"}".into() });
+    play.waits(|errands| errands.iter().any(|errand| matches!(errand, ExtensionErrand::Webview { change: WebviewChange::Message { json }, .. } if json == "{\"again\":\"hi\"}")).then_some(()));
+    engine.webview_event(id, WebviewEvent::Closed);
+    play.waits(|_| engine.extension_output("Sample".into()).contains("panel: gone").then_some(()));
+    assert_eq!(engine.webview_frame(id), None);
 }

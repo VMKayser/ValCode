@@ -63,6 +63,38 @@ test('what goes above a line is detailed when it is seen, and can change', async
   assert.equal((await core.peer.request('codeLens/resolve', (await core.ask('textDocument/codeLens', URI))[0])).command.title, 'Undo');
 });
 
+test('a panel shows its page, talks with it, and knows when it is seen', async (t) => {
+  const core = new Core(t);
+  await core.start(['sample']);
+  core.open(URI, '');
+  await core.next('valcode/extension', ({ state }) => state === 'active');
+  const about = await core.peer.request('workspace/executeCommand', { command: 'sample.panel', arguments: [] });
+  assert.deepEqual(about, ['sample.view', true, false]);
+  const next = (key) => core.next('valcode/webview', (params) => key in params);
+  const { id, create } = await next('create');
+  const folder = path.join(__dirname, 'sample');
+  assert.deepEqual(create, { owner: 'test.sample', viewType: 'sample.view', title: 'One', column: -2, preserveFocus: true, options: { scripts: true, keeps: false, commands: ['sample.greet'], roots: [folder] } });
+  assert.deepEqual((await next('icon')).icon, { light: path.join(folder, 'icon.svg'), dark: path.join(folder, 'icon.svg') });
+  const { html } = await next('html');
+  assert.ok(html.includes(`href="https://file%2B.vscode-resource.vscode-cdn.net${folder}/package.json"`) && html.includes("'self' https://*.vscode-cdn.net"), html);
+  assert.deepEqual(await next('title'), { id, title: 'Two' });
+
+  const said = async () => (await core.next('valcode/output', ({ text }) => text.startsWith('panel: '))).text;
+  const event = (what) => core.peer.notify('valcode/webviewEvent', { id, ...what });
+  event({ message: { text: 'hi' } });
+  assert.deepEqual((await next('message')).message, { again: 'hi' });
+  assert.equal(await said(), 'panel: hi true\n');
+  event({ shown: { visible: true, active: false, viewColumn: 2 } });
+  assert.equal(await said(), 'panel: visible true active false in 2\n');
+  event({ shown: { visible: false, active: false, viewColumn: 2 } });
+  assert.equal(await said(), 'panel: visible false active false in 2\n');
+  // Escondida ya no existe, y no hay a quién decírselo.
+  event({ message: { text: 'late' } });
+  assert.equal(await said(), 'panel: late false\n');
+  event({ closed: true });
+  assert.equal(await said(), 'panel: gone\n');
+});
+
 test('what is painted travels once, and compact', async (t) => {
   const core = new Core(t);
   await core.start(['sample']);
