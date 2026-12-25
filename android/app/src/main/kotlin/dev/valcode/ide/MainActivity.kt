@@ -162,8 +162,8 @@ class MainActivity : ComponentActivity() {
     /** Se pidió el foco para un editor que aún no se ha dibujado. */
     private var editorWantsFocus = false
 
-    /** El idioma en que se leyeron los textos de los complementos WASM. */
-    private var pluginsLanguage = ""
+    /** El idioma en que se leyeron los textos de las extensiones y de los complementos WASM. */
+    private var extensionsLanguage = ""
     private val globalKeybindings = KeybindingEngine().apply { askExtensions = { extensionRuntime.press(it, CoreExtensionFocus.ELSEWHERE) } }
 
     /** Carpeta que se abrirá en cuanto el usuario conceda acceso a los archivos. */
@@ -323,18 +323,18 @@ class MainActivity : ComponentActivity() {
 
         coreClient = NativeValCodeCoreClient()
         controller = WorkbenchController(coreClient) { resources.configuration.locales[0].toLanguageTag() }
-        // Las extensiones traen textos en varios idiomas y se leen antes que los ajustes.
-        controller.useDisplayLanguage(L10n.AUTO)
+        val globalSettings = File(filesDir, "settings.json").absolutePath
+        // Las extensiones traen textos en varios idiomas. El resto de los ajustes se lee después: puede nombrar un tema suyo.
+        controller.useDisplayLanguage(coreClient.loadSettings(globalSettings, workspaceRoot = null, inTermux = false).displayLanguage)
 
         // Iconos y capturas de extensiones: no se vuelven a bajar mientras el servidor diga que valen.
         runCatching { HttpResponseCache.install(File(cacheDir, "http"), 24L * 1024 * 1024) }
         extensionStorageDir.mkdirs()
         wasmPluginsDir.mkdirs()
-        val restoredExtensions = runCatching {
-            coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath)
-        }.getOrDefault(emptyList())
+        val restoredExtensions = loadInstalledExtensions()
         val restoredThemes = runCatching { coreClient.listThemes() }.getOrNull()
         val restoredPlugins = loadWasmPlugins()
+        extensionsLanguage = L10n.language
 
         sessionManager = SessionManager(coreClient, File(noBackupFilesDir, "session"))
         val savedSession = sessionManager.load()
@@ -343,7 +343,6 @@ class MainActivity : ComponentActivity() {
         }
         SampleWorkspaceSeeder.removeOldSettings(this)
         val starterWorkspace = savedLocalRoot ?: SampleWorkspaceSeeder.ensureDemoWorkspace(this)
-        val globalSettings = File(filesDir, "settings.json").absolutePath
         val initialEnv = TermuxBridgeManager.inspectEnvironment(this)
         val baseInitial = controller.updateTermuxEnv(
             controller.initialState(
@@ -433,8 +432,12 @@ class MainActivity : ComponentActivity() {
                 if (unsavedSettings.containsValue(false)) refreshFromDiskAsync()
             }
             LaunchedEffect(L10n.language) {
-                if (pluginsLanguage != L10n.language) {
-                    uiState = uiState?.let { controller.updateWasmPlugins(it, loadWasmPlugins()) }
+                if (extensionsLanguage != L10n.language) {
+                    extensionsLanguage = L10n.language
+                    val (extensions, plugins) = withContext(Dispatchers.IO) { loadInstalledExtensions() to loadWasmPlugins() }
+                    uiState = uiState?.let { controller.updateWasmPlugins(controller.updateInstalledExtensions(it, extensions), plugins) }
+                    // Los nombres de sus vistas y de sus teclas no van en esa lista.
+                    extensionRuntime.update()
                 }
             }
             // Qué extensiones deben estar en marcha depende de todo esto.
@@ -720,11 +723,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Con sus textos en el idioma en uso, si los traen. */
+    private fun loadInstalledExtensions(): List<CoreInstalledExtension> =
+        runCatching { coreClient.loadInstalledExtensions(extensionStorageDir.absolutePath) }.getOrDefault(emptyList())
+
     /** Los que trae ValCode llevan sus textos en el idioma en uso. */
-    private fun loadWasmPlugins(): List<CoreWasmPlugin> {
-        pluginsLanguage = L10n.language
-        return runCatching { coreClient.loadWasmPlugins(wasmPluginsDir.absolutePath) }.getOrDefault(emptyList())
-    }
+    private fun loadWasmPlugins(): List<CoreWasmPlugin> =
+        runCatching { coreClient.loadWasmPlugins(wasmPluginsDir.absolutePath) }.getOrDefault(emptyList())
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
