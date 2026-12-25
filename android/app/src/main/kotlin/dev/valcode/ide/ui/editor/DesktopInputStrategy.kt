@@ -239,7 +239,7 @@ class DesktopInputStrategy(
 
     fun pointerIconFor(event: MotionEvent): PointerIcon {
         val type = when {
-            host.isOverGutter(event.x) || host.isOverScrollStrip(event.x) -> PointerIcon.TYPE_ARROW
+            host.isOverGutter(event.x) || host.isOverScrollbar(event.x, event.y) -> PointerIcon.TYPE_ARROW
             host.isOverLens(event.x, event.y) -> PointerIcon.TYPE_HAND
             else -> PointerIcon.TYPE_TEXT
         }

@@ -23,7 +23,7 @@ interface EditorSurfaceHost {
     fun hitTest(xPx: Float, yPx: Float): CoreTextPosition
     fun isOverGutter(xPx: Float): Boolean
     fun isOverBreakpointGutter(xPx: Float): Boolean
-    fun isOverScrollStrip(xPx: Float): Boolean
+    fun isOverScrollbar(xPx: Float, yPx: Float): Boolean
 
     /** Línea plegada cuyo «⋯» está en ese punto. */
     fun foldMarkerAt(xPx: Float, yPx: Float): Int?
