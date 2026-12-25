@@ -2,6 +2,7 @@
 //! VS Code theme loading, safe `.vsix` importer, and `settings.json` support.
 
 pub mod brackets;
+mod bundled;
 pub mod extension_settings;
 pub mod icons;
 pub mod json_check;
@@ -19,10 +20,11 @@ pub mod vsix;
 
 use thiserror::Error;
 
+pub use bundled::{bundled_languages, bundled_snippets};
 pub use icons::{FileIcon, IconThemeRegistry};
 pub use manifest::{describe_extension, ContributedLanguage, Contribution, ContributionItem, ExtensionDetails};
 pub use settings::EditorSettings;
-pub use textmate::{bundled_languages, bundled_snippets, ContributedFile, GrammarSource, HighlightRequest, Highlighted, TextMateDocCache, TextMateEngine};
+pub use textmate::{ContributedFile, GrammarSource, HighlightRequest, Highlighted, TextMateDocCache, TextMateEngine};
 pub use theme::{
     parse_vscode_hex_to_argb, ThemeRegistry, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC,
     STYLE_STRIKETHROUGH, STYLE_UNDERLINE,
@@ -135,9 +137,9 @@ mod tests {
         assert_eq!(dark.editor_bg, 0xFF1F_1F1F);
         let (comment_fg, comment_style) = dark.resolve_scope_style("comment.line");
         assert_eq!(comment_fg, 0xFF6A_9955);
-        assert_ne!(comment_style & STYLE_ITALIC, 0);
+        assert_eq!(comment_style & STYLE_ITALIC, 0);
 
-        let light = ThemeRegistry::load_builtin("light_modern").unwrap();
+        let light = ThemeRegistry::default().get("Default light_modern").unwrap();
         assert!(!light.is_dark);
         assert_eq!(light.editor_bg, 0xFFFF_FFFF);
 
@@ -157,6 +159,11 @@ mod tests {
         let parsed = ThemeRegistry::from_json_str(jsonc).expect("jsonc parses");
         assert_eq!(parsed.editor_bg, 0xFF28_2A36);
         assert_eq!(parsed.editor_fg, 0xFFBB_BBBB);
+    }
+
+    #[test]
+    fn every_treesitter_grammar_accepts_its_rules() {
+        assert_eq!(TreeSitterRegistry::new().without_colors(), Vec::<&str>::new());
     }
 
     #[test]

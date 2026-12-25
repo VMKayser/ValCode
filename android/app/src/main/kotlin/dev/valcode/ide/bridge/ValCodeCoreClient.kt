@@ -35,6 +35,7 @@ import dev.valcode.ide.rust.LspDiagnosticDto
 import dev.valcode.ide.rust.LspHoverDto
 import dev.valcode.ide.rust.LspLocationDto
 import dev.valcode.ide.rust.LspServerStatusDto
+import dev.valcode.ide.rust.MarkdownAlignDto
 import dev.valcode.ide.rust.MarkdownBlockDto
 import dev.valcode.ide.rust.MarkdownKindDto
 import dev.valcode.ide.rust.MarkdownSpanDto
@@ -236,6 +237,7 @@ data class CoreDiagnosticSpan(
 data class CoreStickyLine(
     val lineNumber: Int,
     val text: String,
+    val spans: List<CoreStyledSpan> = emptyList(),
 )
 
 /** Un elemento del esquema. Van en el orden del texto, con cada uno detrás del que lo contiene. */
@@ -790,9 +792,12 @@ sealed interface CoreMarkdownContent {
     data class Code(val language: String, val text: String, val colors: List<CoreStyledSpan> = emptyList()) : CoreMarkdownContent
 
     /** Filas de celdas; la primera es la cabecera. */
-    data class Table(val rows: List<List<List<CoreMarkdownSpan>>>) : CoreMarkdownContent
+    data class Table(val rows: List<List<List<CoreMarkdownSpan>>>, val aligns: List<CoreMarkdownAlign> = emptyList()) : CoreMarkdownContent
     data object Rule : CoreMarkdownContent
 }
+
+/** Hacia dónde va el texto de una columna. */
+enum class CoreMarkdownAlign { Start, Center, End }
 
 /** Una vista previa abierta en el motor. */
 data class CoreMarkdownPreview(
@@ -2215,6 +2220,7 @@ private fun GitStatusDto.toCore(): CoreGitStatus = CoreGitStatus(
 private fun StickyLineDto.toCore(): CoreStickyLine = CoreStickyLine(
     lineNumber = lineNumber.toInt(),
     text = text,
+    spans = spans.map { it.toCore() },
 )
 
 private fun OutlineItemDto.toCore(): CoreOutlineItem = CoreOutlineItem(
@@ -2366,7 +2372,16 @@ private fun MarkdownBlockDto.toCore(): CoreMarkdownBlock = CoreMarkdownBlock(
         is MarkdownKindDto.Paragraph -> CoreMarkdownContent.Paragraph(kind.spans.map { it.toCore() })
         is MarkdownKindDto.Heading -> CoreMarkdownContent.Heading(kind.level.toInt(), kind.spans.map { it.toCore() })
         is MarkdownKindDto.Code -> CoreMarkdownContent.Code(kind.language, kind.text, kind.colors.map { it.toCore() })
-        is MarkdownKindDto.Table -> CoreMarkdownContent.Table(kind.rows.map { row -> row.map { cell -> cell.map { it.toCore() } } })
+        is MarkdownKindDto.Table -> CoreMarkdownContent.Table(
+            rows = kind.rows.map { row -> row.map { cell -> cell.map { it.toCore() } } },
+            aligns = kind.aligns.map {
+                when (it) {
+                    MarkdownAlignDto.START -> CoreMarkdownAlign.Start
+                    MarkdownAlignDto.CENTER -> CoreMarkdownAlign.Center
+                    MarkdownAlignDto.END -> CoreMarkdownAlign.End
+                }
+            },
+        )
         MarkdownKindDto.Rule -> CoreMarkdownContent.Rule
     },
     indent = indent.toInt(),

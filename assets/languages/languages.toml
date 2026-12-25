@@ -1,6 +1,6 @@
 # Catálogo declarativo de lenguajes de ValCode (sin hardcodear lenguajes en UI)
 # Nivel 1: "tree-sitter" (gramáticas estáticas enlazadas en libvalcode_core.so)
-# Nivel 2: "textmate" (gramáticas TextMate; los lenguajes de VS Code que no están aquí salen de assets/grammars)
+# Nivel 2: "textmate" (gramáticas TextMate; los lenguajes de VS Code que no están aquí salen de assets/vscode)
 
 [[language]]
 id = "rust"

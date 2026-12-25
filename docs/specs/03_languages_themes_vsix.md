@@ -48,7 +48,7 @@ Para que **cualquier tema de VS Code** coloree los lenguajes de Nivel 1 de forma
 
 | Captura Tree-sitter | Scope TextMate Equivalente |
 | :--- | :--- |
-| `@keyword`, `@keyword.control`, `@keyword.return` | `keyword.control` |
+| `@keyword` | `keyword` |
 | `@keyword.function`, `@keyword.storage` | `storage.type` / `keyword.declaration` |
 | `@function`, `@function.method` | `entity.name.function` |
 | `@function.call`, `@method.call` | `entity.name.function.call` / `support.function` |
@@ -61,13 +61,15 @@ Para que **cualquier tema de VS Code** coloree los lenguajes de Nivel 1 de forma
 | `@comment`, `@comment.documentation` | `comment.line` / `comment.block.documentation` |
 | `@operator`, `@punctuation.bracket` | `keyword.operator` / `punctuation.definition` |
 
+Con esas capturas no basta: Tree-sitter llama `@keyword` igual a `if` que a `def`, y VS Code los pinta distinto. Cada lenguaje tiene detrás unas reglas propias, `core-syntax/src/queries/*.scm`, que mandan sobre las de su gramática y nombran los ámbitos TextMate directamente. La prueba `treesitter_paints_words_like_vscode` compara palabra por palabra con las gramáticas de VS Code. Las consultas de un lenguaje se preparan la primera vez que se pinta.
+
 ---
 
 ## 3. Nivel 2 — Motor TextMate (`core-syntax/src/textmate/`)
 
 - **Mismo recorrido que `vscode-textmate`:** reglas `begin`/`end`/`while`, capturas con sus propias reglas, nombres con `$1`, inyecciones (`injectTo`, `injectionSelector`), `$self`, `$base` y gramáticas que incluyen a otras. Da los mismos ámbitos en los mismos sitios.
 - **Expresiones de Oniguruma en Rust puro:** `pattern.rs` las traduce a `fancy-regex` (llamadas a grupos `\g<n>`, comprobaciones hacia atrás de largo variable, `\G`, `(?~…)`). Cada una se compila la primera vez que se usa. `cargo test -p core-syntax list_unsupported -- --ignored --nocapture` lista las que no se pueden escribir; una regla así se ignora.
-- **Gramáticas de fábrica:** `assets/grammars/vscode.zip` trae las de VS Code y sus `language-configuration.json`; las licencias están en `LICENSES.md`, al lado. Se actualizan con `scripts/update-grammars.py`.
+- **Gramáticas de fábrica:** `assets/vscode/vscode.zip` trae las de VS Code y sus `language-configuration.json`; las licencias están en `LICENSES.md`, al lado. Se actualizan con `scripts/update-vscode-assets.py`.
 - **Extensiones:** los lenguajes y gramáticas que declara un `.vsix` se usan en cuanto se instala, también en los archivos ya abiertos. Lo que diga `languages.toml` de un archivo conocido manda sobre las extensiones.
 - **Sin tirones:** se guarda con qué bloques abiertos empieza cada línea. Tras editar se analiza desde la línea cambiada hasta la primera que empieza igual que antes. Un fotograma dedica como mucho `HIGHLIGHT_BUDGET` a líneas sin ver; si no alcanza, colorea de forma aproximada y `ViewportFrame.is_highlight_pending` pide otro.
 - Las líneas de más de 20 000 bytes no se analizan, como en VS Code.
@@ -87,7 +89,7 @@ La lista la arma `uniffi-bridge/src/suggest.rs`; Kotlin solo la dibuja y le pasa
 - **La pregunta al servidor no bloquea:** mientras contesta se ven los snippets, y su respuesta se descarta si la lista ya es otra.
 - **Las plantillas** (`core-buffer/src/snippet.rs`) siguen la gramática de TextMate que usa VS Code. Un `Tab` sale del snippet al pasar el último hueco, y también se da por acabado si el cursor se va de todos.
 - **`$CLIPBOARD` queda vacío:** Android avisa cada vez que una app lee el portapapeles.
-- **Tras cambiar de versión de VS Code**, `scripts/update-grammars.py` trae también sus snippets.
+- **Tras cambiar de versión de VS Code**, `scripts/update-vscode-assets.py` trae también sus snippets y sus temas.
 
 ---
 

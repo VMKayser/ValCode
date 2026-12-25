@@ -539,6 +539,7 @@ pub enum DapControlAction {
 pub struct StickyLineDto {
     pub line_number: u32,
     pub text: String,
+    pub spans: Vec<StyledSpan>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1092,7 +1093,7 @@ impl ValCodeEngine {
             detail: e.to_string(),
         })?;
         languages.add_builtin(bundled_languages().iter().map(contributed_language).collect());
-        let themes = ThemeRegistry::new_with_builtins();
+        let themes = ThemeRegistry::default();
         let active_theme = themes.get("Dark Modern").map_err(|e| ValCodeError::ThemeError {
             detail: e.to_string(),
         })?;
@@ -1228,7 +1229,7 @@ impl ValCodeEngine {
 
         let infos = scan_installed_extensions(dest);
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.themes = ThemeRegistry::new_with_builtins();
+        guard.themes = ThemeRegistry::default();
         let icon_theme = guard.icon_themes.active_name().to_owned();
         guard.icon_themes = IconThemeRegistry::new_with_builtins();
         guard.use_extensions(&infos);
@@ -2090,10 +2091,16 @@ impl ValCodeEngine {
             rope.len_bytes()
         };
 
+        let sticky_headers = match entry.ts_doc {
+            Some(ref ts_doc) if sticky_scroll_enabled && first_line > 0 => ts_doc.sticky_header_lines(first_line, 3),
+            _ => Vec::new(),
+        };
+
         // Compute Tree-sitter byte spans for the visible byte range ONLY with zero full-file allocation
         let mut ts_spans = Vec::new();
         if let Some(ref ts_doc) = entry.ts_doc {
-            for run in &shown_lines {
+            let above = sticky_headers.iter().map(|&line| line as usize..line as usize + 1);
+            for run in above.filter(|header| header.end <= first_line as usize).chain(shown_lines.iter().cloned()) {
                 ts_spans.extend(guard.ts_registry.highlight_range_with_provider(
                     ts_doc,
                     RopeTextProvider(rope),
@@ -2123,6 +2130,42 @@ impl ValCodeEngine {
             })
         });
 
+        // Los colores de `window`, unos bytes de la línea, contados desde donde empieza.
+        let spans_of_line = |line: usize, window: Range<usize>| -> Vec<StyledSpan> {
+            let start = rope.line_to_byte(line);
+            let spans: Vec<ByteStyleSpan> = match tm_spans_by_line {
+                Some(ref by_line) => by_line.get(&line).cloned().unwrap_or_default(),
+                None => ts_spans
+                    .iter()
+                    .filter(|s| s.end_byte > start && s.start_byte < start + window.end)
+                    .map(|s| ByteStyleSpan { start_byte: s.start_byte.saturating_sub(start), end_byte: s.end_byte - start, ..*s })
+                    .collect(),
+            };
+            let brackets = brackets_by_line.get(&line).map_or(&[][..], Vec::as_slice);
+            let bracket_color = |bracket: &Bracket| match bracket.level {
+                Some(level) => theme.bracket_colors.get(level as usize % theme.bracket_colors.len().max(1)).copied(),
+                None => Some(theme.unexpected_bracket_fg),
+            };
+            let colored: Vec<_> = brackets.iter().filter_map(|b| Some((b.range.clone(), bracket_color(b)?))).collect();
+
+            let slice = rope.line(line);
+            let to_utf16 = |byte: usize| line_byte_to_utf16(slice, byte).map_or(0, |u| u.0);
+            let window_u16 = to_utf16(window.start);
+            let in_window = |byte: usize| to_utf16(byte.clamp(window.start, window.end)).saturating_sub(window_u16);
+            paint_brackets(spans, &colored)
+                .into_iter()
+                .filter(|span| span.end_byte > window.start && span.start_byte < window.end)
+                .map(|span| StyledSpan {
+                    start_col_utf16: in_window(span.start_byte),
+                    end_col_utf16: in_window(span.end_byte),
+                    fg_argb: span.fg_argb,
+                    bg_argb: 0,
+                    style_flags: span.style_flags,
+                })
+                .filter(|span| span.start_col_utf16 < span.end_col_utf16)
+                .collect()
+        };
+
         let layout = entry.doc.rows(metrics);
         let visible = VisibleRows::new(layout, rope, first_line, first_row..end_row);
         let mut rendered_lines = Vec::with_capacity((end_row - first_row) as usize);
@@ -2134,8 +2177,6 @@ impl ValCodeEngine {
             let line_slice = rope.line(l_idx);
             let content_chars = line_content_char_len(line_slice);
             let full_line_text = line_slice.slice(..content_chars).to_string();
-            let line_start_abs = rope.line_to_byte(l_idx);
-            let line_end_abs = line_start_abs + full_line_text.len();
 
             let complex = line_has_complex_scripts(&full_line_text);
             // Medir una línea enorme en cada fotograma costaría demasiado: ahí valen los caracteres.
@@ -2158,53 +2199,8 @@ impl ValCodeEngine {
                 line_slice.char_to_byte(safe_start)..line_slice.char_to_byte(approx_char_end)
             };
             let to_utf16 = |byte: usize| line_byte_to_utf16(line_slice, byte).map_or(0, |u| u.0);
-
-            let line_byte_spans: Vec<ByteStyleSpan> = if let Some(ref tm_lines) = tm_spans_by_line {
-                tm_lines
-                    .get(&l_idx)
-                    .cloned()
-                    .unwrap_or_default()
-            } else {
-                ts_spans
-                    .iter()
-                    .filter(|s| s.end_byte > line_start_abs && s.start_byte < line_end_abs)
-                    .map(|s| ByteStyleSpan {
-                        start_byte: s.start_byte.saturating_sub(line_start_abs),
-                        end_byte: (s.end_byte - line_start_abs).min(full_line_text.len()),
-                        fg_argb: s.fg_argb,
-                        style_flags: s.style_flags,
-                    })
-                    .collect()
-            };
-
-            let brackets = brackets_by_line.get(&l_idx).map_or(&[][..], Vec::as_slice);
-            let bracket_color = |bracket: &Bracket| match bracket.level {
-                Some(level) => theme.bracket_colors.get(level as usize % theme.bracket_colors.len().max(1)).copied(),
-                None => Some(theme.unexpected_bracket_fg),
-            };
-            let colored: Vec<_> = brackets.iter().filter_map(|b| Some((b.range.clone(), bracket_color(b)?))).collect();
-            let line_byte_spans = paint_brackets(line_byte_spans, &colored);
-
             let window_u16 = to_utf16(window.start);
-            let mut styled_spans = Vec::with_capacity(line_byte_spans.len());
-            for bs in line_byte_spans {
-                let s_b = bs.start_byte.max(window.start);
-                let e_b = bs.end_byte.min(window.end);
-                if s_b >= e_b {
-                    continue;
-                }
-                let s_u16 = to_utf16(s_b).saturating_sub(window_u16);
-                let e_u16 = to_utf16(e_b).saturating_sub(window_u16);
-                if s_u16 < e_u16 {
-                    styled_spans.push(StyledSpan {
-                        start_col_utf16: s_u16,
-                        end_col_utf16: e_u16,
-                        fg_argb: bs.fg_argb,
-                        bg_argb: 0,
-                        style_flags: bs.style_flags,
-                    });
-                }
-            }
+            let styled_spans = spans_of_line(l_idx, window.clone());
 
             let indent_guides_cols = compute_indent_guides(&full_line_text, tab_size);
             let fold_state = if entry.doc.is_folded(line_num) {
@@ -2372,25 +2368,11 @@ impl ValCodeEngine {
             }
         }
 
-        let sticky_lines = if sticky_scroll_enabled && first_line > 0 {
-            entry
-                .ts_doc
-                .as_ref()
-                .map(|d| {
-                    d.sticky_header_lines(first_line, 3)
-                        .into_iter()
-                        .filter_map(|ln| {
-                            entry.doc.line_text(ln as usize).map(|text| StickyLineDto {
-                                line_number: ln,
-                                text,
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
+        let sticky_line = |line_number: u32| {
+            let text = entry.doc.line_text(line_number as usize)?;
+            Some(StickyLineDto { line_number, spans: spans_of_line(line_number as usize, 0..text.len()), text })
         };
+        let sticky_lines = sticky_headers.into_iter().filter_map(sticky_line).collect();
 
         Ok(ViewportFrame {
             doc_version: entry.doc.version(),
@@ -5568,6 +5550,12 @@ pub(crate) mod tests {
             .unwrap();
         assert!(!sym_frame.sticky_lines.is_empty());
         assert_eq!(sym_frame.sticky_lines[0].line_number, 4);
+        // La línea fija lleva los mismos colores que en su sitio.
+        let header_in_place = engine
+            .get_viewport_frame(ViewportQuery { doc_id: sym_doc.doc_id, first_row: 0, visible_rows: 10, first_visual_col: 0, max_visual_cols: 80, wrap_cols: 0, include_minimap: false, find: None })
+            .unwrap();
+        assert!(!sym_frame.sticky_lines[0].spans.is_empty());
+        assert_eq!(format!("{:?}", sym_frame.sticky_lines[0].spans), format!("{:?}", header_in_place.lines[4].spans));
         assert_eq!(
             sym_frame.matching_brackets,
             [CellRect { row: 6, start_cell: 16, end_cell: 17 }, CellRect { row: 6, start_cell: 22, end_cell: 23 }],

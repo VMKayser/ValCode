@@ -44,6 +44,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.valcode.ide.bridge.CoreMarkdownAlign
 import dev.valcode.ide.bridge.CoreMarkdownBlock
 import dev.valcode.ide.bridge.CoreMarkdownContent
 import dev.valcode.ide.bridge.CoreMarkdownSpan
@@ -77,12 +78,13 @@ internal fun MarkdownBlock(block: CoreMarkdownBlock, resolveImage: (String) -> S
                 modifier = Modifier.alignByBaseline().width((block.indent * 22).dp).padding(end = 8.dp),
             )
         }
+        val align = if (block.isCentered) TextAlign.Center else TextAlign.Start
         Box(Modifier.weight(1f).alignByBaseline(), contentAlignment = if (block.isCentered) Alignment.TopCenter else Alignment.TopStart) {
             when (val content = block.content) {
-                is CoreMarkdownContent.Paragraph -> Spans(content.spans, block.isCentered, resolveImage)
+                is CoreMarkdownContent.Paragraph -> Spans(content.spans, align, resolveImage)
                 is CoreMarkdownContent.Heading -> Column(Modifier.fillMaxWidth()) {
                     val size = HEADING_SIZES[(content.level - 1).coerceIn(HEADING_SIZES.indices)]
-                    Spans(content.spans, block.isCentered, resolveImage, size, FontWeight.SemiBold)
+                    Spans(content.spans, align, resolveImage, size, FontWeight.SemiBold)
                     if (content.level <= 2) {
                         Box(Modifier.padding(top = 6.dp).fillMaxWidth().height(1.dp).background(colors.widgetBorder))
                     }
@@ -100,7 +102,7 @@ internal fun MarkdownBlock(block: CoreMarkdownBlock, resolveImage: (String) -> S
                         .horizontalScroll(rememberScrollState())
                         .padding(12.dp),
                 )
-                is CoreMarkdownContent.Table -> Table(content.rows, resolveImage)
+                is CoreMarkdownContent.Table -> Table(content, resolveImage)
                 CoreMarkdownContent.Rule -> Box(Modifier.padding(vertical = 8.dp).fillMaxWidth().height(1.dp).background(colors.widgetBorder))
             }
         }
@@ -114,7 +116,8 @@ private val HEADING_SIZES = listOf(26.sp, 21.sp, 17.sp, 15.sp, 14.sp, 13.sp)
 private fun ValCodeThemeTokens.codeBg(): Color = editorFg.copy(alpha = 0.08f)
 
 @Composable
-private fun Table(rows: List<List<List<CoreMarkdownSpan>>>, resolveImage: (String) -> String?) {
+private fun Table(table: CoreMarkdownContent.Table, resolveImage: (String) -> String?) {
+    val rows = table.rows
     val colors = ValCodeTheme.colors
     val columns = rows.maxOf { it.size }
     // Cada columna según su celda más larga; así una de una palabra no ocupa como una de una frase.
@@ -130,7 +133,12 @@ private fun Table(rows: List<List<List<CoreMarkdownSpan>>>, resolveImage: (Strin
                 repeat(columns) { column ->
                     Box(Modifier.weight(weights[column].toFloat()).padding(horizontal = 10.dp, vertical = 6.dp)) {
                         val weight = if (index == 0) FontWeight.SemiBold else null
-                        Spans(row.getOrNull(column).orEmpty(), isCentered = false, resolveImage, weight = weight)
+                        val align = when (table.aligns.getOrNull(column)) {
+                            CoreMarkdownAlign.Center -> TextAlign.Center
+                            CoreMarkdownAlign.End -> TextAlign.End
+                            else -> TextAlign.Start
+                        }
+                        Spans(row.getOrNull(column).orEmpty(), align, resolveImage, weight = weight)
                     }
                 }
             }
@@ -142,17 +150,21 @@ private fun Table(rows: List<List<List<CoreMarkdownSpan>>>, resolveImage: (Strin
 @Composable
 private fun Spans(
     spans: List<CoreMarkdownSpan>,
-    isCentered: Boolean,
+    align: TextAlign,
     resolveImage: (String) -> String?,
     size: TextUnit = BODY,
     weight: FontWeight? = null,
 ) {
     if (spans.none { it.image != null }) {
-        StyledText(spans, isCentered, size, weight, Modifier.fillMaxWidth())
+        StyledText(spans, align, size, weight, Modifier.fillMaxWidth())
         return
     }
     // Las imágenes van en fila con el texto, como las insignias de un README, y saltan de línea.
-    val alignment = if (isCentered) Alignment.CenterHorizontally else Alignment.Start
+    val alignment = when (align) {
+        TextAlign.Center -> Alignment.CenterHorizontally
+        TextAlign.End -> Alignment.End
+        else -> Alignment.Start
+    }
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(5.dp, alignment),
@@ -161,7 +173,7 @@ private fun Spans(
         val run = mutableListOf<CoreMarkdownSpan>()
         @Composable
         fun flush() {
-            if (run.any { it.text.isNotBlank() }) StyledText(run.toList(), isCentered, size, weight, Modifier)
+            if (run.any { it.text.isNotBlank() }) StyledText(run.toList(), align, size, weight, Modifier)
             run.clear()
         }
         spans.forEach { span ->
@@ -177,7 +189,7 @@ private fun Spans(
 }
 
 @Composable
-private fun StyledText(spans: List<CoreMarkdownSpan>, isCentered: Boolean, size: TextUnit, weight: FontWeight?, modifier: Modifier) {
+private fun StyledText(spans: List<CoreMarkdownSpan>, align: TextAlign, size: TextUnit, weight: FontWeight?, modifier: Modifier) {
     val colors = ValCodeTheme.colors
     val text = remember(spans, colors) { annotated(spans, colors) }
     Text(
@@ -188,7 +200,7 @@ private fun StyledText(spans: List<CoreMarkdownSpan>, isCentered: Boolean, size:
             fontSize = size,
             lineHeight = size * 1.5f,
             fontWeight = weight,
-            textAlign = if (isCentered) TextAlign.Center else TextAlign.Start,
+            textAlign = align,
         ),
     )
 }

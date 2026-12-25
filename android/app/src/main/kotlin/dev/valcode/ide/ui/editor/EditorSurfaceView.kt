@@ -30,6 +30,7 @@ import dev.valcode.ide.bridge.CoreRenderedLine
 import dev.valcode.ide.bridge.CoreSelectionEnd
 import dev.valcode.ide.bridge.CoreSelectionEnds
 import dev.valcode.ide.bridge.CoreStickyLine
+import dev.valcode.ide.bridge.CoreStyledSpan
 import dev.valcode.ide.bridge.CoreTextPosition
 import dev.valcode.ide.bridge.CoreViewportFrame
 import dev.valcode.ide.bridge.CoreViewportQuery
@@ -1179,18 +1180,8 @@ class EditorSurfaceView(
                 drawLineNumberNoAlloc(canvas, sl.lineNumber + 1, codeLeft - foldReserve, baseline)
                 canvas.save()
                 canvas.clipRect(codeLeft, top, codeRight, top + lineHeightPx)
-                textPaint.color = defaultFg
-                drawSliceExpandingTabs(
-                    canvas = canvas,
-                    text = sl.text,
-                    start = 0,
-                    end = sl.text.length.coerceAtMost(240),
-                    startX = codeLeft - scrollXpx,
-                    baselineY = baseline,
-                    paint = textPaint,
-                    lineOriginX = codeLeft - scrollXpx,
-                    complex = true,
-                )
+                val lineStartX = codeLeft - scrollXpx
+                drawStyledText(canvas, sl.text, sl.spans, sl.text.length.coerceAtMost(240), lineStartX, lineStartX, baseline, defaultFg, complex = true)
                 canvas.restore()
             }
             linePaint.color = theme.sideBarBorder.toArgb()
@@ -1223,26 +1214,37 @@ class EditorSurfaceView(
     }
 
     private fun drawRenderedLine(canvas: Canvas, line: CoreRenderedLine, baselineY: Float, defaultFg: Int) {
-        val text = line.text
-        val len = text.length
-        if (len == 0) return
-
         val lineStartX = cellX(line.originCell)
-        var x = cellX(line.textCell)
+        drawStyledText(canvas, line.text, line.spans, line.text.length, lineStartX, cellX(line.textCell), baselineY, defaultFg, line.hasComplexScripts)
+    }
+
+    /** Dibuja los primeros [len] caracteres con sus colores. Los tabuladores se cuentan desde [lineStartX]. */
+    private fun drawStyledText(
+        canvas: Canvas,
+        text: String,
+        spans: List<CoreStyledSpan>,
+        len: Int,
+        lineStartX: Float,
+        startX: Float,
+        baselineY: Float,
+        defaultFg: Int,
+        complex: Boolean,
+    ) {
+        var x = startX
         var pos = 0
 
-        for (i in line.spans.indices) {
-            val sp = line.spans[i]
+        for (i in spans.indices) {
+            val sp = spans[i]
             val s = sp.startColUtf16.coerceIn(pos, len)
             val e = sp.endColUtf16.coerceIn(s, len)
             if (s > pos) {
                 textPaint.color = defaultFg
-                x = drawSliceExpandingTabs(canvas, text, pos, s, x, baselineY, textPaint, lineStartX, line.hasComplexScripts)
+                x = drawSliceExpandingTabs(canvas, text, pos, s, x, baselineY, textPaint, lineStartX, complex)
             }
             if (e > s) {
                 val p = pickPaintForStyle(sp.styleFlags)
                 p.color = sp.fgArgb
-                val nextX = drawSliceExpandingTabs(canvas, text, s, e, x, baselineY, p, lineStartX, line.hasComplexScripts)
+                val nextX = drawSliceExpandingTabs(canvas, text, s, e, x, baselineY, p, lineStartX, complex)
                 if ((sp.styleFlags and 4) != 0) {
                     linePaint.color = sp.fgArgb
                     canvas.drawLine(x, baselineY + 3f, nextX, baselineY + 3f, linePaint)
@@ -1254,7 +1256,7 @@ class EditorSurfaceView(
 
         if (pos < len) {
             textPaint.color = defaultFg
-            drawSliceExpandingTabs(canvas, text, pos, len, x, baselineY, textPaint, lineStartX, line.hasComplexScripts)
+            drawSliceExpandingTabs(canvas, text, pos, len, x, baselineY, textPaint, lineStartX, complex)
         }
     }
 

@@ -18,6 +18,7 @@
 - **Ocultar archivos** del explorador y de las búsquedas con `files.exclude` y `search.exclude`, también desde la configuración.
 - **Los proyectos de Termux tienen su propio `.vscode/settings.json`,** que se lee y se edita como los demás.
 - Al volver a ValCode, cada pestaña sigue con su cursor, su desplazamiento y su ajuste de línea.
+- **Los temas de VS Code, los de verdad:** Dark Modern y Light Modern eran una versión resumida. Ahora son los suyos, y vienen también Dark+, Light+, Monokai, Solarized, Abyss, Quiet Light y los demás. Los de alto contraste aún no.
 - El código de la ficha de las extensiones y de la ayuda de las sugerencias tiene sus colores.
 
 ### Cambia
@@ -29,6 +30,10 @@
 - **ValCode se cerraba** al escribir «coment» en la paleta de comandos, desde la 0.4.0.
 - Descartar cambios pide siempre confirmación, y avisa si va a borrar un archivo nuevo.
 - Los colores de un nombre dentro de una expresión dentro de una cadena, como en `f"{a.b}"`, ya no cortan los de alrededor.
+- El código se colorea palabra por palabra como en VS Code: `if`, `return` o `import` van en morado, y los tipos, los números y las constantes con su color.
+- La vista previa de Markdown respeta la alineación de las columnas de las tablas.
+- Las líneas que se quedan fijas arriba al desplazar llevan sus colores.
+- La pantalla ya no se queda desplazada a la derecha cuando las líneas se acortan.
 - `Esc` cierra los menús que se abren con un botón o con el clic derecho.
 - Si `settings.json` cambia desde otro programa, ValCode lo aplica sin reabrir el proyecto.
 - Instalar un servidor de lenguaje sin una terminal de Termux abierta ya ejecuta la orden; antes solo abría la terminal.

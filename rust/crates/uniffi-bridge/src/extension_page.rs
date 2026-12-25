@@ -1,6 +1,6 @@
 //! Lo que necesita la página de una extensión: su descripción y su README en bloques.
 
-use core_markdown::{Block, BlockKind, Span};
+use core_markdown::{Align, Block, BlockKind, Span};
 use core_syntax::{Contribution, ExtensionDetails};
 
 use crate::StyledSpan;
@@ -45,8 +45,15 @@ pub enum MarkdownKindDto {
     Heading { level: u8, spans: Vec<MarkdownSpanDto> },
     /// Los colores cuentan sus columnas desde el principio de `text`, saltos de línea incluidos.
     Code { language: String, text: String, colors: Vec<StyledSpan> },
-    Table { rows: Vec<Vec<Vec<MarkdownSpanDto>>> },
+    Table { rows: Vec<Vec<Vec<MarkdownSpanDto>>>, aligns: Vec<MarkdownAlignDto> },
     Rule,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum MarkdownAlignDto {
+    Start,
+    Center,
+    End,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -109,12 +116,23 @@ impl MarkdownBlockDto {
             BlockKind::Paragraph(spans) => MarkdownKindDto::Paragraph { spans: spans_of(spans) },
             BlockKind::Heading(level, spans) => MarkdownKindDto::Heading { level, spans: spans_of(spans) },
             BlockKind::Code { language, text } => MarkdownKindDto::Code { language, text, colors: Vec::new() },
-            BlockKind::Table(rows) => MarkdownKindDto::Table {
+            BlockKind::Table { rows, aligns } => MarkdownKindDto::Table {
                 rows: rows.into_iter().map(|row| row.into_iter().map(&spans_of).collect()).collect(),
+                aligns: aligns.into_iter().map(MarkdownAlignDto::from).collect(),
             },
             BlockKind::Rule => MarkdownKindDto::Rule,
         };
         Self { kind, indent: block.indent, marker: block.marker, quoted: block.quoted, centered: block.centered }
+    }
+}
+
+impl From<Align> for MarkdownAlignDto {
+    fn from(align: Align) -> Self {
+        match align {
+            Align::Start => Self::Start,
+            Align::Center => Self::Center,
+            Align::End => Self::End,
+        }
     }
 }
 

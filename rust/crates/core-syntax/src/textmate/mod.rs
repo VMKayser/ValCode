@@ -1,12 +1,12 @@
 //! Colores por gramáticas TextMate, las mismas que usa VS Code y con su mismo recorrido.
 
-mod bundled;
 mod grammar;
 mod pattern;
 mod selector;
 mod tokenizer;
 
 use crate::brackets::{marks_in, Mark, Nesting};
+use crate::bundled;
 use crate::theme::{is_within, WorkbenchThemeColors};
 use crate::{Bracket, ByteStyleSpan};
 use core_languages::configuration::{Pair, TokenKind};
@@ -20,7 +20,6 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokenizer::{Frame, ScopeId, Token, Tokenizer};
 
-pub use bundled::{bundled_languages, bundled_snippets};
 
 /// Cuántas líneas ya coloreadas se guardan por documento.
 const MAX_KEPT_LINES: usize = 4096;
@@ -526,7 +525,7 @@ mod tests {
             let spans = engine.highlight_lines(request, &mut cache, |i| lines[i].to_owned()).spans;
             assert!(spans.iter().zip(lines).all(|(spans, line)| spans.last().unwrap().end_byte == line.len()), "{language}");
         }
-        let languages = bundled_languages();
+        let languages = bundled::bundled_languages();
         let powershell = languages.iter().find(|l| l.id == "powershell").and_then(|l| l.configuration.as_ref()).unwrap();
         assert_eq!(powershell.line_comment.as_deref(), Some("#"));
     }
@@ -635,5 +634,54 @@ mod tests {
             eprintln!("{scope}: {} líneas, primera vez {first} ms, segunda {} ms", lines.len(), started.elapsed().as_millis() - first);
             std::fs::write(format!("{file}.tokens.json"), serde_json::to_string(&spans).unwrap()).unwrap();
         }
+    }
+
+    /// Tree-sitter colorea mientras se escribe y las gramáticas son las de VS Code: el código corriente
+    /// tiene que verse igual con los dos. De algunos nombres las gramáticas no dicen nada, y es la extensión
+    /// del lenguaje quien los pinta de lo que son.
+    #[test]
+    fn treesitter_paints_words_like_vscode() {
+        let samples = [
+            ("python", "import os\nclass A(ValueError):\n    def f(self, n=1):\n        for x in range(n):\n            if x is not None and not n: return True\n        try:\n            yield int(\"2\")\n        except TypeError as e:\n            raise\nasync def h(*a, b: str = \"c\", **d):\n    global t\n    t = lambda z: z\n    with open(a, mode=\"r\") as fh: await fh.read()\n"),
+            ("javascript", "import x from 'y';\nexport class A {\n  constructor(a) { this.a = a; }\n}\nfor (let i = 0; i < 3; i++) { if (i === null) continue; else break; }\nasync function f(n) { try { return await n(true); } catch (e) { throw e; } }\nconst g = (a, b = 1) => a.b(/x/g), t = c => typeof c;\nlet h = MAX_AGE * f(NOW);\nclass C extends A { static async m() { return super.f(); } get v() { return undefined; } }\n"),
+            ("typescript", "import { x } from 'y';\nexport interface A { b: string; c?: number | null }\nfunction f(n: A): void { while (n) { return; } }\ntype U = 'a' | string[];\nenum E { One, Two = 2 }\nabstract class C<T> implements A { private readonly z: T; constructor(protected q: Map<string, T>) { super(); } async m(a?: boolean) { this.z = a as T; } }\ndeclare const k: unknown;\n"),
+            ("rust", "use std::fs;\npub fn f(n: u32, s: &str) -> Option<bool> {\n    let mut total = 10;\n    for i in 0..n { if i > 2 { continue; } else { total += 1; } }\n    match total { 1 => return Some(true), n => None }\n}\nconst MAX: usize = 4;\n#[derive(Clone)]\nstruct A<T> { a: T, b: &'static str }\nenum E { One, Two }\ntrait B { fn g(&self) -> Self; }\nimpl<T: Copy> B for A<T> where T: Send { fn g(&self) -> Self { self.a.h(|x| x + 1); Vec::new(); println!(\"{}\", MAX) } }\n"),
+            ("go", "package main\nimport \"fmt\"\nconst Max = 3\nfunc f(n int) (string, error) {\n\tfor i := range n {\n\t\tif i > 2 { break }\n\t}\n\tdefer fmt.Println(nil)\n\treturn \"a\", nil\n}\ntype A struct {\n\tb map[string]bool\n}\nvar x = 'a'\nfunc (a *A) g(c ...int) { a.b[\"c\"] = true; x := make([]int, 2); go a.g(x...) }\n"),
+            ("java", "public class A {\n  static int f(int n) {\n    while (n > 0) { if (n == 2) break; else n--; }\n    try { return new int[2]; } catch (Error e) { throw e; }\n  }\n  @Override\n  private final String a = \"b\";\n  public A(List<String> c, int... d) { this.a = c.get(0); }\n}\nenum E { ONE }\ninterface I extends J { void f() throws K; }\n"),
+            ("c", "#include <stdio.h>\n#define MAX 10\nstatic int f(char *s, unsigned long n) {\n  for (int i = 0; i < 3; i++) { if (n) continue; else break; }\n  return 0;\n}\ntypedef struct node { int v; struct node *next; } list;\nenum e { RED };\nextern const char *g(void);\nint h(void) { char c = 'a'; switch (c) { case 1: goto end; default: break; } end: return sizeof(c); }\n"),
+            ("cpp", "#include <vector>\nusing namespace std;\nclass A {\n public:\n  bool f(int n) const { try { return true; } catch (...) { throw; } }\n private:\n  virtual void g() = 0;\n  static constexpr int k = 2;\n};\ntemplate <typename T> T h(const T &a) { auto b = new int; delete b; return this->k; }\n"),
+            ("css", "@media screen { a.b:hover { color: red; margin: 10px auto; } }\n#c { display: none; }\n"),
+            ("json", "{ \"a\": [1, true, null], \"b\": { \"c\": 2.5 } }\n"),
+            ("html", "<a href=\"b\">c &amp; d</a>\n"),
+            ("bash", "if [ a = b ]; then\n  local b=1\n  for c in a b; do echo hola; done\nfi\nreturn 1\n"),
+        ];
+        let trees = crate::TreeSitterRegistry::new();
+        let mut engine = TextMateEngine::new();
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut different = Vec::new();
+        // Lo que en un tema coincide por casualidad, en otro se nota.
+        for name in ["Dark Modern", "Monokai", "Solarized Light"] {
+            let theme = crate::ThemeRegistry::load_builtin(name).unwrap();
+            let names = ["variable.other.readwrite", "variable.other.constant", "entity.name.type", "entity.name.function"].map(|scope| theme.resolve_scope_style(scope).0);
+            let color_at = |spans: &[ByteStyleSpan], at: usize| spans.iter().find(|span| (span.start_byte..span.end_byte).contains(&at)).map_or(theme.editor_fg, |span| span.fg_argb);
+            for (language, text) in samples {
+                let tree = trees.highlight_range(&trees.parse_document(language, text).unwrap(), text.as_bytes(), 0, text.len(), &theme);
+                let lines: Vec<&str> = text.lines().collect();
+                let known_as = if language == "bash" { "shellscript" } else { language };
+                let request = HighlightRequest { language_id: known_as, lines: 0..lines.len(), theme: &theme, brackets: &[], deadline: None };
+                let grammar = engine.highlight_lines(request, &mut TextMateDocCache::default(), |line| lines[line].to_owned());
+                for (line, spans) in lines.iter().zip(&grammar.spans) {
+                    let start = line.as_ptr() as usize - text.as_ptr() as usize;
+                    for word in line.split(|c| !is_word(c)).filter(|word| !word.is_empty()) {
+                        let at = word.as_ptr() as usize - line.as_ptr() as usize;
+                        let (ours, theirs) = (color_at(&tree, start + at), color_at(spans, at));
+                        if ours != theirs && !(theirs == theme.editor_fg && names.contains(&ours)) {
+                            different.push(format!("{name}, {language} {word}: {ours:x} en vez de {theirs:x}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(different.is_empty(), "{different:#?}");
     }
 }

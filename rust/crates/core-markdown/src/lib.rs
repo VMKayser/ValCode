@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_BLOCKS: usize = 4000;
@@ -28,13 +28,21 @@ pub struct Image {
     pub width: Option<u32>,
 }
 
+/// Hacia dónde va el texto de una columna.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Align {
+    Start,
+    Center,
+    End,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BlockKind {
     Paragraph(Vec<Span>),
     Heading(u8, Vec<Span>),
     Code { language: String, text: String },
-    /// Filas de celdas; la primera es la cabecera.
-    Table(Vec<Vec<Vec<Span>>>),
+    /// Filas de celdas; la primera es la cabecera. `aligns` puede traer menos columnas que las filas.
+    Table { rows: Vec<Vec<Vec<Span>>>, aligns: Vec<Align> },
     Rule,
 }
 
@@ -116,6 +124,7 @@ fn heading_anchors(blocks: &[Block]) -> Vec<(String, usize)> {
 struct Table {
     rows: Vec<Vec<Vec<Span>>>,
     row: Vec<Vec<Span>>,
+    aligns: Vec<Align>,
 }
 
 #[derive(Default)]
@@ -210,7 +219,7 @@ impl Builder {
                 self.lists.push(first);
             }
             Tag::Item => self.start_item(),
-            Tag::Table(_) => self.start_table(),
+            Tag::Table(columns) => self.start_table(&columns),
             Tag::Emphasis => self.italic += 1,
             Tag::Strong => self.bold += 1,
             Tag::Strikethrough => self.strike += 1,
@@ -347,11 +356,16 @@ impl Builder {
         self.lists.pop();
     }
 
-    fn start_table(&mut self) {
+    fn start_table(&mut self, columns: &[Alignment]) {
         self.flush();
         if self.table.is_none() {
             self.began = self.at;
-            self.table = Some(Table::default());
+            let align = |column: &Alignment| match column {
+                Alignment::None | Alignment::Left => Align::Start,
+                Alignment::Center => Align::Center,
+                Alignment::Right => Align::End,
+            };
+            self.table = Some(Table { aligns: columns.iter().map(align).collect(), ..Table::default() });
         }
     }
 
@@ -375,7 +389,7 @@ impl Builder {
         self.end_row();
         if let Some(table) = self.table.take() {
             if !table.rows.is_empty() {
-                self.push(BlockKind::Table(table.rows));
+                self.push(BlockKind::Table { rows: table.rows, aligns: table.aligns });
             }
         }
     }
@@ -453,7 +467,7 @@ impl Builder {
             "ul" => self.start(Tag::List(None)),
             "ol" => self.start(Tag::List(Some(1))),
             "li" => self.start_item(),
-            "table" => self.start_table(),
+            "table" => self.start_table(&[]),
             _ => {}
         }
         for name in ["id", "name"].into_iter().filter_map(|key| attribute(tag, key)) {
@@ -656,16 +670,16 @@ mod tests {
         assert!(blocks[1].centered && site[0].bold && site[0].link.as_deref() == Some("https://z.w"));
         let BlockKind::Paragraph(normal) = &blocks[2].kind else { panic!("{blocks:?}") };
         assert!(!blocks[2].centered && normal[1].code && normal[1].text == "Ctrl");
-        let BlockKind::Table(rows) = &blocks[3].kind else { panic!("{blocks:?}") };
+        let BlockKind::Table { rows, .. } = &blocks[3].kind else { panic!("{blocks:?}") };
         assert_eq!((rows.len(), plain(&rows[0][1]), plain(&rows[1][1])), (2, "B".to_owned(), "2".to_owned()));
         assert_eq!(blocks.len(), 4);
     }
 
     #[test]
     fn code_tables_quotes_and_rules_are_blocks() {
-        let blocks = parse("```rust ignore\nfn a() {}\n```\n\n| a | b |\n|---|---|\n| 1 | **2** |\n\n> [!NOTE]\n> cita\n\n---\n");
+        let blocks = parse("```rust ignore\nfn a() {}\n```\n\n| a | b |\n|---|--:|\n| 1 | **2** |\n\n> [!NOTE]\n> cita\n\n---\n");
         assert_eq!(blocks[0].kind, BlockKind::Code { language: "rust".to_owned(), text: "fn a() {}".to_owned() });
-        assert!(matches!(&blocks[1].kind, BlockKind::Table(rows) if rows.len() == 2 && rows[1][1][0].bold));
+        assert!(matches!(&blocks[1].kind, BlockKind::Table { rows, aligns } if rows.len() == 2 && rows[1][1][0].bold && *aligns == [Align::Start, Align::End]));
         assert!(matches!(&blocks[2].kind, BlockKind::Paragraph(spans) if spans[0].text == "Nota" && spans[0].bold));
         assert!(blocks[3].quoted);
         assert_eq!(blocks[4].kind, BlockKind::Rule);
