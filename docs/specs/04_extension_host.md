@@ -60,12 +60,12 @@ Salen de `package.json`, así que se ven antes de que la extensión arranque. So
 
 Lo que `createTextEditorDecorationType` y `setDecorations` pintan sobre el texto (`extension_host/decorations.rs`).
 
-- **Se ve:** fondos, bordes con sus lados, color y estilo de la letra, opacidad, líneas enteras, y el texto de `after` detrás de la línea. Con los colores del tema (`ThemeColor`), los que añade la extensión y los escritos como en CSS, distintos si hace falta en un tema claro y en uno oscuro.
+- **Se ve:** fondos, bordes con sus lados, color y estilo de la letra, opacidad, líneas enteras, y los textos de `before` y `after`: detrás de la línea si están al final, y dentro de ella, apartando el código, si están en medio. Un espacio con fondo es una muestra de color: un cuadro, o un círculo si lleva `borderRadius: '50%'`. Con los colores del tema (`ThemeColor`), los que añade la extensión y los escritos como en CSS, distintos si hace falta en un tema claro y en uno oscuro.
 - **Siguen al texto** mientras se escribe, según su `rangeBehavior`, sin esperar a que la extensión las mande otra vez.
 - **Viajan juntas:** los tramos son una sola lista de números, y lo que se repite sin cambios no se envía.
 - **Los iconos del margen** (`gutterIconPath`) van donde los puntos de interrupción, uno por línea. El cuadro solo lleva su fila y su archivo; `GutterImages.kt` trae el dibujo de Termux aparte y lo guarda. Un icono escrito en una dirección `data:` lo deja antes el anfitrión en un archivo temporal.
 - **Las marcas de la barra de desplazamiento** (`overviewRulerColor`) van en el carril de `overviewRulerLane`, junto a las del editor.
-- **No se ve:** `before` ni un `after` en medio de la línea.
+- **No se ve:** `contentIconPath`, el borde y la opacidad de esos textos, ni los trucos de CSS que se cuelan en `textDecoration`, como ocultar el original.
 
 ### Páginas web
 

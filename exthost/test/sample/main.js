@@ -38,7 +38,7 @@ exports.activate = (context) => {
       }
     }),
     vscode.commands.registerTextEditorCommand('sample.paint', (editor) => {
-      const box = vscode.window.createTextEditorDecorationType({ backgroundColor: 'rgba(255, 0, 0, 0.5)', isWholeLine: false, fontWeight: 700 });
+      const box = vscode.window.createTextEditorDecorationType({ backgroundColor: 'rgba(255, 0, 0, 0.5)', isWholeLine: false, fontWeight: 700, before: { contentText: '→', margin: '0 1ch 0 0' } });
       const note = vscode.window.createTextEditorDecorationType({ after: { margin: '0 0 0 1ch', color: new vscode.ThemeColor('sample.note') }, rangeBehavior: 1, gutterIconPath: vscode.Uri.parse(`data:image/svg+xml,${encodeURIComponent('<svg fill="#f00"/>')}`), dark: { gutterIconPath: '/w/dark.png' }, gutterIconSize: 'contain' });
       const word = new vscode.Range(0, 4, 0, 7);
       for (let time = 0; time < 2; time++) {

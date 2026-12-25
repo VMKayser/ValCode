@@ -71,6 +71,7 @@ mod extension_host;
 mod extension_page;
 mod git;
 mod inlay_hints;
+mod inside_text;
 mod json_documents;
 mod language_settings;
 mod markdown_preview;
@@ -1065,6 +1066,9 @@ struct OpenDocumentEntry {
     /// Lo que quiere hacer después la sugerencia que se acaba de aceptar.
     after_accept: Option<extension_host::ExtensionCallDto>,
     decorations: Decorations,
+    /// Lo que escriben dentro de las líneas, y con qué texto, decoraciones y tema se puso.
+    decoration_texts: Vec<inside_text::InsideText>,
+    settled_texts: Option<(u64, u64, u64)>,
     minimap_colors: minimap::MinimapColors,
     code_lenses: code_lens::CodeLenses,
     occurrences: occurrences::Occurrences,
@@ -1078,6 +1082,8 @@ struct EngineState {
     themes: ThemeRegistry,
     icon_themes: IconThemeRegistry,
     active_theme: WorkbenchThemeColors,
+    /// Cambia con cada tema.
+    theme_stamp: u64,
     is_system_dark: bool,
     settings: ActiveSettings,
     settings_files: SettingsFiles,
@@ -1182,6 +1188,7 @@ impl EngineState {
     fn use_theme(&mut self, theme: WorkbenchThemeColors) {
         self.terminals.set_theme(&theme);
         self.active_theme = theme;
+        self.theme_stamp += 1;
     }
 
     fn use_themes(&mut self, extension: &InstalledExtensionInfo) {
@@ -1248,6 +1255,7 @@ impl ValCodeEngine {
                 themes,
                 icon_themes: IconThemeRegistry::new_with_builtins(),
                 active_theme,
+                theme_stamp: 0,
                 settings: SettingsFiles::default().active(),
                 settings_files: SettingsFiles::default(),
                 excluded: Excluded::default(),
@@ -2174,6 +2182,7 @@ impl ValCodeEngine {
         let metrics = RowMetrics { tab_size, wrap_cols: query.wrap_cols };
         let is_finding = query.find.is_some();
         let mut find_status = FindStatusDto::default();
+        guard.settle_decoration_texts(query.doc_id);
         if let Some(entry) = guard.docs.get_mut(&query.doc_id) {
             entry.doc.prepare_rows(metrics);
             if let Some(query) = query.find.clone() {
@@ -2402,7 +2411,7 @@ impl ValCodeEngine {
                     })
                     .collect();
                 let text = full_line_text[bytes.clone()].to_owned();
-                let (text, spans) = guard.with_hints(entry, line_start + bytes.start..line_start + bytes.end, is_last, text, spans);
+                let (text, spans) = guard.woven(entry, line_start + bytes.start..line_start + bytes.end, is_last, text, spans);
                 rendered_lines.push(RenderedLine {
                     row: vl.first_row + row as u32,
                     line_number: line_num,
@@ -2927,6 +2936,8 @@ impl ValCodeEngine {
             outline: None,
             words: (0, Vec::new()),
             decorations: Decorations::default(),
+            decoration_texts: Vec::new(),
+            settled_texts: None,
             minimap_colors: minimap::MinimapColors::default(),
             shown_lines: (0, 0),
             after_accept: None,

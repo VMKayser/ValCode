@@ -6,26 +6,18 @@
 
 use std::ops::Range;
 
-use core_buffer::encoding::{advance_visual_col, line_content_char_len, utf16_to_line_byte, Utf16Col};
+use core_buffer::encoding::{line_content_char_len, utf16_to_line_byte, Utf16Col};
 use core_buffer::selection::is_word_char;
-use core_buffer::Injected;
-use core_lsp::{HintKind, LspInlayHint};
+use core_buffer::{Injected, InjectedBy};
+use core_lsp::LspInlayHint;
 
-use crate::{ask_all, EngineState, OpenDocumentEntry, StyledSpan, ValCodeEngine};
+use crate::inside_text::{Ink, InsideText};
+use crate::{ask_all, EngineState, OpenDocumentEntry, ValCodeEngine};
 
 /// También se piden las de estas líneas por encima y por debajo: al desplazar un poco ya están.
 const LINES_AROUND: u32 = 60;
 /// Las letras que caben entre todas las de una línea, como en VS Code. La que se pasa se corta.
 const MAX_LETTERS: usize = 43;
-
-/// Lo que se escribe, con los huecos de los lados.
-#[derive(Debug, Clone)]
-pub(crate) struct Hint {
-    text: String,
-    /// La parte de `text` que lleva color, en bytes.
-    label: Range<usize>,
-    kind: HintKind,
-}
 
 /// Por qué texto y en qué ronda se preguntó.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,7 +40,7 @@ pub(crate) struct InlayHints {
     /// Contestaron todos, y ninguno sabe darlas.
     has_no_source: bool,
     /// Cada [`Injected`] del documento dice cuál es la suya.
-    shown: Vec<Hint>,
+    pub(crate) shown: Vec<InsideText>,
     arrived: Option<Arrived>,
 }
 
@@ -59,20 +51,13 @@ impl InlayHints {
     }
 }
 
-impl Hint {
-    /// Con sitio para `room` letras.
-    fn new(hint: &LspInlayHint, room: usize) -> Self {
-        let is_short = hint.label.chars().count() <= room;
-        let label = if is_short { hint.label.clone() } else { hint.label.chars().take(room).chain(['…']).collect() };
-        // Dos puntos ya van pegados a lo suyo.
-        let before = if hint.has_space_before && !label.starts_with(':') { " " } else { "" };
-        let after = if hint.has_space_after { " " } else { "" };
-        Self { label: before.len()..before.len() + label.len(), text: format!("{before}{label}{after}"), kind: hint.kind }
-    }
-
-    fn cells(&self) -> u32 {
-        advance_visual_col(&self.text, 0, 1)
-    }
+/// Con sitio para `room` letras.
+fn inside_text(hint: &LspInlayHint, room: usize) -> InsideText {
+    let is_short = hint.label.chars().count() <= room;
+    let label = if is_short { hint.label.clone() } else { hint.label.chars().take(room).chain(['…']).collect() };
+    // Dos puntos ya van pegados a lo suyo.
+    let has_space_before = hint.has_space_before && !label.starts_with(':');
+    InsideText::new(&label, (has_space_before.into(), hint.has_space_after.into()), Ink::Hint(hint.kind))
 }
 
 impl EngineState {
@@ -99,61 +84,6 @@ impl EngineState {
             _ => true,
         }
     }
-
-    /// Una fila tal como se ve: con las pistas entre su texto, y los colores en su nuevo sitio. `row`: qué
-    /// bytes del documento lleva.
-    pub(crate) fn with_hints(&self, entry: &OpenDocumentEntry, row: Range<usize>, is_last: bool, text: String, spans: Vec<StyledSpan>) -> (String, Vec<StyledSpan>) {
-        // La que está justo donde se parte la línea se ve en la fila siguiente.
-        let hints = entry.doc.injected_in_line(entry.doc.rope().byte_to_line(row.start));
-        let hints = hints.iter().filter(|hint| hint.byte >= row.start && (hint.byte < row.end || (is_last && hint.byte == row.end)));
-        let mut hints = hints.peekable();
-        if hints.peek().is_none() {
-            return (text, spans);
-        }
-        let letters = |text: &str| text.encode_utf16().count() as u32;
-        let mut woven = String::with_capacity(text.len() + MAX_LETTERS);
-        // Dónde va cada una en el texto de la fila, y cuánto empuja a lo de detrás.
-        let mut cuts: Vec<(u32, u32)> = Vec::new();
-        let mut painted = Vec::new();
-        let (mut from, mut seen) = (0, 0);
-        for injected in hints {
-            let Some(hint) = entry.inlay_hints.shown.get(injected.id) else { continue };
-            let at = injected.byte - row.start;
-            woven.push_str(&text[from..at]);
-            seen += letters(&text[from..at]);
-            from = at;
-            let start = letters(&woven) + letters(&hint.text[..hint.label.start]);
-            let kind = match hint.kind {
-                HintKind::Type => "type",
-                HintKind::Parameter => "parameter",
-                HintKind::Other => "",
-            };
-            let color = |part: &str| self.theme_color(&if kind.is_empty() { format!("editorInlayHint.{}", part.to_lowercase()) } else { format!("editorInlayHint.{kind}{part}") });
-            painted.push(StyledSpan {
-                start_col_utf16: start,
-                end_col_utf16: start + letters(&hint.text[hint.label.clone()]),
-                fg_argb: color("Foreground"),
-                bg_argb: color("Background"),
-                style_flags: 0,
-            });
-            cuts.push((seen, letters(&hint.text)));
-            woven.push_str(&hint.text);
-        }
-        woven.push_str(&text[from..]);
-        for span in spans {
-            let mut start = span.start_col_utf16;
-            let inside = cuts.iter().map(|(at, _)| *at).filter(|at| (span.start_col_utf16 + 1..span.end_col_utf16).contains(at));
-            for end in inside.chain([span.end_col_utf16]).filter(|end| *end > span.start_col_utf16) {
-                let pushed: u32 = cuts.iter().take_while(|(at, _)| *at <= start).map(|(_, letters)| letters).sum();
-                if start < end {
-                    painted.push(StyledSpan { start_col_utf16: start + pushed, end_col_utf16: end + pushed, ..span.clone() });
-                }
-                start = end;
-            }
-        }
-        painted.sort_by_key(|span| span.start_col_utf16);
-        (woven, painted)
-    }
 }
 
 impl OpenDocumentEntry {
@@ -162,11 +92,11 @@ impl OpenDocumentEntry {
         let rope = self.doc.rope();
         let mut shown = Vec::new();
         let mut places = Vec::new();
-        let mut put = |byte: usize, is_after_word: bool, hint: Hint| {
-            places.push(Injected { byte, cells: hint.cells(), id: shown.len(), is_after_word });
+        let mut put = |byte: usize, is_after_word: bool, hint: InsideText| {
+            places.push(Injected { byte, cells: hint.cells(), by: InjectedBy::Hints, id: shown.len(), is_after_word });
             shown.push(hint);
         };
-        for old in self.doc.injected() {
+        for old in self.doc.injected().iter().filter(|old| old.by == InjectedBy::Hints) {
             let line = rope.byte_to_line(old.byte.min(rope.len_bytes())) as u32;
             if let Some(hint) = self.inlay_hints.shown.get(old.id).filter(|_| !lines.contains(&line)) {
                 put(old.byte, old.is_after_word, hint.clone());
@@ -185,11 +115,11 @@ impl OpenDocumentEntry {
             // Un servidor puede dar el final con el salto de línea.
             let at = at.min(slice.char_to_byte(line_content_char_len(slice)));
             let is_after_word = slice.chars_at(slice.byte_to_char(at)).reversed().next().is_some_and(is_word_char);
-            put(rope.line_to_byte(line as usize) + at, is_after_word, Hint::new(hint, room));
+            put(rope.line_to_byte(line as usize) + at, is_after_word, inside_text(hint, room));
             room = room.saturating_sub(hint.label.chars().count());
         }
         self.inlay_hints.shown = shown;
-        self.doc.set_injected(places);
+        self.doc.set_injected(InjectedBy::Hints, places);
     }
 }
 
@@ -250,6 +180,8 @@ impl ValCodeEngine {
 
 #[cfg(test)]
 mod tests {
+    use core_lsp::HintKind;
+
     use super::*;
     use crate::code_help::tests::engine_with_agent;
     use crate::code_lens::tests::until;

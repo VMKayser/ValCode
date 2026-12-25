@@ -33,7 +33,7 @@ pub use settings::{default_theme, EditorSettings};
 pub use textmate::{ContributedFile, GrammarSource, HighlightRequest, Highlighted, TextMateDocCache, TextMateEngine};
 pub use theme::{
     parse_vscode_hex_to_argb, ThemeRegistry, WorkbenchThemeColors, STYLE_BOLD, STYLE_ITALIC,
-    STYLE_STRIKETHROUGH, STYLE_UNDERLINE,
+    STYLE_ROUND, STYLE_STRIKETHROUGH, STYLE_SWATCH, STYLE_UNDERLINE,
 };
 pub use brackets::Bracket;
 pub use snippets::{CodeSnippet, SnippetLibrary, SnippetSource};

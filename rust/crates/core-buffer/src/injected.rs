@@ -3,6 +3,8 @@
 //! Ocupa celdas, así que cambia dónde cae todo lo de detrás y por dónde se parte la línea. Ni se edita ni
 //! se guarda, y sigue a su texto mientras se escribe.
 
+use std::collections::HashSet;
+
 use ropey::Rope;
 
 use crate::selection::is_word_char;
@@ -14,22 +16,40 @@ use crate::BufferEdit;
 pub struct Injected {
     pub byte: usize,
     pub cells: u32,
-    /// Cuál es, para quien sabe qué pone.
+    pub by: InjectedBy,
+    /// Cuál es, de los de quien lo pone.
     pub id: usize,
     /// Habla de la palabra que acaba ahí: si se le añaden letras, va detrás de ellas.
     pub is_after_word: bool,
 }
 
+/// Quién lo pone. En un mismo sitio, van en este orden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum InjectedBy {
+    Hints,
+    Decorations,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct InjectedTexts {
-    /// Por orden de `byte`.
+    /// Por orden de `byte`, y ahí, de quien los pone.
     items: Vec<Injected>,
 }
 
 impl InjectedTexts {
-    pub fn set(&mut self, mut items: Vec<Injected>) {
-        items.sort_by_key(|item| item.byte);
-        self.items = items;
+    /// Cambia los de `by`. Devuelve los sitios donde ya no se ve lo mismo.
+    pub fn set(&mut self, by: InjectedBy, items: Vec<Injected>) -> Vec<usize> {
+        let place = |item: &Injected| (item.byte, item.cells);
+        let old: HashSet<_> = self.items.iter().filter(|item| item.by == by).map(place).collect();
+        let new: HashSet<_> = items.iter().map(place).collect();
+        self.items.retain(|item| item.by != by);
+        self.items.extend(items);
+        self.sort();
+        old.symmetric_difference(&new).map(|(byte, _)| *byte).collect()
+    }
+
+    fn sort(&mut self) {
+        self.items.sort_by_key(|item| (item.byte, item.by));
     }
 
     pub fn items(&self) -> &[Injected] {
@@ -73,7 +93,7 @@ impl InjectedTexts {
             item.byte == start
         });
         // En el mismo sitio, los que no se mueven van ahora delante de los que sí.
-        self.items.sort_by_key(|item| item.byte);
+        self.sort();
     }
 }
 
@@ -87,7 +107,11 @@ mod tests {
     const PLAIN: RowMetrics = RowMetrics { tab_size: 4, wrap_cols: 0 };
 
     fn at(byte: usize, cells: u32) -> Injected {
-        Injected { byte, cells, id: 0, is_after_word: false }
+        Injected { byte, cells, by: InjectedBy::Hints, id: 0, is_after_word: false }
+    }
+
+    fn put(doc: &mut Document, items: Vec<Injected>) {
+        doc.set_injected(InjectedBy::Hints, items);
     }
 
     fn edit(doc: &mut Document, range: std::ops::Range<usize>, inserted: &str) {
@@ -99,7 +123,7 @@ mod tests {
     fn it_moves_what_comes_after_it() {
         let mut doc = Document::from_str(1, "let x = suma(5);\n\tdos\n");
         // «let x: i32 = suma(a: 5);», con un espacio detrás de «a:».
-        doc.set_injected(vec![at(13, 3), at(5, 5), at(21, 2)]);
+        put(&mut doc, vec![at(13, 3), at(5, 5), at(21, 2)]);
         let rows = doc.rows(PLAIN);
         let line = rows.line_rows(0);
         let cell = |byte| rows.cell_at_byte(0, &line, 0, byte);
@@ -117,7 +141,7 @@ mod tests {
     #[test]
     fn a_tab_stops_after_it_and_clicks_find_it() {
         let mut doc = Document::from_str(1, "a\tb");
-        doc.set_injected(vec![at(1, 4)]);
+        put(&mut doc, vec![at(1, 4)]);
         let rows = doc.rows(PLAIN);
         let line = rows.line_rows(0);
         assert_eq!((rows.cell_at_byte(0, &line, 0, 2), rows.cell_of_text(0, &line, 0, 1)), (8, 5));
@@ -132,7 +156,7 @@ mod tests {
         doc.prepare_rows(wrapped);
         assert_eq!(doc.rows(wrapped).total_rows(), 3);
         // Con «dos» más ancho, solo «uno» cabe en la primera fila, y lo puesto va con él a la segunda.
-        doc.set_injected(vec![at(4, 5), at(18, 6)]);
+        put(&mut doc, vec![at(4, 5), at(18, 6)]);
         let rows = doc.rows(wrapped);
         let line = rows.line_rows(0);
         assert_eq!(line.starts.iter().map(|start| start.byte).collect::<Vec<_>>(), [0, 4, 8]);
@@ -140,7 +164,12 @@ mod tests {
         assert_eq!((rows.line_col_at(1, 3), rows.line_col_at(1, 6), rows.line_col_at(2, 1)), ((0, 4), (0, 5), (0, 9)));
         // Lo del final que no cabe pasa a la fila siguiente.
         assert_eq!((rows.total_rows(), rows.position_of(1, 5)), (5, (4, 0)));
-        doc.set_injected(Vec::new());
+        // Otro que ponga lo suyo no quita lo de los demás.
+        doc.set_injected(InjectedBy::Decorations, vec![Injected { by: InjectedBy::Decorations, ..at(0, 4) }]);
+        assert_eq!((doc.injected().len(), doc.rows(wrapped).position_of(0, 1)), (3, (0, 5)));
+        doc.set_injected(InjectedBy::Decorations, Vec::new());
+        assert_eq!(doc.rows(wrapped).total_rows(), 5);
+        put(&mut doc, Vec::new());
         assert_eq!(doc.rows(wrapped).total_rows(), 3);
     }
 
@@ -148,7 +177,7 @@ mod tests {
     fn it_follows_its_text() {
         let places = |doc: &Document| doc.injected().iter().map(|item| item.byte).collect::<Vec<_>>();
         let mut doc = Document::from_str(1, "let x = f(5);");
-        doc.set_injected(vec![Injected { is_after_word: true, ..at(5, 5) }, at(10, 3)]);
+        put(&mut doc, vec![Injected { is_after_word: true, ..at(5, 5) }, at(10, 3)]);
         edit(&mut doc, 5..5, "y");
         edit(&mut doc, 11..11, "1");
         assert_eq!((places(&doc), doc.rope().to_string()), (vec![6, 11], "let xy = f(15);".into()));

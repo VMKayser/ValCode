@@ -124,6 +124,7 @@ impl EngineState {
                     let note = Note {
                         text: text.to_owned(),
                         gap: 1,
+                        gap_after: 0,
                         fg_argb: self.theme_color("descriptionForeground"),
                         background_argb: 0,
                         style_flags: 0,
