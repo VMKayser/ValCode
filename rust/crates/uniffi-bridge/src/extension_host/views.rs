@@ -1,5 +1,6 @@
-//! Las vistas en árbol de las extensiones. Qué hay desplegado lo sabe el anfitrión, que es quien tiene
-//! los elementos; aquí se guardan las filas que salen de ello y se decide qué vistas tocan ahora.
+//! Las vistas de las extensiones: un árbol o una página web. Qué hay desplegado en un árbol lo sabe el
+//! anfitrión, que es quien tiene los elementos; aquí se guardan las filas que salen de ello y se decide
+//! qué vistas tocan ahora.
 
 use std::collections::HashMap;
 
@@ -23,12 +24,14 @@ struct Row {
 }
 
 #[derive(Default)]
-struct Tree {
+struct View {
     title: Option<String>,
     description: String,
     message: String,
     badge: (u32, String),
     collapses: bool,
+    /// La que la dibuja, si es una página web.
+    page: Option<u64>,
     /// Nada hasta que llegan por primera vez.
     rows: Option<Vec<Row>>,
     /// Cambia con cada tanda de filas, y no se repite aunque la vista se cierre y vuelva.
@@ -37,7 +40,7 @@ struct Tree {
 
 #[derive(Default)]
 pub(super) struct Views {
-    trees: HashMap<String, Tree>,
+    trees: HashMap<String, View>,
     changes: u64,
 }
 
@@ -95,6 +98,8 @@ pub struct ExtensionViewDto {
     pub collapses: bool,
     /// Ya se sabe si tiene algo dentro.
     pub is_loaded: bool,
+    /// La que la dibuja, si es una página web y ya se ha visto.
+    pub page: Option<u64>,
 }
 
 /// Un sitio de la barra lateral con las vistas que tocan ahora. Los de VS Code (`explorer`, `scm`,
@@ -172,7 +177,7 @@ impl Views {
             return true;
         }
         if let Some(create) = params.get("create") {
-            self.trees.insert(id.clone(), Tree { collapses: is_on(create, "collapses"), ..Default::default() });
+            self.trees.insert(id.clone(), View { collapses: is_on(create, "collapses"), page: create["page"].as_u64(), ..Default::default() });
         }
         let Some(tree) = self.trees.get_mut(&id) else { return true };
         if let Some(title) = params.get("title") {
@@ -201,7 +206,7 @@ impl Views {
     }
 
     fn describe(&self, view: views::ShownView) -> ExtensionViewDto {
-        let unknown = Tree::default();
+        let unknown = View::default();
         let tree = self.trees.get(&view.id).unwrap_or(&unknown);
         ExtensionViewDto {
             name: tree.title.clone().unwrap_or(view.name),
@@ -213,6 +218,7 @@ impl Views {
             starts_closed: view.starts_closed,
             collapses: tree.collapses,
             is_loaded: tree.rows.is_some(),
+            page: tree.page,
         }
     }
 }
@@ -338,5 +344,7 @@ mod tests {
         views.follow(&json!({ "id": "a", "create": {} }));
         views.follow(&json!({ "id": "a", "rows": [] }));
         assert!(views.trees["a"].revision > first);
+        views.follow(&json!({ "id": "a", "create": { "page": 7 } }));
+        assert_eq!((views.describe(shown()).page, views.describe(shown()).is_loaded), (Some(7), false));
     }
 }

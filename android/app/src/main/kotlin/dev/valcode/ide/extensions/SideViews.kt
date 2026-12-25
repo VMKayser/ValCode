@@ -31,7 +31,7 @@ data class ViewContents(
 /** Una fila que una extensión quiere que se vea. Cada petición es distinta de las demás. */
 class RevealedRow(val view: String, val handle: String?, val takesFocus: Boolean)
 
-/** Las vistas en árbol de las extensiones: cuáles se ven, y qué se hace en ellas. */
+/** Las vistas de las extensiones: cuáles se ven, y qué se hace en ellas. */
 class SideViews(
     private val core: CoreExtensionHost,
     private val controller: WorkbenchController,
@@ -51,7 +51,10 @@ class SideViews(
 
     /** Hay que llamarla cada vez que cambia lo que da [visibleViews]. */
     fun changed() {
-        val shown = if (isPaused) emptySet() else host.state?.visibleViews().orEmpty()
+        val visible = host.state?.visibleViews().orEmpty()
+        val pages = host.state?.running?.containers.orEmpty().flatMap { it.views }.filter { it.page != null }.map { it.id }.toSet()
+        // Una página sigue cargada: si creyera que no, se perdería lo que le mandan.
+        val shown = if (isPaused) visible intersect pages else visible
         val before = told
         told = shown
         (before - shown).forEach { tell(it, CoreViewEvent.Shown(false)) }
@@ -90,6 +93,9 @@ class SideViews(
         val containers = runCatching { core.extensionViews() }.getOrDefault(emptyList())
         val known = state.running.views
         val views = containers.flatMap { it.views }.associateBy { it.id }
+        // La página de una vista que ya no está no la va a pedir nadie más.
+        val gone = pagesOf(state.running.containers) - pagesOf(containers)
+        if (gone.isNotEmpty()) threads.main.execute { gone.forEach(host.webviews::forget) }
         val contents = state.visibleViews(containers).mapNotNull(views::get).associate { view ->
             view.id to runCatching { contentsOf(view, known[view.id], isRepainting) }.getOrDefault(ViewContents())
         }
@@ -102,6 +108,7 @@ class SideViews(
     private fun contentsOf(view: CoreExtensionView, before: ViewContents?, isRepainting: Boolean): ViewContents {
         val place = CoreExtensionPlace(CoreExtensionFocus.ELSEWHERE, view = view.id)
         val title = core.extensionMenu("view/title", place)
+        if (view.page != null) return ViewContents(title = title)
         if (!view.isLoaded) return ViewContents(title = title, welcome = core.extensionWelcome(view.id))
         val tree = core.extensionTree(view.id, before?.revision?.takeUnless { isRepainting })
         val rows = tree?.rows ?: before?.rows.orEmpty()
@@ -221,6 +228,8 @@ class SideViews(
     private companion object {
         const val ITEM_MENU = "view/item/context"
         const val SHOW_CONTAINER = "workbench.view.extension."
+
+        fun pagesOf(containers: List<CoreViewContainer>) = containers.flatMap { it.views }.mapNotNull { it.page }.toSet()
 
         fun isInline(item: CoreExtensionMenuItem) = item.group.startsWith("inline")
     }

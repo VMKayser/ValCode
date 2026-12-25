@@ -77,15 +77,6 @@ pub struct WelcomePart {
     pub link: Option<String>,
 }
 
-fn is_page(view: &Value) -> bool {
-    view.get("type").and_then(Value::as_str) == Some("webview")
-}
-
-/// Si alguna de las `views` de un `contributes` es una página web.
-pub(crate) fn has_pages(views: &Value) -> bool {
-    views.as_object().into_iter().flat_map(|places| places.values()).filter_map(Value::as_array).flatten().any(is_page)
-}
-
 /// Las de un `contributes`; `locate` encuentra un archivo de la extensión.
 pub fn contributed_views(contributes: &Value, locate: &dyn Fn(&str) -> Option<PathBuf>) -> ContributedViews {
     let places = contributes.get("viewsContainers").and_then(Value::as_object);
@@ -95,8 +86,7 @@ pub fn contributed_views(contributes: &Value, locate: &dyn Fn(&str) -> Option<Pa
     let container = |entry: &Value| Some(Container { id: text_of(entry, "id")?, title: text_of(entry, "title")?, icon: icon_of(entry, locate) });
     let groups = contributes.get("views").and_then(Value::as_object);
     let views = groups.into_iter().flatten().flat_map(|(container, views)| {
-        // Las que son una página web todavía no se pueden enseñar.
-        views.as_array().into_iter().flatten().filter(|view| !is_page(view)).filter_map(move |view| {
+        views.as_array().into_iter().flatten().filter_map(move |view| {
             Some(View {
                 id: text_of(view, "id")?,
                 name: text_of(view, "name")?,
@@ -219,13 +209,18 @@ mod tests {
             &|_| None,
         );
         let all = [garden.clone(), other];
-        let expected = [("explorer", vec!["garden.weeds", "other.lost"]), ("test", vec!["other.tests"]), ("garden", vec!["garden.beds", "other.seeds"])];
+        let expected = [
+            ("explorer", vec!["garden.weeds", "other.lost"]),
+            ("test", vec!["other.tests"]),
+            ("garden", vec!["garden.beds", "garden.page", "other.seeds"]),
+            ("shed", vec!["shed.page"]),
+        ];
         assert_eq!(places(&all, &|_| None), expected.map(|(id, views)| (id.to_owned(), views.into_iter().map(str::to_owned).collect())));
 
         let shown = containers(&[garden], &|key| (key == "garden.hasTools").then(|| json!(true)));
         let icon = CommandIcon::Files { light: "/ext/icon.svg".into(), dark: "/ext/icon.svg".into() };
         assert_eq!((shown[1].title.as_str(), shown[1].icon.as_ref()), ("Garden", Some(&icon)));
-        assert_eq!(shown[1].views.iter().map(|view| (view.name.as_str(), view.starts_closed)).collect::<Vec<_>>(), [("Beds", false), ("Tools", true)]);
+        assert_eq!(shown[1].views.iter().map(|view| (view.name.as_str(), view.starts_closed)).collect::<Vec<_>>(), [("Beds", false), ("Tools", true), ("Page", false)]);
         assert!(shown[0].views[0].starts_closed);
     }
 

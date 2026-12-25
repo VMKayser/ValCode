@@ -361,7 +361,7 @@ fn an_extension_adds_a_view_to_the_side_bar() {
     assert!(engine.extension_views().is_empty());
     engine.trust_extension(play.path("storage"), slug, true).unwrap();
     let places = || engine.extension_views().into_iter().map(|place| (place.id, place.views.into_iter().map(|view| view.name).collect())).collect::<Vec<(String, Vec<String>)>>();
-    let expected = [("explorer".to_owned(), vec!["Weeds".to_owned()]), ("garden".to_owned(), vec!["Beds".to_owned()])];
+    let expected = [("explorer".to_owned(), vec!["Weeds".to_owned()]), ("garden".to_owned(), vec!["Beds".to_owned(), "Page".to_owned()]), ("shed".to_owned(), vec!["Page".to_owned()])];
     // Están desde que se confía en ella, aunque todavía no se ejecute nada.
     assert_eq!(places(), expected);
     assert_eq!(play.starts(), ExtensionHostState::Running);
@@ -396,6 +396,13 @@ fn an_extension_adds_a_view_to_the_side_bar() {
         play.waits(|errands| errands.iter().find_map(|errand| if let ExtensionErrand::RevealRow { view, handle, .. } = errand { Some((view.clone(), handle.clone())) } else { None }))
     };
     assert_eq!((view, handle.as_deref()), (beds(), Some("0/herbs/mint")));
+    // La que es una página no la dibuja nadie hasta que se ve.
+    let drawn = || engine.extension_views().into_iter().flat_map(|place| place.views).find(|view| view.id == "garden.page").unwrap();
+    assert_eq!(drawn().page, None);
+    engine.extension_view_event("garden.page".into(), ExtensionViewEvent::Shown { is_visible: true });
+    let page = play.waits(|_| drawn().page.filter(|_| drawn().description == "today"));
+    assert!(engine.webview_frame(page).unwrap().has_scripts);
+
     let welcome = engine.extension_welcome("garden.weeds".into());
     assert_eq!(welcome.iter().map(|line| line.is_button).collect::<Vec<_>>(), [false, true, false]);
     assert_eq!(welcome[1].parts[0].call, Some(ExtensionCallDto { command: "garden.dig".into(), arguments: "[1]".into() }));

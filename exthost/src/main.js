@@ -49,7 +49,7 @@ function start(input, output, quit) {
   const workspace = new Workspace(peer, documents, configuration);
   const window = new Window(peer, documents, commands, workspace);
   const webviews = new Webviews(peer, workspace);
-  const views = new Views(peer, commands, workspace, log);
+  const views = new Views(peer, commands, workspace, webviews, log);
   const host = { peer, commands, languages, workspace, window, webviews, views, language: 'en', root: path.dirname(__dirname) };
 
   peer.onRequest('initialize', ({ initializationOptions: options }) => {

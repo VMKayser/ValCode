@@ -18,71 +18,90 @@ const shownIcon = (icon) => {
   return { light: light.fsPath, dark: dark.fsPath };
 };
 
-/** Las pestañas que una extensión dibuja con una página web. */
+/** Las páginas web que dibujan las extensiones, en una pestaña o en una vista. */
 class Webviews {
   constructor(peer, workspace) {
     this.peer = peer;
     this.workspace = workspace;
-    this.panels = new Map();
+    this.pages = new Map();
     // Distinto en cada arranque: una pestaña que quedó de antes no debe pasar por una nueva.
     this.nextId = Date.now();
-    peer.onNotification('valcode/webviewEvent', ({ id, ...event }) => this.panels.get(id)?.(event));
+    peer.onNotification('valcode/webviewEvent', ({ id, ...event }) => this.pages.get(id)?.happened(event));
   }
 
-  create(extension, viewType, title, where, options = {}) {
-    const { peer, panels } = this;
+  /** Una página nueva. Sigue viva escondida si [keeps]; `happened` atiende lo que le pasa. */
+  open(extension, options, keeps, create) {
+    const { peer, pages, workspace } = this;
     const id = this.nextId++;
-    const { viewColumn = 1, preserveFocus = false } = typeof where === 'object' && where ? where : { viewColumn: where };
-    const on = { message: new EventEmitter(), state: new EventEmitter(), dispose: new EventEmitter() };
-    const state = { title, icon: undefined, html: '', options, visible: true, active: !preserveFocus, viewColumn: viewColumn > 0 ? viewColumn : 1 };
-    let isClosed = false;
-    const tell = (change) => {
-      if (!isClosed) peer.notify('valcode/webview', { id, ...change });
-    };
+    const onMessage = new EventEmitter();
+    const state = { html: '', options };
     const shownOptions = ({ enableScripts, enableCommandUris, localResourceRoots } = {}) => ({
       scripts: Boolean(enableScripts),
-      keeps: Boolean(options.retainContextWhenHidden),
+      keeps,
       commands: enableCommandUris ?? false,
-      roots: (localResourceRoots ?? [Uri.file(extension.folder), ...(this.workspace.folders ?? []).map((folder) => folder.uri)]).map((root) => root.fsPath),
+      roots: (localResourceRoots ?? [Uri.file(extension.folder), ...(workspace.folders ?? []).map((folder) => folder.uri)]).map((root) => root.fsPath),
     });
+    const page = {
+      id,
+      isVisible: true,
+      isClosed: false,
+      tell(change) {
+        if (!page.isClosed) peer.notify('valcode/webview', { id, ...change });
+      },
+      close() {
+        page.isClosed = true;
+        page.isVisible = false;
+        pages.delete(id);
+      },
+      happened(event) {
+        if ('message' in event) onMessage.fire(event.message);
+      },
+      webview: {
+        get html() {
+          return state.html;
+        },
+        set html(html) {
+          if (state.html === html) return;
+          state.html = String(html);
+          page.tell({ html: state.html });
+        },
+        get options() {
+          return state.options;
+        },
+        set options(next) {
+          state.options = next;
+          page.tell({ options: shownOptions(next) });
+        },
+        cspSource: CSP_SOURCE,
+        asWebviewUri,
+        onDidReceiveMessage: onMessage.event,
+        // Sin estar a la vista solo la recibe la que sigue viva escondida.
+        postMessage: async (message) => {
+          const isHeard = !page.isClosed && (page.isVisible || keeps);
+          if (isHeard) page.tell({ message: message ?? null });
+          return isHeard;
+        },
+      },
+    };
+    pages.set(id, page);
+    page.tell({ create: { owner: extension.id, ...create, options: shownOptions(options) } });
+    return page;
+  }
+
+  createPanel(extension, viewType, title, where, options = {}) {
+    const { viewColumn = 1, preserveFocus = false } = typeof where === 'object' && where ? where : { viewColumn: where };
+    const on = { state: new EventEmitter(), dispose: new EventEmitter() };
+    const state = { title, icon: undefined, active: !preserveFocus, viewColumn: viewColumn > 0 ? viewColumn : 1 };
+    const page = this.open(extension, options, Boolean(options.retainContextWhenHidden), { viewType, title: String(title), column: viewColumn, preserveFocus });
     const close = () => {
-      if (isClosed) return;
-      isClosed = true;
-      panels.delete(id);
-      state.visible = false;
+      if (page.isClosed) return;
+      page.close();
       state.active = false;
       on.dispose.fire();
     };
-
-    const webview = {
-      get html() {
-        return state.html;
-      },
-      set html(html) {
-        if (state.html === html) return;
-        state.html = String(html);
-        tell({ html: state.html });
-      },
-      get options() {
-        return state.options;
-      },
-      set options(next) {
-        state.options = next;
-        tell({ options: shownOptions(next) });
-      },
-      cspSource: CSP_SOURCE,
-      asWebviewUri,
-      onDidReceiveMessage: on.message.event,
-      // Sin estar a la vista solo la recibe la que sigue viva escondida.
-      postMessage: async (message) => {
-        const isHeard = !isClosed && (state.visible || Boolean(options.retainContextWhenHidden));
-        if (isHeard) tell({ message: message ?? null });
-        return isHeard;
-      },
-    };
     const panel = {
       viewType,
-      webview,
+      webview: page.webview,
       options,
       get title() {
         return state.title;
@@ -90,17 +109,17 @@ class Webviews {
       set title(next) {
         if (state.title === next) return;
         state.title = String(next);
-        tell({ title: state.title });
+        page.tell({ title: state.title });
       },
       get iconPath() {
         return state.icon;
       },
       set iconPath(icon) {
         state.icon = icon;
-        tell({ icon: shownIcon(icon) ?? {} });
+        page.tell({ icon: shownIcon(icon) ?? {} });
       },
       get visible() {
-        return state.visible;
+        return page.isVisible;
       },
       get active() {
         return state.active;
@@ -108,31 +127,32 @@ class Webviews {
       get viewColumn() {
         return state.viewColumn;
       },
-      reveal: (column, keepsFocus = false) => tell({ reveal: { column: column ?? 0, preserveFocus: Boolean(keepsFocus) } }),
+      reveal: (column, keepsFocus = false) => page.tell({ reveal: { column: column ?? 0, preserveFocus: Boolean(keepsFocus) } }),
       dispose() {
-        tell({ close: true });
+        page.tell({ close: true });
         close();
       },
       onDidDispose: on.dispose.event,
       onDidChangeViewState: on.state.event,
     };
-    panels.set(id, (event) => {
-      if ('message' in event) on.message.fire(event.message);
+    const { happened } = page;
+    page.happened = (event) => {
+      happened(event);
       if (event.closed) close();
       if (!event.shown) return;
       const { visible, active, viewColumn: column } = event.shown;
-      const isSame = visible === state.visible && active === state.active && column === state.viewColumn;
-      Object.assign(state, { visible, active, viewColumn: column });
+      const isSame = visible === page.isVisible && active === state.active && column === state.viewColumn;
+      page.isVisible = visible;
+      Object.assign(state, { active, viewColumn: column });
       if (!isSame) on.state.fire({ webviewPanel: panel });
-    });
-    tell({ create: { owner: extension.id, viewType, title: String(title), column: viewColumn, preserveFocus, options: shownOptions(options) } });
+    };
     return panel;
   }
 
   /** Lo que `vscode.window` tiene para [extension], además de lo de todas. */
   apiFor(extension) {
     return {
-      createWebviewPanel: (...args) => this.create(extension, ...args),
+      createWebviewPanel: (...args) => this.createPanel(extension, ...args),
       // Al volver a abrir ValCode no quedan paneles que rehacer.
       registerWebviewPanelSerializer: () => new Disposable(() => {}),
     };

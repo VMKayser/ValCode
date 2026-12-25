@@ -1,6 +1,6 @@
 'use strict';
 const path = require('node:path');
-const { Disposable, EventEmitter } = require('./events');
+const { Disposable, EventEmitter, NEVER } = require('./events');
 const { shownIcon } = require('./webviews');
 
 /** La orden que ejecuta la de una fila, que puede llevar argumentos que no salen de aquí. */
@@ -286,18 +286,86 @@ class Tree {
       onDidChangeVisibility: on.Visibility.event,
       onDidChangeCheckboxState: on.Checkbox.event,
     };
-    const shown = (value) => (value && typeof value === 'object' ? (value.badge ?? value.value) : value);
-    for (const key of Object.keys(state)) {
-      Object.defineProperty(api, key, {
-        enumerable: true,
-        get: () => state[key],
-        set: (value) => {
-          state[key] = value;
-          tree.tell({ [key]: (key === 'badge' ? value : shown(value)) ?? null });
-        },
-      });
+    return withHeader(api, tree, state);
+  }
+}
+
+/** Lo que una vista dice de sí misma: cada cambio se cuenta. */
+function withHeader(api, view, state) {
+  const shown = (value) => (value && typeof value === 'object' ? (value.badge ?? value.value) : value);
+  for (const key of Object.keys(state)) {
+    Object.defineProperty(api, key, {
+      enumerable: true,
+      get: () => state[key],
+      set: (value) => {
+        state[key] = value;
+        view.tell({ [key]: (key === 'badge' ? value : shown(value)) ?? null });
+      },
+    });
+  }
+  return api;
+}
+
+/** Una vista que es una página web. La extensión la dibuja la primera vez que se ve. */
+class PageView {
+  constructor(views, extension, id, provider, { webviewOptions } = {}) {
+    Object.assign(this, { views, extension, id, provider, keeps: Boolean(webviewOptions?.retainContextWhenHidden) });
+    this.on = { visibility: new EventEmitter(), dispose: new EventEmitter() };
+    if (views.visible.has(id)) this.happened({ visible: true });
+  }
+
+  tell(change) {
+    if (!this.isClosed) this.views.peer.notify('valcode/view', { id: this.id, ...change });
+  }
+
+  /** No tiene filas. */
+  find() {}
+
+  happened({ visible }) {
+    if (visible === undefined || this.isClosed) return;
+    if (!this.page) {
+      if (visible) this.open();
+    } else if (this.page.isVisible !== visible) {
+      this.page.isVisible = visible;
+      this.on.visibility.fire();
     }
-    return api;
+  }
+
+  async open() {
+    const { views, extension, id } = this;
+    this.page = views.webviews.open(extension, {}, this.keeps, { viewType: id, inView: true });
+    this.tell({ create: { page: this.page.id } });
+    try {
+      await this.provider.resolveWebviewView(this.createApi(), { state: undefined }, NEVER);
+    } catch (error) {
+      views.log(error, extension);
+    }
+  }
+
+  close() {
+    if (this.isClosed) return;
+    this.tell({ close: true });
+    this.isClosed = true;
+    if (!this.page) return;
+    this.page.tell({ close: true });
+    this.page.close();
+    this.on.dispose.fire();
+  }
+
+  /** Lo que recibe la extensión. */
+  createApi() {
+    const { id, page, on } = this;
+    const api = {
+      viewType: id,
+      webview: page.webview,
+      get visible() {
+        return page.isVisible;
+      },
+      show: (keepsFocus = false) => this.tell({ reveal: { focus: !keepsFocus } }),
+      onDidChangeVisibility: on.visibility.event,
+      onDidDispose: on.dispose.event,
+    };
+    return withHeader(api, this, { title: undefined, description: undefined, badge: undefined });
   }
 }
 
@@ -306,9 +374,9 @@ const handleOf = (parent, item) => (item.id ? `1/${item.id}` : `${parent.handle 
 
 /** Las vistas de la barra lateral. */
 class Views {
-  constructor(peer, commands, workspace, log) {
-    Object.assign(this, { peer, workspace, log });
-    this.trees = new Map();
+  constructor(peer, commands, workspace, webviews, log) {
+    Object.assign(this, { peer, workspace, webviews, log });
+    this.shown = new Map();
     /** Las que se ven, también si su extensión no ha arrancado todavía. */
     this.visible = new Set();
     /** Arranca a quien haga falta para que la vista tenga algo. */
@@ -316,32 +384,41 @@ class Views {
     peer.onNotification('valcode/viewEvent', ({ id, ...event }) => {
       if (event.visible) this.visible.add(id);
       else if (event.visible === false) this.visible.delete(id);
-      this.trees.get(id)?.happened(event);
+      this.shown.get(id)?.happened(event);
       if (event.visible) this.beforeShow(id);
     });
-    commands.elementOf = (id, handle) => this.trees.get(id)?.find(handle)?.element;
+    commands.elementOf = (id, handle) => this.shown.get(id)?.find(handle)?.element;
     commands.register(OPEN_ITEM, (id, handle) => {
-      const command = this.trees.get(id)?.find(handle)?.item.command;
+      const command = this.shown.get(id)?.find(handle)?.item.command;
       return command && commands.run(command.command, command.arguments ?? []);
     });
   }
 
-  create(extension, id, options) {
+  /** Pone [view] en su sitio; si había otra, se acaba. */
+  put(id, create) {
+    this.shown.get(id)?.close();
+    const view = create();
+    this.shown.set(id, view);
+    return view;
+  }
+
+  createTree(extension, id, options) {
     if (!options?.treeDataProvider) throw new Error('Options with treeDataProvider is mandatory');
-    this.trees.get(id)?.close();
-    const tree = new Tree(this, extension, id, options);
-    this.trees.set(id, tree);
-    return tree;
+    return this.put(id, () => new Tree(this, extension, id, options));
   }
 
   /** Lo que `vscode.window` tiene para [extension], además de lo de todas. */
   apiFor(extension) {
     const named = Object.values(extension.manifest.contributes?.views ?? {}).flat();
     return {
-      createTreeView: (id, options) => this.create(extension, id, options).createApi(named.find((view) => view.id === id)?.name),
+      createTreeView: (id, options) => this.createTree(extension, id, options).createApi(named.find((view) => view.id === id)?.name),
       registerTreeDataProvider: (id, treeDataProvider) => {
-        const tree = this.create(extension, id, { treeDataProvider });
+        const tree = this.createTree(extension, id, { treeDataProvider });
         return new Disposable(() => tree.close());
+      },
+      registerWebviewViewProvider: (id, provider, options) => {
+        const view = this.put(id, () => new PageView(this, extension, id, provider, options));
+        return new Disposable(() => view.close());
       },
     };
   }

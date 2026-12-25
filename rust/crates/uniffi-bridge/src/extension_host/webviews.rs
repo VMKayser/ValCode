@@ -1,4 +1,4 @@
-//! Las pestañas que una extensión dibuja con una página web. La pinta el WebView de Android; aquí se
+//! Las pestañas y las vistas que una extensión dibuja con una página web. La pinta el WebView de Android; aquí se
 //! prepara la página como la prepara VS Code y se decide qué archivos puede pedir.
 
 use std::collections::{BTreeMap, HashMap};
@@ -102,6 +102,8 @@ fn change_of(params: &Value, read: impl Fn(&str) -> Option<Vec<u8>>) -> Option<W
     let change = params.as_object()?.keys().find(|key| *key != "id")?;
     let value = &params[change];
     Some(match change.as_str() {
+        // La de una vista se pone en su sitio, no en una pestaña.
+        "create" if is_on(value, "inView") => return None,
         "create" => WebviewChange::Opened { title: text_of(value, "title"), column: column_of(value), takes_focus: !is_on(value, "preserveFocus") },
         "html" | "options" => WebviewChange::Drawn,
         "title" => WebviewChange::Titled { title: text_of(params, "title") },
@@ -550,6 +552,7 @@ mod tests {
         let icon = WebviewIconDto::Images { light: b"a.svg".into(), dark: b"b.svg".into() };
         assert_eq!(change(json!({ "id": 1, "icon": { "light": "a.svg", "dark": "b.svg" } })), Some(WebviewChange::Marked { icon: Some(icon) }));
         assert_eq!(change(json!({ "id": 1, "icon": { "name": "beaker" } })), Some(WebviewChange::Marked { icon: Some(WebviewIconDto::Named { name: "beaker".into() }) }));
+        assert_eq!(change(json!({ "id": 1, "create": { "inView": true } })), None);
         assert_eq!(change(json!({ "id": 1 })), None);
     }
 

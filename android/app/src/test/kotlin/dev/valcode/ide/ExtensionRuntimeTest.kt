@@ -518,6 +518,22 @@ class ExtensionRuntimeTest {
     }
 
     @Test
+    fun `the page of a view is let go when its extension stops`() {
+        val page = CoreExtensionView("page", "Page", page = 5)
+        core.containers = listOf(CoreViewContainer("garden", "Garden", views = listOf(page)))
+        runtime.sideViews.refresh()
+        visit("garden")
+        assertEquals(5L, state.running.containers.single().views.single().page)
+        core.log.clear()
+        runtime.pause()
+        runtime.attend()
+        assertTrue(host.done.isEmpty() && core.log.none { it is Pair<*, *> })
+        core.containers = listOf(CoreViewContainer("garden", "Garden", views = listOf(page.copy(page = null))))
+        ask()
+        assertEquals(listOf<Any>("olvidar 5"), host.done)
+    }
+
+    @Test
     fun `icons line up with the arrows only when no row next to them has both`() {
         val file = CoreRowIcon.OfFile("a.txt", isFolder = false)
         val folder = CoreRowIcon.OfFile("src", isFolder = true)

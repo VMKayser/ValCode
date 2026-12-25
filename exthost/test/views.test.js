@@ -95,3 +95,27 @@ test('an element can be shown before anybody has seen the view', async (t) => {
   assert.deepEqual((await next('reveal')).reveal, { handle: '0/herbs/mint', select: true, focus: true });
   assert.deepEqual(outline(await rows()), ['roses v', '-red', '-white', 'herbs v', '-mint', 'a.txt']);
 });
+
+test('a view can be a web page, drawn when it is first seen', async (t) => {
+  const { core, event, next, said } = await garden(t);
+  const PAGE = 'garden.page';
+  event({ visible: true }, PAGE);
+  const { page } = (await next('create', PAGE)).create;
+  const created = await core.next('valcode/webview', ({ id, create }) => id === page && create);
+  const { roots, ...options } = created.create.options;
+  assert.deepEqual([created.create.owner, created.create.viewType, created.create.inView, options], ['test.garden', PAGE, true, { scripts: false, keeps: false, commands: false }]);
+  assert.equal((await core.next('valcode/webview', ({ options: next }) => next)).options.scripts, true);
+  assert.equal((await core.next('valcode/webview', ({ html }) => html)).html, '<p>almanac</p>');
+  assert.equal((await next('description', PAGE)).description, 'today');
+
+  const tell = (message) => core.peer.notify('valcode/webviewEvent', { id: page, message });
+  tell('hi');
+  assert.equal((await core.next('valcode/webview', (params) => 'message' in params)).message, 'hi');
+  assert.equal(await said(), 'garden.page hi true');
+  event({ visible: false }, PAGE);
+  assert.equal(await said(), 'page false');
+  tell('late');
+  assert.equal(await said(), 'garden.page late false');
+  event({ visible: true }, PAGE);
+  assert.equal(await said(), 'page true');
+});

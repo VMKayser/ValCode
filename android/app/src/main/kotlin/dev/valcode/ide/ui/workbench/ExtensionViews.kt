@@ -86,7 +86,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Las vistas que las extensiones ponen en [container], cada una en su sección. */
-internal fun extensionPanes(container: String, state: WorkbenchUiState, touch: Boolean, runtime: ExtensionRuntime): List<SidePane> {
+internal fun extensionPanes(container: String, state: WorkbenchUiState, touch: Boolean, runtime: ExtensionRuntime, webviews: WebviewViews): List<SidePane> {
     val place = state.running.containers.find { it.id == container } ?: return emptyList()
     return place.views.map { view ->
         val isOpen = state.isViewOpen(place, view)
@@ -99,7 +99,7 @@ internal fun extensionPanes(container: String, state: WorkbenchUiState, touch: B
                     touch = touch,
                     onToggle = { runtime.sideViews.foldSection(view.id, !isOpen) },
                 ) { if (state.agentStatus.connected) ViewButtons(view, state.running.views[view.id], touch, runtime) }
-                if (isOpen) ExtensionView(view, state, touch, runtime)
+                if (isOpen) ExtensionView(view, state, touch, runtime, webviews)
             }
         }
     }
@@ -107,10 +107,10 @@ internal fun extensionPanes(container: String, state: WorkbenchUiState, touch: B
 
 /** El sitio que añadió una extensión. Con una sola vista, su cabecera es la de la barra. */
 @Composable
-internal fun ContributedSideBar(state: WorkbenchUiState, touch: Boolean, runtime: ExtensionRuntime) {
+internal fun ContributedSideBar(state: WorkbenchUiState, touch: Boolean, runtime: ExtensionRuntime, webviews: WebviewViews) {
     val place = state.contributedContainer() ?: return
     val only = place.views.singleOrNull()
-    if (only != null) ExtensionView(only, state, touch, runtime) else SidePanes(extensionPanes(place.id, state, touch, runtime))
+    if (only != null) ExtensionView(only, state, touch, runtime, webviews) else SidePanes(extensionPanes(place.id, state, touch, runtime, webviews))
 }
 
 @Composable
@@ -138,7 +138,7 @@ private fun ViewButtons(view: CoreExtensionView, contents: ViewContents?, touch:
 }
 
 @Composable
-private fun ExtensionView(view: CoreExtensionView, state: WorkbenchUiState, touch: Boolean, runtime: ExtensionRuntime) {
+private fun ExtensionView(view: CoreExtensionView, state: WorkbenchUiState, touch: Boolean, runtime: ExtensionRuntime, webviews: WebviewViews) {
     val contents = state.running.views[view.id] ?: ViewContents()
     if (!state.agentStatus.connected) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -146,6 +146,14 @@ private fun ExtensionView(view: CoreExtensionView, state: WorkbenchUiState, touc
             PanelButton(glyph = null, t("Conectar Termux"), touch, onClick = runtime::connectTermux)
         }
         return
+    }
+    if (view.page != null) {
+        val revealed = state.running.revealed?.takeIf { it.view == view.id }
+        LaunchedEffect(revealed) {
+            if (revealed?.takesFocus == true) webviews.focus(view.page)
+            revealed?.let(runtime.sideViews::wasRevealed)
+        }
+        return WebviewPage(view.page, state, webviews, touch, ValCodeTheme.colors.sideBarBg)
     }
     Column(Modifier.fillMaxSize()) {
         if (view.message.isNotEmpty()) {

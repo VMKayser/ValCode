@@ -5,7 +5,7 @@
 ### Nuevo
 
 - **Extensiones con JavaScript:** Prettier, ESLint, Code Runner y otras ya funcionan, no solo los temas y los snippets. Corren en Termux con Node.js, y solo si dices que confías en su editor; puedes retirar la confianza cuando quieras. Sus comandos salen en la paleta, y sus avisos, listas, barra de estado, terminales y panel de salida se ven como en VS Code. La ficha de cada una dice qué le falta.
-- **Las vistas de las extensiones en la barra lateral,** como las de Bookmarks: con su icono en la barra de actividades, sus árboles, botones, casillas y menús. También las que van en el explorador, en el control de código fuente y en la depuración.
+- **Las vistas de las extensiones en la barra lateral,** como las de Bookmarks o las mascotas de VS Code Pets: con su icono en la barra de actividades, sus árboles, botones, casillas y menús, o la página web que dibujen. También las que van en el explorador, en el control de código fuente y en la depuración.
 - **Los menús y atajos de las extensiones:** lo que añaden sale en el menú del editor, en el del explorador y junto a las pestañas, como el ▷ de Code Runner, y sus teclas funcionan (`Ctrl+Alt+N`, o `Ctrl+B` para negrita con Markdown All in One). La paleta y la lista de atajos los enseñan.
 - **Lo que las extensiones pintan en el código:** los mensajes de Error Lens al final de la línea, los comentarios de Better Comments, las sangrías de Indent Rainbow, y los colores de TODO Highlight y Color Highlight.
 - **Las páginas de las extensiones:** las que abren una pestaña propia ya la enseñan, como la respuesta de «Send Request» en REST Client. Se abren al lado del código, o como una pestaña más en un teléfono, con los colores del tema y sus propios botones.

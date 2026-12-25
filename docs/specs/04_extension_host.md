@@ -43,7 +43,7 @@ flowchart LR
 | :--- | :--- |
 | `languages.*` | Sugerencias, información, definición, referencias, símbolos, correcciones, parámetros, cambio de nombre, formato, CodeLens y diagnósticos |
 | `commands` | En la paleta, en los menús y con sus teclas (abajo), y los de VS Code que tienen equivalente (`EditorCommands.kt`) |
-| `window` | Avisos con botones, diálogos, listas, textos con comprobación, progreso, barra de estado, canales de salida, terminales, páginas web en una pestaña y árboles en la barra lateral (abajo) |
+| `window` | Avisos con botones, diálogos, listas, textos con comprobación, progreso, barra de estado, canales de salida, terminales, páginas web en una pestaña, y árboles y páginas en la barra lateral (abajo) |
 | `workspace` | Abrir, editar y guardar documentos, `applyEdit`, participantes al guardar y vigilancia de archivos |
 | `env` | Portapapeles y enlaces |
 
@@ -67,12 +67,13 @@ Lo que `createTextEditorDecorationType` y `setDecorations` pintan sobre el texto
 
 ### Páginas web
 
-`createWebviewPanel` abre una pestaña con una página de la extensión (`extension_host/webviews.rs`, `WebviewPage.kt`). Es lo único que ValCode pinta con el WebView de Android; el resto de la interfaz es nativa.
+`createWebviewPanel` abre una pestaña con una página de la extensión, y una vista de la barra lateral también puede serlo (`extension_host/webviews.rs`, `WebviewPage.kt`). Es lo único que ValCode pinta con el WebView de Android; el resto de la interfaz es nativa.
 
 - **La página se prepara como en VS Code:** los estilos de fábrica, los colores del tema en `--vscode-…`, las clases y atributos de `<body>`, y `acquireVsCodeApi` con `postMessage`, `getState` y `setState`. Si cambia el tema, cambia sin volver a cargarse.
 - **Solo lee lo que se le da:** `asWebviewUri` da las direcciones de VS Code (`https://file+.vscode-resource.vscode-cdn.net/…`), y las contesta el núcleo con los archivos de `localResourceRoots`, siempre por el agente de Termux. No alcanza los de la app.
 - **Sin `enableScripts` no ejecuta nada.** Con él, habla con ValCode con una contraseña distinta en cada carga, que no conoce lo que lleve dentro de otras webs.
 - **No se va a otra dirección.** Los enlaces se abren en el navegador, y los `command:` corren si `enableCommandUris` lo permite, en los dos casos solo si alguien los pulsa. Dentro puede enseñar otras webs con `https`, o un servidor de Termux en `localhost`.
+- **En la barra lateral** (`registerWebviewViewProvider`), la extensión la dibuja la primera vez que se ve, y cuenta con su título, descripción, insignia y `show`. La vista dice qué página lleva (`valcode/view`), y lo demás es igual que en una pestaña.
 - **Escondida, se cierra,** y al volver recupera lo de `setState`. Con `retainContextWhenHidden` sigue viva. Con la app en segundo plano, ninguna trabaja.
 - **La columna** `Beside` parte el editor; en una pantalla angosta se abre en el mismo panel.
 - **Aún no:** buscar dentro (`enableFindWidget`), ni volver a abrirlas en la sesión siguiente (`registerWebviewPanelSerializer`).
@@ -99,7 +100,7 @@ Lo que `createTextEditorDecorationType` y `setDecorations` pintan sobre el texto
 
 ## 5. Lo que aún no
 
-- Vistas de la barra lateral que son una página web, editores personalizados y cuadernos.
+- Editores personalizados y cuadernos.
 - Indicaciones incrustadas.
 - Menús del control de código fuente y de los comentarios, y atajos con teclas de escribir.
 - Depuradores, tareas y proveedores de control de código fuente.
@@ -115,4 +116,4 @@ Una extensión que usa algo de esto no se detiene: recibe un objeto que no hace 
 - `ExtensionRuntimeTest`: lo que se enseña y se responde en pantalla.
 - `views.test.js` y `views.rs`: el árbol, los sitios y las condiciones.
 - `webviews.rs`: qué se le pone a una página y qué archivos puede pedir.
-- Comprobado en un emulador, con Termux y Node.js 24, con Prettier, ESLint, Code Runner, Markdown All in One, Path Intellisense, REST Client y Bookmarks de Open VSX.
+- Comprobado en un emulador, con Termux y Node.js 24, con Prettier, ESLint, Code Runner, Markdown All in One, Path Intellisense, REST Client, Bookmarks y VS Code Pets de Open VSX.

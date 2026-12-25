@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -273,32 +274,41 @@ private class WebviewPlace(context: Context) : FrameLayout(context) {
 
 /** Lo que una extensión dibuja con una página web. */
 @Composable
-internal fun WebviewPage(page: EditorPage.Webview, state: WorkbenchUiState, views: WebviewViews, isFocused: Boolean, touch: Boolean, onFocusPane: () -> Unit) {
+internal fun WebviewPage(
+    id: Long,
+    state: WorkbenchUiState,
+    views: WebviewViews,
+    touch: Boolean,
+    background: Color,
+    /** Tiene que recibir el foco. */
+    isFocused: Boolean = false,
+    onTouch: () -> Unit = {},
+) {
     val colors = ValCodeTheme.colors
-    val problem = views.problem(page.id)
+    val problem = views.problem(id)
     if (problem != null) {
         val why = when (problem) {
             WebviewProblem.NO_WEBVIEW -> t("No se puede enseñar esta página: hace falta «Android System WebView».")
             WebviewProblem.CRASHED -> t("La página dejó de funcionar.")
         }
         Column(
-            Modifier.fillMaxSize().background(colors.editorBg).padding(24.dp),
+            Modifier.fillMaxSize().background(background).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(why, color = colors.editorFg, fontSize = 13.sp)
-            SmallButton(t("Reintentar"), touch) { views.retry(page.id) }
+            SmallButton(t("Reintentar"), touch) { views.retry(id) }
         }
         return
     }
     AndroidView(
-        factory = { context -> WebviewPlace(context).also { views.show(page.id, it, colors.isDark) } },
+        factory = { context -> WebviewPlace(context).also { views.show(id, it, colors.isDark) } },
         update = { place ->
-            place.onTouch = { if (!isFocused) onFocusPane() }
-            views.paint(page.id, state.theme to state.settings.fontSize, colors.isDark, colors.editorBg.toArgb())
+            place.onTouch = onTouch
+            views.paint(id, state.theme to state.settings.fontSize, colors.isDark, background.toArgb())
         },
-        onRelease = { place -> views.hide(page.id, place) },
+        onRelease = { place -> views.hide(id, place) },
         modifier = Modifier.fillMaxSize().clipToBounds(),
     )
-    LaunchedEffect(isFocused) { if (isFocused) views.focus(page.id) }
+    LaunchedEffect(isFocused) { if (isFocused) views.focus(id) }
 }
