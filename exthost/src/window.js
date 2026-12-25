@@ -496,7 +496,7 @@ class Window {
       withScmProgress: (task) => this.withProgress({}, task),
       createTextEditorDecorationType: (options) => {
         const type = this.nextId++;
-        peer.notify('valcode/decorationType', { type, options: { ...shownDecoration(options), wholeLine: Boolean(options.isWholeLine), rangeBehavior: options.rangeBehavior ?? 0 } });
+        peer.notify('valcode/decorationType', { type, options: { ...shownDecoration(options), wholeLine: Boolean(options.isWholeLine), rulerLane: options.overviewRulerLane ?? 0, rangeBehavior: options.rangeBehavior ?? 0 } });
         return { key: String(type), dispose: () => peer.notify('valcode/decorationType', { type }) };
       },
       createTerminal: (...args) => this.createTerminal(...args),
@@ -549,6 +549,7 @@ function shownDecoration({ dark = {}, light = {}, ...common }) {
     after: options.after && look(options.after),
     icon: iconFile(options.gutterIconPath),
     iconSize: text(options.gutterIconSize),
+    rulerColor: color(options.overviewRulerColor),
   });
   return { ...look(common), dark: look(dark), light: look(light) };
 }

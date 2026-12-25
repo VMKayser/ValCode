@@ -64,7 +64,8 @@ Lo que `createTextEditorDecorationType` y `setDecorations` pintan sobre el texto
 - **Siguen al texto** mientras se escribe, según su `rangeBehavior`, sin esperar a que la extensión las mande otra vez.
 - **Viajan juntas:** los tramos son una sola lista de números, y lo que se repite sin cambios no se envía.
 - **Los iconos del margen** (`gutterIconPath`) van donde los puntos de interrupción, uno por línea. El cuadro solo lleva su fila y su archivo; `GutterImages.kt` trae el dibujo de Termux aparte y lo guarda. Un icono escrito en una dirección `data:` lo deja antes el anfitrión en un archivo temporal.
-- **No se ve:** `before`, un `after` en medio de la línea y las marcas de la barra de desplazamiento.
+- **Las marcas de la barra de desplazamiento** (`overviewRulerColor`) van en el carril de `overviewRulerLane`, junto a las del editor.
+- **No se ve:** `before` ni un `after` en medio de la línea.
 
 ### Páginas web
 

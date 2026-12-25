@@ -236,7 +236,7 @@ class WorkbenchStateTest {
             docVersion = 1L, totalLines = 10, totalRows = 10, maxLineCols = 80,
             primaryLine = 0, primaryVisualCol = 0, primaryRow = 0, primaryCell = 0,
             breadcrumbSymbol = null, lines = emptyList(), cursors = emptyList(),
-            selections = emptyList(), findMatches = emptyList(), minimapRows = emptyList(),
+            selections = emptyList(), findMatches = emptyList(),
         )
 
         override fun textPositionAt(docId: Long, row: Int, cell: Int, wrapCols: Int) =

@@ -10,6 +10,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import dev.valcode.ide.R
+import dev.valcode.ide.bridge.CoreSliderColors
 import dev.valcode.ide.bridge.CoreTheme
 
 val JetBrainsMonoFamily = FontFamily(
@@ -17,6 +18,13 @@ val JetBrainsMonoFamily = FontFamily(
     Font(R.font.jetbrains_mono_bold, FontWeight.Bold, FontStyle.Normal),
     Font(R.font.jetbrains_mono_italic, FontWeight.Normal, FontStyle.Italic),
 )
+
+/** El control de una barra: quieto, con el ratón encima y al arrastrarlo. */
+data class SliderColors(val idle: Color, val hovered: Color, val dragged: Color) {
+    companion object {
+        fun from(colors: CoreSliderColors) = SliderColors(Color(colors.idle.toInt()), Color(colors.hovered.toInt()), Color(colors.dragged.toInt()))
+    }
+}
 
 /**
  * Complete VS Code Workbench + Editor color tokens resolved by Rust (Rule R-09).
@@ -110,6 +118,9 @@ data class ValCodeThemeTokens(
     /** Transparente si el botón no lleva borde. */
     val buttonBorder: Color,
     val progressBarBg: Color,
+    val overviewRulerBorder: Color,
+    val scrollbarSlider: SliderColors,
+    val minimapSlider: SliderColors,
     val isHighContrast: Boolean,
     /** Los bordes de un tema de alto contraste: el de cada parte y el de lo elegido. */
     val contrastBorder: Color,
@@ -203,6 +214,9 @@ data class ValCodeThemeTokens(
             buttonBg = Color(t.buttonBg.toInt()),
             buttonFg = Color(t.buttonFg.toInt()),
             isHighContrast = t.isHighContrast,
+            overviewRulerBorder = Color(t.overviewRulerBorder.toInt()),
+            scrollbarSlider = SliderColors.from(t.scrollbarSlider),
+            minimapSlider = SliderColors.from(t.minimapSlider),
             buttonBorder = Color(t.buttonBorder.toInt()),
             progressBarBg = Color(t.progressBarBg.toInt()),
             contrastBorder = Color(t.contrastBorder.toInt()),

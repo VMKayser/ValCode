@@ -22,7 +22,7 @@ use core_protocol::{
 };
 use core_buffer::indentation::Indentation;
 use core_buffer::typing::{AutoClosing, Typing};
-use core_languages::configuration::TokenKind;
+use core_languages::configuration::{Pair, TokenKind};
 use core_search::Excluded;
 use core_syntax::{
     bundled_languages, bundled_snippets, Bracket, HighlightRequest, SnippetLibrary,
@@ -35,6 +35,8 @@ use core_syntax::menus::ContributedMenus;
 use core_syntax::views::ContributedViews;
 use core_syntax::jsonc::allows_comments;
 use conflicts::{ConflictSideDto, LensRowDto};
+use minimap::Minimap;
+use overview::{OverviewDto, OverviewQuery, OverviewSources};
 use extension_host::decorations::{tinted, DecorationDto, DecorationStyle, Decorations, GutterIconDto, LineNoteDto};
 use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
@@ -61,6 +63,7 @@ const HIGHLIGHT_BUDGET: Duration = Duration::from_millis(6);
 static SAVE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 mod code_help;
+mod code_lens;
 mod compare;
 mod conflicts;
 mod display_language;
@@ -69,8 +72,9 @@ mod extension_page;
 mod git;
 mod json_documents;
 mod markdown_preview;
-mod code_lens;
+mod minimap;
 mod outline;
+mod overview;
 mod settings_files;
 mod settings_page;
 mod snippet_variables;
@@ -116,6 +120,20 @@ pub struct EngineInfo {
     pub builtin_languages_count: u32,
     pub tree_sitter_count: u32,
     pub textmate_count: u32,
+}
+
+/// El control de una barra: quieto, con el ratón encima y al arrastrarlo.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SliderColors {
+    pub idle: u32,
+    pub hovered: u32,
+    pub dragged: u32,
+}
+
+impl From<[u32; 3]> for SliderColors {
+    fn from([idle, hovered, dragged]: [u32; 3]) -> Self {
+        Self { idle, hovered, dragged }
+    }
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -211,6 +229,9 @@ pub struct ThemeTokens {
     pub button_fg: u32,
     pub button_border: u32,
     pub progress_bar_bg: u32,
+    pub overview_ruler_border: u32,
+    pub scrollbar_slider: SliderColors,
+    pub minimap_slider: SliderColors,
 }
 
 impl From<&WorkbenchThemeColors> for ThemeTokens {
@@ -305,6 +326,9 @@ impl From<&WorkbenchThemeColors> for ThemeTokens {
             button_fg: c.button_fg,
             button_border: c.button_border,
             progress_bar_bg: c.progress_bar_bg,
+            overview_ruler_border: c.overview_ruler_border,
+            scrollbar_slider: c.scrollbar_slider.into(),
+            minimap_slider: c.minimap_slider.into(),
         }
     }
 }
@@ -340,7 +364,8 @@ pub struct ViewportQuery {
     pub max_visual_cols: u32,
     /// Celdas por fila con el ajuste de línea; `0` = desactivado, una fila por línea.
     pub wrap_cols: u32,
-    pub include_minimap: bool,
+    /// Las marcas de la barra de desplazamiento y el minimapa.
+    pub overview: Option<OverviewQuery>,
     /// Lo que se está buscando, para resaltarlo; `None` con la búsqueda cerrada.
     pub find: Option<FindQueryDto>,
 }
@@ -449,14 +474,6 @@ pub struct TextPosition {
     pub line: u32,
     pub visual_col: u32,
     pub col_utf16: u32,
-}
-
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct MinimapRow {
-    pub line_number: u32,
-    pub density_mask: u64,
-    pub dominant_argb: u32,
-    pub marker: u8,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -597,7 +614,7 @@ pub struct ViewportFrame {
     pub primary_selection: Option<SelectionEnds>,
     pub find_matches: Vec<CellRect>,
     pub find_status: FindStatusDto,
-    pub minimap_rows: Vec<MinimapRow>,
+    pub overview: Option<OverviewDto>,
     /// Quedan líneas de arriba sin analizar: hay que pedir otro fotograma para tener sus colores.
     pub is_highlight_pending: bool,
     pub diagnostics: Vec<DiagnosticSpanDto>,
@@ -1012,6 +1029,8 @@ struct OpenDocumentEntry {
     /// Fecha del archivo al leerlo o guardarlo por última vez, para no pisar cambios ajenos.
     disk_mtime_ns: Option<u64>,
     git_markers: HashMap<u32, u8>,
+    /// Sube cuando cambia algo que se marca en la barra y no viene del texto: Git o una extensión.
+    marks_stamp: u64,
     /// Algún servidor de lenguaje se ocupa de él.
     lsp_opened: bool,
     /// Lo que, al escribirlo, pide sugerencias al servidor.
@@ -1036,6 +1055,7 @@ struct OpenDocumentEntry {
     /// Lo que quiere hacer después la sugerencia que se acaba de aceptar.
     after_accept: Option<extension_host::ExtensionCallDto>,
     decorations: Decorations,
+    minimap_colors: minimap::MinimapColors,
     code_lenses: code_lens::CodeLenses,
 }
 
@@ -2111,7 +2131,7 @@ impl ValCodeEngine {
         let theme = guard.active_theme.clone();
         let tab_size = guard.docs.get(&query.doc_id).map_or(4, |entry| entry.indentation.tab_size.into());
         let settings = guard.settings.of(guard.docs.get(&query.doc_id).map_or("", |entry| &entry.language_id));
-        let (bracket_colors_enabled, sticky_scroll_enabled) = (settings.bracket_pair_colorization, settings.sticky_scroll_enabled);
+        let sticky_scroll_enabled = settings.sticky_scroll_enabled;
 
         let (use_textmate, total_lines, doc_bp_lines, debug_active_line) = {
             let entry = guard.docs.get(&query.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
@@ -2143,9 +2163,15 @@ impl ValCodeEngine {
         let mut find_status = FindStatusDto::default();
         if let Some(entry) = guard.docs.get_mut(&query.doc_id) {
             entry.doc.prepare_rows(metrics);
-            if let Some(query) = query.find {
+            if let Some(query) = query.find.clone() {
                 find_status = entry.doc.find(&query.into()).into();
             }
+        }
+        let (mut minimap_first_row, mut minimap) = (0, Minimap::default());
+        if let Some(overview) = query.overview.as_ref().filter(|overview| overview.minimap_row_px > 0.0) {
+            let total_rows = guard.docs.get(&query.doc_id).map_or(0, |entry| entry.doc.rows(metrics).total_rows());
+            minimap_first_row = overview.minimap_first_row(query.first_row.min(total_rows), total_rows);
+            minimap = guard.minimap(query.doc_id, metrics, minimap_first_row, overview.minimap_rows(), &theme);
         }
         let entry = guard.docs.get(&query.doc_id).ok_or_else(|| ValCodeError::DocumentNotFound {
             detail: query.doc_id.to_string(),
@@ -2160,12 +2186,9 @@ impl ValCodeEngine {
         // Compute TextMate lines upfront via checkpoint-sliced incremental feeder (O(viewport))
         let shown_lines: Vec<Range<usize>> =
             layout.visible_runs(first_line as usize..end_line as usize).collect();
-        let bracket_pairs = match guard.docs.get(&query.doc_id) {
-            Some(entry) if bracket_colors_enabled => guard.languages.configuration(&entry.language_id).colored_brackets.clone(),
-            _ => Vec::new(),
-        };
+        let bracket_pairs = guard.colored_brackets(query.doc_id);
         let mut brackets_by_line: HashMap<usize, Vec<Bracket>> = HashMap::new();
-        let mut is_highlight_pending = false;
+        let mut is_highlight_pending = minimap.is_pending;
         let tm_spans_by_line: Option<HashMap<usize, Vec<ByteStyleSpan>>> = if use_textmate {
             let deadline = Some(Instant::now() + HIGHLIGHT_BUDGET);
             let EngineState {
@@ -2431,38 +2454,10 @@ impl ValCodeEngine {
             }
         }
 
-        // Minimap density sampling (64-bit column mask)
-        let mut minimap_rows = Vec::new();
-        if query.include_minimap {
-            let below = layout.visible_runs(first_line as usize..total_lines as usize).flatten();
-            for line in below.take(160) {
-                let line_num = line as u32;
-                let line_slice = rope.line(line);
-                let content_len = line_content_char_len(line_slice).min(64);
-                let mut mask = 0u64;
-                for (col, ch) in line_slice.slice(..content_len).chars().enumerate() {
-                    if !ch.is_whitespace() {
-                        mask |= 1u64 << col;
-                    }
-                }
-                let dominant = rendered_lines
-                    .iter()
-                    .find(|rl| rl.line_number == line_num)
-                    .and_then(|rl| rl.spans.first().map(|s| s.fg_argb))
-                    .unwrap_or(theme.editor_fg);
-                minimap_rows.push(MinimapRow {
-                    line_number: line_num,
-                    density_mask: mask,
-                    dominant_argb: dominant,
-                    marker: entry.git_markers.get(&line_num).copied().unwrap_or(0),
-                });
-            }
-        }
-
         let mut viewport_diags = Vec::new();
         let file_diags =
             entry.doc.file_path().map(|fp| guard.lsp_manager.diagnostics_for_path(fp)).unwrap_or_default();
-        for d in file_diags {
+        for d in &file_diags {
             let Some(vl) = visible.line(d.line as usize) else { continue };
             let end_col = if d.end_line == d.line { d.end_col_utf16 } else { d.start_col_utf16 + 8 };
             let to_byte = |col: u32| {
@@ -2483,7 +2478,8 @@ impl ValCodeEngine {
             visible.push_range(&entry.doc, start..end, &mut snippet_stops);
         }
         let mut matching_brackets = Vec::new();
-        if let Some((open, close)) = entry.doc.find_matching_bracket() {
+        let bracket_pair = entry.doc.find_matching_bracket();
+        if let Some((open, close)) = bracket_pair {
             for (line, col) in [open, close] {
                 let Some(vl) = visible.line(line as usize) else { continue };
                 if let Ok(byte) = utf16_to_line_byte(rope.line(vl.line), Utf16Col(col)) {
@@ -2497,6 +2493,17 @@ impl ValCodeEngine {
             Some(StickyLineDto { line_number, spans: spans_of_line(line_number as usize, 0..text.len()), text })
         };
         let sticky_lines = sticky_headers.into_iter().filter_map(sticky_line).collect();
+
+        let overview = query.overview.as_ref().map(|overview| {
+            let sources = OverviewSources {
+                layout: &visible.layout,
+                find: query.find.as_ref(),
+                diagnostics: &file_diags,
+                brackets: [bracket_pair.map(|pair| pair.0 .0), bracket_pair.map(|pair| pair.1 .0)],
+            };
+            let (marks_id, marks) = guard.overview_marks(entry, overview, &sources);
+            OverviewDto { marks_id, marks, minimap_first_row, minimap: minimap.rows, is_minimap_stale: minimap.is_stale }
+        });
 
         let doc_version = entry.doc.version();
         if let Some(entry) = guard.docs.get_mut(&query.doc_id) {
@@ -2519,7 +2526,7 @@ impl ValCodeEngine {
             primary_selection,
             find_matches: find_match_rects,
             find_status,
-            minimap_rows,
+            overview,
             is_highlight_pending,
             diagnostics: viewport_diags,
             debug_active_line,
@@ -2893,6 +2900,7 @@ impl ValCodeEngine {
             is_remote: false,
             disk_mtime_ns,
             git_markers: HashMap::new(),
+            marks_stamp: 0,
             lsp_opened: false,
             lsp_triggers: Vec::new(),
             signature_triggers: Vec::new(),
@@ -2901,6 +2909,7 @@ impl ValCodeEngine {
             outline: None,
             words: (0, Vec::new()),
             decorations: Decorations::default(),
+            minimap_colors: minimap::MinimapColors::default(),
             shown_lines: (0, 0),
             after_accept: None,
             code_lenses: code_lens::CodeLenses::default(),
@@ -3934,6 +3943,16 @@ impl ValCodeEngine {
 }
 
 impl EngineState {
+    /// Los paréntesis que se colorean por parejas. Quien resalte un documento tiene que pedir siempre los
+    /// mismos: se guardan con las líneas ya analizadas.
+    fn colored_brackets(&self, doc_id: u64) -> Vec<Pair> {
+        let Some(entry) = self.docs.get(&doc_id) else { return Vec::new() };
+        if !self.settings.of(&entry.language_id).bracket_pair_colorization {
+            return Vec::new();
+        }
+        self.languages.configuration(&entry.language_id).colored_brackets.clone()
+    }
+
     /// El documento deja de estar abierto con el nombre que tiene: sus errores ya no cuentan.
     fn leave_servers(&mut self, doc_id: u64) {
         let Some(entry) = self.docs.get_mut(&doc_id) else { return };
@@ -4653,6 +4672,8 @@ impl<'a> VisibleRows<'a> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::minimap::tests::minimap_rows;
+    use crate::overview::tests::whole_overview;
     use crate::settings_page::{SettingKindDto, SettingValueDto};
     use std::io::Write;
     use tempfile::tempdir;
@@ -4744,7 +4765,7 @@ pub(crate) mod tests {
                 first_visual_col: 0,
                 max_visual_cols: 80,
                 wrap_cols,
-                include_minimap: true,
+                overview: Some(whole_overview(600)),
                 find: find.map(find_query),
             })
             .unwrap()
@@ -4772,7 +4793,7 @@ pub(crate) mod tests {
                 l.spans.iter().map(|s| (s.start_col_utf16, s.end_col_utf16, s.fg_argb)).collect::<Vec<_>>()
             };
             assert_eq!(colors(&folded.lines[2]), colors(&open.lines[3]), "{name}");
-            assert_eq!(folded.minimap_rows.iter().map(|m| m.line_number).collect::<Vec<_>>(), [0, 2, 3, 4]);
+            assert_eq!(minimap_rows(&folded).len(), 4);
 
             engine.apply_action(doc, EditorAction::UnfoldAll).unwrap();
             assert_eq!(frame_with_wrap(&engine, doc, 0, 0).total_rows, 5, "{name}");
@@ -4986,13 +5007,13 @@ pub(crate) mod tests {
                 first_visual_col: 0,
                 max_visual_cols: 120,
                 wrap_cols: 0,
-                include_minimap: true,
+                overview: Some(whole_overview(600)),
                 find: None,
             })
             .unwrap();
         assert!(!frame.lines[0].spans.is_empty());
         assert_eq!(frame.lines[0].fold_state, 1);
-        assert!(!frame.minimap_rows.is_empty());
+        assert!(!minimap_rows(&frame).is_empty());
 
         let py_meta = engine
             .open_scratch(
@@ -5009,7 +5030,7 @@ pub(crate) mod tests {
                 first_visual_col: 0,
                 max_visual_cols: 120,
                 wrap_cols: 0,
-                include_minimap: false,
+                overview: None,
                 find: None,
             })
             .unwrap();
@@ -5030,7 +5051,7 @@ pub(crate) mod tests {
                 first_visual_col: 0,
                 max_visual_cols: 120,
                 wrap_cols: 0,
-                include_minimap: false,
+                overview: None,
                 find: None,
             })
             .unwrap();
@@ -5637,7 +5658,7 @@ pub(crate) mod tests {
                 first_visual_col: 0,
                 max_visual_cols: 80,
                 wrap_cols: 0,
-                include_minimap: false,
+                overview: None,
                 find: None,
             })
             .unwrap();
@@ -5701,7 +5722,7 @@ pub(crate) mod tests {
                 first_visual_col: 0,
                 max_visual_cols: 80,
                 wrap_cols: 0,
-                include_minimap: false,
+                overview: None,
                 find: None,
             })
             .unwrap();
@@ -5782,7 +5803,7 @@ pub(crate) mod tests {
                 first_visual_col: 0,
                 max_visual_cols: 80,
                 wrap_cols: 0,
-                include_minimap: false,
+                overview: None,
                 find: None,
             })
             .unwrap();
@@ -5790,7 +5811,7 @@ pub(crate) mod tests {
         assert_eq!(sym_frame.sticky_lines[0].line_number, 4);
         // La línea fija lleva los mismos colores que en su sitio.
         let header_in_place = engine
-            .get_viewport_frame(ViewportQuery { doc_id: sym_doc.doc_id, first_row: 0, visible_rows: 10, first_visual_col: 0, max_visual_cols: 80, wrap_cols: 0, include_minimap: false, find: None })
+            .get_viewport_frame(ViewportQuery { doc_id: sym_doc.doc_id, first_row: 0, visible_rows: 10, first_visual_col: 0, max_visual_cols: 80, wrap_cols: 0, overview: None, find: None })
             .unwrap();
         assert!(!sym_frame.sticky_lines[0].spans.is_empty());
         assert_eq!(format!("{:?}", sym_frame.sticky_lines[0].spans), format!("{:?}", header_in_place.lines[4].spans));

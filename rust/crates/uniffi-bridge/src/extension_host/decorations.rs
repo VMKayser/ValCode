@@ -74,6 +74,8 @@ struct Look {
     /// El archivo del dibujo del margen, y su tamaño.
     icon: Option<String>,
     icon_size: Option<String>,
+    /// Su color en la barra de desplazamiento.
+    ruler_color: Option<String>,
 }
 
 impl Look {
@@ -94,6 +96,7 @@ impl Look {
             margin: pick(&over.margin, &self.margin),
             icon: pick(&over.icon, &self.icon),
             icon_size: pick(&over.icon_size, &self.icon_size),
+            ruler_color: pick(&over.ruler_color, &self.ruler_color),
             after: match (&self.after, &over.after) {
                 (Some(own), Some(over)) => Some(Box::new(own.with(over))),
                 (own, over) => over.as_ref().or(own.as_ref()).cloned(),
@@ -197,6 +200,8 @@ pub(crate) struct DecorationStyle {
     dark: Look,
     light: Look,
     whole_line: bool,
+    /// En qué carriles de la barra va; 0 es el del centro.
+    ruler_lane: u8,
     /// Qué pasa al escribir pegado a un extremo: 0 entra por los dos, 1 por ninguno, 2 solo por el
     /// principio y 3 solo por el final.
     range_behavior: u8,
@@ -330,11 +335,12 @@ impl EngineState {
             }
             self.decoration_styles.remove(&key);
             for entry in self.docs.values_mut() {
-                entry.decorations.0.remove(&key);
+                entry.marks_stamp += u64::from(entry.decorations.0.remove(&key).is_some());
             }
         }
         for ((path, key), placed) in orders.marks {
             let Some(entry) = self.doc_at(&path).and_then(|id| self.docs.get_mut(&id)) else { continue };
+            entry.marks_stamp += 1;
             match self.decoration_styles.get(&key).filter(|_| !placed.ranges.is_empty()) {
                 Some(style) => drop(entry.decorations.0.insert(key, marks_of(placed, style.range_behavior, entry.doc.rope()))),
                 None => drop(entry.decorations.0.remove(&key)),
@@ -345,7 +351,10 @@ impl EngineState {
     /// Ya no hay quien las cambie ni las quite.
     pub(super) fn forget_decorations(&mut self) {
         self.decoration_styles.clear();
-        self.docs.values_mut().for_each(|entry| entry.decorations.0.clear());
+        for entry in self.docs.values_mut() {
+            entry.decorations.0.clear();
+            entry.marks_stamp += 1;
+        }
     }
 
     /// Lo que hay en `bytes`, que son los de las líneas a la vista.
@@ -364,6 +373,20 @@ impl EngineState {
             }
         }
         painting
+    }
+
+    /// Lo que las extensiones marcan en la barra de desplazamiento: carriles, color y líneas.
+    pub(crate) fn ruler_decorations(&self, entry: &OpenDocumentEntry) -> Vec<(u8, u32, Vec<Range<usize>>)> {
+        let colors = Colors { theme: &self.active_theme, contributed: &self.extension_colors };
+        let rope = entry.doc.rope();
+        let of_style = |(key, marks): (&u64, &Vec<Mark>)| {
+            let style = self.decoration_styles.get(key)?;
+            let color = colors.find(style.look(colors.theme.is_dark).ruler_color.as_deref()?)?;
+            let lanes = if (1..=7).contains(&style.ruler_lane) { style.ruler_lane } else { 2 };
+            let lines = marks.iter().map(|mark| rope.byte_to_line(mark.range.start)..rope.byte_to_line(mark.range.end) + 1);
+            Some((lanes, color, lines.collect()))
+        };
+        entry.decorations.0.iter().filter_map(of_style).collect()
     }
 }
 
@@ -558,7 +581,7 @@ mod tests {
                 first_visual_col: 0,
                 max_visual_cols: 80,
                 wrap_cols: 0,
-                include_minimap: false,
+                overview: None,
                 find: None,
             };
             self.engine.get_viewport_frame(query).unwrap()
@@ -636,6 +659,24 @@ mod tests {
         play.paints(2, json!({}), json!([1, 0, 1, 0]), json!({}));
         assert!(!play.shows().has_gutter_icons && icons().is_empty());
         assert_eq!(["contain", "auto", "8px", "900%"].map(icon_scale), [1.0, NATURAL_ICON, 8.0 / 19.0, 1.0]);
+    }
+
+    #[test]
+    fn what_they_mark_on_the_scrollbar_has_its_lane_and_color() {
+        let play = Play::new(&"x\n".repeat(100));
+        play.paints(1, json!({ "rulerColor": "#ff0000", "rulerLane": 4, "light": { "rulerColor": "#0000ff" } }), json!([10, 0, 19, 1]), json!({}));
+        play.paints(2, json!({ "rulerColor": "#00ff00", "rulerLane": 0 }), json!([50, 0, 50, 1]), json!({}));
+        play.paints(3, json!({ "background": "red" }), json!([70, 0, 70, 1]), json!({}));
+        let marks = || {
+            let frame = crate::overview::tests::shown(&play.engine, play.doc, 0, crate::overview::tests::whole_overview(1000));
+            let of_cursor = |mark: &crate::overview::OverviewMarkDto| mark.lanes == 7;
+            frame.overview.unwrap().marks.unwrap().into_iter().filter(|mark| !of_cursor(mark)).map(|mark| (mark.lanes, mark.argb)).collect::<Vec<_>>()
+        };
+        assert_eq!(marks(), [(4, 0xFFFF_0000), (2, 0xFF00_FF00)]);
+        play.engine.set_theme("Light Modern".into()).unwrap();
+        assert_eq!(marks()[0], (4, 0xFF00_00FF));
+        play.paints(1, json!({}), json!([]), json!({}));
+        assert_eq!(marks().len(), 1);
     }
 
     #[test]

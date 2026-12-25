@@ -11,7 +11,7 @@ enum Shade {
 }
 
 /// El nombre, y su valor en un tema oscuro y en uno claro. Por orden.
-const COLORS: [(&str, Shade, Shade); 184] = [
+const COLORS: [(&str, Shade, Shade); 197] = [
     ("activityBar.activeBorder", Like("contrastBorder"), Like("contrastBorder")),
     ("activityBar.background", Is(0xFF00_0000), Is(0xFFFF_FFFF)),
     ("activityBar.border", Like("contrastBorder"), Like("contrastBorder")),
@@ -78,6 +78,16 @@ const COLORS: [(&str, Shade, Shade); 184] = [
     ("editorInfo.foreground", Is(0xFF59_A4F9), Is(0xFF00_63D3)),
     ("editorLineNumber.activeForeground", Is(0xFFF3_8518), Is(0xFF00_6BBD)),
     ("editorLineNumber.foreground", Is(0xFFFF_FFFF), Is(0xFF29_2929)),
+    ("editorOverviewRuler.addedForeground", Is(0x9948_7E02), Is(0x9948_985D)),
+    ("editorOverviewRuler.border", Is(0x4D7F_7F7F), Is(0xFF66_6666)),
+    ("editorOverviewRuler.currentContentForeground", Is(0xFFC3_DF6F), Is(0xFF00_7ACC)),
+    ("editorOverviewRuler.deletedForeground", Is(0x99F4_8771), Is(0x99B5_200D)),
+    ("editorOverviewRuler.errorForeground", Is(0xFFFF_3232), Is(0xFFB5_200D)),
+    ("editorOverviewRuler.findMatchForeground", Is(0xFFAB_5A00), Is(0xFFAB_5A00)),
+    ("editorOverviewRuler.incomingContentForeground", Is(0xFFC3_DF6F), Is(0xFF00_7ACC)),
+    ("editorOverviewRuler.infoForeground", Is(0xCC59_A4F9), Is(0xFF29_2929)),
+    ("editorOverviewRuler.modifiedForeground", Is(0x991B_81A8), Is(0x9920_90D3)),
+    ("editorOverviewRuler.warningForeground", Is(0xCCFF_CC00), Is(0xCCFF_CC00)),
     ("editorStickyScroll.border", Like("contrastBorder"), Like("contrastBorder")),
     ("editorWarning.foreground", Is(0xFFFF_D370), Is(0xFF89_5503)),
     ("editorWhitespace.foreground", Is(0x29E3_E4E2), Is(0xFFCC_CCCC)),
@@ -98,7 +108,7 @@ const COLORS: [(&str, Shade, Shade); 184] = [
     ("input.border", Like("contrastBorder"), Like("contrastBorder")),
     ("input.foreground", Like("foreground"), Like("foreground")),
     ("input.placeholderForeground", Is(0xB3FF_FFFF), Is(0xB329_2929)),
-    ("inputOption.activeBackground", Is(0), Is(0)),
+    ("inputOption.activeBackground", Is(0x0000_0000), Is(0x0000_0000)),
     ("inputOption.activeBorder", Like("contrastBorder"), Like("contrastBorder")),
     ("inputOption.activeForeground", Like("foreground"), Like("foreground")),
     ("inputValidation.errorBackground", Is(0xFF00_0000), Is(0xFFFF_FFFF)),
@@ -107,7 +117,7 @@ const COLORS: [(&str, Shade, Shade); 184] = [
     ("inputValidation.infoBorder", Like("contrastBorder"), Like("contrastBorder")),
     ("inputValidation.warningBackground", Is(0xFF00_0000), Is(0xFFFF_FFFF)),
     ("inputValidation.warningBorder", Like("contrastBorder"), Like("contrastBorder")),
-    ("keybindingLabel.background", Is(0), Is(0)),
+    ("keybindingLabel.background", Is(0x0000_0000), Is(0x0000_0000)),
     ("keybindingLabel.border", Is(0xFF6F_C3DF), Like("contrastBorder")),
     ("keybindingLabel.bottomBorder", Is(0xFF6F_C3DF), Like("foreground")),
     ("keybindingLabel.foreground", Is(0xFFFF_FFFF), Like("foreground")),
@@ -127,6 +137,9 @@ const COLORS: [(&str, Shade, Shade); 184] = [
     ("menu.selectionBorder", Like("contrastActiveBorder"), Like("contrastActiveBorder")),
     ("menu.selectionForeground", Is(0xFFFF_FFFF), Is(0xFF29_2929)),
     ("menu.separatorBackground", Like("contrastBorder"), Like("contrastBorder")),
+    ("minimapSlider.activeBackground", Is(0x806F_C3DF), Is(0x800F_4A85)),
+    ("minimapSlider.background", Is(0x4D6F_C3DF), Is(0x330F_4A85)),
+    ("minimapSlider.hoverBackground", Is(0x666F_C3DF), Is(0x660F_4A85)),
     ("notifications.border", Is(0xFF0C_141F), Is(0xFFFF_FFFF)),
     ("panel.background", Like("editor.background"), Like("editor.background")),
     ("panel.border", Like("contrastBorder"), Like("contrastBorder")),
