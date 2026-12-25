@@ -28,6 +28,7 @@
 
 ### Arreglado
 
+- **ValCode se cerraba** al escribir «coment» en la paleta de comandos, desde la 0.4.0.
 - Los avisos de que no se pudo leer, guardar o crear un archivo salían en inglés.
 - Descartar cambios pide siempre confirmación, y avisa si va a borrar un archivo nuevo.
 - Los colores de un nombre dentro de una expresión dentro de una cadena, como en `f"{a.b}"`, ya no cortan los de alrededor.

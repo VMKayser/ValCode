@@ -81,6 +81,7 @@ import dev.valcode.ide.theme.Codicons
 import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.icons.iconThemeLabel
 import dev.valcode.ide.ui.overlays.wordMatches
+import dev.valcode.ide.ui.uniqueKeys
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -106,6 +107,7 @@ internal fun SettingsPage(
     var query by rememberSaveable { mutableStateOf("") }
     var inWorkspace by rememberSaveable { mutableStateOf(false) }
     val shown = remember(settings, query, inWorkspace) { settings.filter { it.matches(query, inWorkspace) } }
+    val keys = remember(shown) { uniqueKeys(shown) { it.key } }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // Buscar otra cosa empieza desde arriba; volver a la pestaña, no: sigue donde estaba.
@@ -161,7 +163,7 @@ internal fun SettingsPage(
                     }
                 }
                 LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    itemsIndexed(shown, key = { _, it -> it.key }) { index, setting ->
+                    itemsIndexed(shown, key = { index, _ -> keys[index] }) { index, setting ->
                         val before = shown.getOrNull(index - 1)
                         if (setting.place != before?.place) {
                             Text(
