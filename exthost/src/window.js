@@ -1,6 +1,7 @@
 'use strict';
 const { to, from, list } = require('./convert');
 const { CancellationTokenSource, Disposable, EventEmitter, NEVER } = require('./events');
+const { iconFile } = require('./icons');
 const types = require('./types');
 const { Uri } = require('./uri');
 
@@ -546,6 +547,8 @@ function shownDecoration({ dark = {}, light = {}, ...common }) {
     text: text(options.contentText),
     margin: text(options.margin),
     after: options.after && look(options.after),
+    icon: iconFile(options.gutterIconPath),
+    iconSize: text(options.gutterIconSize),
   });
   return { ...look(common), dark: look(dark), light: look(light) };
 }

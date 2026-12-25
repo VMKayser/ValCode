@@ -35,7 +35,7 @@ use core_syntax::menus::ContributedMenus;
 use core_syntax::views::ContributedViews;
 use core_syntax::jsonc::allows_comments;
 use conflicts::{ConflictSideDto, LensRowDto};
-use extension_host::decorations::{tinted, DecorationDto, DecorationStyle, Decorations, LineNoteDto};
+use extension_host::decorations::{tinted, DecorationDto, DecorationStyle, Decorations, GutterIconDto, LineNoteDto};
 use nucleo_matcher::{
     pattern::{CaseMatching, Normalization, Pattern},
     Config as NucleoConfig, Matcher, Utf32Str,
@@ -593,6 +593,9 @@ pub struct ViewportFrame {
     /// Lo que pintan las extensiones.
     pub decorations: Vec<DecorationDto>,
     pub line_notes: Vec<LineNoteDto>,
+    pub gutter_icons: Vec<GutterIconDto>,
+    /// El documento tiene iconos en el margen, estén o no a la vista: hay que dejarles sitio.
+    pub has_gutter_icons: bool,
     /// Filas sin texto del archivo, con lo que se puede hacer en la línea de debajo.
     pub lenses: Vec<LensRowDto>,
     /// Hay CodeLens por pedir, con [`ValCodeEngine::fetch_code_lenses`], cuando el texto descanse.
@@ -2499,6 +2502,8 @@ impl ValCodeEngine {
             sticky_lines,
             decorations: painting.rects,
             line_notes: painting.notes,
+            gutter_icons: painting.icons,
+            has_gutter_icons: painting.has_icons,
             lenses,
             needs_code_lenses,
         })

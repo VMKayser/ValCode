@@ -1,7 +1,7 @@
 'use strict';
 const path = require('node:path');
 const { Disposable, EventEmitter, NEVER } = require('./events');
-const { shownIcon } = require('./webviews');
+const { shownIcon } = require('./icons');
 
 /** La orden que ejecuta la de una fila, que puede llevar argumentos que no salen de aquí. */
 const OPEN_ITEM = '_valcode.openItem';

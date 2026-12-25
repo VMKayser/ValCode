@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { Core } = require('./core');
@@ -104,6 +105,9 @@ test('what is painted travels once, and compact', async (t) => {
   const [box, note] = [await core.next('valcode/decorationType'), await core.next('valcode/decorationType')];
   assert.deepEqual([box.options.background, box.options.fontWeight, box.options.wholeLine, note.options.rangeBehavior], ['rgba(255, 0, 0, 0.5)', '700', false, 1]);
   assert.deepEqual(note.options.after, { foreground: 'sample.note', margin: '0 0 0 1ch' });
+  // Un icono escrito en su dirección acaba en un archivo, que es lo que se sabe leer.
+  assert.equal(fs.readFileSync(note.options.icon, 'utf8'), '<svg fill="#f00"/>');
+  assert.deepEqual([note.options.dark.icon, note.options.iconSize], ['/w/dark.png', 'contain']);
   const painted = core.heard.filter(({ method }) => method === 'valcode/decorations').map(({ params }) => params);
   assert.deepEqual(painted, [
     { uri: URI, type: box.type, ranges: [0, 4, 0, 7], own: {} },

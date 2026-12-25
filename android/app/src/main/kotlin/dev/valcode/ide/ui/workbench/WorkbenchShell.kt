@@ -119,6 +119,7 @@ import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.ui.editor.CodeHelpController
 import dev.valcode.ide.ui.editor.EditorScrollMemory
 import dev.valcode.ide.ui.editor.EditorSurfaceView
+import dev.valcode.ide.ui.editor.GutterImages
 import dev.valcode.ide.ui.editor.FixLightBulb
 import dev.valcode.ide.ui.editor.InputMode
 import dev.valcode.ide.ui.editor.KeyCommand
@@ -397,7 +398,7 @@ fun WorkbenchShell(
                                 onFindQueryChange = { onFindQueryChange(1, it) },
                                 onFindStep = { onFindStep(1, it) },
                                 onFocusTaken = onFocusTaken,
-                                scrollMemory = scrollMemory, languageWorker = languageWorker,
+                                scrollMemory = scrollMemory, languageWorker = languageWorker, readImage = runtime.sideViews::image,
                                 onReplaceQueryChange = { onReplaceQueryChange(1, it) },
                                 onReplaceAction = { onReplaceAction(1, it) },
                                 onCloseFind = { onCloseFind(1) },
@@ -434,7 +435,7 @@ fun WorkbenchShell(
                                     onFindQueryChange = { onFindQueryChange(2, it) },
                                     onFindStep = { onFindStep(2, it) },
                                     onFocusTaken = onFocusTaken,
-                                    scrollMemory = scrollMemory, languageWorker = languageWorker,
+                                    scrollMemory = scrollMemory, languageWorker = languageWorker, readImage = runtime.sideViews::image,
                                     onReplaceQueryChange = { onReplaceQueryChange(2, it) },
                                     onReplaceAction = { onReplaceAction(2, it) },
                                     onCloseFind = { onCloseFind(2) },
@@ -1135,6 +1136,7 @@ private fun EditorPaneColumn(
     coreClient: ValCodeCoreClient,
     scrollMemory: EditorScrollMemory,
     languageWorker: Executor,
+    readImage: (path: String) -> ByteArray?,
     modifier: Modifier,
     onRegisterSurface: (EditorSurfaceView) -> Unit,
     onSelectTab: (Long) -> Unit,
@@ -1377,9 +1379,10 @@ private fun EditorPaneColumn(
                             val context = LocalContext.current
                             val suggest = remember { SuggestController(coreClient, languageWorker, ContextCompat.getMainExecutor(context)) }
                             val help = remember { CodeHelpController(coreClient, languageWorker, ContextCompat.getMainExecutor(context)) }
+                            val gutterImages = remember { GutterImages(readImage, languageWorker, ContextCompat.getMainExecutor(context)) }
                             AndroidView(
                                 factory = { ctx ->
-                                    EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory, suggest, help).also { view ->
+                                    EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory, suggest, help, gutterImages).also { view ->
                                         onRegisterSurface(view)
                                     }
                                 },

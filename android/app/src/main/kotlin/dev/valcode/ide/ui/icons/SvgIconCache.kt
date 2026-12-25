@@ -44,9 +44,9 @@ object SvgIconCache {
     }
 
     /** Un icono que no es un archivo de la app. No se guarda: lo recuerda quien lo enseña. */
-    fun decodeOrNull(bytes: ByteArray): ImageBitmap? = runCatching {
+    fun decodeOrNull(bytes: ByteArray, sizePx: Int = ICON_SIZE_PX): ImageBitmap? = runCatching {
         val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        if (raw != null) scaled(raw) else rasterizeSvg(ByteArrayInputStream(bytes))
+        if (raw != null) scaled(raw, sizePx) else rasterizeSvg(ByteArrayInputStream(bytes), sizePx)
     }.getOrNull()?.asImageBitmap()
 
     private fun rasterizeSvg(source: InputStream, sizePx: Int = ICON_SIZE_PX): Bitmap {
