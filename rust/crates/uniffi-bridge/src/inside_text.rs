@@ -66,7 +66,7 @@ impl EngineState {
             let known = match injected.by {
                 InjectedBy::Hints => entry.inlay_hints.shown.get(injected.id),
                 InjectedBy::Decorations => entry.decoration_texts.get(injected.id),
-                InjectedBy::Colors => entry.colors.shown.get(injected.id),
+                InjectedBy::Colors => entry.colors.shown.get(injected.id).map(|sample| &sample.look),
             };
             let Some(it) = known else { continue };
             let at = injected.byte - row.start;

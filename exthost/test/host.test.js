@@ -99,6 +99,9 @@ test('an extension finds the colors of a text', async (t) => {
     { range: at(0, 3, 7), color: { red: 1, green: 0, blue: 0, alpha: 1 } },
     { range: at(1, 2, 7), color: { red: 0, green: 0.5, blue: 1, alpha: 0.5 } },
   ]);
+  const forms = await core.ask('textDocument/colorPresentation', URI, undefined, { range: at(0, 3, 7), color: { red: 0, green: 0, blue: 1, alpha: 1 } });
+  assert.deepEqual(forms.map(({ label, additionalTextEdits }) => [label, additionalTextEdits.length]), [['rojo no', 1], ['por su nombre', 0]]);
+  assert.deepEqual(forms[1].textEdit, { range: at(0, 3, 7), newText: 'cielo' });
 });
 
 test('a panel shows its page, talks with it, and knows when it is seen', async (t) => {

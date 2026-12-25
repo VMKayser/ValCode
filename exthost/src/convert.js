@@ -14,6 +14,12 @@ const to = {
 
   colorIn: ({ range, color: { red, green, blue, alpha } }) => ({ range: to.range(range), color: { red, green, blue, alpha } }),
 
+  colorForm: ({ label, textEdit, additionalTextEdits = [] }) => ({
+    label,
+    textEdit: textEdit && to.edit(textEdit),
+    additionalTextEdits: additionalTextEdits.map(to.edit),
+  }),
+
   inlayHint: ({ position, label, kind, paddingLeft, paddingRight }) => ({
     position: to.position(position),
     label: typeof label === 'string' ? label : label.map(({ value }) => ({ value })),

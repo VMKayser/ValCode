@@ -259,6 +259,7 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
 - `uniffi-bridge/src/inside_text.rs` los mete en `RenderedLine.text` con su color y su fondo (`StyledSpan.bg_argb`). La vista dibuja la fila sin saber qué es de quién; solo distingue las muestras de color (`STYLE_SWATCH`), que son un cuadro o un círculo.
 - **Las pistas** (`inlay_hints.rs`) se piden como el CodeLens (`needs_inlay_hints`, `fetch_inlay_hints`, `show_inlay_hints`), con 60 líneas de margen; al desplazar, solo si se sale de lo ya pedido. Como en VS Code, una línea lleva 43 letras de pistas como mucho. Las líneas de más de 4 KB no llevan ninguna.
 - **Las muestras de color** (`color_samples.rs`) siguen el mismo camino (`needs_colors`, `fetch_colors`, `show_colors`), con el documento entero. `editor.defaultColorDecorators` dice cuándo busca ValCode los colores por su cuenta: por defecto, solo si no los dan ni el servidor ni una extensión.
+- **El selector de color** se abre con `color_at(fila, celda)`. Al soltar, `color_forms` pregunta a quien encontró el color cómo se escribe el nuevo (fuera del hilo de la interfaz) y `write_color` lo escribe en un solo paso de deshacer, si lo que había sigue ahí.
 
 ---
 

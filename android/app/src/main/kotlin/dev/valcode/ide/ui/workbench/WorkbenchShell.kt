@@ -119,6 +119,8 @@ import dev.valcode.ide.theme.ValCodeTheme
 import dev.valcode.ide.theme.buttonSurface
 import dev.valcode.ide.theme.selectionOutline
 import dev.valcode.ide.ui.editor.CodeHelpController
+import dev.valcode.ide.ui.editor.ColorPickController
+import dev.valcode.ide.ui.editor.ColorPicker
 import dev.valcode.ide.ui.editor.EditorScrollMemory
 import dev.valcode.ide.ui.editor.EditorSurfaceView
 import dev.valcode.ide.ui.editor.GutterImages
@@ -1382,10 +1384,11 @@ private fun EditorPaneColumn(
                             val context = LocalContext.current
                             val suggest = remember { SuggestController(coreClient, languageWorker, ContextCompat.getMainExecutor(context)) }
                             val help = remember { CodeHelpController(coreClient, languageWorker, ContextCompat.getMainExecutor(context)) }
+                            val colorPick = remember { ColorPickController(coreClient, languageWorker, ContextCompat.getMainExecutor(context)) }
                             val gutterImages = remember { GutterImages(readImage, languageWorker, ContextCompat.getMainExecutor(context)) }
                             AndroidView(
                                 factory = { ctx ->
-                                    EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory, suggest, help, gutterImages).also { view ->
+                                    EditorSurfaceView(ctx, coreClient, pane.paneId, scrollMemory, suggest, help, colorPick, gutterImages).also { view ->
                                         onRegisterSurface(view)
                                     }
                                 },
@@ -1430,6 +1433,7 @@ private fun EditorPaneColumn(
                             }
                             SignaturePopup(help, suggest, state.settings.fontSize, touch)
                             SuggestPopup(suggest, state.settings.fontSize, touch)
+                            ColorPicker(colorPick, touch)
                         }
                     }
 

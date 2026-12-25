@@ -187,7 +187,7 @@ class DesktopInputStrategy(
                     return true
                 }
 
-                if (host.runLensAt(x, y)) return true
+                if (host.runLensAt(x, y) || host.openColorAt(x, y)) return true
 
                 val now = SystemClock.uptimeMillis()
                 val sameSpot = abs(x - lastClickX) < 18f && abs(y - lastClickY) < 18f
@@ -240,7 +240,7 @@ class DesktopInputStrategy(
     fun pointerIconFor(event: MotionEvent): PointerIcon {
         val type = when {
             host.isOverGutter(event.x) || host.isOverScrollbar(event.x, event.y) -> PointerIcon.TYPE_ARROW
-            host.isOverLens(event.x, event.y) -> PointerIcon.TYPE_HAND
+            host.isOverLens(event.x, event.y) || host.isOverColor(event.x, event.y) -> PointerIcon.TYPE_HAND
             else -> PointerIcon.TYPE_TEXT
         }
         return PointerIcon.getSystemIcon(context, type)

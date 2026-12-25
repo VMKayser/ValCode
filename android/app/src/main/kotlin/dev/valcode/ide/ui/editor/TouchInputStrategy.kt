@@ -136,6 +136,7 @@ class TouchInputStrategy(
         }
         // Del segundo toque ya se encargó el primero.
         if (host.isOverLens(e.x, e.y)) return clickCount == 1 && !host.runLensAt(e.x, e.y)
+        if (host.openColorAt(e.x, e.y)) return false
         host.dispatchCoreAction(
             CoreEditorAction.ClickAt(
                 line = line,

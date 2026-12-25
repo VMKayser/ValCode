@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.toArgb
 import dev.valcode.ide.R
 import dev.valcode.ide.bridge.CoreCellRect
 import dev.valcode.ide.bridge.CoreDecoration
+import dev.valcode.ide.bridge.CoreColorSample
 import dev.valcode.ide.bridge.CoreEditorAction
 import dev.valcode.ide.bridge.CoreExtensionKeyAnswer
 import dev.valcode.ide.bridge.CoreFindQuery
@@ -132,6 +133,7 @@ class EditorSurfaceView(
     private val scrollMemory: EditorScrollMemory,
     val suggest: SuggestController,
     val help: CodeHelpController,
+    val colorPick: ColorPickController,
     private val gutterImages: GutterImages,
 ) : View(context), EditorSurfaceHost {
 
@@ -335,6 +337,7 @@ class EditorSurfaceView(
             saveScrollPosition()
             suggest.close()
             help.close()
+            colorPick.close()
             help.forgetFix()
             newDocId?.let(coreClient::documentSeenAgain)
         }
@@ -505,6 +508,7 @@ class EditorSurfaceView(
         } else {
             suggest.close()
             help.close()
+            colorPick.close()
             pauseTimers()
             invalidate()
         }
@@ -513,6 +517,7 @@ class EditorSurfaceView(
     override fun onDetachedFromWindow() {
         suggest.close()
         help.close()
+        colorPick.close()
         help.forgetFix()
         removeCallbacks(lookForFix)
         pauseTimers()
@@ -660,6 +665,29 @@ class EditorSurfaceView(
         return true
     }
 
+    override fun isOverColor(xPx: Float, yPx: Float): Boolean = colorAt(xPx, yPx) != null
+
+    override fun openColorAt(xPx: Float, yPx: Float): Boolean {
+        val id = docId ?: return false
+        // Con el dedo vale también rozarla: mide poco más que una letra.
+        val slack = if (isFingerInUse) charAdvancePx / 2f else 0f
+        val sample = colorAt(xPx, yPx) ?: colorAt(xPx - slack, yPx) ?: colorAt(xPx + slack, yPx) ?: return false
+        suggest.close()
+        help.close()
+        colorPick.open(id, sample)
+        invalidateFrameFromExternalMutation()
+        return true
+    }
+
+    private fun colorAt(xPx: Float, yPx: Float): CoreColorSample? {
+        if (xPx < gutterWidthPx) return null
+        val row = floor((yPx + scrollYpx) / lineHeightPx).toInt()
+        val line = cachedFrame?.lines?.find { it.row == row } ?: return null
+        // Se pregunta en cada movimiento del ratón: casi ninguna línea tiene.
+        if (line.spans.none { it.styleFlags and STYLE_SWATCH != 0 }) return null
+        return coreClient.colorAt(docId ?: return null, row, ((xPx - gutterWidthPx + scrollXpx) / charAdvancePx).toInt(), frameWrapCols)
+    }
+
     private fun lensAt(xPx: Float, yPx: Float): Pair<Int, CoreLensAction>? {
         val row = floor((yPx + scrollYpx) / lineHeightPx).toInt()
         val lens = placedLenses.find { it.row == row } ?: return null
@@ -780,6 +808,7 @@ class EditorSurfaceView(
             is CoreEditorAction.TypeText, CoreEditorAction.FinishComposing -> isComposing = false
             else -> Unit
         }
+        colorPick.close()
         docVersion = coreClient.applyAction(id, action)
         suggest.afterAction(id, action)
         help.afterAction(id, action)
@@ -802,6 +831,7 @@ class EditorSurfaceView(
             KeyCommand.OUTDENT -> dispatchCoreAction(CoreEditorAction.Outdent(SystemClock.uptimeMillis()))
             else -> {
                 suggest.close()
+                colorPick.close()
                 return false
             }
         }
@@ -1042,6 +1072,7 @@ class EditorSurfaceView(
             // Aquí y no en refreshFrame: antes de recolocar el texto, la línea puede quedar fuera un instante
             // (al abrirse el teclado, por ejemplo) y la lista se cerraría.
             isSuggestAnchorStale = false
+            colorPick.follow(height) { row, cell -> SuggestAnchor(cellX(cell), rowTop(row), lineHeightPx) }
             if (help.isOpen || help.hasFix) help.follow(SuggestAnchor(cellX(frame.primaryCell), rowTop(frame.primaryRow), lineHeightPx), height)
             if (suggest.isOpen) {
                 suggest.follow(SuggestAnchor(cellX(frame.primaryCell - suggest.wordCells), rowTop(frame.primaryRow), lineHeightPx), height)

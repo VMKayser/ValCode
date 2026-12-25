@@ -33,6 +33,11 @@ interface EditorSurfaceHost {
     /** Hace lo que dice la opción que hay en ese punto, si hay alguna. */
     fun runLensAt(xPx: Float, yPx: Float): Boolean
 
+    /** Abre el selector del color cuya muestra hay en ese punto, si hay alguna. */
+    fun openColorAt(xPx: Float, yPx: Float): Boolean
+
+    fun isOverColor(xPx: Float, yPx: Float): Boolean
+
     /** Va a la línea del encabezado fijo que hay en ese punto, si hay alguna. */
     fun openStickyLineAt(xPx: Float, yPx: Float): Boolean
     fun dispatchCoreAction(action: CoreEditorAction)

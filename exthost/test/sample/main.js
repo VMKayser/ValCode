@@ -113,7 +113,10 @@ exports.activate = (context) => {
         const colorOf = { rojo: new vscode.Color(1, 0, 0, 1), cielo: new vscode.Color(0, 0.5, 1, 0.5) };
         return [...document.getText().matchAll(/rojo|cielo/g)].map(({ 0: name, index }) => new vscode.ColorInformation(new vscode.Range(document.positionAt(index), document.positionAt(index + name.length)), colorOf[name]));
       },
-      provideColorPresentations: () => [],
+      provideColorPresentations: ({ red, blue }, { document, range }) => [
+        { label: `${document.getText(range)} no`, additionalTextEdits: [vscode.TextEdit.insert(new vscode.Position(0, 0), 'x')] },
+        { label: 'por su nombre', textEdit: vscode.TextEdit.replace(range, red > blue ? 'rojo' : 'cielo') },
+      ],
     }),
     vscode.languages.registerInlayHintsProvider('plaintext', {
       onDidChangeInlayHints: tasksChanged.event,

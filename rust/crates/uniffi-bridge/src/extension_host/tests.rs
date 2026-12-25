@@ -154,6 +154,12 @@ fn an_extension_finds_colors_that_nobody_else_would() {
         }
         (line() == "  rojo #fff").then_some(())
     });
+    // Quien lo encontró dice cómo se escribe el nuevo.
+    let red = engine.color_at(doc, 0, 0, 0).unwrap().color;
+    let forms = engine.color_forms(doc, red.clone(), 0xFF00_00FF).unwrap().forms;
+    assert_eq!(forms.iter().map(|form| (form.label.as_str(), form.text.as_str())).collect::<Vec<_>>(), [("por su nombre", "cielo")]);
+    assert!(engine.write_color(doc, red, forms[0].text.clone(), 0xFF00_00FF).is_some());
+    assert_eq!(line(), "  cielo #fff");
 }
 
 #[test]

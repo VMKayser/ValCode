@@ -102,7 +102,7 @@ Lo que `createTextEditorDecorationType` y `setDecorations` pintan sobre el texto
 
 ### Colores
 
-De `registerColorProvider` se usa `provideDocumentColors`, que pone una muestra delante de cada color. `provideColorPresentations` no, porque aún no hay selector.
+De `registerColorProvider` se usa `provideDocumentColors`, que pone una muestra delante de cada color, y `provideColorPresentations`, que dice cómo se escribe el que se elige al tocarla. Las formas que además cambian otra parte del documento (`additionalTextEdits`) no se ofrecen.
 
 ### Lenguajes
 
