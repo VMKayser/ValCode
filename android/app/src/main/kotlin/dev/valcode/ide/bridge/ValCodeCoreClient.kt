@@ -44,9 +44,10 @@ import dev.valcode.ide.rust.MarkdownAlignDto
 import dev.valcode.ide.rust.MarkdownBlockDto
 import dev.valcode.ide.rust.MarkdownKindDto
 import dev.valcode.ide.rust.MarkdownSpanDto
-import dev.valcode.ide.rust.MinimapRow
 import dev.valcode.ide.rust.MoveDir
 import dev.valcode.ide.rust.OutlineItemDto
+import dev.valcode.ide.rust.OverviewDto
+import dev.valcode.ide.rust.OverviewQuery
 import dev.valcode.ide.rust.PtySessionDto
 import dev.valcode.ide.rust.QuickOpenMatch
 import dev.valcode.ide.rust.ReferenceDto
@@ -55,6 +56,7 @@ import dev.valcode.ide.rust.RenderedLine
 import dev.valcode.ide.rust.SelectionEnd
 import dev.valcode.ide.rust.SettingKindDto
 import dev.valcode.ide.rust.SettingValueDto
+import dev.valcode.ide.rust.SliderColors
 import dev.valcode.ide.rust.StickyLineDto
 import dev.valcode.ide.rust.StyledSpan
 import dev.valcode.ide.rust.SuggestTrigger
@@ -76,6 +78,8 @@ import dev.valcode.ide.rust.WasmPluginDto
 import dev.valcode.ide.rust.WorkspaceChangeDto
 import dev.valcode.ide.rust.WorkspaceSearchFileDto
 import dev.valcode.ide.rust.WorkspaceSearchHitDto
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 data class CoreEngineInfo(
     val coreVersion: String,
@@ -139,11 +143,23 @@ data class CoreViewportQuery(
     val visibleRows: Int,
     val firstVisualCol: Int,
     val maxVisualCols: Int,
-    val includeMinimap: Boolean,
     /** Celdas por fila con el ajuste de línea; 0 = desactivado, una fila por línea. */
     val wrapCols: Int = 0,
     /** Lo que se está buscando, para resaltarlo; null con la búsqueda cerrada. */
     val find: CoreFindQuery? = null,
+    /** Las marcas de la barra de desplazamiento y el minimapa. */
+    val overview: CoreOverviewQuery? = null,
+)
+
+data class CoreOverviewQuery(
+    /** El alto de la vista, que es el de la barra. */
+    val heightPx: Int,
+    val lineHeightPx: Float,
+    val minMarkPx: Int,
+    /** Las marcas que ya se tienen: si son las mismas, no llegan otra vez. */
+    val knownMarks: Long,
+    /** El alto de una fila del minimapa; 0 si no se enseña. */
+    val minimapRowPx: Float,
 )
 
 data class CoreFindQuery(
@@ -227,12 +243,68 @@ data class CoreTextPosition(
     val colUtf16: Int,
 )
 
-data class CoreMinimapRow(
-    val lineNumber: Int,
-    val densityMask: Long,
-    val dominantArgb: Int,
-    val marker: Int,
+/** Una marca de la barra de desplazamiento, en píxeles desde arriba. */
+data class CoreOverviewMark(
+    /** 1 izquierda, 2 centro y 4 derecha, o la suma de varios. */
+    val lanes: Int,
+    val top: Int,
+    val bottom: Int,
+    val argb: Int,
 )
+
+/** Lo que resume el documento en el borde del editor. */
+class CoreOverview(
+    val marksId: Long,
+    /** `null` si son las que ya se tenían. Las últimas van encima. */
+    val marks: List<CoreOverviewMark>?,
+    /** La fila del documento que hay arriba del todo en el minimapa. */
+    val minimapFirstRow: Int,
+    val minimap: CoreMinimap,
+    /** Tiene colores de antes del último cambio: conviene pedirlo otra vez al dejar de escribir. */
+    val isMinimapStale: Boolean = false,
+)
+
+/**
+ * Las filas del minimapa, sin copiarlas: van en un solo bloque de bytes, que se recorre en orden. Tras
+ * cada [nextRow] hay que leer sus [runs] tramos con [nextRun].
+ */
+class CoreMinimap(bytes: ByteArray) {
+    private val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+
+    var runs = 0
+        private set
+
+    /** 0 nada, 1 añadida, 2 cambiada y 3 borrada. */
+    var gitMarker = 0
+        private set
+
+    /** Columnas seguidas con texto del mismo color. */
+    var column = 0
+        private set
+    var length = 0
+        private set
+    var argb = 0
+        private set
+
+    fun rewind() {
+        buffer.rewind()
+    }
+
+    fun nextRow(): Boolean {
+        if (!buffer.hasRemaining()) return false
+        runs = buffer.get().toInt()
+        gitMarker = buffer.get().toInt()
+        buffer.getShort()
+        return true
+    }
+
+    fun nextRun() {
+        column = buffer.get().toInt()
+        length = buffer.get().toInt()
+        buffer.getShort()
+        argb = buffer.getInt()
+    }
+}
 
 data class CoreDiagnosticSpan(
     val rect: CoreCellRect,
@@ -355,7 +427,7 @@ data class CoreViewportFrame(
     val primarySelection: CoreSelectionEnds? = null,
     val findMatches: List<CoreCellRect>,
     val findStatus: CoreFindStatus = CoreFindStatus(),
-    val minimapRows: List<CoreMinimapRow>,
+    val overview: CoreOverview? = null,
     /** Quedan líneas de arriba sin analizar: otro fotograma traerá sus colores. */
     val isHighlightPending: Boolean = false,
     val diagnostics: List<CoreDiagnosticSpan> = emptyList(),
@@ -1116,6 +1188,9 @@ sealed interface CoreSettingValue {
     }
 }
 
+/** El control de una barra: quieto, con el ratón encima y al arrastrarlo. */
+data class CoreSliderColors(val idle: UInt = 0u, val hovered: UInt = 0u, val dragged: UInt = 0u)
+
 data class CoreTheme(
     val name: String,
     val isDark: Boolean,
@@ -1208,6 +1283,9 @@ data class CoreTheme(
     val editorSelectionFg: UInt = 0u,
     val buttonBorder: UInt = 0u,
     val progressBarBg: UInt = buttonBg,
+    val overviewRulerBorder: UInt = 0u,
+    val scrollbarSlider: CoreSliderColors = CoreSliderColors(),
+    val minimapSlider: CoreSliderColors = CoreSliderColors(),
 )
 
 /**
@@ -2223,8 +2301,8 @@ private fun CoreViewportQuery.toRust(): ViewportQuery = ViewportQuery(
     firstVisualCol = firstVisualCol.coerceAtLeast(0).toUInt(),
     maxVisualCols = maxVisualCols.coerceAtLeast(1).toUInt(),
     wrapCols = wrapCols.coerceAtLeast(0).toUInt(),
-    includeMinimap = includeMinimap,
     find = find?.toRust(),
+    overview = overview?.let { OverviewQuery(it.heightPx.toUInt(), it.lineHeightPx, it.minMarkPx.toUInt(), it.knownMarks.toULong(), it.minimapRowPx) },
 )
 
 private fun CoreFindQuery.toRust(): FindQueryDto = FindQueryDto(
@@ -2295,11 +2373,12 @@ private fun TextPosition.toCore(): CoreTextPosition = CoreTextPosition(
     colUtf16 = colUtf16.toInt(),
 )
 
-private fun MinimapRow.toCore(): CoreMinimapRow = CoreMinimapRow(
-    lineNumber = lineNumber.toInt(),
-    densityMask = densityMask.toLong(),
-    dominantArgb = dominantArgb.toInt(),
-    marker = marker.toInt(),
+private fun OverviewDto.toCore(): CoreOverview = CoreOverview(
+    marksId = marksId.toLong(),
+    marks = marks?.map { CoreOverviewMark(it.lanes.toInt(), it.top.toInt(), it.bottom.toInt(), it.argb.toInt()) },
+    minimapFirstRow = minimapFirstRow.toInt(),
+    minimap = CoreMinimap(minimap),
+    isMinimapStale = isMinimapStale,
 )
 
 private fun DiagnosticSpanDto.toCore(): CoreDiagnosticSpan = CoreDiagnosticSpan(
@@ -2501,7 +2580,7 @@ private fun ViewportFrame.toCore(): CoreViewportFrame = CoreViewportFrame(
     primarySelection = primarySelection?.let { CoreSelectionEnds(it.start.toCore(), it.end.toCore()) },
     findMatches = findMatches.map { it.toCore() },
     findStatus = findStatus.toCore(),
-    minimapRows = minimapRows.map { it.toCore() },
+    overview = overview?.toCore(),
     isHighlightPending = isHighlightPending,
     diagnostics = diagnostics.map { it.toCore() },
     debugActiveLine = debugActiveLine?.toInt(),
@@ -2783,6 +2862,8 @@ private fun CoreEditorSettings.toRust(): EditorSettingsDto = EditorSettingsDto(
     displayLanguage = displayLanguage,
 )
 
+private fun SliderColors.toCore() = CoreSliderColors(idle, hovered, dragged)
+
 private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     name = name,
     isDark = isDark,
@@ -2793,6 +2874,9 @@ private fun ThemeTokens.toCore(): CoreTheme = CoreTheme(
     editorSelectionFg = editorSelectionFg,
     buttonBorder = buttonBorder,
     progressBarBg = progressBarBg,
+    overviewRulerBorder = overviewRulerBorder,
+    scrollbarSlider = scrollbarSlider.toCore(),
+    minimapSlider = minimapSlider.toCore(),
     titleBarBg = titleBarBg,
     titleBarFg = titleBarFg,
     titleBarBorder = titleBarBorder,

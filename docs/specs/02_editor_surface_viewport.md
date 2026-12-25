@@ -77,8 +77,8 @@ pub struct ViewportQuery {
     pub first_visual_col: u32,
     pub max_visual_cols: u32,
     pub wrap_cols: u32,       // Celdas por fila; 0 = sin ajuste de línea
-    pub include_minimap: bool,
     pub find: Option<FindQueryDto>, // Con «Buscar» abierto: qué resaltar y contar en este cuadro
+    pub overview: Option<OverviewQuery>, // El borde derecho: marcas de la barra y minimapa
 }
 
 #[derive(uniffi::Record)]
@@ -150,11 +150,12 @@ pub struct StickyLine {
 }
 
 #[derive(uniffi::Record)]
-pub struct MinimapRow {
-    pub line_number: u32,
-    pub density_mask: u64, // Mapa de bits muestreado de hasta 64 columnas para dibujar sin texto
-    pub dominant_argb: u32,
-    pub marker: u8,        // error/warning/git highlight
+pub struct OverviewDto {
+    pub marks_id: u64,                        // Cambia con cualquier cosa que cambie las marcas
+    pub marks: Option<Vec<OverviewMarkDto>>,  // `None` si quien pregunta ya tiene las de ese número
+    pub minimap_first_row: u32,
+    pub minimap: Vec<u8>,                     // Las filas en un solo bloque: ver 4.6
+    pub is_minimap_stale: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -174,7 +175,7 @@ pub struct ViewportFrame {
     pub matching_brackets: Vec<CellRect>,
     pub diagnostics: Vec<DiagnosticSpanDto>,
     pub sticky_lines: Vec<StickyLine>,
-    pub minimap_rows: Vec<MinimapRow>,
+    pub overview: Option<OverviewDto>,
     pub lenses: Vec<LensRowDto>, // Filas añadidas encima de una línea, con lo que se puede hacer ahí
 }
 ```
@@ -200,7 +201,7 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
 6. **Capa 6 — Cursores:** Barras verticales de `2dp` (`editorCursor.foreground`) en fase con el estado de parpadeo.
 7. **Capa 7 — Sticky Scroll Overlay (opcional):** Encabezados de clase/función fijados arriba con sombra sutil (`editorStickyScroll.background`).
 8. **Capa 8 — Gutter izquierdo (fijo respecto al scroll horizontal):** Fondo del gutter, números de línea alineados a la derecha, barras verticales de Git (`3dp`), chevrons de *Code Folding* y puntos rojos de breakpoints.
-9. **Capa 9 — Minimap derecho (opcional):** Tira de `72dp` renderizada mediante rectángulos de `1x2px` desde `MinimapRow.density_mask` + indicador semitransparente del viewport visible.
+9. **Capa 9 — Borde derecho (`ScrollStrip.kt`):** El minimapa, si está activado y la vista pasa de `480dp`, y la barra de desplazamiento con sus marcas. Ver 4.6.
 
 ### 4.2 Estrategia Cero-Asignación y Caché de Métricas
 - **Pre-alocación:** `textPaint`, `gutterPaint`, `bgPaint`, `cursorPaint`, `squigglePath` y `tmpRect` son propiedades mutables del `View` inicializadas una sola vez.
@@ -232,6 +233,15 @@ Rust decide en qué fila y celda cae cada cosa; Kotlin solo multiplica por el al
 - Al cambiar el ancho (girar, dividir, zoom, activar el ajuste) se mantiene arriba el mismo texto.
 - Coste medido (x86_64, release): repartir 100,000 líneas (10 MB) lleva 0.1–0.3 s la primera vez; después el frame cuesta lo mismo que sin ajuste (~0.1 ms) y cada tecla añade ~0.07 ms. En una única línea de 1 MB, cada tecla cuesta ~15 ms.
 
+### 4.6 Barra de Desplazamiento y Minimapa
+- **Marcas** (`uniffi-bridge/src/overview.rs`): tres carriles, como en VS Code. A la izquierda, Git; en el centro, los conflictos, lo que se busca y los paréntesis; a la derecha, errores y avisos; los cursores ocupan el ancho entero. Las extensiones eligen el suyo. Rust las coloca en píxeles, junta las que se tocan y les da un alto mínimo.
+- Resumen el documento entero, así que **solo se cuentan y se mandan cuando cambian**: la vista dice qué `marks_id` tiene.
+- **Minimapa** (`uniffi-bridge/src/minimap.rs`): por cada fila, tramos de columnas seguidas del mismo color. Van en un bloque de bytes, no en registros de UniFFI: son cientos de filas por fotograma. El formato está en `Minimap::rows`, y lo lee `CoreMinimap`.
+- Sus colores se guardan por el contenido de la fila, así que solo se analiza lo nuevo, con un tope por fotograma. Un cambio puede alterar el color de otras filas (abrir un comentario): esas se ponen al día cuando se deja de escribir (`is_minimap_stale`), no con cada tecla.
+- Si el documento no cabe, el minimapa se desplaza a la vez que el texto y llega al final con él.
+- Coste medido (x86_64, optimizado, 200 filas): 0.17 ms por fotograma, y 0.8 ms mientras hay filas nuevas.
+- **Los controles aparecen al desplazar** o con el ratón encima, y se desvanecen. Con el ratón se puede pulsar en cualquier sitio; con el dedo, solo se agarra la barra por su control y mientras se ve, porque al borde también se desliza para leer. Nada de esto mueve el cursor ni abre el teclado.
+
 ---
 
 ## 5. Arquitectura de Entrada (`InputMode::Desktop` Primero + Hooks `Touch`)
@@ -256,7 +266,7 @@ interface EditorInputStrategy {
    - Soporta **acordes de dos pasos** estilo VS Code (ej. `Ctrl+K` seguido de `Ctrl+S` o `Ctrl+C`, con timeout de `1500 ms` mostrando `"Ctrl+K fue presionado. Esperando la segunda tecla..."` en la Status Bar).
    - **Teclas muertas en español (`´`, `` ` ``, `^`, `¨`):** Acumula el estado dead-char mediante `KeyCharacterMap.getDeadChar(deadChar, keyCode)` para producir `á, é, í, ó, ú, ü` nativamente con teclado físico español/latinoamericano.
 2. **Pipeline de Ratón y Trackpad (`SOURCE_MOUSE` / `SOURCE_TOUCHPAD`):**
-   - **Punteros nativos:** `PointerIcon.TYPE_TEXT` sobre el área de código, `TYPE_ARROW` sobre gutter/minimap y `TYPE_HAND` sobre enlaces/diagnósticos clicables.
+   - **Punteros nativos:** `PointerIcon.TYPE_TEXT` sobre el área de código, `TYPE_ARROW` sobre el margen, el minimapa y la barra, y `TYPE_HAND` sobre enlaces/diagnósticos clicables.
    - **Hover LSP:** `ACTION_HOVER_MOVE` reinicia un debounce de `300 ms`; al dispararse consulta `hover` en esa posición (`line`, `utf16_col`) sin mover el cursor principal.
    - **Rueda de desplazamiento:** Scroll vertical suave (`vscroll`), `Shift + Rueda` para scroll horizontal (`hscroll`) y `Ctrl + Rueda` para zoom de fuente (`editor.fontSize`).
    - **Clics y selección:**

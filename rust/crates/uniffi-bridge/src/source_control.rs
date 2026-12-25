@@ -261,6 +261,7 @@ impl ValCodeEngine {
         let count = markers.len() as u32;
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entry) = guard.docs.get_mut(&doc_id) {
+            entry.marks_stamp += u64::from(entry.git_markers != markers);
             entry.git_markers = markers;
         }
         Ok(count)

@@ -337,7 +337,7 @@ impl ValCodeEngine {
                 first_visual_col: 0,
                 max_visual_cols: MAX_COLS,
                 wrap_cols: 0,
-                include_minimap: false,
+                overview: None,
                 find: None,
             })?;
             is_highlight_pending |= frame.is_highlight_pending;

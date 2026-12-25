@@ -32,6 +32,7 @@ import dev.valcode.ide.bridge.CoreLensAction
 import dev.valcode.ide.bridge.CoreLensRow
 import dev.valcode.ide.bridge.CoreLineNote
 import dev.valcode.ide.bridge.CoreRenderedLine
+import dev.valcode.ide.bridge.CoreOverviewQuery
 import dev.valcode.ide.bridge.CoreSelectionEnd
 import dev.valcode.ide.bridge.CoreSelectionEnds
 import dev.valcode.ide.bridge.CoreStickyLine
@@ -48,8 +49,6 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
-/** Por debajo de este ancho (un teléfono en vertical) el minimapa le quita sitio al código. */
-private const val MINIMAP_MIN_WIDTH_DP = 480f
 
 /** Ancho en celdas de la zona que responde al tocar el «⋯» de un bloque plegado. */
 private const val FOLD_MARKER_CELLS = 4
@@ -167,7 +166,6 @@ class EditorSurfaceView(
     private val lookForFix = Runnable { docId?.let(help::lookForFix) }
     private var docId: Long? = null
     private var docVersion: Long = -1L
-    private var minimapEnabled: Boolean = true
     private var stickyScrollEnabled: Boolean = true
     private var wordWrap: Boolean = false
 
@@ -263,7 +261,10 @@ class EditorSurfaceView(
     private var lineHeightPx: Float = 40f
     private var baselineOffsetPx: Float = 28f
     private var gutterWidthPx: Float = 62f * density
-    private val minimapWidthPx: Float get() = if (minimapEnabled && width > MINIMAP_MIN_WIDTH_DP * density) 68f * density else 0f
+    private val strip = ScrollStrip(this, density, ::scrollToPx) {
+        frameDirty = true
+        invalidate()
+    }
 
     private var cursorVisible: Boolean = true
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -304,7 +305,7 @@ class EditorSurfaceView(
         val versionChanged = docVersion != newDocVersion
         val fontChanged = fontSizeSp != fontSize
         val themeChanged = themeTokens != theme
-        val layoutChanged = minimapEnabled != minimap ||
+        val layoutChanged = strip.hasMinimap != minimap ||
             stickyScrollEnabled != stickyScroll ||
             this.wordWrap != wordWrap ||
             findQuery != find ||
@@ -323,7 +324,7 @@ class EditorSurfaceView(
         themeTokens = theme
         fontSizeSp = fontSize.coerceIn(8, 36)
         this.tabSize = tabSize.coerceIn(1, 16)
-        minimapEnabled = minimap
+        strip.hasMinimap = minimap
         stickyScrollEnabled = stickyScroll
         this.wordWrap = wordWrap
         findQuery = find
@@ -341,6 +342,7 @@ class EditorSurfaceView(
             scrollYpx = 0f
             scrollAfterShrink = Float.NaN
             cachedFrame = null
+            strip.forget()
             widestCols = 0
             lastStickyLines = emptyList()
         }
@@ -489,6 +491,7 @@ class EditorSurfaceView(
         removeCallbacks(lookForFix)
         pauseTimers()
         removeCallbacks(restartKeyboard)
+        strip.forget()
         saveScrollPosition()
         super.onDetachedFromWindow()
     }
@@ -572,13 +575,14 @@ class EditorSurfaceView(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (strip.onTouchEvent(event)) return true
         if (event.actionMasked == MotionEvent.ACTION_DOWN &&
             stickyScrollEnabled &&
             scrollYpx > 0f &&
             lastStickyLines.isNotEmpty()
         ) {
             val stickyHeight = lastStickyLines.size * lineHeightPx
-            val codeRight = width - minimapWidthPx
+            val codeRight = width - strip.width
             if (event.y >= 0f && event.y < stickyHeight && event.x < codeRight) {
                 val idx = floor((event.y / lineHeightPx).toDouble()).toInt()
                     .coerceIn(0, lastStickyLines.size - 1)
@@ -614,10 +618,7 @@ class EditorSurfaceView(
 
     override fun isOverBreakpointGutter(xPx: Float): Boolean = xPx in 0f..(gutterWidthPx - 14f * density)
 
-    override fun isOverMinimap(xPx: Float): Boolean {
-        val mm = minimapWidthPx
-        return mm > 0f && xPx >= (width - mm)
-    }
+    override fun isOverScrollStrip(xPx: Float): Boolean = strip.isOver(xPx)
 
     override fun foldMarkerAt(xPx: Float, yPx: Float): Int? {
         val row = floor((yPx + scrollYpx) / lineHeightPx).toInt()
@@ -654,6 +655,7 @@ class EditorSurfaceView(
             isGutterHovered = overGutter
             invalidate()
         }
+        strip.onHoverEvent(event)
         return super.onHoverEvent(event)
     }
 
@@ -710,7 +712,7 @@ class EditorSurfaceView(
 
     private fun maxScrollX(): Float {
         if (frameWrapCols > 0) return 0f
-        val codeWidth = width - gutterWidthPx - minimapWidthPx
+        val codeWidth = width - gutterWidthPx - strip.width
         return max(0f, (widestCols + COLS_PAST_THE_END) * charAdvancePx - codeWidth)
     }
 
@@ -794,6 +796,15 @@ class EditorSurfaceView(
         }
     }
 
+    /** Con la barra o el minimapa: el texto va detrás de lo que se arrastra, sin inercia. */
+    private fun scrollToPx(y: Float) {
+        cancelFling()
+        scrollYpx = y.coerceIn(0f, maxScrollY())
+        strip.scrolled(to = scrollYpx)
+        frameDirty = true
+        invalidate()
+    }
+
     override fun adjustFontSize(deltaSp: Int) {
         onFontZoomDelta?.invoke(deltaSp)
     }
@@ -810,7 +821,7 @@ class EditorSurfaceView(
 
     private fun wrapColsForWidth(): Int {
         if (!wordWrap) return 0
-        val room = width - gutterWidthPx - minimapWidthPx - cursorWidthPx
+        val room = width - gutterWidthPx - strip.width - cursorWidthPx
         return max(1, floor(room / charAdvancePx).toInt())
     }
 
@@ -855,7 +866,7 @@ class EditorSurfaceView(
         if (wrapCols > 0) scrollXpx = 0f
         frameWrapCols = wrapCols
 
-        val codeWidth = max(80f, width - gutterWidthPx - minimapWidthPx)
+        val codeWidth = max(80f, width - gutterWidthPx - strip.width)
         val frame = coreClient.getViewportFrame(
             CoreViewportQuery(
                 docId = id,
@@ -863,11 +874,12 @@ class EditorSurfaceView(
                 visibleRows = visibleLineCount() + 2,
                 firstVisualCol = floor(scrollXpx / charAdvancePx).toInt(),
                 maxVisualCols = max(40, ceil(codeWidth / charAdvancePx).toInt() + 12),
-                includeMinimap = minimapWidthPx > 0f,
                 wrapCols = wrapCols,
                 find = findQuery,
+                overview = CoreOverviewQuery(height, lineHeightPx, strip.minMarkPx, strip.marksId, if (strip.minimapWidth > 0f) strip.minimapRowPx else 0f),
             ),
         )
+        strip.take(frame.overview)
         val isSameText = cachedFrame?.docVersion == frame.docVersion
         widestCols = if (isSameText) max(widestCols, frame.maxLineCols) else frame.maxLineCols
         cachedFrame = frame
@@ -920,7 +932,7 @@ class EditorSurfaceView(
             scrollYpx = max(0f, cursorY + lineHeightPx - height)
         }
         if (frameWrapCols == 0) {
-            val viewCodeWidth = max(120f, width - gutterWidthPx - minimapWidthPx)
+            val viewCodeWidth = max(120f, width - gutterWidthPx - strip.width)
             val cursorX = frame.primaryCell * charAdvancePx
             if (cursorX < scrollXpx) {
                 scrollXpx = max(0f, cursorX - charAdvancePx * 4f)
@@ -996,9 +1008,8 @@ class EditorSurfaceView(
                 suggest.follow(SuggestAnchor(cellX(frame.primaryCell - suggest.wordCells), rowTop(frame.primaryRow), lineHeightPx), height)
             }
         }
-        val mmWidth = minimapWidthPx
         val codeLeft = gutterWidthPx
-        val codeRight = width - mmWidth
+        val codeRight = width - strip.width
 
         canvas.save()
         canvas.clipRect(codeLeft, 0f, codeRight, height.toFloat())
@@ -1244,46 +1255,9 @@ class EditorSurfaceView(
             }
         }
 
-        // Layer 9: Optional Minimap on the right
-        if (mmWidth > 0f) {
-            val mmLeft = width - mmWidth
-            fillPaint.color = theme.editorBg.toArgb()
-            canvas.drawRect(mmLeft, 0f, width.toFloat(), height.toFloat(), fillPaint)
-            linePaint.color = theme.sideBarBorder.toArgb()
-            canvas.drawLine(mmLeft, 0f, mmLeft, height.toFloat(), linePaint)
-
-            val rowStepY = max(2f, 2.5f * density)
-            val colScaleX = (mmWidth - 6f * density) / 64f
-            for (i in frame.minimapRows.indices) {
-                val row = frame.minimapRows[i]
-                val y = i * rowStepY
-                if (y > height) break
-                val mask = row.densityMask
-                if (mask == 0L) continue
-                fillPaint.color = row.dominantArgb
-                fillPaint.alpha = 140
-                var c = 0
-                while (c < 64) {
-                    if (((mask ushr c) and 1L) != 0L) {
-                        var runEnd = c + 1
-                        while (runEnd < 64 && ((mask ushr runEnd) and 1L) != 0L) {
-                            runEnd++
-                        }
-                        tmpRect.set(
-                            mmLeft + 3f * density + c * colScaleX,
-                            y,
-                            mmLeft + 3f * density + runEnd * colScaleX,
-                            y + rowStepY - 0.8f,
-                        )
-                        canvas.drawRect(tmpRect, fillPaint)
-                        c = runEnd
-                    } else {
-                        c++
-                    }
-                }
-            }
-            fillPaint.alpha = 255
-        }
+        // Layer 9: minimapa y barra de desplazamiento
+        strip.place(scrollYpx, maxScrollY(), lineHeightPx)
+        strip.draw(canvas, theme)
 
         // Layer 7a: Sticky Scroll Enclosing Scope Header (occludes scrolled rows underneath)
         lastStickyLines = if (stickyScrollEnabled && scrollYpx > 0f && frame.stickyLines.isNotEmpty()) {
@@ -1380,7 +1354,7 @@ class EditorSurfaceView(
 
     private fun place(lens: CoreLensRow): PlacedLens {
         val whole = place(lens, isShort = false)
-        val room = width - gutterWidthPx - minimapWidthPx - lens.cell * charAdvancePx
+        val room = width - gutterWidthPx - strip.width - lens.cell * charAdvancePx
         return if ((whole.targets.lastOrNull()?.right ?: 0f) <= room) whole else place(lens, isShort = true)
     }
 

@@ -10,6 +10,8 @@
 - **Lo que las extensiones pintan en el código:** los mensajes de Error Lens al final de la línea, los comentarios de Better Comments, las sangrías de Indent Rainbow, y los colores de TODO Highlight y Color Highlight. También sus iconos junto al número de línea, como los de Bookmarks.
 - **Las páginas de las extensiones:** las que abren una pestaña propia ya la enseñan, como la respuesta de «Send Request» en REST Client. Se abren al lado del código, o como una pestaña más en un teléfono, con los colores del tema y sus propios botones.
 - **CodeLens,** como en VS Code: encima de cada función, cuántas veces se usa, y al tocarlo, dónde. En Rust, «▶ Run Test» ejecuta la prueba en la terminal. También los de las extensiones, como «Send Request» de REST Client. En TypeScript y JavaScript las referencias vienen apagadas, como en VS Code: se encienden en la configuración, buscando «codelens».
+- **Barra de desplazamiento con marcas,** como en VS Code: de un vistazo se ve en qué parte del archivo están los errores, los cambios de Git, los conflictos, lo que buscas y lo que marcan las extensiones. Se arrastra con el dedo o con el ratón, y también se esconde sola.
+- **Un minimapa de verdad:** recorre el archivo entero con los colores del código, enseña qué parte estás viendo y qué cambió, y sirve para moverse: toca o arrastra.
 - **ValCode en inglés:** la interfaz sigue el idioma del dispositivo, o el que elijas con «Preferencias: Configurar el idioma para mostrar» o el ajuste `valcode.displayLanguage`. Cambia al momento, también en las extensiones que traen sus textos en ese idioma.
 - **Git con servidor:** subir, bajar y sincronizar cambios, publicar una rama y clonar un repositorio, desde el panel de control de código fuente, la barra de estado o la paleta de comandos. Si el servidor pide entrar, ValCode abre en la terminal el inicio de sesión de GitHub; tu contraseña no pasa por la app.
 - **Ramas:** cambiar, crear y traer las que solo están en el servidor, tocando la rama en la barra de estado.
@@ -48,6 +50,7 @@
 - **ValCode se cerraba** al escribir «coment» en la paleta de comandos, desde la 0.4.0.
 - El texto que un tema tacha ahora sale tachado.
 - El botón «Enviar» de la terminal casi no se leía con un tema claro.
+- Un clic en el minimapa movía el cursor.
 - Al cambiar de tema con una comparación abierta, el código seguía con los colores del anterior.
 - **Con un teclado físico, algunas letras salían cambiadas de orden** al escribir rápido justo después de volver al editor.
 - Al escribir rápido, la lista de sugerencias podía quedarse en la letra anterior, y aceptar una escribía otra.

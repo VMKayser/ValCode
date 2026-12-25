@@ -194,13 +194,17 @@ pub struct WorkbenchThemeColors {
     pub button_fg: u32,
     pub button_border: u32,
     pub progress_bar_bg: u32,
+    pub overview_ruler_border: u32,
+    /// El control de la barra de desplazamiento y el del minimapa: quieto, con el ratón encima y al arrastrarlo.
+    pub scrollbar_slider: [u32; 3],
+    pub minimap_slider: [u32; 3],
     pub token_rules: Vec<TokenRule>,
     /// Todos por su nombre de VS Code, que es como los piden las extensiones.
     pub by_name: Arc<HashMap<String, u32>>,
 }
 
 /// Los que ValCode no usa pero las extensiones sí: en un tema oscuro y en uno claro.
-const OTHER_COLORS: [(&str, u32, u32); 54] = [
+const OTHER_COLORS: [(&str, u32, u32); 58] = [
     ("badge.background", 0xFF4D_4D4D, 0xFFC4_C4C4),
     ("badge.foreground", 0xFFFF_FFFF, 0xFF33_3333),
     ("charts.blue", 0xFF37_94FF, 0xFF00_63D3),
@@ -220,6 +224,10 @@ const OTHER_COLORS: [(&str, u32, u32); 54] = [
     ("editorError.foreground", 0xFFF1_4C4C, 0xFFE5_1400),
     ("editorHint.foreground", 0xB3EE_EEEE, 0xFF6C_6C6C),
     ("editorInfo.foreground", 0xFF37_94FF, 0xFF1A_85FF),
+    ("editorOverviewRuler.border", 0x4D7F_7F7F, 0x4D7F_7F7F),
+    ("editorOverviewRuler.bracketMatchForeground", 0xFFA0_A0A0, 0xFFA0_A0A0),
+    ("editorOverviewRuler.errorForeground", 0xB3FF_1212, 0xB3FF_1212),
+    ("editorOverviewRuler.findMatchForeground", 0x7ED1_8616, 0x7ED1_8616),
     ("editorWhitespace.foreground", 0x29E3_E4E2, 0x3333_3333),
     ("editorWidget.background", 0xFF25_2526, 0xFFF3_F3F3),
     ("editorWidget.border", 0x33CC_CCCC, 0x3361_6161),
@@ -258,7 +266,7 @@ const OTHER_COLORS: [(&str, u32, u32); 54] = [
 ];
 
 /// Los que, si el tema no los dice, son otro suyo con esa parte de su fuerza.
-const DERIVED_COLORS: [(&str, &str, f32); 20] = [
+const DERIVED_COLORS: [(&str, &str, f32); 30] = [
     ("button.secondaryBackground", "list.hoverBackground", 1.0),
     ("button.secondaryForeground", "foreground", 1.0),
     ("checkbox.background", "dropdown.background", 1.0),
@@ -268,6 +276,13 @@ const DERIVED_COLORS: [(&str, &str, f32); 20] = [
     ("editorHoverWidget.background", "editorWidget.background", 1.0),
     ("editorHoverWidget.border", "editorWidget.border", 1.0),
     ("editorHoverWidget.foreground", "foreground", 1.0),
+    ("editorOverviewRuler.addedForeground", "editorGutter.addedBackground", 0.6),
+    ("editorOverviewRuler.currentContentForeground", "merge.currentHeaderBackground", 1.0),
+    ("editorOverviewRuler.deletedForeground", "editorGutter.deletedBackground", 0.6),
+    ("editorOverviewRuler.incomingContentForeground", "merge.incomingHeaderBackground", 1.0),
+    ("editorOverviewRuler.infoForeground", "editorInfo.foreground", 1.0),
+    ("editorOverviewRuler.modifiedForeground", "editorGutter.modifiedBackground", 0.6),
+    ("editorOverviewRuler.warningForeground", "editorWarning.foreground", 1.0),
     ("editorWidget.foreground", "foreground", 1.0),
     ("input.placeholderForeground", "foreground", 0.5),
     ("inputOption.activeBackground", "focusBorder", 0.4),
@@ -276,6 +291,9 @@ const DERIVED_COLORS: [(&str, &str, f32); 20] = [
     ("menu.foreground", "dropdown.foreground", 1.0),
     ("menu.selectionBackground", "list.hoverBackground", 1.0),
     ("menu.selectionForeground", "dropdown.foreground", 1.0),
+    ("minimapSlider.activeBackground", "scrollbarSlider.activeBackground", 0.5),
+    ("minimapSlider.background", "scrollbarSlider.background", 0.5),
+    ("minimapSlider.hoverBackground", "scrollbarSlider.hoverBackground", 0.5),
     ("problemsErrorIcon.foreground", "editorError.foreground", 1.0),
     ("problemsWarningIcon.foreground", "editorWarning.foreground", 1.0),
     ("quickInput.foreground", "foreground", 1.0),
@@ -407,7 +425,8 @@ impl ThemeKind {
     }
 }
 
-fn faded(argb: u32, factor: f32) -> u32 {
+/// El mismo color con menos fuerza.
+pub fn faded(argb: u32, factor: f32) -> u32 {
     let alpha = ((argb >> 24) as f32 * factor).round() as u32;
     (alpha << 24) | (argb & 0x00FF_FFFF)
 }
@@ -705,6 +724,9 @@ impl ThemeRegistry {
             button_fg: pick("button.foreground", 0xFFFF_FFFF)?,
             button_border: pick("button.border", contrast_border)?,
             progress_bar_bg: pick("progressBar.background", 0xFF0E_70C0)?,
+            overview_ruler_border: pick("editorOverviewRuler.border", 0)?,
+            scrollbar_slider: [0; 3],
+            minimap_slider: [0; 3],
             token_rules,
             by_name: Arc::default(),
         };
@@ -723,6 +745,9 @@ impl ThemeRegistry {
                 by_name.entry(name.to_owned()).or_insert_with(|| faded(color, strength));
             }
         }
+        let slider = |part: &str| ["background", "hoverBackground", "activeBackground"].map(|state| by_name.get(&format!("{part}.{state}")).copied().unwrap_or(0));
+        theme.scrollbar_slider = slider("scrollbarSlider");
+        theme.minimap_slider = slider("minimapSlider");
         theme.by_name = Arc::new(by_name);
         Ok(theme)
     }

@@ -271,7 +271,7 @@ fn what_an_extension_paints_is_seen_until_it_stops() {
     let engine = Arc::clone(&play.engine);
     let run = std::thread::spawn(move || engine.extension_run(ExtensionCallDto { command: "sample.paint".into(), arguments: "[]".into() }));
     let shows = || {
-        let query = crate::ViewportQuery { doc_id: doc, first_row: 0, visible_rows: 5, first_visual_col: 0, max_visual_cols: 80, wrap_cols: 0, include_minimap: false, find: None };
+        let query = crate::ViewportQuery { doc_id: doc, first_row: 0, visible_rows: 5, first_visual_col: 0, max_visual_cols: 80, wrap_cols: 0, overview: None, find: None };
         play.engine.get_viewport_frame(query).unwrap()
     };
     // Pueden llegar en varias veces, y de cada una se avisa.
